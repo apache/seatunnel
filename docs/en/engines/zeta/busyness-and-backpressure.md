@@ -163,6 +163,12 @@ bp_ratio = emit_blocked_ns / (bucket_ns * subtask_count)
 
 `bpRatio` shows whether a producer waits because the queue has no available capacity. `queueFillRatio` shows how full the queue is when sampled. A short traffic burst can fill a queue without continuously blocking its producer, so use both metrics and observe multiple buckets.
 
+## Cancelling a backpressured task group
+
+During normal operation, a producer waits for space in a full queue and resumes when the consumer drains it. When Zeta cancels a task group, it marks the tasks as cancelled before interrupting their workers. If a reader handles the interrupt and emits another record, Zeta rejects the new write with `CancellationException` before it can block. This applies to both `blockingqueue` and `disruptor`, even when real-time metrics are disabled.
+
+Zeta also rejects new checkpoint barriers after cancellation because they can block on a full queue. The in-flight checkpoint is aborted during cancellation. Flush signals still use a non-blocking offer.
+
 ## Locate a Bottleneck
 
 Start from the edge nearest the Sink and work upstream. Add async boundaries only when a suspicious TransformChain must be narrowed down further.

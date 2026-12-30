@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.task.flow;
 
 import org.apache.seatunnel.api.common.metrics.Counter;
+import org.apache.seatunnel.api.signal.Signal;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.transform.Collector;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -26,6 +27,7 @@ import org.apache.seatunnel.engine.server.task.group.queue.AbstractIntermediateQ
 import org.apache.seatunnel.engine.server.trace.StainTraceConstants;
 
 import java.io.IOException;
+import java.util.concurrent.CancellationException;
 
 /** Bridges an intermediate queue between upstream producers and downstream collectors. */
 public class IntermediateQueueFlowLifeCycle<T extends AbstractIntermediateQueue<?>>
@@ -53,6 +55,14 @@ public class IntermediateQueueFlowLifeCycle<T extends AbstractIntermediateQueue<
      */
     @Override
     public void received(Record<?> record) {
+        // A reader may have consumed the interrupt before emitting again. Both data and
+        // checkpoint barriers can block on a full queue, while flush signals never wait.
+        if (runningTask != null
+                && runningTask.isCancellationRequested()
+                && !(record.getData() instanceof Signal)) {
+            throw new CancellationException(
+                    "Cannot enqueue for cancelled task " + runningTask.getTaskID());
+        }
         queue.received(record);
     }
 

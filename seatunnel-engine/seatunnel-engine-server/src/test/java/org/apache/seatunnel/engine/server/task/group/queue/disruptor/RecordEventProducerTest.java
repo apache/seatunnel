@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.flow.IntermediateQueueFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.group.queue.IntermediateBlockingQueue;
+import org.apache.seatunnel.engine.server.task.group.queue.IntermediateDisruptor;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -38,9 +39,13 @@ import org.mockito.Mockito;
 import com.lmax.disruptor.RingBuffer;
 import com.lmax.disruptor.Sequence;
 import com.lmax.disruptor.YieldingWaitStrategy;
+import com.lmax.disruptor.dsl.Disruptor;
 import com.lmax.disruptor.dsl.ProducerType;
+import com.lmax.disruptor.util.DaemonThreadFactory;
 
+import java.time.Duration;
 import java.util.Collections;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.LinkedBlockingQueue;
 
 class RecordEventProducerTest {
@@ -94,6 +99,54 @@ class RecordEventProducerTest {
             FLUSH_SIGNAL_Q_SUCCESS,
             FLUSH_SIGNAL_Q_FAILURE
         };
+    }
+
+    @Test
+    void cancelledProducerRejectsLateWritesToFullRingButStillOffersFlushSignals() {
+        SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
+        Disruptor<RecordEvent> disruptor =
+                new Disruptor<>(
+                        RecordEvent::new,
+                        2,
+                        DaemonThreadFactory.INSTANCE,
+                        ProducerType.SINGLE,
+                        new YieldingWaitStrategy());
+        RingBuffer<RecordEvent> ring = disruptor.getRingBuffer();
+        Sequence consumer = new Sequence(-1L);
+        ring.addGatingSequences(consumer);
+        ThreadSafeCounter size = new ThreadSafeCounter("size");
+        ThreadSafeCounter dropped = new ThreadSafeCounter("dropped");
+        IntermediateDisruptor queue =
+                new IntermediateDisruptor(
+                        disruptor,
+                        size,
+                        QUEUE_SIZE,
+                        PUT_BLOCKED_NS,
+                        FLUSH_SIGNAL_Q_SUCCESS,
+                        dropped);
+        IntermediateQueueFlowLifeCycle<?> flow =
+                new IntermediateQueueFlowLifeCycle<>(task, new CompletableFuture<>(), queue);
+        flow.received(new Record<>("first"));
+        flow.received(new Record<>("second"));
+        Assertions.assertEquals(0L, ring.remainingCapacity());
+
+        Mockito.when(task.isCancellationRequested()).thenReturn(true);
+        try {
+            Assertions.assertTimeoutPreemptively(
+                    Duration.ofSeconds(5),
+                    () -> {
+                        flow.received(new Record<>(FlushSignal.of(1L, 42L)));
+                        Assertions.assertEquals(1L, dropped.getCount());
+                        Assertions.assertThrows(
+                                CancellationException.class,
+                                () -> flow.received(new Record<>("late")));
+                    });
+            Assertions.assertEquals(1L, ring.getCursor());
+            Assertions.assertEquals(2L, size.getCount());
+        } finally {
+            // An interrupt alone cannot release a producer stuck in RingBuffer.next().
+            consumer.set(ring.getCursor());
+        }
     }
 
     @Test

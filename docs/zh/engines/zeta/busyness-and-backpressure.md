@@ -163,6 +163,12 @@ bp_ratio = emit_blocked_ns / (bucket_ns * subtask_count)
 
 `bpRatio` 反映生产者是否因为队列没有可用空间而等待；`queueFillRatio` 反映采样时队列有多满。队列可能因短时流量突发而变满，但尚未持续阻塞生产者，因此应结合两个指标并观察多个时间桶。
 
+## 取消处于背压状态的任务组
+
+任务组正常运行时，队列满后，生产者会等待消费者腾出空间再继续写入。取消任务组时，Zeta 先将任务标记为已取消，再中断工作线程。如果 Reader 处理中断后又尝试发送记录，Zeta 会在写入队列前抛出 `CancellationException`，避免 Reader 再次阻塞。该行为适用于 `blockingqueue` 和 `disruptor` 两种队列，关闭实时指标时同样有效。
+
+由于 Checkpoint Barrier 也可能在队列满时阻塞，Zeta 会在取消后拒绝新发出的 Barrier。取消过程中，正在进行的 Checkpoint 会中止。Flush 信号仍以非阻塞方式尝试入队。
+
 ## 判断瓶颈位置
 
 建议从最靠近 Sink 的边开始向上游排查，再通过 async boundary 缩小范围。
