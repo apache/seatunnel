@@ -55,6 +55,7 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.hazelcast.client.config.ClientConfig;
@@ -331,6 +332,221 @@ public class WorkerResourceSnapshotRestIT {
             fault.reply.completeExceptionally(new IllegalStateException("Test is closing"));
             shutdown(worker);
             shutdown(master);
+        }
+    }
+
+    @Test
+    void slotRequestThatArrivesAfterItsTimeoutIsReclaimed() throws Exception {
+        String cluster = TestUtils.getClusterName("LateProcessSlotRequest");
+        int port = getAvailablePort();
+        DeferredSlotRequest fault = new DeferredSlotRequest();
+        HazelcastInstanceImpl master = null;
+        HazelcastInstanceImpl worker = null;
+        try {
+            master =
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(
+                            buildNodeConfig(cluster, port), fault);
+            worker = startSingleSlotProcessWorker(cluster);
+            Address address = worker.getCluster().getLocalMember().getAddress();
+            awaitView(port, address.toString(), 1, 1, 0, Collections.emptyList());
+
+            ResourceManager manager = slotManager(master);
+            CompletableFuture<SlotProfile> failed =
+                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap());
+            RequestSlotOperation delayed = fault.request.get(20, TimeUnit.SECONDS);
+            Assertions.assertThrows(
+                    ExecutionException.class, () -> failed.get(20, TimeUnit.SECONDS));
+
+            // The Worker sees the original request for the first time after the Master timed out.
+            SlotProfile late =
+                    NodeEngineUtil.<SlotAndWorkerProfile>sendOperationToMemberNode(
+                                    master.node.getNodeEngine(), delayed, address)
+                            .get(20, TimeUnit.SECONDS)
+                            .getSlotProfile();
+            Assertions.assertNotNull(late);
+            Assertions.assertEquals(91L, late.getOwnerJobID());
+            awaitProcessGrantReturned(worker, manager, late);
+            awaitView(port, address.toString(), 1, 1, 0, Collections.emptyList());
+
+            SlotProfile replacement =
+                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
+                            .get(20, TimeUnit.SECONDS);
+            Assertions.assertEquals(late.getSlotID(), replacement.getSlotID());
+            Assertions.assertNotEquals(late.getSequence(), replacement.getSequence());
+            NodeEngineUtil.sendOperationToMemberNode(
+                            master.node.getNodeEngine(),
+                            new ReleaseSlotOperation(91L, late),
+                            address)
+                    .get(20, TimeUnit.SECONDS);
+            Assertions.assertTrue(isAssignedOnWorker(worker, replacement));
+            Assertions.assertTrue(manager.slotActiveCheck(replacement));
+            manager.releaseResource(91L, replacement).get(20, TimeUnit.SECONDS);
+            awaitProcessGrantReturned(worker, manager, replacement);
+        } finally {
+            shutdown(worker);
+            shutdown(master);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ReleaseFault.class)
+    void slotReleaseSurvivesMissingOrLateMessages(ReleaseFault outcome) throws Exception {
+        String cluster = TestUtils.getClusterName("FaultedProcessSlotRelease" + outcome.name());
+        int port = getAvailablePort();
+        HeldSlotRelease fault = new HeldSlotRelease(outcome);
+        HazelcastInstanceImpl master = null;
+        HazelcastInstanceImpl worker = null;
+        try {
+            master =
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(
+                            buildNodeConfig(cluster, port), fault);
+            worker = startSingleSlotProcessWorker(cluster);
+            Address address = worker.getCluster().getLocalMember().getAddress();
+            awaitView(port, address.toString(), 1, 1, 0, Collections.emptyList());
+
+            ResourceManager manager = slotManager(master);
+            SlotProfile original =
+                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
+                            .get(20, TimeUnit.SECONDS);
+            awaitView(port, address.toString(), 1, 0, 1, Collections.singletonList(91L));
+            CompletableFuture<Void> release = manager.releaseResource(91L, original);
+            fault.firstRelease.get(20, TimeUnit.SECONDS);
+
+            if (outcome != ReleaseFault.REQUEST_LOST) {
+                // Reuse the fixed Slot while the Master is still waiting for the old reply.
+                Assertions.assertFalse(release.isDone());
+            } else {
+                fault.reply.completeExceptionally(new TimeoutException("Release request lost"));
+                Assertions.assertThrows(
+                        ExecutionException.class, () -> release.get(20, TimeUnit.SECONDS));
+                fault.retry.get(15, TimeUnit.SECONDS);
+            }
+            awaitProcessGrantReturned(worker, manager, original);
+            awaitView(port, address.toString(), 1, 1, 0, Collections.emptyList());
+
+            SlotProfile replacement =
+                    manager.applyResource(91L, new ResourceProfile(), Collections.emptyMap())
+                            .get(20, TimeUnit.SECONDS);
+            Assertions.assertEquals(original.getSlotID(), replacement.getSlotID());
+            Assertions.assertNotEquals(original.getSequence(), replacement.getSequence());
+            if (outcome == ReleaseFault.REPLY_LOST) {
+                fault.reply.completeExceptionally(new TimeoutException("Release reply lost"));
+                Assertions.assertThrows(
+                        ExecutionException.class, () -> release.get(20, TimeUnit.SECONDS));
+            } else if (outcome == ReleaseFault.REPLY_DELAYED) {
+                fault.reply.complete(null);
+                release.get(20, TimeUnit.SECONDS);
+                Assertions.assertTrue(
+                        manager.slotActiveCheck(replacement),
+                        "The delayed release reply must not overwrite the replacement's snapshot");
+            }
+            NodeEngineUtil.sendOperationToMemberNode(
+                            master.node.getNodeEngine(),
+                            new ReleaseSlotOperation(91L, original),
+                            address)
+                    .get(20, TimeUnit.SECONDS);
+            awaitView(port, address.toString(), 1, 0, 1, Collections.singletonList(91L));
+            Assertions.assertTrue(isAssignedOnWorker(worker, replacement));
+            Assertions.assertTrue(manager.slotActiveCheck(replacement));
+            manager.releaseResource(91L, replacement).get(20, TimeUnit.SECONDS);
+            awaitProcessGrantReturned(worker, manager, replacement);
+        } finally {
+            fault.reply.completeExceptionally(new IllegalStateException("Test is closing"));
+            shutdown(worker);
+            shutdown(master);
+        }
+    }
+
+    private static HazelcastInstanceImpl startSingleSlotProcessWorker(String cluster)
+            throws IOException {
+        SeaTunnelConfig config = buildNodeConfig(cluster, getAvailablePort());
+        config.getEngineConfig().setJobProcessLimit(1);
+        config.getEngineConfig().getSlotServiceConfig().setSlotNum(1);
+        return SeaTunnelServerStarter.createWorkerHazelcastInstance(config);
+    }
+
+    private static void awaitProcessGrantReturned(
+            HazelcastInstanceImpl worker, ResourceManager manager, SlotProfile slot) {
+        Awaitility.await()
+                .atMost(15, TimeUnit.SECONDS)
+                .until(() -> !isAssignedOnWorker(worker, slot) && !manager.slotActiveCheck(slot));
+    }
+
+    private static boolean isAssignedOnWorker(HazelcastInstanceImpl worker, SlotProfile slot) {
+        SeaTunnelServer server =
+                worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        return server.getSlotService().isSlotAssigned(slot.getSequence());
+    }
+
+    /** Fails the request at the caller and lets the test deliver the untouched operation later. */
+    private static final class DeferredSlotRequest extends ResourceManagerFactory {
+        private final CompletableFuture<RequestSlotOperation> request = new CompletableFuture<>();
+
+        @Override
+        public ResourceManager createResourceManager(NodeEngine node, EngineConfig config) {
+            return new StandaloneResourceManager(node, config) {
+                @Override
+                protected <E> CompletableFuture<E> sendToMember(
+                        Operation operation, Address address) {
+                    if (operation instanceof RequestSlotOperation
+                            && request.complete((RequestSlotOperation) operation)) {
+                        CompletableFuture<E> failed = new CompletableFuture<>();
+                        failed.completeExceptionally(
+                                new TimeoutException("Slot request delayed in transit"));
+                        return failed;
+                    }
+                    return super.sendToMember(operation, address);
+                }
+            };
+        }
+    }
+
+    private enum ReleaseFault {
+        REQUEST_LOST,
+        REPLY_LOST,
+        REPLY_DELAYED
+    }
+
+    /**
+     * Drops the first release before delivery or withholds its reply after the Worker applies it.
+     */
+    private static final class HeldSlotRelease extends ResourceManagerFactory {
+        private final ReleaseFault outcome;
+        private final AtomicBoolean intercepted = new AtomicBoolean();
+        private final CompletableFuture<Void> firstRelease = new CompletableFuture<>();
+        private final CompletableFuture<Void> reply = new CompletableFuture<>();
+        private final CompletableFuture<Void> retry = new CompletableFuture<>();
+
+        private HeldSlotRelease(ReleaseFault outcome) {
+            this.outcome = outcome;
+        }
+
+        @Override
+        public ResourceManager createResourceManager(NodeEngine node, EngineConfig config) {
+            return new StandaloneResourceManager(node, config) {
+                @Override
+                protected <E> CompletableFuture<E> sendToMember(
+                        Operation operation, Address address) {
+                    if (!(operation instanceof ReleaseSlotOperation)) {
+                        return super.sendToMember(operation, address);
+                    }
+                    if (!intercepted.compareAndSet(false, true)) {
+                        retry.complete(null);
+                        return super.sendToMember(operation, address);
+                    }
+                    if (outcome == ReleaseFault.REQUEST_LOST) {
+                        firstRelease.complete(null);
+                        return new CompletableFuture<>(reply.thenApply(ignored -> null));
+                    }
+                    return new CompletableFuture<>(
+                            super.<E>sendToMember(operation, address)
+                                    .thenCompose(
+                                            value -> {
+                                                firstRelease.complete(null);
+                                                return reply.thenApply(ignored -> value);
+                                            }));
+                }
+            };
         }
     }
 
