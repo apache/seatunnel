@@ -209,7 +209,8 @@ public class AmazonDocumentDBSourceReader
     }
 
     private void finishReaderIfNoMoreWork() {
-        if (currentSplit == null && pendingSplits.isEmpty() && noMoreSplits) {
+        // Read the flag first: splits can arrive until it is set.
+        if (currentSplit == null && noMoreSplits && pendingSplits.isEmpty()) {
             context.signalNoMoreElement();
             finished = true;
         }

@@ -120,7 +120,7 @@ public class BigQuerySourceReader implements SourceReader<SeaTunnelRow, BigQuery
             if (currentIterator == null) {
                 BigQuerySourceSplit split = splits.poll();
                 if (split == null) {
-                    if (noMoreSplit) {
+                    if (noMoreSplit && splits.isEmpty()) {
                         log.info("Closed the bounded BigQuery source");
                         context.signalNoMoreElement();
                     } else {

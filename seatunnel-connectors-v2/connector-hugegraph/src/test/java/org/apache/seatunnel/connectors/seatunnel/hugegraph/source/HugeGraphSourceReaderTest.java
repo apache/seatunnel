@@ -30,6 +30,7 @@ import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.connectors.seatunnel.hugegraph.client.HugeGraphOperations;
 import org.apache.seatunnel.connectors.seatunnel.hugegraph.client.PageResult;
 import org.apache.seatunnel.connectors.seatunnel.hugegraph.config.HugeGraphSourceConfig;
@@ -48,11 +49,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedDeque;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -231,6 +234,37 @@ class HugeGraphSourceReaderTest {
 
         assertTrue(collector.rows.isEmpty());
         assertEquals(1, context.noMoreElementCount);
+    }
+
+    /** The split and the no-more-splits signal arrive right after the reader saw an empty queue. */
+    @Test
+    void testSplitArrivingAfterAnEmptyPollIsNotLost() throws Exception {
+        CountingContext context = new CountingContext();
+        HugeGraphSourceReader reader =
+                newReader(
+                        context,
+                        MappingConfig.LabelType.VERTEX,
+                        propertyRowType(),
+                        new FakeHugeGraphOperations());
+        HugeGraphSourceSplit split = HugeGraphSourceSplit.labelListSplit("label-list", null);
+        Deque<HugeGraphSourceSplit> queue =
+                new ConcurrentLinkedDeque<HugeGraphSourceSplit>() {
+                    @Override
+                    public HugeGraphSourceSplit poll() {
+                        HugeGraphSourceSplit next = super.poll();
+                        if (next == null) {
+                            reader.addSplits(Collections.singletonList(split));
+                            reader.handleNoMoreSplits();
+                        }
+                        return next;
+                    }
+                };
+        ReflectionUtils.setField(reader, "pendingSplits", queue);
+
+        reader.pollNext(new ListCollector());
+
+        assertEquals(0, context.noMoreElementCount);
+        assertEquals(Collections.singletonList(split), reader.snapshotState(1L));
     }
 
     @Test

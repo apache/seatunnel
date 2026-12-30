@@ -114,7 +114,7 @@ public class AmazonDynamoDBSourceReader
                 log.info(
                         "AmazonDynamoDB Source Reader [{}] waiting for splits",
                         context.getIndexOfSubtask());
-                if (noMoreSplit) {
+                if (noMoreSplit && pendingSplits.isEmpty()) {
                     // signal to the source that we have reached the end of the data.
                     log.info("Closed the bounded amazonDynamodb source");
                     context.signalNoMoreElement();

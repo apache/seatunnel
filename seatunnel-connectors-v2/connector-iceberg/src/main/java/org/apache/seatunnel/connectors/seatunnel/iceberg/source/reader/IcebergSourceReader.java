@@ -148,7 +148,9 @@ public class IcebergSourceReader implements SourceReader<SeaTunnelRow, IcebergFi
             }
         }
 
-        if (noMoreSplitsAssignment && Boundedness.BOUNDED.equals(context.getBoundedness())) {
+        if (noMoreSplitsAssignment
+                && pendingSplits.isEmpty()
+                && Boundedness.BOUNDED.equals(context.getBoundedness())) {
             context.signalNoMoreElement();
         } else {
             context.sendSplitRequest();

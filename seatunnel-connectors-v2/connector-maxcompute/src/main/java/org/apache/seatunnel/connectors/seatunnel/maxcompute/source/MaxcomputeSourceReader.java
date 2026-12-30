@@ -104,8 +104,9 @@ public class MaxcomputeSourceReader implements SourceReader<SeaTunnelRow, Maxcom
                 }
             }
         }
-        if (this.sourceSplits.isEmpty()
-                && this.noMoreSplit
+        // Read the flag first: splits can arrive until it is set.
+        if (this.noMoreSplit
+                && this.sourceSplits.isEmpty()
                 && Boundedness.BOUNDED.equals(context.getBoundedness())) {
             // signal to the source that we have reached the end of the data.
             log.info("Closed the bounded Maxcompute source");

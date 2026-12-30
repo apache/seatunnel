@@ -38,10 +38,10 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashSet;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedDeque;
 
 @Slf4j
 public class TypesenseSourceReader implements SourceReader<SeaTunnelRow, TypesenseSourceSplit> {
@@ -54,12 +54,12 @@ public class TypesenseSourceReader implements SourceReader<SeaTunnelRow, Typesen
 
     private TypesenseClient typesenseClient;
 
-    Deque<TypesenseSourceSplit> splits = new LinkedList<>();
+    Deque<TypesenseSourceSplit> splits = new ConcurrentLinkedDeque<>();
 
     // A replacement reader can reuse the same subtask ID, but has its own assignment history.
     private final Set<String> assignedSplitIds = new HashSet<>();
 
-    boolean noMoreSplit;
+    volatile boolean noMoreSplit;
 
     private final long pollNextWaitTime = 1000L;
 
@@ -134,7 +134,7 @@ public class TypesenseSourceReader implements SourceReader<SeaTunnelRow, Typesen
                     }
                 }
 
-            } else if (noMoreSplit) {
+            } else if (noMoreSplit && splits.isEmpty()) {
                 log.info("Closed the bounded Typesense source");
                 context.signalNoMoreElement();
             } else {
