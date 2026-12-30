@@ -41,7 +41,13 @@ import com.datastax.oss.protocol.internal.response.result.ColumnSpec;
 import com.datastax.oss.protocol.internal.response.result.RawType;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -96,6 +102,74 @@ class TypeConvertUtilTest {
                                 new RawType.RawList(DECIMAL),
                                 TypeCodecs.listOf(TypeCodecs.DECIMAL),
                                 List.of(new BigDecimal("10.50"), new BigDecimal("-1.25"))));
+    }
+
+    @Test
+    void readsVarintElementsAndValuesWithoutLosingPrecision() {
+        BigInteger value = new BigInteger("123456789012345678901234567890");
+        RawType varint = RawType.PRIMITIVES.get(ProtocolConstants.DataType.VARINT);
+        Assertions.assertArrayEquals(
+                new String[] {value.toString()},
+                (String[])
+                        readCollection(
+                                new RawType.RawList(varint),
+                                TypeCodecs.listOf(TypeCodecs.VARINT),
+                                List.of(value)));
+        Assertions.assertEquals(
+                Map.of("n", value.toString()),
+                readCollection(
+                        new RawType.RawMap(TEXT, varint),
+                        TypeCodecs.mapOf(TypeCodecs.TEXT, TypeCodecs.VARINT),
+                        Map.of("n", value)));
+    }
+
+    @Test
+    void readsInetElementsAndKeysAsHostAddresses() throws UnknownHostException {
+        InetAddress address = InetAddress.getByName("192.0.2.1");
+        RawType inet = RawType.PRIMITIVES.get(ProtocolConstants.DataType.INET);
+        Assertions.assertArrayEquals(
+                new String[] {"192.0.2.1"},
+                (String[])
+                        readCollection(
+                                new RawType.RawSet(inet),
+                                TypeCodecs.setOf(TypeCodecs.INET),
+                                Set.of(address)));
+        Assertions.assertEquals(
+                Map.of("192.0.2.1", 1),
+                readCollection(
+                        new RawType.RawMap(
+                                inet, RawType.PRIMITIVES.get(ProtocolConstants.DataType.INT)),
+                        TypeCodecs.mapOf(TypeCodecs.INET, TypeCodecs.INT),
+                        Map.of(address, 1)));
+    }
+
+    @Test
+    void readsTimestampMapValuesAsLocalDateTimes() {
+        Instant instant = Instant.parse("2025-01-01T12:34:56.789Z");
+        RawType timestamp = RawType.PRIMITIVES.get(ProtocolConstants.DataType.TIMESTAMP);
+        Assertions.assertEquals(
+                Map.of("time", LocalDateTime.ofInstant(instant, ZoneId.systemDefault())),
+                readCollection(
+                        new RawType.RawMap(TEXT, timestamp),
+                        TypeCodecs.mapOf(TypeCodecs.TEXT, TypeCodecs.TIMESTAMP),
+                        Map.of("time", instant)));
+    }
+
+    @Test
+    void readsOnlyTheBytesOfEachBlobMapValue() {
+        RawType blob = RawType.PRIMITIVES.get(ProtocolConstants.DataType.BLOB);
+        Map<?, ?> values =
+                (Map<?, ?>)
+                        readCollection(
+                                new RawType.RawMap(TEXT, blob),
+                                TypeCodecs.mapOf(TypeCodecs.TEXT, TypeCodecs.BLOB),
+                                Map.of(
+                                        "data",
+                                        ByteBuffer.wrap(new byte[] {1, -1}),
+                                        "empty",
+                                        ByteBuffer.allocate(0)));
+        Assertions.assertArrayEquals(new Byte[] {1, -1}, (Byte[]) values.get("data"));
+        Assertions.assertArrayEquals(new Byte[0], (Byte[]) values.get("empty"));
     }
 
     @Test

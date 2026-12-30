@@ -60,9 +60,10 @@ Cassandra source 支持两种读取方式：
 | set               | ARRAY              |
 | map               | MAP                |
 
-`list` 和 `set` 的元素以及 `map` 的键和值中，`uuid` 和 `decimal` 按照与标量列相同的规则转换。
-例如，`list<uuid>` 和 `set<uuid>` 转换为 `ARRAY<STRING>`，`map<text, uuid>` 转换为
-`MAP<STRING, STRING>`，`list<decimal>` 转换为 `ARRAY<DOUBLE>`。集合列的 `NULL` 值仍为 `NULL`。
+`list`、`set` 和 `map` 中的 `uuid`、`timeuuid`、`varint`、`inet` 和 `decimal` 按照与标量列相同的规则转换。
+例如，`list<uuid>` 和 `set<inet>` 转换为 `ARRAY<STRING>`，`map<text, varint>` 转换为
+`MAP<STRING, STRING>`，`list<decimal>` 转换为 `ARRAY<DOUBLE>`。
+`map` 的键和值还支持 `timestamp` 和 `blob`，转换规则见上表。集合列的 `NULL` 值仍为 `NULL`。
 如果两个不同的 `decimal` 键转换为相同的 `DOUBLE` 值，连接器会报错并停止读取，以免丢失键值对。
 
 ## 连接预检查

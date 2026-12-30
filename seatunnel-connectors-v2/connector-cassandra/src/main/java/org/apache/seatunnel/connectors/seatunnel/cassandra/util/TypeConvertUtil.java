@@ -32,6 +32,7 @@ import org.apache.seatunnel.connectors.seatunnel.cassandra.exception.CassandraCo
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
 import com.datastax.oss.driver.api.core.cql.ColumnDefinitions;
 import com.datastax.oss.driver.api.core.cql.Row;
+import com.datastax.oss.driver.api.core.data.ByteUtils;
 import com.datastax.oss.driver.api.core.type.DataType;
 import com.datastax.oss.driver.internal.core.type.DefaultListType;
 import com.datastax.oss.driver.internal.core.type.DefaultMapType;
@@ -210,8 +211,7 @@ public class TypeConvertUtil {
         return new SeaTunnelRow(fields);
     }
 
-    // The driver decodes UUID and DECIMAL with their native codecs before conversion to
-    // the String and Double types declared by the source schema.
+    // Collection getters need the driver's native types before conversion to the source schema.
     private static Class<?> collectionCodecType(DataType type) {
         switch (type.getProtocolCode()) {
             case ProtocolConstants.DataType.UUID:
@@ -219,17 +219,35 @@ public class TypeConvertUtil {
                 return UUID.class;
             case ProtocolConstants.DataType.DECIMAL:
                 return BigDecimal.class;
+            case ProtocolConstants.DataType.VARINT:
+                return BigInteger.class;
+            case ProtocolConstants.DataType.INET:
+                return InetAddress.class;
+            case ProtocolConstants.DataType.TIMESTAMP:
+                return Instant.class;
+            case ProtocolConstants.DataType.BLOB:
+                return ByteBuffer.class;
             default:
                 return convert(type).getTypeClass();
         }
     }
 
     private static Object convertCollectionValue(Object value) {
-        if (value instanceof UUID) {
+        if (value instanceof UUID || value instanceof BigInteger) {
             return value.toString();
         }
         if (value instanceof BigDecimal) {
             return ((BigDecimal) value).doubleValue();
+        }
+        if (value instanceof InetAddress) {
+            return ((InetAddress) value).getHostAddress();
+        }
+        if (value instanceof Instant) {
+            return Timestamp.from((Instant) value).toLocalDateTime();
+        }
+        if (value instanceof ByteBuffer) {
+            // A map value may be a slice of the encoded collection buffer.
+            return ArrayUtils.toObject(ByteUtils.getArray((ByteBuffer) value));
         }
         return value;
     }

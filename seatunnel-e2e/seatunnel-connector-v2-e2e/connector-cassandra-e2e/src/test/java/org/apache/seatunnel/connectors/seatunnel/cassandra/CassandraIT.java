@@ -30,6 +30,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.cassandra.client.CassandraClient;
 import org.apache.seatunnel.connectors.seatunnel.cassandra.source.CassandraSourceFactory;
+import org.apache.seatunnel.connectors.seatunnel.cassandra.util.TypeConvertUtil;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.AbstractTestContainer;
@@ -89,6 +90,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -382,6 +385,32 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         options.put("keyspace", KEYSPACE);
         options.put("datacenter", DATACENTER);
         return options;
+    }
+
+    @Test
+    public void testCollectionCodecsOnCassandraRow() {
+        session.execute(
+                "CREATE TABLE test.collection_codecs (id int PRIMARY KEY, numbers list<varint>, "
+                        + "addresses set<inet>, times map<text, timestamp>, data map<text, blob>)");
+        session.execute(
+                "INSERT INTO test.collection_codecs (id, numbers, addresses, times, data) "
+                        + "VALUES (1, [12345678901234567890], {'192.0.2.1'}, {'t': 1234}, {'b': 0x01ff})");
+        Row row =
+                session.execute(
+                                "SELECT numbers, addresses, times, data FROM test.collection_codecs WHERE id = 1")
+                        .one();
+        SeaTunnelRow converted = TypeConvertUtil.buildSeaTunnelRow(row);
+        Assertions.assertArrayEquals(
+                new String[] {"12345678901234567890"}, (String[]) converted.getField(0));
+        Assertions.assertArrayEquals(new String[] {"192.0.2.1"}, (String[]) converted.getField(1));
+        Assertions.assertEquals(
+                Map.of(
+                        "t",
+                        LocalDateTime.ofInstant(
+                                Instant.ofEpochMilli(1234), ZoneId.systemDefault())),
+                converted.getField(2));
+        Assertions.assertArrayEquals(
+                new Byte[] {1, -1}, (Byte[]) ((Map<?, ?>) converted.getField(3)).get("b"));
     }
 
     @TestTemplate
