@@ -229,15 +229,63 @@ public class SqlWhereConditionHelper {
         return Character.isWhitespace(c) || c == '(' || c == ';' || c == ')';
     }
 
+    // PostgreSQL accepts any non-ASCII character in an unquoted identifier,
+    // so a combining mark (all + U+0301) or a currency sign (t\u20AC) continues
+    // the identifier exactly as a letter, digit, '_' or '$' does. The same
+    // continuation rule decides keyword boundaries and wildcard qualifiers.
+    private static boolean isIdentifierContinuation(char c) {
+        return c >= 128 || Character.isLetterOrDigit(c) || c == '_' || c == '$';
+    }
+
     // A keyword ends where an identifier cannot continue: anything other than
-    // a letter, digit, '_' or '$' (for example the '-', '\'' or '*' in
-    // select-1, select'v' and select*) is a token boundary.
+    // an identifier continuation character (for example the '-', '\'' or '*'
+    // in select-1, select'v' and select*) is a token boundary. A combining
+    // mark after ALL is not: all + U+0301 is one identifier, not the ALL
+    // keyword followed by a qualifier.
     private static boolean hasTokenBoundaryAfter(String s, int index) {
-        if (index >= s.length()) {
-            return true;
+        return index >= s.length() || !isIdentifierContinuation(s.charAt(index));
+    }
+
+    // Blank out quoted text with a single left-to-right scan. The previous
+    // regex chain ('([^']|'')*' and friends) recursed once per character on
+    // some JDKs and threw StackOverflowError on a long string literal during
+    // split enumeration; this scan uses constant stack space. String
+    // literals become '' and quoted identifiers become the placeholder
+    // identifier " x" (leading space, so select"t".* does not merge into
+    // the keyword). Unterminated quotes are left untouched, as before.
+    private static String blankQuotedText(String sql) {
+        StringBuilder cleaned = new StringBuilder(sql.length());
+        int i = 0;
+        while (i < sql.length()) {
+            char c = sql.charAt(i);
+            if (c != '\'' && c != '"' && c != '`' && c != '[') {
+                cleaned.append(c);
+                i++;
+                continue;
+            }
+            char close = c == '[' ? ']' : c;
+            int j = i + 1;
+            boolean closed = false;
+            while (j < sql.length()) {
+                if (sql.charAt(j) == close) {
+                    // A doubled quote is an escaped quote inside the text.
+                    if (close != ']' && j + 1 < sql.length() && sql.charAt(j + 1) == close) {
+                        j += 2;
+                        continue;
+                    }
+                    closed = true;
+                    break;
+                }
+                j++;
+            }
+            if (!closed) {
+                cleaned.append(sql, i, sql.length());
+                break;
+            }
+            cleaned.append(c == '\'' ? "''" : " x");
+            i = j + 1;
         }
-        char c = s.charAt(index);
-        return !Character.isLetterOrDigit(c) && c != '_' && c != '$';
+        return cleaned.toString();
     }
 
     /**
@@ -252,11 +300,7 @@ public class SqlWhereConditionHelper {
         // The placeholder keeps a leading space so a quoted qualifier that
         // directly follows a keyword (select"t".*) does not merge into it
         // (selectx.*) and hide the SELECT keyword.
-        String cleaned =
-                sql.replaceAll("'([^']|'')*'", "''")
-                        .replaceAll("\"([^\"]|\"\")*\"", " x")
-                        .replaceAll("`[^`]*`", " x")
-                        .replaceAll("\\[[^\\]]*\\]", " x");
+        String cleaned = blankQuotedText(sql);
 
         // Find the column list between SELECT and FROM.
         // Keywords are matched on the original string so the indices stay aligned with the
@@ -274,7 +318,7 @@ public class SqlWhereConditionHelper {
                 // boundary after SELECT counts, not only whitespace: select*,
                 // select(1), select-1 and select'v' all start the column list
                 // exactly as their spaced forms do.
-                if (i == 0 || !Character.isLetterOrDigit(cleaned.charAt(i - 1))) {
+                if (i == 0 || !isIdentifierContinuation(cleaned.charAt(i - 1))) {
                     if (hasTokenBoundaryAfter(cleaned, i + 6)) {
                         selectIdx = i;
                         break;
@@ -327,7 +371,9 @@ public class SqlWhereConditionHelper {
             // non-ASCII qualifiers such as 表.* (valid unquoted identifiers
             // in PostgreSQL and other databases), including combining marks
             // (for example cafe + U+0301 in café.*)
-            if (trimmed.matches("([\\p{L}_][\\p{L}\\p{N}\\p{M}_$]*\\s*\\.\\s*)+\\*")) {
+            if (trimmed.matches(
+                    "(([\\p{L}_]|[^\\u0000-\\u007F])"
+                            + "([\\p{L}\\p{N}\\p{M}_$]|[^\\u0000-\\u007F])*\\s*\\.\\s*)+\\*")) {
                 return true;
             }
         }

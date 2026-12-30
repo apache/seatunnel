@@ -1774,4 +1774,41 @@ public class SqlWhereConditionHelperTest {
                 SqlWhereConditionHelper.hasTopLevelSelectWildcard("select diﬅinct  t.* from t"),
                 "A ligature inside DISTINCT should not be treated as the DISTINCT keyword");
     }
+
+    @Test
+    public void testHasTopLevelSelectWildcard_CombiningMarkAliasIsNotAllKeyword() {
+        // Both aliases end in U+0301: "all" + combining mark is one
+        // identifier, so the ALL keyword skip must not strip it and hide
+        // the qualified wildcard.
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select all\u0301.* from(select id,name from t) all\u0301"),
+                "all + U+0301 .* should be detected as a qualified wildcard");
+    }
+
+    @Test
+    public void testHasTopLevelSelectWildcard_NonAsciiQualifierCharacters() {
+        // PostgreSQL accepts any non-ASCII character in an unquoted
+        // identifier, including a currency sign such as t\u20AC.
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select t\u20AC.* from(select id,name from t) t\u20AC"),
+                "t\u20AC.* should be detected as a qualified wildcard");
+    }
+
+    @Test
+    public void testHasTopLevelSelectWildcard_LongStringLiteralDoesNotOverflow() {
+        // Blanking quoted text must use constant stack space: the old regex
+        // threw StackOverflowError on an 8192-character literal.
+        StringBuilder literal = new StringBuilder();
+        for (int i = 0; i < 8192; i++) {
+            literal.append('a');
+        }
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select length('"
+                                + literal
+                                + "') as extra, t.* from(select id,name from t) t"),
+                "t.* after a long string literal should be detected");
+    }
 }
