@@ -218,8 +218,8 @@ public class PhysicalVertex {
             this.awaitingDeployment = true;
         } else {
             this.currentExecutionId = persistedExecutionId;
-            // A new run can reuse a location before its first execution ID is published.
-            this.awaitingDeployment = currExecutionState == ExecutionState.CREATED;
+            this.awaitingDeployment =
+                    currentExecutionId != null && currExecutionState == ExecutionState.CREATED;
         }
     }
 
@@ -736,7 +736,10 @@ public class PhysicalVertex {
         }
         Long reportedExecutionId = taskExecutionState.getExecutionId();
         if (reportedExecutionId != null) {
-            if (awaitingDeployment
+            // A new run can reuse a location before its first ID is published. Once a
+            // legacy task is RUNNING, absence of the key must not suppress its terminal.
+            if (currExecutionState == ExecutionState.CREATED
+                    || awaitingDeployment
                     || (currentExecutionId != null
                             && !currentExecutionId.equals(reportedExecutionId))) {
                 log.warn(

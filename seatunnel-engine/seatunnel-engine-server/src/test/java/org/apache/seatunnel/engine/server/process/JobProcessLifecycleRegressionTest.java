@@ -1896,8 +1896,8 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             assertFalse(manager.active(group));
             SeaTunnelServer worker = Mockito.mock(SeaTunnelServer.class);
             Mockito.when(worker.getTaskExecutionService()).thenReturn(owner);
-            Mockito.when(owner.probeExecution(group, 201L))
-                    .thenAnswer(ignored -> manager.probeExecution(group));
+            Mockito.when(owner.probeDeployment(group, 201L))
+                    .thenAnswer(ignored -> manager.snapshot(group, 201L).deploymentProbe(201L));
             CheckTaskGroupIsExecutingOperation probe =
                     new CheckTaskGroupIsExecutingOperation(group, 201L);
             probe.setService(worker);
