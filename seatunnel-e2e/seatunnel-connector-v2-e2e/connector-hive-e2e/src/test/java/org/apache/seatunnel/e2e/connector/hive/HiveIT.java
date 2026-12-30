@@ -146,7 +146,8 @@ public class HiveIT extends TestSuiteBase implements TestResource {
                     + "("
                     + "    pk_id  BIGINT,"
                     + "    name   STRING,"
-                    + "    score  INT"
+                    + "    score  INT,"
+                    + "    payload STRUCT<id:INT,binary_flag:STRING,charge:STRING>"
                     + ") STORED AS ORC";
 
     private static final String CREATE_EMPTY_PARQUET_TARGET_SQL =

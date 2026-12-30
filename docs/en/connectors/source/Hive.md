@@ -14,6 +14,8 @@ import ChangeLog from '../changelog/connector-hive.md';
 
 Read data from Apache Hive tables. The connector talks to Hive Metastore for schema discovery and reads the underlying files from HDFS (or S3/OSS when configured). The supported table storage formats are text, parquet and ORC; the format is detected from the Hive table's storage format (`STORED AS`) and tables stored in any other format are rejected. By default, each file produces one split. For Parquet tables, `enable_file_split = true` enables row-group-aligned splits within each file. Checkpoints preserve the assigned splits and pending reader splits.
 
+During schema discovery, the connector maps a Hive `STRUCT` to a SeaTunnel `ROW` in declaration order. For example, `struct<binary_flag:string,charge:string,data:binary>` maps to `ROW<binary_flag STRING,charge STRING,data BYTES>`.
+
 :::tip
 
 In order to use this connector, You must ensure your spark/flink cluster already integrated hive. The tested hive version is 2.3.9 and 3.1.3 .

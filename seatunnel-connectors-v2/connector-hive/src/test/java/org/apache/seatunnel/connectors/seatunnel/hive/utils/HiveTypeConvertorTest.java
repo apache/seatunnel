@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.hive.utils;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.api.table.type.SqlType;
@@ -27,19 +28,24 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class HiveTypeConvertorTest {
 
-    @Test
-    void covertHiveTypeToSeaTunnelType() {
+    @ParameterizedTest
+    @ValueSource(strings = {"char", "char(10)"})
+    void rejectsChar(String hiveType) {
         SeaTunnelRuntimeException exception =
                 Assertions.assertThrows(
                         SeaTunnelRuntimeException.class,
-                        () -> HiveTypeConvertor.covertHiveTypeToSeaTunnelType("test", "char"));
+                        () -> HiveTypeConvertor.covertHiveTypeToSeaTunnelType("test", hiveType));
         assertEquals(
-                "ErrorCode:[COMMON-16], ErrorDescription:['Hive' source unsupported convert type 'char' of 'test' to SeaTunnel data type.]",
+                "ErrorCode:[COMMON-16], ErrorDescription:['Hive' source unsupported convert type '"
+                        + hiveType
+                        + "' of 'test' to SeaTunnel data type.]",
                 exception.getMessage());
     }
 
@@ -51,7 +57,34 @@ class HiveTypeConvertorTest {
         assertEquals(SqlType.ROW, structType.getSqlType());
         SeaTunnelRowType seaTunnelRowType = (SeaTunnelRowType) structType;
         assertEquals(BasicType.STRING_TYPE, seaTunnelRowType.getFieldType(0));
-        assertEquals(BasicType.STRING_TYPE, seaTunnelRowType.getFieldType(0));
+        assertEquals(BasicType.STRING_TYPE, seaTunnelRowType.getFieldType(1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"binary_flag", "charge", "varchar_label"})
+    void preservesStructFieldsContainingTypeNames(String fieldName) {
+        SeaTunnelRowType expected =
+                new SeaTunnelRowType(
+                        new String[] {"id", fieldName},
+                        new SeaTunnelDataType<?>[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+        assertEquals(
+                expected,
+                HiveTypeConvertor.covertHiveTypeToSeaTunnelType(
+                        "payload", "struct<id:int," + fieldName + ":string>"));
+    }
+
+    @Test
+    void convertsBinaryAndVarcharInsideStruct() {
+        SeaTunnelRowType expected =
+                new SeaTunnelRowType(
+                        new String[] {"data", "label"},
+                        new SeaTunnelDataType<?>[] {
+                            PrimitiveByteArrayType.INSTANCE, BasicType.STRING_TYPE
+                        });
+        assertEquals(
+                expected,
+                HiveTypeConvertor.covertHiveTypeToSeaTunnelType(
+                        "payload", "struct<data:binary,label:varchar(20)>"));
     }
 
     @Test

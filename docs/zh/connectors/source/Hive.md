@@ -16,6 +16,8 @@ import ChangeLog from '../changelog/connector-hive.md';
 
 默认每个文件生成一个 split。对于 Parquet 表，设置 `enable_file_split = true` 后，可按 row group 边界将单个文件拆分为多个范围并行读取。检查点保留已分配的 split 和 reader 中尚未读取的 split。
 
+读取表结构时，连接器按字段声明顺序将 Hive `STRUCT` 映射为 SeaTunnel `ROW`。例如，`struct<binary_flag:string,charge:string,data:binary>` 映射为 `ROW<binary_flag STRING,charge STRING,data BYTES>`。
+
 :::tip 提示
 
 为了使用此连接器，您必须确保您的 Spark/Flink 集群已经集成了 Hive。测试过的 Hive 版本是 2.3.9 和 3.1.3。

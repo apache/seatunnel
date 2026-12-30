@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.connectors.seatunnel.hive.utils;
 
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
+
 import org.apache.seatunnel.api.table.catalog.SeaTunnelDataTypeConvertorUtil;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
@@ -32,21 +34,24 @@ import java.util.LinkedHashMap;
 public class HiveTypeConvertor {
 
     public static SeaTunnelDataType<?> covertHiveTypeToSeaTunnelType(String name, String hiveType) {
-        if (hiveType.contains("varchar")) {
+        // Only the outer type determines how to convert this column. Struct fields are recursive.
+        int parameterStart = StringUtils.indexOfAny(hiveType, '<', '(');
+        String typeName =
+                (parameterStart < 0 ? hiveType : hiveType.substring(0, parameterStart)).trim();
+        if ("varchar".equalsIgnoreCase(typeName)) {
             return BasicType.STRING_TYPE;
         }
-        if (hiveType.contains("char")) {
+        if ("char".equalsIgnoreCase(typeName)) {
             throw CommonError.convertToSeaTunnelTypeError(
                     HiveConstants.CONNECTOR_NAME, PluginType.SOURCE, hiveType, name);
         }
-        if (hiveType.contains("binary")) {
+        if ("binary".equalsIgnoreCase(typeName)) {
             return PrimitiveByteArrayType.INSTANCE;
         }
-        if (hiveType.contains("struct")) {
+        if ("struct".equalsIgnoreCase(typeName)) {
             LinkedHashMap<String, Object> fields = new LinkedHashMap<>();
-            int start = hiveType.indexOf("<");
             int end = hiveType.lastIndexOf(">");
-            String[] columns = hiveType.substring(start + 1, end).split(",");
+            String[] columns = hiveType.substring(parameterStart + 1, end).split(",");
             for (String column : columns) {
                 String[] splits = column.split(":");
                 fields.put(
