@@ -562,6 +562,14 @@ supplemental logging sections above first, enable logging only for the required 
 Debezium passthrough tuning only after validating that those properties are supported in the exact
 Oracle CDC runtime you are deploying.
 
+### What happens on `ORA-01289: cannot add duplicate logfile`?
+
+If the redo logs switch while the connector reads the log list, Oracle can reject a log as already added.
+The connector then reads the list again, up to `log.mining.log.query.max.retries` more times (default `5`).
+Debezium uses the same option to repeat the log query while the needed SCN is not in any log yet.
+Both limits apply together, so with the default one start of a mining session runs at most 36 log queries (6 x 6).
+If the error is still there after the last retry, the job fails. Set the option in the `debezium` block.
+
 ### Which Oracle versions are supported?
 
 Oracle CDC is supported on Oracle Database 11g, 12c, 19c, and 21c. For 12c and later multi-tenant configurations, use the CDB root connection with a common user.

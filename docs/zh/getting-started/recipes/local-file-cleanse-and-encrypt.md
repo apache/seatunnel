@@ -271,5 +271,5 @@ cat /tmp/seatunnel-csv-recipe/output/quarantine_orders/*.json
 - [DataValidator Transform](../../transforms/data-validator.md)
 - [TableFilter Transform](../../transforms/table-filter.md)
 - [SQL Transform](../../transforms/sql.md)
-- [Encrypt Transform](../../transforms/encrypt.md)
+- [FieldEncrypt Transform](../../transforms/encrypt.md)
 - [LocalFile Sink](../../connectors/sink/LocalFile.md)
