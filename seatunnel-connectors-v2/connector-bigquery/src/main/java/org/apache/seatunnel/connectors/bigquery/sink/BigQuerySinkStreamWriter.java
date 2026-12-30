@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.bigquery.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.bigquery.convert.BigQuerySerializer;
@@ -49,6 +50,36 @@ public class BigQuerySinkStreamWriter extends AbstractBigQuerySinkWriter {
     @Override
     protected BigQueryWriter openStreamWriter() {
         return BigQueryStreamWriter.of(client, config);
+    }
+
+    /**
+     * Returns the position of the column that the multi-table sink routes rows by when it runs
+     * several writers of this table. Each writer appends through its own connection, and BigQuery
+     * orders the {@code UPSERT} and {@code DELETE} records of one primary key by the time it
+     * ingests them unless a higher sequence number decides, so all changes of one key have to go
+     * through the same writer.
+     *
+     * <p>It is the first column of the schema primary key, looked up in the current schema so that
+     * it follows a column added before it.
+     *
+     * @return the column position, or empty when the schema has no primary key
+     */
+    @Override
+    public Optional<Integer> primaryKey() {
+        if (tableSchema == null) {
+            return Optional.empty();
+        }
+        PrimaryKey primaryKey = tableSchema.getPrimaryKey();
+        if (primaryKey == null
+                || primaryKey.getColumnNames() == null
+                || primaryKey.getColumnNames().isEmpty()) {
+            return Optional.empty();
+        }
+        int index =
+                tableSchema
+                        .toPhysicalRowDataType()
+                        .indexOf(primaryKey.getColumnNames().get(0), false);
+        return index > -1 ? Optional.of(index) : Optional.empty();
     }
 
     @Override

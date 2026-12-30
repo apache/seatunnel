@@ -347,6 +347,83 @@ public class BigQueryCDCRealIT extends TestSuiteBase {
     }
 
     /**
+     * Runs the CDC job with two writers of the table and changes many keys several times. The
+     * target must end with exactly the rows of the source: an update or a delete that BigQuery
+     * ingests before an older change of the same key leaves an old value or a deleted row behind.
+     */
+    @TestTemplate
+    public void testReplicasApplyTheChangesOfOneKeyInOrder(TestContainer container)
+            throws Exception {
+        tableId =
+                TableId.of(
+                        projectId,
+                        datasetId,
+                        "seatunnel_cdc_replica_" + UUID.randomUUID().toString().replace("-", ""));
+        createBigQueryTable();
+
+        CompletableFuture<Void> jobFuture =
+                CompletableFuture.runAsync(
+                        () -> {
+                            try {
+                                Container.ExecResult result =
+                                        container.executeJob(
+                                                "/mysql_cdc_to_bigquery_real_replica_sink.conf",
+                                                Arrays.asList(
+                                                        "bigquery_project_id=" + projectId,
+                                                        "bigquery_dataset_id=" + datasetId,
+                                                        "bigquery_table_id=" + tableId.getTable()));
+                                if (result.getExitCode() != 0) {
+                                    throw new IllegalStateException(result.getStderr());
+                                }
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+
+        Set<List<Object>> expectedRows =
+                Stream.<List<Object>>of(
+                                Arrays.asList(1L, "Alice", 95L), Arrays.asList(2L, "Bob", 88L))
+                        .collect(Collectors.toSet());
+        Set<List<Object>> initialRows = new HashSet<>(expectedRows);
+        await().atMost(INITIAL_SNAPSHOT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            rethrowJobFailure(jobFuture);
+                            Assertions.assertEquals(initialRows, queryRows(false));
+                        });
+
+        // Every key is inserted and updated twice, and every second key is deleted afterwards. The
+        // number of keys is kept small because the writers append one row at a time: a checkpoint
+        // waits for every change queued before it, and the job restarts if that takes too long.
+        long firstKey = 1001L;
+        int keyCount = 40;
+        String sourceTable = MYSQL_DATABASE + "." + SOURCE_TABLE;
+        StringBuilder insert =
+                new StringBuilder("INSERT INTO " + sourceTable + " (uuid, name, score) VALUES ");
+        for (int i = 0; i < keyCount; i++) {
+            long key = firstKey + i;
+            insert.append(i == 0 ? "" : ", ").append("(").append(key).append(", 'key', 0)");
+            if (key % 2 == 0) {
+                expectedRows.add(Arrays.asList(key, "key", 2L));
+            }
+        }
+        String changedKeys = " WHERE uuid >= " + firstKey;
+        executeMysqlSql(insert.toString());
+        executeMysqlSql("UPDATE " + sourceTable + " SET score = score + 1" + changedKeys);
+        executeMysqlSql("UPDATE " + sourceTable + " SET score = score + 1" + changedKeys);
+        executeMysqlSql("DELETE FROM " + sourceTable + changedKeys + " AND MOD(uuid, 2) = 1");
+
+        await().atMost(CHANGE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            rethrowJobFailure(jobFuture);
+                            Assertions.assertEquals(expectedRows, queryRows(false));
+                        });
+    }
+
+    /**
      * Cancels a batch-mode job after rows were appended past its last completed checkpoint, then
      * restores the job from that checkpoint. The rows left unflushed in the old buffered stream
      * must stay invisible, and the replay must make every remaining row visible exactly once.
