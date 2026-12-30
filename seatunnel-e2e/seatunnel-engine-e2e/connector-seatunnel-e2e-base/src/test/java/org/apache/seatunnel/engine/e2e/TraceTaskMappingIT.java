@@ -61,10 +61,10 @@ import static io.restassured.RestAssured.given;
  * every task of a running job, the task id, its pipeline and task group, and the worker that owns
  * the task group's slot. The payload is built from the physical plan and from {@code
  * engine_ownedSlotProfilesIMap}, the distributed slot-ownership record the engine also relies on
- * for restore decisions ({@code PhysicalVertex#checkTaskGroupIsExecuting}) and worker-shutdown
- * handling. The trace UI resolves task ids through this endpoint, so its answer must follow the job
- * through its whole lifecycle: complete while the job runs, served by any member (the master builds
- * it locally, a non-master forwards to the master through {@link
+ * for restore decisions ({@code PhysicalVertex#checkRestoredTaskGroupIsExecuting}) and
+ * worker-shutdown handling. The trace UI resolves task ids through this endpoint, so its answer
+ * must follow the job through its whole lifecycle: complete while the job runs, served by any
+ * member (the master builds it locally, a non-master forwards to the master through {@link
  * org.apache.seatunnel.engine.server.operation.GetJobTaskMappingOperation}), rebuilt without
  * entries for dead members after a failover restore, and empty once the job is terminal.
  *
@@ -74,10 +74,10 @@ import static io.restassured.RestAssured.given;
  * loses tasks or keeps pointing at a worker that left the cluster. Concretely, a restore path that
  * stops replacing a pipeline's entry leaves a {@code worker} address of a member that no longer
  * exists, which the trace UI would then present as the live placement of a running task, and which
- * {@code checkTaskGroupIsExecuting} would misread on the next restore. A terminal-cleanup path that
- * stops removing the entry leaves the mapping claiming slots for a job that already handed them
- * back. Both regressions are invisible to every assertion that does not read the mapping as a
- * whole.
+ * {@code checkRestoredTaskGroupIsExecuting} would misread on the next restore. A terminal-cleanup
+ * path that stops removing the entry leaves the mapping claiming slots for a job that already
+ * handed them back. Both regressions are invisible to every assertion that does not read the
+ * mapping as a whole.
  *
  * <p><b>Why the existing coverage does not reach it.</b> The endpoint and {@link
  * org.apache.seatunnel.engine.server.trace.TaskMappingBuilder} have no test of any kind. The E2E

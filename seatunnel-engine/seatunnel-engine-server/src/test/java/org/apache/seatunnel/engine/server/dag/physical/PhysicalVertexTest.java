@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
@@ -29,24 +30,41 @@ import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
+import com.hazelcast.internal.cluster.ClusterService;
 import com.hazelcast.map.IMap;
+import com.hazelcast.spi.impl.NodeEngine;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Verifies that only intentionally closed unbounded source task groups are recoverable during a
- * running-pipeline master restore.
+ * Verifies which task groups are recoverable during a running-pipeline master restore, and how a
+ * new master checks whether a restored task group still runs on its worker.
  */
 class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest> {
 
@@ -147,6 +165,142 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
         Assertions.assertFalse(newSourceTask(null).isUnboundedSourceTask());
     }
 
+    @ParameterizedTest
+    @EnumSource(
+            value = ExecutionState.class,
+            names = {"RUNNING", "DEPLOYING"})
+    void shouldKeepRestoredTaskWhenCheckSucceedsAfterFailure(ExecutionState state)
+            throws Exception {
+        PhysicalVertex vertex = newRestoredVertex(state, nodeEngine);
+        doReturn(failedCheck(), CompletableFuture.completedFuture(true))
+                .when(vertex)
+                .invokeTaskGroupCheck(any(), any());
+
+        vertex.initStateFuture();
+
+        Assertions.assertEquals(state, vertex.getExecutionState());
+        verify(vertex, times(2)).invokeTaskGroupCheck(any(), any());
+        verify(vertex, times(1)).waitBeforeRestoreCheckRetry(anyLong());
+    }
+
+    @Test
+    void shouldFailRestoredTaskAtOnceWhenWorkerDeniesIt() throws Exception {
+        PhysicalVertex vertex = newRestoredVertex(ExecutionState.RUNNING, nodeEngine);
+        doReturn(CompletableFuture.completedFuture(false))
+                .when(vertex)
+                .invokeTaskGroupCheck(any(), any());
+
+        vertex.initStateFuture();
+
+        Assertions.assertEquals(ExecutionState.FAILING, vertex.getExecutionState());
+        verify(vertex, times(1)).invokeTaskGroupCheck(any(), any());
+        verify(vertex, never()).waitBeforeRestoreCheckRetry(anyLong());
+    }
+
+    @Test
+    void shouldFailRestoredTaskWhenNoAttemptGetsAnAnswer() throws Exception {
+        PhysicalVertex vertex = newRestoredVertex(ExecutionState.RUNNING, nodeEngine);
+        doReturn(failedCheck()).when(vertex).invokeTaskGroupCheck(any(), any());
+
+        vertex.initStateFuture();
+
+        Assertions.assertEquals(ExecutionState.FAILING, vertex.getExecutionState());
+        verify(vertex, times(PhysicalVertex.RESTORE_CHECK_ATTEMPTS))
+                .invokeTaskGroupCheck(any(), any());
+        // No wait after the last attempt.
+        verify(vertex, times(PhysicalVertex.RESTORE_CHECK_ATTEMPTS - 1))
+                .waitBeforeRestoreCheckRetry(anyLong());
+    }
+
+    @Test
+    void shouldFailRestoredTaskWhenWorkerLeavesBetweenAttempts() throws Exception {
+        ClusterService clusterService = mock(ClusterService.class);
+        when(clusterService.getMembers())
+                .thenReturn(nodeEngine.getClusterService().getMembers())
+                .thenReturn(Collections.emptySet());
+        NodeEngine nodeEngineWithLeavingWorker = mock(NodeEngine.class);
+        when(nodeEngineWithLeavingWorker.getHazelcastInstance())
+                .thenReturn(nodeEngine.getHazelcastInstance());
+        when(nodeEngineWithLeavingWorker.getClusterService()).thenReturn(clusterService);
+        PhysicalVertex vertex =
+                newRestoredVertex(ExecutionState.RUNNING, nodeEngineWithLeavingWorker);
+        doReturn(failedCheck()).when(vertex).invokeTaskGroupCheck(any(), any());
+
+        vertex.initStateFuture();
+
+        Assertions.assertEquals(ExecutionState.FAILING, vertex.getExecutionState());
+        verify(vertex, times(1)).invokeTaskGroupCheck(any(), any());
+    }
+
+    @Test
+    void shouldKeepRestoredTaskStateWhenCheckIsInterrupted() throws Exception {
+        PhysicalVertex vertex = newRestoredVertex(ExecutionState.RUNNING, nodeEngine);
+        doReturn(new CompletableFuture<>()).when(vertex).invokeTaskGroupCheck(any(), any());
+
+        Thread.currentThread().interrupt();
+        boolean interrupted;
+        try {
+            vertex.initStateFuture();
+        } finally {
+            interrupted = Thread.interrupted();
+        }
+
+        Assertions.assertTrue(interrupted, "The interrupt must stay visible to the caller");
+        Assertions.assertEquals(ExecutionState.RUNNING, vertex.getExecutionState());
+        verify(vertex, times(1)).invokeTaskGroupCheck(any(), any());
+        verify(vertex, never()).updateTaskState(any());
+    }
+
+    @Test
+    void shouldStopCheckingRestoredTaskAtTheDeadline() throws Exception {
+        PhysicalVertex vertex = newRestoredVertex(ExecutionState.RUNNING, nodeEngine);
+        doReturn(new CompletableFuture<>()).when(vertex).invokeTaskGroupCheck(any(), any());
+
+        Assertions.assertFalse(vertex.checkRestoredTaskGroupIsExecuting(10));
+
+        verify(vertex, times(1)).invokeTaskGroupCheck(any(), any());
+        verify(vertex, never()).waitBeforeRestoreCheckRetry(anyLong());
+    }
+
+    @Test
+    void shouldCheckOnlyOnceWhenTaskIsCanceled() throws Exception {
+        PhysicalVertex vertex = newRestoredVertex(ExecutionState.RUNNING, nodeEngine);
+        doReturn(CompletableFuture.completedFuture(true), failedCheck())
+                .when(vertex)
+                .invokeTaskGroupCheck(any(), any());
+        vertex.initStateFuture();
+        vertex.startPhysicalVertex();
+
+        vertex.cancel();
+
+        Assertions.assertEquals(ExecutionState.CANCELED, vertex.getExecutionState());
+        verify(vertex, times(2)).invokeTaskGroupCheck(any(), any());
+        verify(vertex, never()).waitBeforeRestoreCheckRetry(anyLong());
+    }
+
+    private static CompletableFuture<Object> failedCheck() {
+        CompletableFuture<Object> check = new CompletableFuture<>();
+        check.completeExceptionally(new IllegalStateException("temporary failure"));
+        return check;
+    }
+
+    /** Creates a vertex in the given state that owns a slot on the local member. */
+    private PhysicalVertex newRestoredVertex(ExecutionState state, NodeEngine vertexNodeEngine)
+            throws Exception {
+        PhysicalVertex vertex =
+                spy(newPhysicalVertex(state, "restored-" + UUID.randomUUID(), vertexNodeEngine));
+        doNothing().when(vertex).waitBeforeRestoreCheckRetry(anyLong());
+        TaskGroupLocation location = vertex.getTaskGroupLocation();
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfiles =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        Map<TaskGroupLocation, SlotProfile> slotProfiles = new HashMap<>();
+        slotProfiles.put(
+                location,
+                new SlotProfile(nodeEngine.getThisAddress(), 1, new ResourceProfile(), ""));
+        ownedSlotProfiles.put(location.getPipelineLocation(), slotProfiles);
+        return vertex;
+    }
+
     private SourceSeaTunnelTask<?, ?> newSourceTask(PhysicalExecutionFlow flow) {
         return new SourceSeaTunnelTask<>(
                 1L,
@@ -158,6 +312,14 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
 
     private PhysicalVertex newPhysicalVertex(
             ExecutionState executionState, String taskGroupName, Task... tasks) {
+        return newPhysicalVertex(executionState, taskGroupName, nodeEngine, tasks);
+    }
+
+    private PhysicalVertex newPhysicalVertex(
+            ExecutionState executionState,
+            String taskGroupName,
+            NodeEngine vertexNodeEngine,
+            Task... tasks) {
         TaskGroupLocation taskGroupLocation =
                 new TaskGroupLocation(1L, 1, taskGroupName.hashCode() & Integer.MAX_VALUE);
         TaskGroupDefaultImpl taskGroup =
@@ -172,6 +334,8 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
                         .getHazelcastInstance()
                         .getMap("physical-vertex-test-state-timestamps-" + UUID.randomUUID());
         runningJobStateIMap.put(taskGroupLocation, executionState);
+        runningJobStateTimestampsIMap.put(
+                taskGroupLocation, new Long[ExecutionState.values().length]);
 
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName("test");
@@ -195,7 +359,7 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
                 Collections.emptyList(),
                 jobImmutableInformation,
                 System.currentTimeMillis(),
-                nodeEngine,
+                vertexNodeEngine,
                 runningJobStateIMap,
                 runningJobStateTimestampsIMap);
     }
