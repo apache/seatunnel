@@ -56,8 +56,9 @@ Otherwise, If your table name start with `ORA_TEMP_` will also has the same prob
 ## Enable schema evolution
 Schema evolution is disabled by default in CDC source. You need configure `schema-changes.enabled = true` which is only supported in CDC to enable it.
 
-When schema evolution is enabled on Flink, `incremental.parallelism` must be `1` (the default).
-Flink rejects the job during startup if multiple incremental readers are configured.
+When schema evolution is enabled on Flink, `incremental.parallelism` must be `1` (the default)
+and Flink checkpointing must be enabled. Flink rejects the job during startup if multiple
+incremental readers are configured or if checkpointing is disabled.
 
 ### Flink routing and recovery
 
@@ -69,12 +70,20 @@ For this Flink routing mode, use distinct physical destinations for distinct sou
 Routing different source tables to the same physical table does not provide a shared DDL fence
 across Flink subtasks.
 
-Schema controls and data use the same table-keyed channel. Each table's schema progress, latest
+Schema controls and data use the same table-keyed channel. `SchemaOperator` buffers pending rows
+and maintains schema sequences per table, waiting for a post-DDL checkpoint snapshot followed by
+two completed checkpoints for each queued DDL before emitting it downstream. Unfiltered controls
+whose target table matches a configured sink table are routed directly in O(1) to that sink table;
+filtered controls and controls whose table path does not match a sink table (for example after a
+table rename or filter transform) fall back to broadcasting to all configured sink tables so
+downstream sequence progress cannot stall (note that fallback broadcasts add one sequence entry per
+affected source table in each sink table's keyed state). Each table's schema progress, latest
 schema and pending rows are checkpointed as keyed state and move together during supported
-rescaling. Controls are replicated to every configured table because source schema sequence
-numbers span tables; this adds control traffic proportional to the table count. Pending rows are
-limited per table to 100,000 records and approximately 64 MiB. State backend and task memory must
-still be sized for all tables assigned to a subtask, especially after scaling down.
+rescaling. Pending buffer limits default to `100000` records and `67108864` bytes (64 MiB) —
+enforced per operator subtask in `SchemaOperator` and per table in `BroadcastSchemaSinkOperator` —
+and can be tuned via `schema-changes.buffer.max-records` and `schema-changes.buffer.max-bytes`
+(in `env`, or overridden per `source`/`sink`). State backend and task memory must still be sized
+for all tables assigned to a subtask, especially after scaling down.
 
 After recovery, the translation layer sends `RestoreTableSchemaEvent` through the writer's
 `applySchemaChange` before forwarding rows for that table. Connectors must rebuild their runtime
@@ -82,11 +91,26 @@ schema without executing physical DDL for this event. Other schema changes can b
 a failure: DDL delivery is at least once, and connectors must apply changes synchronously,
 propagate failures and converge safely when a change has already been applied.
 
-Source polling pauses after a schema change and after split assignment, including recovery, until
-two subsequent checkpoint completion notifications arrive. Checkpoints must remain enabled and
-progressing. This flow control is not an acknowledgement that an external transaction has committed;
-connector flush, commit and DDL ordering must also be compatible. In particular, a prepared XA
-transaction is not a committed transaction.
+Source polling pauses the entire incremental reader after an active schema change (safe-to-ignore
+events dropped by policy do not pause polling, and recovery only pauses when a split was
+snapshotted while paused or restored from a legacy v0 split) until two subsequent checkpoint
+completion notifications arrive for each stacked DDL observed on the same table in that poll;
+normal split assignment does not pause the reader. Because polling pauses the whole reader for
+`2 * N` checkpoint intervals when `N` DDLs stack on one table in a single poll, keep the Flink
+checkpoint interval reasonably short (for example 10s–60s) in DDL-active workloads. Checkpointing
+must be enabled (otherwise startup fails fast) and keep progressing. This flow control is not an
+acknowledgement that an external transaction has committed; connector flush, commit and DDL ordering
+must also be compatible. In particular, a prepared XA transaction is not a committed transaction.
+
+Flink exposes the following gauges on the schema-evolution operators and source reader for
+monitoring and alerting:
+
+- `schemaEvolutionPendingSchemaChanges`: queued DDLs waiting for checkpoint fencing in `SchemaOperator`
+- `schemaEvolutionPendingRecords`: total buffered records (DDLs and data rows) in `SchemaOperator`
+- `schemaEvolutionPendingBytes`: estimated buffered bytes in `SchemaOperator`
+- `schemaEvolutionLastApplyLatencyMs`: elapsed milliseconds from enqueue to emission for the last applied DDL (`-1` before any DDL is applied)
+- `schemaEvolutionPendingCheckpoints`: remaining checkpoint completions before the paused `FlinkSourceReader` resumes polling
+- `schemaEvolutionSinkPendingRows`: buffered data rows awaiting schema controls across tables in `BroadcastSchemaSinkOperator`
 
 Earlier Flink schema-evolution checkpoints are not migrated to this keyed protocol. See
 [incompatible changes](../concepts/incompatible-changes.md) before upgrading an existing job.
