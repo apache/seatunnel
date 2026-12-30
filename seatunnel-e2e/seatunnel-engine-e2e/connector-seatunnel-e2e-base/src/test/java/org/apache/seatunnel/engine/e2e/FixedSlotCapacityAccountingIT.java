@@ -162,6 +162,11 @@ public class FixedSlotCapacityAccountingIT {
             long firstStreamingJobId = streamingJob.getJobId();
             assertPoolConsumed(finalNode, firstStreamingJobId, slotHeap, remainder);
 
+            // A master re-registration must preserve the current allocation and its cleanup.
+            SeaTunnelServer worker =
+                    finalNode.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            worker.getSlotService().reset();
+            assertPoolConsumed(finalNode, firstStreamingJobId, slotHeap, remainder);
             streamingJob.cancelJob();
             assertCompletion(streamingJob, JobStatus.CANCELED, clientCalls);
             assertPoolRestored(finalNode, firstStreamingJobId, maxHeap);
