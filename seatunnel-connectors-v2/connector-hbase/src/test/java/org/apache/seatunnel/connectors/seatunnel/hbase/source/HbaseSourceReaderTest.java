@@ -34,6 +34,8 @@ import org.apache.hadoop.hbase.util.Bytes;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -44,9 +46,11 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -178,6 +182,56 @@ public class HbaseSourceReaderTest {
         assertArrayEquals(new Object[] {"rk1", "A", "B"}, collector.rows.get(0).getFields());
         assertArrayEquals(new Object[] {"rk2", null, "C"}, collector.rows.get(1).getFields());
         assertArrayEquals(new Object[] {"rk3", "D", "E"}, collector.rows.get(2).getFields());
+    }
+
+    @Test
+    void testReplaySplitAfterFailureBetweenBatches() throws Exception {
+        HbaseParameters parameters = HbaseParameters.builder().table("test_table").batch(1).build();
+        HbaseSourceSplit split = new HbaseSourceSplit(0, Bytes.toBytes("a"), Bytes.toBytes("z"));
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"rowkey", "f:a", "f:b"},
+                        new SeaTunnelDataType[] {
+                            BasicType.STRING_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        Result first = cellBatch("rk1", "a", "A", false);
+        Result fragment = cellBatch("rk2", "a", "B", true);
+        ResultScanner interrupted = mock(ResultScanner.class, CALLS_REAL_METHODS);
+        when(interrupted.next())
+                .thenReturn(first, fragment)
+                .thenThrow(new IOException("scan interrupted"));
+        ResultScanner retry = mock(ResultScanner.class);
+        when(retry.iterator())
+                .thenReturn(
+                        Arrays.asList(first, fragment, cellBatch("rk2", "b", "C", false))
+                                .iterator());
+        HbaseClient client = mock(HbaseClient.class);
+        when(client.scan(split, parameters, Arrays.asList("f:a", "f:b")))
+                .thenReturn(interrupted, retry);
+        SourceReader.Context context = mock(SourceReader.Context.class);
+        RecordingCollector output = new RecordingCollector();
+        List<HbaseSourceSplit> pending;
+        try (HbaseSourceReader reader =
+                new HbaseSourceReader(parameters, context, rowType, client)) {
+            reader.addSplits(Collections.singletonList(split));
+            pending = reader.snapshotState(1L);
+            assertThrows(UncheckedIOException.class, () -> reader.pollNext(output));
+            verify(interrupted).close();
+            assertEquals(1, output.rows.size());
+            assertArrayEquals(new Object[] {"rk1", "A", null}, output.rows.get(0).getFields());
+        }
+
+        // The whole split is replayed. An append-only sink sees the completed prefix twice,
+        // but the interrupted row must appear only once, with both cells.
+        try (HbaseSourceReader reader =
+                new HbaseSourceReader(parameters, context, rowType, client)) {
+            reader.addSplits(pending);
+            reader.pollNext(output);
+            verify(retry).close();
+            assertEquals(3, output.rows.size());
+            assertArrayEquals(new Object[] {"rk1", "A", null}, output.rows.get(1).getFields());
+            assertArrayEquals(new Object[] {"rk2", "B", "C"}, output.rows.get(2).getFields());
+        }
     }
 
     private static Result cellBatch(
