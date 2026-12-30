@@ -67,7 +67,7 @@ partition.key.fields = ["c_int"]
 
 ### producer.send.sync
 
-`producer.send.sync = true` 表示生产者会等待 RocketMQ 确认每次发送请求。默认值为 `false` 时，消息会异步发送。
+`producer.send.sync = true` 表示生产者会等待 RocketMQ 确认每次发送请求。默认值为 `false` 时，消息会异步发送，Sink 会在每次 checkpoint 以及关闭时等待响应。无论取哪个值，RocketMQ 未接受的消息都会使作业失败。
 
 ## 任务示例
 
