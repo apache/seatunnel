@@ -1622,7 +1622,8 @@ public class KafkaIT extends AbstractKafkaIT {
             ArrayType.INT_ARRAY_TYPE,
             BasicType.STRING_TYPE,
             BasicType.BOOLEAN_TYPE,
-            BasicType.BYTE_TYPE,
+            // Read the nested TINYINT as an Avro int so narrowing to a byte cannot hide 255.
+            BasicType.INT_TYPE,
             BasicType.SHORT_TYPE,
             BasicType.INT_TYPE,
             BasicType.LONG_TYPE,
@@ -1691,7 +1692,7 @@ public class KafkaIT extends AbstractKafkaIT {
                     Assertions.assertInstanceOf(String.class, row.getField(2));
                     Assertions.assertEquals("fake_source_avro", row.getField(2).toString());
                     Assertions.assertInstanceOf(Boolean.class, row.getField(3));
-                    Assertions.assertInstanceOf(Byte.class, row.getField(4));
+                    Assertions.assertEquals((byte) -1, row.getField(4));
                     Assertions.assertInstanceOf(Short.class, row.getField(5));
                     Assertions.assertInstanceOf(Integer.class, row.getField(6));
                     Assertions.assertInstanceOf(Long.class, row.getField(7));
@@ -1701,7 +1702,9 @@ public class KafkaIT extends AbstractKafkaIT {
                     Assertions.assertInstanceOf(LocalDate.class, row.getField(11));
                     Assertions.assertInstanceOf(BigDecimal.class, row.getField(12));
                     Assertions.assertInstanceOf(LocalDateTime.class, row.getField(13));
-                    Assertions.assertInstanceOf(SeaTunnelRow.class, row.getField(14));
+                    SeaTunnelRow nested =
+                            Assertions.assertInstanceOf(SeaTunnelRow.class, row.getField(14));
+                    Assertions.assertEquals(-1, nested.getField(4));
                 });
     }
 
