@@ -70,6 +70,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
 
+    private final ResourceShortageListener resourceShortageListener;
+
     private final FixedSlotReservations fixedSlotReservations = new FixedSlotReservations();
 
     /**
@@ -87,9 +89,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
     private final AtomicLong requestSlotOperationMaxInvocationLatencyMs = new AtomicLong();
 
     public AbstractResourceManager(NodeEngine nodeEngine, EngineConfig engineConfig) {
+        this(nodeEngine, engineConfig, ResourceShortageListener.NOOP);
+    }
+
+    /** Creates a resource manager that forwards capacity shortages to the supplied listener. */
+    public AbstractResourceManager(
+            NodeEngine nodeEngine,
+            EngineConfig engineConfig,
+            ResourceShortageListener resourceShortageListener) {
         this.registerWorker = new ConcurrentHashMap<>();
         this.nodeEngine = nodeEngine;
         this.engineConfig = engineConfig;
+        this.resourceShortageListener = resourceShortageListener;
         this.mode = engineConfig.getMode();
 
         switch (engineConfig.getSlotServiceConfig().getAllocateStrategy()) {
@@ -280,7 +291,12 @@ public abstract class AbstractResourceManager implements ResourceManager {
             throw new NoEnoughResourceException();
         }
         return new ResourceRequestHandler(
-                        jobId, resourceProfile, matchedWorker, this, slotAllocationStrategy)
+                        jobId,
+                        resourceProfile,
+                        matchedWorker,
+                        this,
+                        slotAllocationStrategy,
+                        resourceShortageListener)
                 .request(tagFilter);
     }
 
