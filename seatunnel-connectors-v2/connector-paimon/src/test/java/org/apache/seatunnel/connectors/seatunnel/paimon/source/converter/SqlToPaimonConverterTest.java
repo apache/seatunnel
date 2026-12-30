@@ -17,7 +17,10 @@
 
 package org.apache.seatunnel.connectors.seatunnel.paimon.source.converter;
 
+import org.apache.paimon.data.BinaryString;
 import org.apache.paimon.data.Decimal;
+import org.apache.paimon.data.GenericArray;
+import org.apache.paimon.data.GenericRow;
 import org.apache.paimon.data.Timestamp;
 import org.apache.paimon.predicate.Predicate;
 import org.apache.paimon.predicate.PredicateBuilder;
@@ -48,12 +51,15 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 import static org.apache.seatunnel.connectors.seatunnel.paimon.source.converter.SqlToPaimonPredicateConverter.convertToPlainSelect;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -293,6 +299,51 @@ public class SqlToPaimonConverterTest {
         expectedPredicate = PredicateBuilder.or(builder.contains(1, "es"));
 
         assertEquals(expectedPredicate.toString(), predicate.toString());
+    }
+
+    @Test
+    public void testConvertSqlWhereToPaimonNotLikePredicate() {
+        assertRowsKept("varchar_col not like 'te%'", "best", "other");
+        assertRowsKept("varchar_col not like '%st'", "tea", "other");
+        assertRowsKept("varchar_col not like '%es%'", "tea", "other");
+        assertRowsKept("varchar_col not like 'te%' and varchar_col not like '%st'", "other");
+        assertRowsKept("varchar_col not like 'te%' or varchar_col = 'tea'", "tea", "best", "other");
+        assertRowsKept("varchar_col not like 'te%' or varchar_col is null", "best", "other", null);
+        assertRowsKept("varchar_col like 'te%'", "test", "tea");
+    }
+
+    /** NOT LIKE must keep a file whatever its min and max values are, unless all are NULL. */
+    @Test
+    public void testNotLikePredicateOnFileStatistics() {
+        assertTrue(testStatistics("varchar_col not like 'te%'", "best", "other", 0));
+        assertTrue(testStatistics("varchar_col not like 'te%'", "te", "tez", 1));
+        assertFalse(testStatistics("varchar_col not like 'te%'", null, null, 3));
+        assertFalse(testStatistics("varchar_col like 'te%'", "best", "other", 0));
+    }
+
+    private boolean testStatistics(String condition, String min, String max, long nullCount) {
+        return varcharPredicate(condition)
+                .test(
+                        3,
+                        GenericRow.of(null, BinaryString.fromString(min)),
+                        GenericRow.of(null, BinaryString.fromString(max)),
+                        new GenericArray(new long[] {0, nullCount}));
+    }
+
+    private void assertRowsKept(String condition, String... expected) {
+        Predicate predicate = varcharPredicate(condition);
+        List<String> kept = new ArrayList<>();
+        for (String value : new String[] {"test", "tea", "best", "other", null}) {
+            if (predicate.test(GenericRow.of(null, BinaryString.fromString(value)))) {
+                kept.add(value);
+            }
+        }
+        assertEquals(Arrays.asList(expected), kept, condition);
+    }
+
+    private Predicate varcharPredicate(String condition) {
+        return SqlToPaimonPredicateConverter.convertSqlWhereToPaimonPredicate(
+                rowType, convertToPlainSelect("SELECT * FROM table WHERE " + condition));
     }
 
     @Test

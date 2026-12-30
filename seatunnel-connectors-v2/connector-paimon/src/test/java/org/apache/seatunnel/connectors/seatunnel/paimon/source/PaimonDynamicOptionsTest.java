@@ -32,6 +32,7 @@ import org.apache.paimon.catalog.Catalog;
 import org.apache.paimon.catalog.CatalogContext;
 import org.apache.paimon.catalog.CatalogFactory;
 import org.apache.paimon.catalog.Identifier;
+import org.apache.paimon.data.BinaryString;
 import org.apache.paimon.data.GenericRow;
 import org.apache.paimon.options.Options;
 import org.apache.paimon.predicate.Predicate;
@@ -46,6 +47,8 @@ import org.apache.paimon.types.RowType;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -69,25 +72,63 @@ public class PaimonDynamicOptionsTest {
     @Test
     public void testNotBetweenReadsExactRowsThroughSource(@TempDir Path directory)
             throws Exception {
+        assertEquals(
+                Arrays.asList("[0]", "[4]"),
+                readThroughSource(
+                        directory,
+                        appendTable("avro").column("v", DataTypes.INT()).build(),
+                        "SELECT v FROM test_table WHERE v NOT BETWEEN 1 AND 3",
+                        GenericRow.of(0),
+                        GenericRow.of(1),
+                        GenericRow.of(2),
+                        GenericRow.of(3),
+                        GenericRow.of(4),
+                        GenericRow.of((Object) null)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"avro", "orc", "parquet"})
+    public void testNotLikeReadsExactRowsThroughSource(String format, @TempDir Path directory)
+            throws Exception {
+        String[][] cases = {
+            {"v NOT LIKE 'a%'", "[[banana]]"},
+            {"v NOT LIKE '%na'", "[[apple], [avocado]]"},
+            {"v NOT LIKE '%oca%'", "[[apple], [banana]]"},
+            {"v LIKE 'a%'", "[[apple], [avocado]]"}
+        };
+        for (int i = 0; i < cases.length; i++) {
+            List<String> actual =
+                    readThroughSource(
+                            directory.resolve(String.valueOf(i)),
+                            appendTable(format).column("v", DataTypes.STRING()).build(),
+                            "SELECT v FROM test_table WHERE " + cases[i][0],
+                            GenericRow.of(BinaryString.fromString("apple")),
+                            GenericRow.of(BinaryString.fromString("avocado")),
+                            GenericRow.of(BinaryString.fromString("banana")),
+                            GenericRow.of((Object) null));
+            assertEquals(cases[i][1], actual.toString(), cases[i][0]);
+        }
+    }
+
+    private static Schema.Builder appendTable(String format) {
+        return Schema.newBuilder().option("bucket", "-1").option("file.format", format);
+    }
+
+    /** Writes the rows to a real local table and returns the rows the source emits, sorted. */
+    private static List<String> readThroughSource(
+            Path directory, Schema schema, String query, GenericRow... rows) throws Exception {
         Options options = new Options();
         options.set("warehouse", directory.toUri().toString());
         try (Catalog catalog = CatalogFactory.createCatalog(CatalogContext.create(options))) {
             catalog.createDatabase("test_db", false);
             Identifier id = Identifier.create("test_db", "test_table");
-            catalog.createTable(
-                    id,
-                    Schema.newBuilder()
-                            .column("v", DataTypes.INT())
-                            .option("bucket", "-1")
-                            .option("file.format", "avro")
-                            .build(),
-                    false);
+            catalog.createTable(id, schema, false);
             Table table = catalog.getTable(id);
             BatchWriteBuilder writeBuilder = table.newBatchWriteBuilder();
             try (BatchTableWrite writer = writeBuilder.newWrite();
                     BatchTableCommit commit = writeBuilder.newCommit()) {
-                for (Integer value : new Integer[] {0, 1, 2, 3, 4, null}) {
-                    writer.write(GenericRow.of(value));
+                for (GenericRow row : rows) {
+                    writer.write(row);
                 }
                 commit.commit(writer.prepareCommit());
             }
@@ -95,7 +136,7 @@ public class PaimonDynamicOptionsTest {
             config.put("warehouse", directory.toUri().toString());
             config.put("database", "test_db");
             config.put("table", "test_table");
-            config.put("query", "SELECT v FROM test_table WHERE v NOT BETWEEN 1 AND 3");
+            config.put("query", query);
             ReadonlyConfig readonlyConfig = ReadonlyConfig.fromMap(config);
             try (PaimonCatalog sourceCatalog = new PaimonCatalog("paimon", readonlyConfig)) {
                 sourceCatalog.open();
@@ -127,13 +168,13 @@ public class PaimonDynamicOptionsTest {
                     reader.open();
                     reader.addSplits(splits);
                     reader.handleNoMoreSplits();
-                    List<Integer> actual = new ArrayList<>();
+                    List<String> actual = new ArrayList<>();
                     Collector<SeaTunnelRow> collector = mock(Collector.class);
                     when(collector.getCheckpointLock()).thenReturn(new Object());
                     doAnswer(
                                     call -> {
                                         SeaTunnelRow row = call.getArgument(0);
-                                        actual.add((Integer) row.getField(0));
+                                        actual.add(Arrays.toString(row.getFields()));
                                         return null;
                                     })
                             .when(collector)
@@ -142,7 +183,7 @@ public class PaimonDynamicOptionsTest {
                         reader.pollNext(collector);
                     }
                     Collections.sort(actual);
-                    assertEquals(Arrays.asList(0, 4), actual);
+                    return actual;
                 } finally {
                     reader.close();
                     enumerator.close();
