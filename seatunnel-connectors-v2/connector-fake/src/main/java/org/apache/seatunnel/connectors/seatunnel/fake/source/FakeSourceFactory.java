@@ -39,6 +39,8 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.connectors.seatunnel.fake.config.FakeSourceOptions.ARRAY_SIZE;
+import static org.apache.seatunnel.connectors.seatunnel.fake.config.FakeSourceOptions.AUTO_INCREMENT_ENABLED;
+import static org.apache.seatunnel.connectors.seatunnel.fake.config.FakeSourceOptions.AUTO_INCREMENT_START;
 import static org.apache.seatunnel.connectors.seatunnel.fake.config.FakeSourceOptions.BIGINT_FAKE_MODE;
 import static org.apache.seatunnel.connectors.seatunnel.fake.config.FakeSourceOptions.BIGINT_MAX;
 import static org.apache.seatunnel.connectors.seatunnel.fake.config.FakeSourceOptions.BIGINT_MIN;
@@ -132,6 +134,8 @@ public class FakeSourceFactory implements TableSourceFactory, SupportSourceDryRu
                         FLOAT_FAKE_MODE,
                         DOUBLE_FAKE_MODE,
                         ROWS,
+                        AUTO_INCREMENT_ENABLED,
+                        AUTO_INCREMENT_START,
                         DATE_YEAR_TEMPLATE,
                         DATE_MONTH_TEMPLATE,
                         DATE_DAY_TEMPLATE,

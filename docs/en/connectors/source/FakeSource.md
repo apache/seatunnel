@@ -517,6 +517,9 @@ source {
 
 ### Auto-increment primary key Example
 
+`--check` accepts `auto.increment.enabled` and `auto.increment.start` separately or together.
+Setting only `auto.increment.start` leaves auto-increment disabled.
+
 ```hocon
 
 source {
