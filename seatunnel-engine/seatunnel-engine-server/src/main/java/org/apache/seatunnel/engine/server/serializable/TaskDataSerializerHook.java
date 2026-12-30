@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
+import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupStateOperation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.SendConnectorJarToMemberNodeOperation;
@@ -113,6 +114,8 @@ public class TaskDataSerializerHook implements DataSerializerHook {
 
     public static final int SOURCE_ENUMERATOR_EVENT_TYPE = 29;
 
+    public static final int GET_TASKGROUP_STATE_OPERATION = 30;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_TASK_DATA_SERIALIZER_FACTORY,
@@ -191,6 +194,8 @@ public class TaskDataSerializerHook implements DataSerializerHook {
                     return new CleanLogOperation();
                 case REPORT_METRICS_OPERATION:
                     return new ReportMetricsOperation();
+                case GET_TASKGROUP_STATE_OPERATION:
+                    return new GetTaskGroupStateOperation();
                 default:
                     throw new IllegalArgumentException("Unknown type id " + typeId);
             }

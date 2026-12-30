@@ -1130,6 +1130,15 @@ public class JobMaster {
         return jobImmutableInformation;
     }
 
+    /**
+     * Whether a FINISHED task is really done and must not run again. Streaming jobs can close idle
+     * readers while running, and a savepoint also ends the tasks before the job is done.
+     */
+    public boolean isFinishedTaskFinal() {
+        return jobImmutableInformation.getJobConfig().getJobContext().getJobMode() == BATCH
+                && !JobStatus.DOING_SAVEPOINT.equals(runningJobStateIMap.get(jobId));
+    }
+
     public Long getStateTimestamp(@NonNull JobStatus jobStatus) {
         return physicalPlan.getStateTimestamp(jobStatus);
     }

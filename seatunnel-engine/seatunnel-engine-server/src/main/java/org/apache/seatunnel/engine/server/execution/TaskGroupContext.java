@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.execution;
 
 import lombok.Getter;
 import lombok.Setter;
+import lombok.extern.slf4j.Slf4j;
 
 import java.net.URL;
 import java.util.Collection;
@@ -36,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * participate in {@code equals} or {@code hashCode}. Changing those fields after inserting this
  * context into a map must not change its key.
  */
+@Slf4j
 @Getter
 @Setter
 public class TaskGroupContext {
@@ -76,6 +78,12 @@ public class TaskGroupContext {
      */
     private ConcurrentHashMap<Long, Collection<URL>> jars;
 
+    /**
+     * CREATED after the deployment, RUNNING once the master told it to start, then how it ended:
+     * FINISHED, CANCELED or FAILED.
+     */
+    private volatile ExecutionState state = ExecutionState.CREATED;
+
     public TaskGroupContext(
             long executionId,
             TaskGroup taskGroup,
@@ -85,6 +93,19 @@ public class TaskGroupContext {
         this.taskGroup = taskGroup;
         this.classLoaders = classLoaders;
         this.jars = jars;
+    }
+
+    /** Saves the state. Once the task group has ended, its state never changes again. */
+    public synchronized void setState(ExecutionState newState) {
+        if (state.isEndState() || state == newState) {
+            return;
+        }
+        log.info(
+                "{} turned from state {} to {}.",
+                taskGroup.getTaskGroupLocation(),
+                state,
+                newState);
+        state = newState;
     }
 
     public ClassLoader getClassLoader(long taskId) {

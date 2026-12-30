@@ -723,6 +723,22 @@ public class CheckpointCoordinator {
         }
     }
 
+    /**
+     * Completes this coordinator after a master switch when at least one task has already finished.
+     * Tasks only finish after the final checkpoint, so there is nothing left to trigger. Other
+     * tasks can still be closing or committing.
+     */
+    protected void completeFinishedPipeline() {
+        LOG.info(
+                "The final checkpoint is already completed, finish CheckpointCoordinator, job id: {}, pipeline id: {}",
+                jobId,
+                pipelineId);
+        cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_COMPLETED);
+        updateStatus(CheckpointCoordinatorStatus.FINISHED);
+        checkpointCoordinatorFuture.complete(
+                new CheckpointCoordinatorState(CheckpointCoordinatorStatus.FINISHED, null));
+    }
+
     protected void restoreCoordinator(boolean alreadyStarted) {
         LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
         errorByPhysicalVertex = new AtomicReference<>();

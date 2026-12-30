@@ -142,6 +142,9 @@ public class SubPlan {
 
     public volatile boolean isRunning = false;
 
+    /** True if the final checkpoint was already completed when this master took over. */
+    private volatile boolean finalCheckpointCompleted = false;
+
     private Map<TaskGroupLocation, SlotProfile> slotProfiles;
 
     public SubPlan(
@@ -224,9 +227,30 @@ public class SubPlan {
                 coordinator -> {
                     addPhysicalVertexCallBack(coordinator.initStateFuture(), coordinator);
                 });
+        finalCheckpointCompleted = isFinalCheckpointCompleted();
 
         this.pipelineFuture = new CompletableFuture<>();
         return new PassiveCompletableFuture<>(pipelineFuture);
+    }
+
+    /**
+     * Whether the previous master already completed the final checkpoint. Tasks of a batch job only
+     * finish after it, so one finished task is enough. The others are still closing or committing.
+     */
+    private boolean isFinalCheckpointCompleted() {
+        if (!PipelineStatus.RUNNING.equals(getPipelineState())
+                || !jobMaster.isFinishedTaskFinal()) {
+            return false;
+        }
+        List<PhysicalVertex> tasks = new ArrayList<>(coordinatorVertexList);
+        tasks.addAll(physicalVertexList);
+        return tasks.stream().anyMatch(t -> ExecutionState.FINISHED.equals(t.getExecutionState()))
+                && tasks.stream()
+                        .allMatch(
+                                t ->
+                                        ExecutionState.FINISHED.equals(t.getExecutionState())
+                                                || ExecutionState.RUNNING.equals(
+                                                        t.getExecutionState()));
     }
 
     private void addPhysicalVertexCallBack(
@@ -700,8 +724,11 @@ public class SubPlan {
                             task.restoreExecutionState();
                         });
 
-        if (getPipelineState().ordinal() < PipelineStatus.RUNNING.ordinal()) {
+        if (getPipelineState().ordinal() < PipelineStatus.RUNNING.ordinal()
+                || hasNotStartedTask()) {
             updatePipelineState(PipelineStatus.CANCELING);
+        } else if (finalCheckpointCompleted) {
+            jobMaster.getCheckpointManager().completeFinishedPipeline(pipelineId);
         } else if (PipelineStatus.RUNNING.equals(getPipelineState())) {
             jobMaster
                     .getCheckpointManager()
@@ -710,6 +737,12 @@ public class SubPlan {
                             isCheckpointCoordinatorAlreadyStarted());
         }
         startSubPlanStateProcess();
+    }
+
+    /** The previous master was lost before it started all tasks, so nothing is committed yet. */
+    private boolean hasNotStartedTask() {
+        return coordinatorVertexList.stream().anyMatch(PhysicalVertex::isNotStarted)
+                || physicalVertexList.stream().anyMatch(PhysicalVertex::isNotStarted);
     }
 
     /**

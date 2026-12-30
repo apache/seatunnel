@@ -276,6 +276,11 @@ public class CheckpointManager {
         }
     }
 
+    /** Called after a master switch when the final checkpoint has already completed. */
+    public void completeFinishedPipeline(int pipelineId) {
+        getCheckpointCoordinator(pipelineId).completeFinishedPipeline();
+    }
+
     protected void handleCheckpointError(int pipelineId, boolean neverRestore) {
         jobMaster.handleCheckpointError(pipelineId, neverRestore);
     }

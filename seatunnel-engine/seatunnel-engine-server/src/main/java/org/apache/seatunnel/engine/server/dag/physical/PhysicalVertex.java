@@ -45,6 +45,7 @@ import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
 import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupStateOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
@@ -123,6 +124,9 @@ public class PhysicalVertex {
 
     public volatile boolean isRunning = false;
 
+    /** True if the previous master deployed this task group but did not start it. */
+    private volatile boolean notStarted = false;
+
     /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
@@ -195,7 +199,11 @@ public class PhysicalVertex {
         // Because the state may be RUNNING when the cluster is restarted, but the Task no longer
         // exists.
         if (ExecutionState.RUNNING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+            ExecutionState workerState = getTaskGroupStateFromWorker();
+            notStarted = ExecutionState.CREATED.equals(workerState);
+            if (ExecutionState.FINISHED.equals(workerState) && jobMaster.isFinishedTaskFinal()) {
+                updateTaskState(ExecutionState.FINISHED);
+            } else if (!ExecutionState.RUNNING.equals(workerState) && !notStarted) {
                 updateTaskState(ExecutionState.FAILING);
             }
         } else if (ExecutionState.DEPLOYING.equals(currExecutionState)) {
@@ -204,6 +212,10 @@ public class PhysicalVertex {
             }
         }
         return new PassiveCompletableFuture<>(this.taskFuture);
+    }
+
+    public boolean isNotStarted() {
+        return notStarted;
     }
 
     public void restoreExecutionState() {
@@ -248,6 +260,57 @@ public class PhysicalVertex {
             }
         }
         return false;
+    }
+
+    /** Asks the worker for the state of this task group. Returns null if it is unknown. */
+    private ExecutionState getTaskGroupStateFromWorker() {
+        SlotProfile slotProfile =
+                getOwnedSlotProfilesByTaskGroup(
+                        taskGroupLocation,
+                        nodeEngine
+                                .getHazelcastInstance()
+                                .getMap(Constant.IMAP_OWNED_SLOT_PROFILES));
+        if (slotProfile == null) {
+            log.warn("The task {} has no slot, its state is unknown", taskFullName);
+            return null;
+        }
+        try {
+            // An unknown state runs the task again, so do not give up on a temporary error.
+            ExecutionState state =
+                    RetryUtils.retryWithException(
+                            () -> {
+                                if (nodeEngine
+                                                .getClusterService()
+                                                .getMember(slotProfile.getWorker())
+                                        == null) {
+                                    log.warn(
+                                            "The node running the task {} no longer exists",
+                                            taskFullName);
+                                    return null;
+                                }
+                                return (ExecutionState)
+                                        NodeEngineUtil.sendOperationToMemberNode(
+                                                        nodeEngine,
+                                                        new GetTaskGroupStateOperation(
+                                                                taskGroupLocation),
+                                                        slotProfile.getWorker())
+                                                .get();
+                            },
+                            new RetryUtils.RetryMaterial(
+                                    Constant.OPERATION_RETRY_TIME,
+                                    true,
+                                    ExceptionUtil::isOperationNeedRetryException,
+                                    Constant.OPERATION_RETRY_SLEEP));
+            log.info(
+                    "The task {} is in state {} on worker {}",
+                    taskFullName,
+                    state,
+                    slotProfile.getWorker());
+            return state;
+        } catch (Exception e) {
+            log.warn("Get the state of task {} from worker failed", taskFullName, e);
+            return null;
+        }
     }
 
     private SlotProfile getOwnedSlotProfilesByTaskGroup(

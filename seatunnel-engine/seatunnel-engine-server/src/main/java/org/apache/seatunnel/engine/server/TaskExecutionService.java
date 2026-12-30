@@ -1635,6 +1635,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             task.getTaskID(), taskGroupLocation));
             Throwable ex = executionException.get();
             if (completionLatch.decrementAndGet() == 0) {
+                // Save how the task group ended before it moves to finishedExecutionContexts.
+                ExecutionState endState =
+                        ex == null
+                                ? ExecutionState.FINISHED
+                                : isCancel.get() ? ExecutionState.CANCELED : ExecutionState.FAILED;
+                context.setState(endState);
                 finishExecution(taskGroupLocation);
                 try {
                     updateMetricsContextInImap();
@@ -1648,7 +1654,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     future.complete(
                             new TaskExecutionState(taskGroupLocation, ExecutionState.FINISHED));
                     return;
-                } else if (isCancel.get()) {
+                } else if (ExecutionState.CANCELED.equals(endState)) {
                     logger.info(
                             String.format(
                                     "taskGroup %s complete with CANCELED", taskGroupLocation));
