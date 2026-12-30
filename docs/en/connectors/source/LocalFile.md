@@ -122,6 +122,8 @@ File type, supported as the following file types:
 
 `text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf`
 
+For ORC files, SeaTunnel reads `DATE` keys in `MAP<DATE, STRING>` and `DATE` values in `MAP<STRING, DATE>` as `java.time.LocalDate`, just like scalar `DATE` columns.
+
 If you assign file type to `json`, you should also assign schema option to tell connector how to parse data to the row you want.
 
 Required when reading a single table with `path`. When reading multiple tables with `tables_configs`, the top-level option is not needed because each table entry defines its own `file_format_type`.

@@ -697,6 +697,8 @@ public class OrcReadStrategy extends AbstractReadStrategy {
                 } else if (childType.getCategory() == TypeDescription.Category.SHORT) {
                     Short shortObj = (short) longVal;
                     longList.add(shortObj);
+                } else if (childType.getCategory() == TypeDescription.Category.DATE) {
+                    longList.add(LocalDate.ofEpochDay(longVal));
                 } else {
                     longList.add(longVal);
                 }
@@ -712,6 +714,8 @@ public class OrcReadStrategy extends AbstractReadStrategy {
             return longList.toArray(TYPE_ARRAY_BYTE);
         } else if (childType.getCategory() == TypeDescription.Category.SHORT) {
             return longList.toArray(TYPE_ARRAY_SHORT);
+        } else if (childType.getCategory() == TypeDescription.Category.DATE) {
+            return longList.toArray(TYPE_ARRAY_LOCAL_DATE);
         } else {
             return longList.toArray(TYPE_ARRAY_LONG);
         }
