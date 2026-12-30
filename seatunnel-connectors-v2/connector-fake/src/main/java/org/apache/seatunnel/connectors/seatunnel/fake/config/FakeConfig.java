@@ -203,8 +203,32 @@ public class FakeConfig implements Serializable {
             builder.fakeRows(rows);
         }
         readonlyConfig.getOptional(STRING_TEMPLATE).ifPresent(builder::stringTemplate);
-        readonlyConfig.getOptional(TINYINT_TEMPLATE).ifPresent(builder::tinyintTemplate);
-        readonlyConfig.getOptional(SMALLINT_TEMPLATE).ifPresent(builder::smallintTemplate);
+        FakeSourceOptions.FakeMode tinyintMode = readonlyConfig.get(TINYINT_FAKE_MODE);
+        builder.tinyintFakeMode(tinyintMode);
+        readonlyConfig
+                .getOptional(TINYINT_TEMPLATE)
+                .map(
+                        values ->
+                                validateTemplate(
+                                        TINYINT_TEMPLATE.key(),
+                                        tinyintMode,
+                                        values,
+                                        Byte.MIN_VALUE,
+                                        Byte.MAX_VALUE))
+                .ifPresent(builder::tinyintTemplate);
+        FakeSourceOptions.FakeMode smallintMode = readonlyConfig.get(SMALLINT_FAKE_MODE);
+        builder.smallintFakeMode(smallintMode);
+        readonlyConfig
+                .getOptional(SMALLINT_TEMPLATE)
+                .map(
+                        values ->
+                                validateTemplate(
+                                        SMALLINT_TEMPLATE.key(),
+                                        smallintMode,
+                                        values,
+                                        Short.MIN_VALUE,
+                                        Short.MAX_VALUE))
+                .ifPresent(builder::smallintTemplate);
         readonlyConfig.getOptional(INT_TEMPLATE).ifPresent(builder::intTemplate);
         readonlyConfig.getOptional(BIGINT_TEMPLATE).ifPresent(builder::bigTemplate);
         readonlyConfig.getOptional(FLOAT_TEMPLATE).ifPresent(builder::floatTemplate);
@@ -457,8 +481,6 @@ public class FakeConfig implements Serializable {
                         });
 
         readonlyConfig.getOptional(STRING_FAKE_MODE).ifPresent(builder::stringFakeMode);
-        readonlyConfig.getOptional(TINYINT_FAKE_MODE).ifPresent(builder::tinyintFakeMode);
-        readonlyConfig.getOptional(SMALLINT_FAKE_MODE).ifPresent(builder::smallintFakeMode);
         readonlyConfig.getOptional(INT_FAKE_MODE).ifPresent(builder::intFakeMode);
         readonlyConfig.getOptional(BIGINT_FAKE_MODE).ifPresent(builder::bigintFakeMode);
         readonlyConfig.getOptional(FLOAT_FAKE_MODE).ifPresent(builder::floatFakeMode);
@@ -467,6 +489,29 @@ public class FakeConfig implements Serializable {
         builder.catalogTable(CatalogTableUtil.buildWithConfig("FakeSource", readonlyConfig));
 
         return builder.build();
+    }
+
+    // Check every candidate before random sampling can silently narrow an out-of-range value.
+    private static List<Integer> validateTemplate(
+            String option,
+            FakeSourceOptions.FakeMode mode,
+            List<Integer> values,
+            int min,
+            int max) {
+        if (mode == FakeSourceOptions.FakeMode.TEMPLATE && values.isEmpty()) {
+            throw new FakeConnectorException(
+                    CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT, option + " must not be empty");
+        }
+        for (Integer value : values) {
+            if (value == null || value < min || value > max) {
+                throw new FakeConnectorException(
+                        CommonErrorCodeDeprecated.ILLEGAL_ARGUMENT,
+                        String.format(
+                                "%s value %s is outside the allowed range [%s, %s]",
+                                option, value, min, max));
+            }
+        }
+        return values;
     }
 
     @Getter
