@@ -1624,13 +1624,17 @@ public class SqlWhereConditionHelperTest {
     @Test
     public void testNonAsciiQualifierAndSelectStarWithoutSpaceAreKept() {
         // A non-ASCII qualifier is a valid unquoted identifier (e.g. in
-        // PostgreSQL), and SELECT may be followed directly by '*'; missing
+        // PostgreSQL), SELECT may be followed directly by '*' or by a quoted
+        // qualifier, and ALL/DISTINCT may be followed directly by '*'; missing
         // either wildcard adds the where-condition column again and makes
         // the query ambiguous.
         for (String sql :
                 new String[] {
                     "select 表.* from(select id,name from t) 表",
-                    "select* from(select id,name from t) t"
+                    "select* from(select id,name from t) t",
+                    "select\"t\".* from(select id,name from t) \"t\"",
+                    "select all* from(select id,name from t) t",
+                    "select distinct* from(select id,name from t) t"
                 }) {
             Assertions.assertTrue(
                     SqlWhereConditionHelper.hasTopLevelSelectWildcard(sql), sql);
