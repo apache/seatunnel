@@ -129,7 +129,7 @@ sequenceDiagram
         opt First deployment here for this job
             R->>D: requestWorker
             D->>J: Launch JVM and observe exit
-            R->>J: READY binds the job ID
+            R->>J: READY verifies the job ID
             J-->>R: Confirm readiness
         end
         R->>J: DEPLOY task group

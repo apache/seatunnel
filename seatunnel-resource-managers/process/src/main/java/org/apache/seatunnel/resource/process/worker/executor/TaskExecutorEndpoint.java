@@ -27,12 +27,12 @@ import com.hazelcast.cluster.Address;
 /**
  * Operations accepted by a dedicated task executor over its parent connection.
  *
- * <p>READY binds a single job to the JVM. Deployment, cancellation and cleanup use the execution ID
- * from the physical plan. The executor never registers a separate cluster address.
+ * <p>READY verifies the job assigned at bootstrap. Deployment, cancellation and cleanup use the
+ * execution ID from the physical plan. The executor never registers a separate cluster address.
  */
 interface TaskExecutorEndpoint {
     /**
-     * Binds the executor and starts its local task service once.
+     * Confirms the job ID and starts the local task service once.
      *
      * @param jobId owning job assigned by the worker
      * @return the bound job ID for the parent to validate

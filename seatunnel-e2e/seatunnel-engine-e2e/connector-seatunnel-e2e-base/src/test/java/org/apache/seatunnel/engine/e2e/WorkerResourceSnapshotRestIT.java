@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.WorkerServerConfigOptions;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
@@ -566,6 +567,10 @@ public class WorkerResourceSnapshotRestIT {
         String cluster = TestUtils.getClusterName("MemoryAdmission");
         int port = getAvailablePort();
         SeaTunnelConfig masterConfig = buildNodeConfig(cluster, port);
+        masterConfig
+                .getEngineConfig()
+                .getSlotServiceConfig()
+                .setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
         HazelcastInstanceImpl master =
                 SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
         HazelcastInstanceImpl blocked = null;
@@ -576,6 +581,9 @@ public class WorkerResourceSnapshotRestIT {
             config.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             config.getEngineConfig().setJobProcessLimit(2);
             config.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
+            config.getEngineConfig()
+                    .getSlotServiceConfig()
+                    .setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
             config.getEngineConfig().setWorkerLoadEnabled(true);
             config.getEngineConfig().setWorkerLoadMinAvailableMemoryMb(Integer.MAX_VALUE);
             blocked = SeaTunnelServerStarter.createWorkerHazelcastInstance(config);
@@ -598,6 +606,9 @@ public class WorkerResourceSnapshotRestIT {
                             .get(30, TimeUnit.SECONDS);
             Assertions.assertNull(refused.getSlotProfile());
             Assertions.assertFalse(refused.getWorkerProfile().accepts(91L));
+            Assertions.assertEquals(0, refused.getWorkerProfile().getAssignedSlots().length);
+            Assertions.assertEquals(2, refused.getWorkerProfile().getUnassignedSlots().length);
+            Assertions.assertNotNull(refused.getWorkerProfile().getSystemLoadInfo());
             Map<String, String> summary = refused.getWorkerProfile().processSummary();
             Assertions.assertEquals("0", summary.get("reserved"));
             Assertions.assertEquals("0", summary.get("available"));
@@ -615,6 +626,10 @@ public class WorkerResourceSnapshotRestIT {
             replacement.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             replacement.getEngineConfig().setJobProcessLimit(1);
             replacement.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
+            replacement
+                    .getEngineConfig()
+                    .getSlotServiceConfig()
+                    .setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
             healthy = SeaTunnelServerStarter.createWorkerHazelcastInstance(replacement);
             String target = healthy.getCluster().getLocalMember().getAddress().toString();
             awaitJobStatus(job, JobStatus.RUNNING);

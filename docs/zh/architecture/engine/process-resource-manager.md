@@ -129,7 +129,7 @@ sequenceDiagram
         opt 本作业在这里首次部署
             R->>D: requestWorker
             D->>J: 启动 JVM 并监听退出
-            R->>J: READY 绑定作业 ID
+            R->>J: READY 校验作业 ID
             J-->>R: 确认就绪
         end
         R->>J: DEPLOY 运行任务组

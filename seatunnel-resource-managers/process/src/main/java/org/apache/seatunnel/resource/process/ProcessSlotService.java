@@ -23,7 +23,6 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfi
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
-import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
@@ -59,36 +58,38 @@ final class ProcessSlotService extends DefaultSlotService {
      * @param jobId requesting job
      * @param requested resources needed by one task group
      * @param sequence unique identity shared by the request and its slot
-     * @return a snapshot reflecting both the slot and the process decision
+     * @return the slot backed by a process reservation, or null if either resource is unavailable
      */
     @Override
-    public synchronized SlotAndWorkerProfile requestSlot(
-            long jobId, ResourceProfile requested, String sequence) {
+    protected SlotProfile allocateSlot(long jobId, ResourceProfile requested, String sequence) {
         SlotProfile existing = findAssignment(sequence);
         if (existing != null) {
             if (existing.getOwnerJobID() != jobId) {
                 throw new IllegalStateException("Slot request already belongs to another job");
             }
-            return new SlotAndWorkerProfile(getWorkerProfile(), existing);
+            return existing;
         }
-        SlotAndWorkerProfile result = super.requestSlot(jobId, requested, sequence);
-        SlotProfile slot = result.getSlotProfile();
+        SlotProfile slot = super.allocateSlot(jobId, requested, sequence);
         if (slot == null) {
-            return result;
+            return null;
         }
         boolean reserved = false;
         try {
             reserved = resources.reserveSlot(jobId, slot.getSequence());
+            return reserved ? slot : null;
         } finally {
             if (!reserved) {
                 super.releaseSlot(jobId, slot);
             }
         }
-        if (!reserved) {
-            return new SlotAndWorkerProfile(getWorkerProfile(), null);
-        }
-        resources.describe(result.getWorkerProfile());
-        return result;
+    }
+
+    /** Use the admission sample, including its absence when stale, on load-reporting heartbeats. */
+    @Override
+    protected WorkerProfile getWorkerProfileWithSystemLoad() {
+        return resources.getEngineConfig().isWorkerLoadEnabled()
+                ? getWorkerProfile()
+                : super.getWorkerProfileWithSystemLoad();
     }
 
     /** Publishes slot counts and process admission from the same assignment boundary. */

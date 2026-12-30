@@ -116,33 +116,14 @@ public class DefaultSlotService implements SlotService {
                         LOGGER.fine(
                                 "start send heartbeat to resource manager, this address: "
                                         + nodeEngine.getClusterService().getThisAddress());
-                        // Must first obtain SYSTEM_LOAD and then obtain workProfile. If you obtain
-                        // workProfile first and then obtain SYSTEM_LOAD, resource information will
-                        // be reported inaccurately.
-                        SystemLoadInfo systemLoadInfo =
-                                Optional.of(systemLoadSendCountDown.decrementAndGet())
-                                        .filter(
-                                                count ->
-                                                        count == 0
-                                                                && config.getAllocateStrategy()
-                                                                        == AllocateStrategy
-                                                                                .SYSTEM_LOAD)
-                                        .map(
-                                                count -> {
-                                                    systemLoadSendCountDown.set(
-                                                            SYSTEM_LOAD_SEND_INTERVAL);
-                                                    SystemLoadInfo info = new SystemLoadInfo();
-                                                    info.setCpuPercentage(getCpuPercentage());
-                                                    info.setMemPercentage(getMemPercentage());
-                                                    LOGGER.fine("send system load info to master");
-                                                    return info;
-                                                })
-                                        .orElse(null);
-
-                        WorkerProfile workerProfile = getWorkerProfile();
-                        Optional.ofNullable(systemLoadInfo)
-                                .ifPresent(workerProfile::setSystemLoadInfo);
-
+                        WorkerProfile workerProfile;
+                        if (config.getAllocateStrategy() == AllocateStrategy.SYSTEM_LOAD
+                                && systemLoadSendCountDown.decrementAndGet() == 0) {
+                            systemLoadSendCountDown.set(SYSTEM_LOAD_SEND_INTERVAL);
+                            workerProfile = getWorkerProfileWithSystemLoad();
+                        } else {
+                            workerProfile = getWorkerProfile();
+                        }
                         sendToMaster(new WorkerHeartbeatOperation(workerProfile)).join();
                     } catch (Exception e) {
                         LOGGER.warning(
@@ -153,6 +134,15 @@ public class DefaultSlotService implements SlotService {
                 0,
                 DEFAULT_HEARTBEAT_TIMEOUT,
                 TimeUnit.MILLISECONDS);
+    }
+
+    /** Sample load before taking the slot snapshot so slow OS reads do not age the slot counts. */
+    protected WorkerProfile getWorkerProfileWithSystemLoad() {
+        double cpu = getCpuPercentage();
+        SystemLoadInfo load = new SystemLoadInfo(getMemPercentage(), cpu);
+        WorkerProfile profile = getWorkerProfile();
+        profile.setSystemLoadInfo(load);
+        return profile;
     }
 
     @Override
@@ -175,6 +165,22 @@ public class DefaultSlotService implements SlotService {
     @Override
     public synchronized SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile, String sequence) {
+        SlotProfile slot = allocateSlot(jobId, resourceProfile, sequence);
+        LOGGER.fine(
+                String.format(
+                        "received slot request, jobID: %d, resource profile: %s, return: %s",
+                        jobId, resourceProfile, slot));
+        return new SlotAndWorkerProfile(getWorkerProfile(), slot);
+    }
+
+    /**
+     * Assigns a slot under the slot service monitor. Implementations finish any additional
+     * reservations or roll back the grant before the caller takes the worker snapshot.
+     *
+     * @return the granted slot, or null when the request cannot be satisfied
+     */
+    protected SlotProfile allocateSlot(
+            long jobId, ResourceProfile resourceProfile, String sequence) {
         initStatus = false;
         SlotProfile profile = selectBestMatchSlot(resourceProfile, sequence);
         if (profile != null) {
@@ -188,11 +194,7 @@ public class DefaultSlotService implements SlotService {
                     profile.getSlotID(),
                     p -> new SlotContext(profile.getSlotID(), taskExecutionService));
         }
-        LOGGER.fine(
-                String.format(
-                        "received slot request, jobID: %d, resource profile: %s, return: %s",
-                        jobId, resourceProfile, profile));
-        return new SlotAndWorkerProfile(getWorkerProfile(), profile);
+        return profile;
     }
 
     /** Looks up the live grant when a worker receives the same request more than once. */

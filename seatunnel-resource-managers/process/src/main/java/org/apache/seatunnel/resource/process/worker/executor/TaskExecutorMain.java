@@ -56,8 +56,8 @@ public final class TaskExecutorMain {
         JobProcessChannel channel =
                 new JobProcessChannel(serializer, requests, replies, failure -> terminate.run());
         JobProcessLease lease = JobProcessLease.create(haltMillis, terminate);
-        TaskExecutor executor = new TaskExecutor(config, serializer, channel, lease);
-        executor.run(jobId);
+        TaskExecutor executor = new TaskExecutor(jobId, config, serializer, channel, lease);
+        executor.run();
     }
 
     /** On loss of the parent, reap only the child group assigned at bootstrap. */

@@ -536,9 +536,14 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @return the deployment state indicating success or failure
      */
     public TaskDeployState deployTask(@NonNull Data taskImmutableInformation) {
+        return deployTask(taskImmutableInformation, null);
+    }
+
+    /** Decode a remote deployment and pass its original slot assignment to the local service. */
+    public TaskDeployState deployTask(@NonNull Data taskImmutableInformation, String slotSequence) {
         TaskGroupImmutableInformation taskImmutableInfo =
                 getSerializationService().toObject(taskImmutableInformation);
-        return deployTask(taskImmutableInfo);
+        return deployTask(taskImmutableInfo, slotSequence);
     }
 
     /** Execute the received operation locally with the tracing context installed by the caller. */
@@ -559,14 +564,21 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         return executionContext.getTaskGroup().getTask(taskLocation.getTaskID());
     }
 
+    /** Deploys directly in this JVM when no worker slot assignment is required. */
+    public TaskDeployState deployTask(@NonNull TaskGroupImmutableInformation taskImmutableInfo) {
+        return deployTask(taskImmutableInfo, null);
+    }
+
     /**
-     * Deploys a task group from TaskGroupImmutableInformation. This method handles task
-     * deserialization, class loader setup, and task group creation.
+     * Deploys a task group for the selected slot. Workers managing additional resources can use the
+     * assignment to validate the grant before dispatch. Local task threads only need the group.
      *
      * @param taskImmutableInfo the task group information
+     * @param slotSequence original slot assignment, or null for a direct deployment
      * @return the deployment state indicating success or failure
      */
-    public TaskDeployState deployTask(@NonNull TaskGroupImmutableInformation taskImmutableInfo) {
+    public TaskDeployState deployTask(
+            @NonNull TaskGroupImmutableInformation taskImmutableInfo, String slotSequence) {
         logger.info(
                 String.format(
                         "received deploying task executionId [%s]",

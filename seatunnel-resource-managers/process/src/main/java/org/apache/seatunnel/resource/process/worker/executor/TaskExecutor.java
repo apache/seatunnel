@@ -47,18 +47,20 @@ import java.util.concurrent.CountDownLatch;
  */
 @Slf4j
 final class TaskExecutor extends SeaTunnelServer implements TaskExecutorEndpoint {
+    private final long jobId;
     private final JobProcessLease lease;
     private final ExecutorTaskService tasks;
-    private volatile long jobId;
     private final TaskIpcClient client;
 
     TaskExecutor(
+            long jobId,
             SeaTunnelConfig config,
             InternalSerializationService serializer,
             JobProcessChannel channel,
             JobProcessLease lease) {
         // Do not call SeaTunnelServer.init(): the parent owns membership and slot registration.
         super(config);
+        this.jobId = jobId;
         this.client = new TaskIpcClient(channel);
         this.lease = lease;
         this.tasks = new ExecutorTaskService(config, serializer, client, lease);
@@ -71,8 +73,7 @@ final class TaskExecutor extends SeaTunnelServer implements TaskExecutorEndpoint
      * Starts the command pipeline and renews the parent lease until shutdown. Loss of the parent
      * terminates the child so an isolated job cannot continue after its worker has disappeared.
      */
-    void run(long owner) throws InterruptedException {
-        jobId = owner;
+    void run() throws InterruptedException {
         lease.start(client::renewLease);
         client.start(this);
         try {
@@ -83,10 +84,7 @@ final class TaskExecutor extends SeaTunnelServer implements TaskExecutorEndpoint
         }
     }
 
-    /**
-     * Binds the job exactly once. A failed startup never makes this executor available for task
-     * deployment.
-     */
+    /** Starts the task service only after the parent confirms the job supplied at bootstrap. */
     @Override
     public synchronized long initialize(long owner) {
         if (state != ExecutionState.CREATED || owner != jobId) {

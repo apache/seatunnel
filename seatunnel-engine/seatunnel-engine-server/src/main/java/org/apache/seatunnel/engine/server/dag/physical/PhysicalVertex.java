@@ -306,11 +306,10 @@ public class PhysicalVertex {
         return deployInternal(
                 taskGroupImmutableInformation -> {
                     SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-                    taskGroupImmutableInformation.setSlotSequence(slotProfile.getSequence());
                     return server.getSlotService()
                             .getSlotContext(slotProfile)
                             .getTaskExecutionService()
-                            .deployTask(taskGroupImmutableInformation);
+                            .deployTask(taskGroupImmutableInformation, slotProfile.getSequence());
                 });
     }
 

@@ -64,9 +64,9 @@ final class WorkerTaskExecutionService extends TaskExecutionService {
 
     /** Claims the exact slot assignment before starting or reusing a child JVM. */
     @Override
-    public TaskDeployState deployTask(TaskGroupImmutableInformation group) {
+    public TaskDeployState deployTask(TaskGroupImmutableInformation group, String slotSequence) {
         try {
-            return resources.deploy(group, group.getSlotSequence());
+            return resources.deploy(group, slotSequence);
         } catch (RuntimeException failure) {
             return TaskDeployState.failed(failure);
         }

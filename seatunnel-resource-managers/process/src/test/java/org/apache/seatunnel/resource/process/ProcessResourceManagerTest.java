@@ -48,6 +48,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceEventHandler;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProcessFactory;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
@@ -69,6 +70,7 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.impl.MemberImpl;
 import com.hazelcast.core.Hazelcast;
 import com.hazelcast.internal.cluster.ClusterService;
+import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -106,8 +108,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -309,6 +313,39 @@ class ProcessResourceManagerTest {
     }
 
     @Test
+    void loadHeartbeatUsesTheAdmissionSampleInsteadOfTheParentHeap() throws Exception {
+        SeaTunnelServer server = workerServer();
+        EngineConfig config = server.getSeaTunnelConfig().getEngineConfig();
+        config.setWorkerLoadEnabled(true);
+        ProcessResourceManager manager = mock(ProcessResourceManager.class);
+        when(manager.getEngineConfig()).thenReturn(config);
+        ProcessSlotService slots =
+                spy(
+                        new ProcessSlotService(
+                                server.getNodeEngine(),
+                                mock(TaskExecutionService.class),
+                                config.getSlotServiceConfig(),
+                                manager));
+        WorkerProfile profile = new WorkerProfile();
+        SystemLoadInfo sample = new SystemLoadInfo(0.8, 0.6);
+        profile.setSystemLoadInfo(sample);
+        doReturn(profile).when(slots).getWorkerProfile();
+        doReturn(0.1).when(slots).getMemPercentage();
+        doReturn(0.2).when(slots).getCpuPercentage();
+
+        assertSame(sample, slots.getWorkerProfileWithSystemLoad().getSystemLoadInfo());
+        profile.setSystemLoadInfo(null);
+        assertNull(slots.getWorkerProfileWithSystemLoad().getSystemLoadInfo());
+        verify(slots, never()).getMemPercentage();
+        verify(slots, never()).getCpuPercentage();
+
+        config.setWorkerLoadEnabled(false);
+        assertEquals(
+                new SystemLoadInfo(0.1, 0.2),
+                slots.getWorkerProfileWithSystemLoad().getSystemLoadInfo());
+    }
+
+    @Test
     void rejectedProcessReservationReturnsSlotBeforeTheNextRequest() throws Exception {
         SeaTunnelServer server = workerServer();
         SlotServiceConfig config =
@@ -328,13 +365,24 @@ class ProcessResourceManagerTest {
             slots.init();
             try {
                 ResourceProfile request = new ResourceProfile();
-                SlotProfile first = slots.requestSlot(1L, request, "original").getSlotProfile();
-                assertNotNull(first);
-                assertEquals(first, slots.requestSlot(1L, request, "original").getSlotProfile());
-                assertThrows(
-                        IllegalStateException.class,
-                        () -> slots.requestSlot(2L, request, "original"));
-                SlotAndWorkerProfile denied = slots.requestSlot(2L, request);
+                SlotProfile first;
+                SlotAndWorkerProfile denied;
+                // Keep periodic heartbeats out of the sequence while counting reply snapshots.
+                synchronized (slots) {
+                    long sequence = snapshotSequence(slots.getWorkerProfile());
+                    SlotAndWorkerProfile granted = slots.requestSlot(1L, request, "original");
+                    first = granted.getSlotProfile();
+                    assertNotNull(first);
+                    assertEquals(sequence + 1, snapshotSequence(granted.getWorkerProfile()));
+                    SlotAndWorkerProfile replay = slots.requestSlot(1L, request, "original");
+                    assertEquals(first, replay.getSlotProfile());
+                    assertEquals(sequence + 2, snapshotSequence(replay.getWorkerProfile()));
+                    assertThrows(
+                            IllegalStateException.class,
+                            () -> slots.requestSlot(2L, request, "original"));
+                    denied = slots.requestSlot(2L, request);
+                    assertEquals(sequence + 3, snapshotSequence(denied.getWorkerProfile()));
+                }
                 assertNull(denied.getSlotProfile());
                 assertEquals(1, denied.getWorkerProfile().getAssignedSlots().length);
                 assertEquals(1, denied.getWorkerProfile().getUnassignedSlots().length);
@@ -353,6 +401,10 @@ class ProcessResourceManagerTest {
                 slots.close();
             }
         }
+    }
+
+    private static long snapshotSequence(WorkerProfile profile) {
+        return Long.parseLong(profile.processSummary().get("sequence"));
     }
 
     @Test
@@ -651,24 +703,27 @@ class ProcessResourceManagerTest {
         BlockingQueue<TaskExecutionState> events = new LinkedBlockingQueue<>();
         ProcessResourceManagerDriver driver =
                 new ProcessResourceManagerDriver(config.getEngineConfig(), serializer, 5801);
-        try (ProcessResourceManager manager =
-                new ProcessResourceManager(server, driver, events::add)) {
+        ProcessResourceManager manager = new ProcessResourceManager(server, driver, events::add);
+        WorkerTaskExecutionService tasks = new WorkerTaskExecutionService(server, manager);
+        try {
             manager.init();
             assertTrue(manager.reserveSlot(11, "a"));
             assertTrue(manager.reserveSlot(11, "b"));
             assertTrue(manager.reserveSlot(22, "c"));
             TaskGroupImmutableInformation a = group(serializer, output, 11, 1);
-            a.setSlotSequence("a");
-            TaskGroupImmutableInformation decoded = serializer.toObject(serializer.toData(a));
-            assertNull(decoded.getSlotSequence());
+            Data serialized = serializer.toData(a);
+            TaskGroupImmutableInformation decoded = serializer.toObject(serialized);
             assertEquals(a.getExecutionId(), decoded.getExecutionId());
+            assertFalse(tasks.deployTask(a).isSuccess());
+            assertFalse(tasks.deployTask(serialized, "expired").isSuccess());
             TaskGroupImmutableInformation b = group(serializer, output, 11, 2);
             TaskGroupImmutableInformation c = group(serializer, output, 22, 3);
             CompletableFuture<TaskDeployState> first =
-                    CompletableFuture.supplyAsync(() -> manager.deploy(a, "a"));
-            checkDeployed(manager.deploy(b, "b"));
+                    CompletableFuture.supplyAsync(() -> tasks.deployTask(serialized, "a"));
+            checkDeployed(tasks.deployTask(b, "b"));
             checkDeployed(first.get(30, TimeUnit.SECONDS));
-            checkDeployed(manager.deploy(a, "a"));
+            checkDeployed(tasks.deployTask(a, "a"));
+            assertFalse(tasks.deployTask(serialized, "b").isSuccess());
             assertThrows(IllegalStateException.class, () -> manager.deploy(a, "b"));
             checkDeployed(manager.deploy(c, "c"));
             long firstPid = pid(output, 1);
@@ -717,6 +772,7 @@ class ProcessResourceManagerTest {
             assertFalse(restored.isAlive());
             assertFalse(manager.reserveSlot(33, "after-close"));
         } finally {
+            tasks.shutdown();
             serializer.dispose();
         }
     }

@@ -27,6 +27,7 @@ import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import lombok.AllArgsConstructor;
 
 import java.io.IOException;
 import java.net.URL;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Set;
 
 @lombok.Data
+@AllArgsConstructor
 public class TaskGroupImmutableInformation implements IdentifiedDataSerializable {
     private long jobId;
     // Each deployment generates a new executionId
@@ -62,31 +64,7 @@ public class TaskGroupImmutableInformation implements IdentifiedDataSerializable
     // including the storage path of the Jar package on the server.
     private List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers;
 
-    // The slot travels separately in DeployTaskOperation. Bind its sequence on the receiving
-    // worker only. It must never be serialized into a task group or sent to a child executor.
-    private transient String slotSequence;
-
     public TaskGroupImmutableInformation() {}
-
-    /** Describes one execution attempt independently of where the scheduler will deploy it. */
-    public TaskGroupImmutableInformation(
-            long jobId,
-            long executionId,
-            TaskGroupType taskGroupType,
-            TaskGroupLocation taskGroupLocation,
-            String taskGroupName,
-            List<Data> tasksData,
-            List<Set<URL>> jars,
-            List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers) {
-        this.jobId = jobId;
-        this.executionId = executionId;
-        this.taskGroupType = taskGroupType;
-        this.taskGroupLocation = taskGroupLocation;
-        this.taskGroupName = taskGroupName;
-        this.tasksData = tasksData;
-        this.jars = jars;
-        this.connectorJarIdentifiers = connectorJarIdentifiers;
-    }
 
     @Override
     public int getFactoryId() {
