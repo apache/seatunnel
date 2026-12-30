@@ -61,6 +61,11 @@ public class IntermediateQueueFlowLifeCycle<T extends AbstractIntermediateQueue<
         queue.collect(collector);
     }
 
+    /** Checks for pending input and consumer failures without collecting more records. */
+    public boolean isReadyToClose() {
+        return queue.isReadyToClose();
+    }
+
     @Override
     public void close() throws IOException {
         queue.close();

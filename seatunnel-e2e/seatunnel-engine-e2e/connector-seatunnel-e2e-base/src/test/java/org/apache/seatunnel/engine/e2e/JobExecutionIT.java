@@ -25,8 +25,10 @@ import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.e2e.failedjobrestore.FailOnceSinkWriter;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -38,6 +40,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -111,9 +115,11 @@ public class JobExecutionIT {
         }
     }
 
-    @Test
-    public void cancelJobTest() throws Exception {
+    @ParameterizedTest
+    @EnumSource(QueueType.class)
+    public void cancelJobTest(QueueType queueType) throws Exception {
         Common.setDeployMode(DeployMode.CLIENT);
+        SEATUNNEL_CONFIG.getEngineConfig().setQueueType(queueType);
         String filePath = TestUtils.getResource("streaming_fakesource_to_file_complex.conf");
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName("fake_to_file");
@@ -173,6 +179,67 @@ public class JobExecutionIT {
             JobResult result = clientJobProxy.getJobResultCache();
             Assertions.assertEquals(result.getStatus(), JobStatus.FAILED);
             Assertions.assertTrue(result.getError().contains("java.lang.NumberFormatException"));
+        }
+    }
+
+    private SeaTunnelClient createDisruptorClient() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        SEATUNNEL_CONFIG.getEngineConfig().setQueueType(QueueType.DISRUPTOR);
+        ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+        clientConfig.setClusterName(TestUtils.getClusterName("JobExecutionIT"));
+        return new SeaTunnelClient(clientConfig);
+    }
+
+    private ClientJobProxy submitDisruptorJob(SeaTunnelClient client) throws Exception {
+        String filePath = TestUtils.getResource("overview/stream_fake_to_fail_once_sink.conf");
+        return client.createExecutionContext(filePath, new JobConfig(), SEATUNNEL_CONFIG).execute();
+    }
+
+    @Test
+    public void testDisruptorCompletesSavepoint() throws Exception {
+        try (SeaTunnelClient client = createDisruptorClient()) {
+            FailOnceSinkWriter.reset();
+            ClientJobProxy job = submitDisruptorJob(client);
+            await().atMost(60, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    FailOnceSinkWriter.writeCount() > 0
+                                            && job.getJobStatus() == JobStatus.RUNNING);
+
+            CompletableFuture.runAsync(() -> client.getJobClient().savePointJob(job.getJobId()))
+                    .get(60, TimeUnit.SECONDS);
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.SAVEPOINT_DONE, job.getJobStatus()));
+            Assertions.assertTrue(FailOnceSinkWriter.lastSnapshotCheckpointId() >= 0);
+        } finally {
+            FailOnceSinkWriter.reset();
+        }
+    }
+
+    @Test
+    public void testDisruptorPropagatesSinkFailure() throws Exception {
+        try (SeaTunnelClient engineClient = createDisruptorClient()) {
+            // The streaming fixture disables retries so the first failed write must end the job.
+            FailOnceSinkWriter.reset();
+            FailOnceSinkWriter.armAfter(1);
+            ClientJobProxy job = submitDisruptorJob(engineClient);
+            JobResult result =
+                    CompletableFuture.supplyAsync(job::waitForJobCompleteV2)
+                            .get(60, TimeUnit.SECONDS);
+
+            Assertions.assertEquals(JobStatus.FAILED, result.getStatus());
+            Assertions.assertEquals(1, FailOnceSinkWriter.injectedFailureCount());
+            Assertions.assertNotNull(result.getError());
+            Assertions.assertTrue(
+                    result.getError().contains("fail-once sink: intentional write failure"),
+                    result.getError());
+            Assertions.assertTrue(
+                    result.getError().contains("RecordEventHandler.onEvent"), result.getError());
+        } finally {
+            FailOnceSinkWriter.reset();
         }
     }
 

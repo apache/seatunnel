@@ -53,31 +53,7 @@ public class TaskGroupWithIntermediateDisruptor extends AbstractTaskGroupWithInt
         super(taskGroupLocation, taskGroupName, tasks);
     }
 
-    private Map<Long, QueueWithMetrics> disruptor = null;
-
-    private static final class QueueWithMetrics {
-        private final Disruptor<RecordEvent> disruptor;
-        private final Counter totalQueueSize;
-        private final Counter queueSize;
-        private final Counter putBlockedNs;
-        private final Counter flushSignalQueueSuccessTotal;
-        private final Counter flushSignalQueueFailureTotal;
-
-        private QueueWithMetrics(
-                Disruptor<RecordEvent> disruptor,
-                Counter totalQueueSize,
-                Counter queueSize,
-                Counter putBlockedNs,
-                Counter flushSignalQueueSuccessTotal,
-                Counter flushSignalQueueFailureTotal) {
-            this.disruptor = disruptor;
-            this.totalQueueSize = totalQueueSize;
-            this.queueSize = queueSize;
-            this.putBlockedNs = putBlockedNs;
-            this.flushSignalQueueSuccessTotal = flushSignalQueueSuccessTotal;
-            this.flushSignalQueueFailureTotal = flushSignalQueueFailureTotal;
-        }
-    }
+    private Map<Long, IntermediateDisruptor.QueueState> disruptor;
 
     @Override
     public void init() {
@@ -116,7 +92,7 @@ public class TaskGroupWithIntermediateDisruptor extends AbstractTaskGroupWithInt
                                     DaemonThreadFactory.INSTANCE,
                                     ProducerType.SINGLE,
                                     new YieldingWaitStrategy());
-                    return new QueueWithMetrics(
+                    return new IntermediateDisruptor.QueueState(
                             disruptor,
                             totalQueueSize,
                             queueSize,
@@ -125,14 +101,7 @@ public class TaskGroupWithIntermediateDisruptor extends AbstractTaskGroupWithInt
                             flushSignalQueueFailureTotal);
                 });
 
-        QueueWithMetrics cache = disruptor.get(id);
-        return new IntermediateDisruptor(
-                cache.disruptor,
-                cache.totalQueueSize,
-                cache.queueSize,
-                cache.putBlockedNs,
-                cache.flushSignalQueueSuccessTotal,
-                cache.flushSignalQueueFailureTotal);
+        return new IntermediateDisruptor(disruptor.get(id));
     }
 
     private static int roundUpToPowerOfTwo(int value) {
