@@ -238,11 +238,14 @@ public class SqlWhereConditionHelper {
         // replaced by a placeholder identifier instead of being removed, so a
         // quoted qualifier in "t".* or `t`.* still reads as a qualified wildcard
         // (and a quoted literal such as "a.*" does not).
+        // The placeholder keeps a leading space so a quoted qualifier that
+        // directly follows a keyword (select"t".*) does not merge into it
+        // (selectx.*) and hide the SELECT keyword.
         String cleaned =
                 sql.replaceAll("'([^']|'')*'", "''")
-                        .replaceAll("\"([^\"]|\"\")*\"", "x")
-                        .replaceAll("`[^`]*`", "x")
-                        .replaceAll("\\[[^\\]]*\\]", "x");
+                        .replaceAll("\"([^\"]|\"\")*\"", " x")
+                        .replaceAll("`[^`]*`", " x")
+                        .replaceAll("\\[[^\\]]*\\]", " x");
 
         // Find the column list between SELECT and FROM.
         // Keywords are matched on the original string so the indices stay aligned with the
@@ -286,10 +289,18 @@ public class SqlWhereConditionHelper {
 
         // Skip DISTINCT/ALL keywords. The offsets are applied to the same string they were
         // matched against, so an expanding code point cannot shorten the payload.
-        if (matchesAsciiKeyword(columnList, 0, "DISTINCT ")) {
-            columnList = columnList.substring(9).trim();
-        } else if (matchesAsciiKeyword(columnList, 0, "ALL ")) {
-            columnList = columnList.substring(4).trim();
+        // '*' is also a valid boundary after DISTINCT/ALL (select all* ...),
+        // not only whitespace.
+        if (matchesAsciiKeyword(columnList, 0, "DISTINCT")
+                && columnList.length() > 8
+                && (Character.isWhitespace(columnList.charAt(8))
+                        || columnList.charAt(8) == '*')) {
+            columnList = columnList.substring(8).trim();
+        } else if (matchesAsciiKeyword(columnList, 0, "ALL")
+                && columnList.length() > 3
+                && (Character.isWhitespace(columnList.charAt(3))
+                        || columnList.charAt(3) == '*')) {
+            columnList = columnList.substring(3).trim();
         }
 
         // Check for standalone * or table.*
