@@ -264,7 +264,8 @@ public class SqlWhereConditionHelper {
                     int nextIdx = i + 6;
                     if (nextIdx >= cleaned.length()
                             || Character.isWhitespace(cleaned.charAt(nextIdx))
-                            || cleaned.charAt(nextIdx) == '*') {
+                            || cleaned.charAt(nextIdx) == '*'
+                            || cleaned.charAt(nextIdx) == '(') {
                         selectIdx = i;
                         break;
                     }
@@ -316,8 +317,9 @@ public class SqlWhereConditionHelper {
             // Check for table.* pattern, allowing spaces around the dot,
             // multi-part qualifiers such as schema.table.* or t . *, and
             // non-ASCII qualifiers such as 表.* (valid unquoted identifiers
-            // in PostgreSQL and other databases)
-            if (trimmed.matches("([\\p{L}_][\\p{L}\\p{N}_$]*\\s*\\.\\s*)+\\*")) {
+            // in PostgreSQL and other databases), including combining marks
+            // (for example cafe + U+0301 in café.*)
+            if (trimmed.matches("([\\p{L}_][\\p{L}\\p{N}\\p{M}_$]*\\s*\\.\\s*)+\\*")) {
                 return true;
             }
         }

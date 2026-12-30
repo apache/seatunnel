@@ -1634,7 +1634,9 @@ public class SqlWhereConditionHelperTest {
                     "select* from(select id,name from t) t",
                     "select\"t\".* from(select id,name from t) \"t\"",
                     "select all* from(select id,name from t) t",
-                    "select distinct* from(select id,name from t) t"
+                    "select distinct* from(select id,name from t) t",
+                    "select(1) as extra, t.* from(select id,name from t) t",
+                    "select cafe\u0301.* from(select id,name from t) cafe\u0301"
                 }) {
             Assertions.assertTrue(
                     SqlWhereConditionHelper.hasTopLevelSelectWildcard(sql), sql);
