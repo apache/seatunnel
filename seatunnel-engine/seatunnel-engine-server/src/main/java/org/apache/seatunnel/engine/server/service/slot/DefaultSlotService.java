@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.service.slot;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
@@ -28,8 +29,13 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfi
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.Member;
+import com.hazelcast.instance.EndpointQualifier;
+import com.hazelcast.internal.server.ServerConnectionManager;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
@@ -69,6 +75,11 @@ public class DefaultSlotService implements SlotService {
     private ConcurrentMap<Integer, SlotProfile> unassignedSlots;
     private ScheduledExecutorService scheduledExecutorService;
     private final SlotServiceConfig config;
+
+    /** Codec advertised by the current active master, so the heartbeat format matches it. */
+    private final FixedSlotHeartbeatNegotiator heartbeatNegotiator =
+            new FixedSlotHeartbeatNegotiator();
+
     private volatile boolean initStatus;
     private final IdGenerator idGenerator;
     private final TaskExecutionService taskExecutionService;
@@ -143,8 +154,34 @@ public class DefaultSlotService implements SlotService {
                         Optional.ofNullable(systemLoadInfo)
                                 .ifPresent(workerProfile::setSystemLoadInfo);
 
-                        sendToMaster(new WorkerHeartbeatOperation(workerProfile)).join();
+                        // The compact fixed-slot payload is an operation type an older master
+                        // cannot decode, so it is only used for a master that advertised the codec
+                        // in the response of a previous heartbeat. The first heartbeat of every
+                        // connection stays in the legacy format every release understands.
+                        Address master = nodeEngine.getClusterService().getMasterAddress();
+                        UUID masterUuid = masterMemberUuid(master);
+                        boolean compactFixedSlots =
+                                !workerProfile.isDynamicSlot()
+                                        && heartbeatNegotiator.useCompactPayload(
+                                                master, masterUuid);
+                        Object heartbeatResponse =
+                                sendHeartbeatToMaster(
+                                                new WorkerHeartbeatOperation(
+                                                        workerProfile,
+                                                        compactFixedSlots ? masterUuid : null),
+                                                master)
+                                        .join();
+                        // An older master answers nothing, which keeps the legacy payload.
+                        Integer codecVersion =
+                                heartbeatResponse instanceof Integer
+                                        ? (Integer) heartbeatResponse
+                                        : null;
+                        heartbeatNegotiator.onHeartbeatResponse(codecVersion, master, masterUuid);
                     } catch (Exception e) {
+                        // A rejected or undelivered heartbeat proves nothing about the destination
+                        // codec: fall back to the legacy payload for the next attempt instead of
+                        // retrying a format the master may not decode.
+                        heartbeatNegotiator.onHeartbeatFailure();
                         LOGGER.warning(
                                 "failed send heartbeat to resource manager, will retry later. this address: "
                                         + nodeEngine.getClusterService().getThisAddress());
@@ -320,6 +357,51 @@ public class DefaultSlotService implements SlotService {
 
     public <E> InvocationFuture<E> sendToMaster(Operation operation) {
         return NodeEngineUtil.sendOperationToMasterNode(nodeEngine, operation);
+    }
+
+    /**
+     * Sends a heartbeat to the exact master its codec was negotiated for.
+     *
+     * <p>{@link #sendToMaster} re-reads the active master address when it builds the invocation,
+     * which can switch to an older member between the codec check and the send. Binding the
+     * invocation to the captured address handles a master switch. For compact heartbeats the
+     * connection manager also checks the actual socket, since a replacement member can reuse that
+     * address between target initialization and serialization.
+     */
+    private InvocationFuture<Object> sendHeartbeatToMaster(
+            WorkerHeartbeatOperation operation, Address master) {
+        if (master == null) {
+            return sendToMaster(operation);
+        }
+        if (operation.getClassId() == ResourceDataSerializerHook.FIXED_SLOT_HEARTBEAT_TYPE) {
+            ServerConnectionManager connections =
+                    nodeEngine.getNode().getServer().getConnectionManager(EndpointQualifier.MEMBER);
+            return nodeEngine
+                    .getOperationService()
+                    .createInvocationBuilder(SeaTunnelServer.SERVICE_NAME, operation, master)
+                    .setConnectionManager(operation.bindHeartbeatConnection(connections))
+                    .setAsync()
+                    .invoke();
+        }
+        return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, master);
+    }
+
+    /**
+     * Identity of the member that is the active master right now.
+     *
+     * <p>Binding the advertised codec to the member, not only to its address, is what makes an
+     * active-master switch re-probe: a restarted master can reuse the same address, and an older
+     * release at that address cannot decode the compact payload.
+     *
+     * @param masterAddress address of the active master, or null when it is not known yet
+     * @return identity of that member, or null when it is not visible yet
+     */
+    private UUID masterMemberUuid(Address masterAddress) {
+        if (masterAddress == null) {
+            return null;
+        }
+        Member master = nodeEngine.getClusterService().getMember(masterAddress);
+        return master == null ? null : master.getUuid();
     }
 
     public double getMemPercentage() {
