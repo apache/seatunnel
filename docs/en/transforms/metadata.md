@@ -35,10 +35,12 @@ The Metadata transform plugin is used to extract metadata information from data 
 
 ## Connector-Declared Metadata Fields
 
-Connectors can expose source-specific metadata through `CatalogTable.MetadataSchema` without registering every key in the global metadata registry. The `Metadata` transform accepts a logical key when **either**:
+Connectors can expose source-specific metadata through `CatalogTable.MetadataSchema` without registering every key in the global metadata registry. The `Metadata` transform accepts a logical key at configuration time when **either**:
 
 1. It is a globally supported metadata key (see the tables in this document), or
 2. It is explicitly declared by the input table's `MetadataSchema`
+
+Configuration acceptance is not the whole story, though. At runtime only `Database`, `Table` and `RowKind` are computed by the transform itself. Every other key is read from the row's metadata options, which exist only when the upstream declares the key in `CatalogTable.MetadataSchema` and writes values into `SeaTunnelRow.options`. Projecting any other globally registered key (for example `EventTime` or `Gtid`) against a table whose `MetadataSchema` does not declare it fails when the output schema is built. In practice CDC and Kafka sources declare these keys for their tables, which is why the examples in this document work with those connectors.
 
 For connector-declared keys, the output physical column keeps the declared data type, nullability, length, default value, and comment. Runtime values are read from `SeaTunnelRow.options`.
 
@@ -80,7 +82,7 @@ The `Metadata` transform does not generate Knowledge Sync metadata by itself. Th
 ### Important Notes
 
 1. **Metadata field names are case-sensitive**: Configuration must strictly follow the Key names in the tables above (e.g., `Database`, `Table`, `RowKind`) or the exact names declared in the input `MetadataSchema`.
-2. **Time fields**: `Delay` and `SourceTimestamp` are only available for CDC connectors. `EventTime` is also provided by the Kafka source via `ConsumerRecord.timestamp` when available.
+2. **Time fields**: `Delay` and `SourceTimestamp` are only available for CDC connectors. `EventTime` is also provided by the Kafka source via `ConsumerRecord.timestamp` when available. These keys must be declared in the input table's `MetadataSchema`; CDC and Kafka sources do this for their tables.
 3. **Kafka event time**: The Kafka source writes `ConsumerRecord.timestamp` (milliseconds) into `EventTime` when it is non-negative, so you can surface it with the `Metadata` transform.
 4. **Binlog/GTID fields**: `BinlogFile`, `BinlogPos`, `BinlogRow`, and `Gtid` are MySQL-CDC specific. For `startup.mode = initial`, snapshot rows return `null` for all four fields.
 5. **Knowledge Sync projection is explicit**: Knowledge Sync metadata fields are projected only when they are configured in `metadata_fields`, declared in the input table metadata schema, and present in row options. This transform reads logical row metadata; it does not read existing physical columns with the same names.
@@ -134,14 +136,14 @@ transform {
 
 |      name       | type | required | default value | description       |
 |:---------------:|------|:--------:|:-------------:|-------------------|
-| metadata_fields | map  |    yes    |       -       | Mapping relationship between metadata fields and output fields, format: `Metadata Key = output field name`. Must contain at least one entry. |
+| metadata_fields | map  | conditional |       -       | Mapping from metadata keys to output field names: `Metadata Key = output field name`. Required without per-table rules; each per-table entry requires a non-empty map. |
 | table_match_regex | string |    no    |     `.*`      | Regex of the table paths that the transform level rule applies to. |
-| table_transform | array |    no    |       -       | Per-table rules, see [Multi-Table Transform](transform-multi-table.md). |
+| table_transform | array |    no    | `[]` | Per-table rules, see [Multi-Table Transform](transform-multi-table.md). |
 | rule_match_mode | string |    no    | `FIRST_MATCH` | How multiple `table_transform` entries with the same `table_path` are evaluated. |
 
 ### metadata_fields [map]
 
-Defines the mapping relationship between metadata fields and output fields.
+Defines the mapping relationship between metadata fields and output fields. A non-empty map is required when `table_transform` is absent or empty, and in each per-table entry. With per-table rules, omit the transform-level map to leave unmatched tables unchanged.
 
 **Configuration Format:**
 ```hocon
@@ -165,9 +167,21 @@ metadata_fields {
 ```
 
 **Notes:**
-- The left side must be a globally supported metadata Key (see the tables above) or a key declared in the input table `MetadataSchema`, and is strictly case-sensitive
+- The left side must be a globally supported metadata Key (see the tables above) or a key declared in the input table `MetadataSchema`, and is strictly case-sensitive. Besides `Database`, `Table` and `RowKind`, the key must also be declared in the input table's `MetadataSchema`, otherwise the job fails when the output schema is built
 - The right side is a custom output field name, which cannot duplicate existing field names
 - You can select only the metadata fields you need, not all of them must be configured
+
+### table_match_regex [string]
+
+Regex of the table paths that the transform level rule applies to. The default `.*` matches every table.
+
+### table_transform [array]
+
+Per-table rules, see [Multi-Table Transform](transform-multi-table.md). Each entry must have a `table_path` and a non-empty `metadata_fields` map. Entries take precedence over the transform-level `metadata_fields` for tables whose exact `table_path` matches.
+
+### rule_match_mode [string]
+
+Controls repeated `table_path` entries. If omitted, the default is `FIRST_MATCH`, but duplicate paths are rejected. Explicit `FIRST_MATCH` keeps only the first matching entry; `ALL_MATCH` applies matching entries in configuration order, each receiving the previous entry's output.
 
 ### Knowledge Sync Projection Example
 
@@ -190,6 +204,102 @@ transform {
 ```
 
 After this transform, downstream components can read `document_id`, `chunk_id`, and `chunk_hash` as regular physical fields in the input schema.
+
+## Multi-Table Configuration
+
+Metadata supports multi-table transform through the same common options described in [Multi-Table Transform](transform-multi-table.md).
+
+In multi-table mode, `table_transform` entries take precedence over the transform-level rule. A table matched by a `table_transform` entry uses that entry's `metadata_fields`. Tables not matched by any entry fall back to the transform-level rule if `table_match_regex` matches and transform-level `metadata_fields` is configured. If no rule applies, the table is passed through unchanged.
+
+If only `table_transform` entries are provided (no transform-level `metadata_fields`), the configuration is valid and all unmatched tables are passed through unchanged. Use this form to project metadata for only some tables.
+
+Examples below use FakeSource with two tables and Console sink to demonstrate both default and per-table override configurations.
+
+### Default Rule with Per-Table Override
+
+This example applies a default `RowKind` mapping to all tables, but overrides it for `fake.table2` to use a different output field name.
+
+```hocon
+env {
+  job.mode = "BATCH"
+  parallelism = 1
+}
+
+source {
+  FakeSource {
+    tables_configs = [
+      {
+        row.num = 1
+        schema = {
+          table = "fake.table1"
+          fields {
+            id = int
+          }
+        }
+      },
+      {
+        row.num = 1
+        schema = {
+          table = "fake.table2"
+          fields {
+            id = int
+          }
+        }
+      }
+    ]
+    plugin_output = "fake"
+  }
+}
+
+transform {
+  Metadata {
+    plugin_input = "fake"
+    plugin_output = "metadata"
+    metadata_fields = {
+      RowKind = "default_op"
+    }
+    table_transform = [
+      {
+        table_path = "fake.table2"
+        metadata_fields = {
+          RowKind = "special_op"
+        }
+      }
+    ]
+  }
+}
+
+sink {
+  Console {
+    plugin_input = "metadata"
+  }
+}
+```
+
+Expected output columns: `fake.table1` -> `id`, `default_op`; `fake.table2` -> `id`, `special_op`. Both get `+I` as the RowKind value for FakeSource INSERT rows.
+
+### Per-Table Rules Only
+
+To project metadata for only one table, replace the `transform` section of the job above with the following. Without transform-level `metadata_fields`, unmatched tables pass through unchanged:
+
+```hocon
+transform {
+  Metadata {
+    plugin_input = "fake"
+    plugin_output = "metadata"
+    table_transform = [
+      {
+        table_path = "fake.table1"
+        metadata_fields = {
+          RowKind = "op"
+        }
+      }
+    ]
+  }
+}
+```
+
+Expected output: `fake.table1` gets an additional `op` column; `fake.table2` remains unchanged with only `id`.
 
 ## Complete Examples
 
