@@ -81,10 +81,14 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
     private static final int PARTITIONS = 4;
     private static final int ROWS_PER_PARTITION = 25;
     private static final String PARTITIONED_SINK_TOPIC = "topic-it-partitioned-sink";
+    // The hash of this name puts the first partition on reader 0 when the parallelism is 2
+    private static final String NON_PARTITIONED_TOPIC = "my-topic";
+    private static final String NON_PARTITIONED_SINK_TOPIC = "topic-it-non-partitioned-sink";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private PulsarContainer pulsarContainer;
     private PulsarClient client;
     private Producer<byte[]> producer;
+    private Producer<byte[]> nonPartitionedProducer;
     private final List<Producer<byte[]>> partitionProducers = new ArrayList<>();
 
     private static final SeaTunnelRowType SEATUNNEL_ROW_TYPE =
@@ -139,6 +143,7 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
                 .atMost(180, TimeUnit.SECONDS)
                 .untilAsserted(this::initTopic);
         producePartitionedData();
+        produceNonPartitionedData();
     }
 
     @Override
@@ -146,6 +151,7 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
         for (Producer<byte[]> partitionProducer : partitionProducers) {
             partitionProducer.close();
         }
+        nonPartitionedProducer.close();
         producer.close();
         client.close();
         pulsarContainer.close();
@@ -180,6 +186,13 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    /** Writes one row to a topic without partitions. The producer stays open until tearDown. */
+    private void produceNonPartitionedData() throws Exception {
+        nonPartitionedProducer =
+                client.newProducer(Schema.BYTES).topic(NON_PARTITIONED_TOPIC).create();
+        nonPartitionedProducer.send("{\"id\":0}".getBytes(StandardCharsets.UTF_8));
+    }
+
     private void produceData() {
 
         try {
@@ -212,21 +225,39 @@ public class PulsarBatchIT extends TestSuiteBase implements TestResource {
      */
     @TestTemplate
     void testPulsarBatchWithPartitionedTopic(TestContainer container) throws Exception {
+        assertEachIdOnce(
+                container,
+                "/batch_pulsar_partitioned_to_pulsar.conf",
+                PARTITIONED_SINK_TOPIC,
+                PARTITIONS * ROWS_PER_PARTITION);
+    }
+
+    /** With two readers, a topic without partitions must still be read by one of them. */
+    @TestTemplate
+    void testPulsarBatchWithNonPartitionedTopicAndTwoReaders(TestContainer container)
+            throws Exception {
+        assertEachIdOnce(
+                container,
+                "/batch_pulsar_non_partitioned_to_pulsar.conf",
+                NON_PARTITIONED_SINK_TOPIC,
+                1);
+    }
+
+    /** Runs the job and checks that the sink topic gets each id from 0 to rows - 1 once. */
+    private void assertEachIdOnce(
+            TestContainer container, String confFile, String sinkTopic, int rows) throws Exception {
         // Subscribe before the job starts, so the consumer gets only the rows of this run.
         try (Consumer<byte[]> consumer =
                 client.newConsumer()
-                        .topic(PARTITIONED_SINK_TOPIC)
-                        .subscriptionName("e2e-partitioned-check-" + UUID.randomUUID())
+                        .topic(sinkTopic)
+                        .subscriptionName("e2e-check-" + UUID.randomUUID())
                         .subscriptionInitialPosition(SubscriptionInitialPosition.Latest)
                         .subscribe()) {
-            Container.ExecResult execResult =
-                    container.executeJob("/batch_pulsar_partitioned_to_pulsar.conf");
+            Container.ExecResult execResult = container.executeJob(confFile);
             Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
 
             Map<Integer, Long> expected =
-                    IntStream.range(0, PARTITIONS * ROWS_PER_PARTITION)
-                            .boxed()
-                            .collect(Collectors.toMap(id -> id, id -> 1L));
+                    IntStream.range(0, rows).boxed().collect(Collectors.toMap(id -> id, id -> 1L));
             Assertions.assertEquals(expected, readIdCounts(consumer, expected.size()));
         }
     }
