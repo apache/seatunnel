@@ -202,9 +202,18 @@ public class BsonToRowDataConverters implements Serializable {
                     @Override
                     public Object apply(BsonValue bsonValue) {
                         DecimalType decimalType = (DecimalType) type;
-                        BigDecimal decimalValue = convertToBigDecimal(bsonValue);
-                        return fromBigDecimal(
-                                decimalValue, decimalType.getPrecision(), decimalType.getScale());
+                        int precision = decimalType.getPrecision();
+                        int scale = decimalType.getScale();
+                        BigDecimal rounded =
+                                fromBigDecimal(convertToBigDecimal(bsonValue), precision, scale);
+                        if (rounded == null) {
+                            throw new MongodbConnectorException(
+                                    UNSUPPORTED_DATA_TYPE,
+                                    String.format(
+                                            "Rounded value exceeds the precision of DECIMAL(%d,%d)",
+                                            precision, scale));
+                        }
+                        return rounded;
                     }
                 };
             case ARRAY:
@@ -343,11 +352,7 @@ public class BsonToRowDataConverters implements Serializable {
     public static BigDecimal fromBigDecimal(BigDecimal bd, int precision, int scale) {
         bd = bd.setScale(scale, RoundingMode.HALF_UP);
         if (bd.precision() > precision) {
-            throw new MongodbConnectorException(
-                    UNSUPPORTED_DATA_TYPE,
-                    String.format(
-                            "Rounded value exceeds the precision of DECIMAL(%d,%d)",
-                            precision, scale));
+            return null;
         }
         return bd;
     }
