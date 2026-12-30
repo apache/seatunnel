@@ -27,6 +27,7 @@ import org.apache.seatunnel.transform.common.TransformLevelRuleAssertions;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -52,6 +53,46 @@ class FieldMapperTransformFactoryTest {
         fieldMapper.put("old_name", "new_name");
         cfg.put("field_mapper", fieldMapper);
         Assertions.assertDoesNotThrow(() -> validate(cfg));
+    }
+
+    @Test
+    void testDuplicateTargetsFail() {
+        assertDuplicateTarget(Collections.singletonMap("field_mapper", duplicateTargets()));
+    }
+
+    @Test
+    void testDuplicateTargetsInSecondTableFail() {
+        Map<String, Object> second = tableRule();
+        second.put("table_path", "test.second");
+        second.put("field_mapper", duplicateTargets());
+        OptionValidationException error =
+                assertDuplicateTarget(
+                        Collections.singletonMap(
+                                "table_transform", Arrays.asList(tableRule(), second)));
+        Assertions.assertTrue(error.getMessage().contains("test.second"), error.getMessage());
+    }
+
+    @Test
+    void testTablesCanReuseOutputNames() {
+        Map<String, Object> second = tableRule();
+        second.put("table_path", "test.second");
+        second.put("field_mapper", Collections.singletonMap("name", "name"));
+        validate(Collections.singletonMap("table_transform", Arrays.asList(tableRule(), second)));
+    }
+
+    private Map<String, String> duplicateTargets() {
+        Map<String, String> mapping = new HashMap<>();
+        mapping.put("a", "x");
+        mapping.put("b", "x");
+        return mapping;
+    }
+
+    private OptionValidationException assertDuplicateTarget(Map<String, Object> config) {
+        OptionValidationException error =
+                Assertions.assertThrows(OptionValidationException.class, () -> validate(config));
+        Assertions.assertTrue(error.getMessage().contains("field_mapper"), error.getMessage());
+        Assertions.assertTrue(error.getMessage().contains("'x'"), error.getMessage());
+        return error;
     }
 
     @Test

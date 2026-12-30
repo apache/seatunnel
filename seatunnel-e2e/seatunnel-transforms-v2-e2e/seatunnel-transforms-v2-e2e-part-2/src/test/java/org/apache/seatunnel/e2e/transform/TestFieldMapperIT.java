@@ -40,6 +40,18 @@ public class TestFieldMapperIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testDuplicateOutputNames(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result =
+                container.executeJob("/field_mapper_transform/duplicate_output_names.conf");
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertNotEquals(0, result.getExitCode(), output);
+        Assertions.assertTrue(
+                output.contains("Duplicate output field 'x' in FieldMapper option 'field_mapper'"),
+                output);
+    }
+
+    @TestTemplate
     public void testFieldMapperMultiTable(TestContainer container)
             throws IOException, InterruptedException {
         Container.ExecResult execResult =

@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -34,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -105,6 +107,40 @@ class FieldMapperTransformTest {
                         new HashMap<>(),
                         Collections.singletonList("key1"),
                         "comment");
+    }
+
+    @Test
+    void testDistinctTargetsPreserveValuesAndTypes() {
+        CatalogTable input =
+                CatalogTable.of(
+                        TableIdentifier.of("catalog", TablePath.DEFAULT),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "a", BasicType.STRING_TYPE, 10L, true, null, null))
+                                .column(
+                                        PhysicalColumn.of(
+                                                "b", BasicType.INT_TYPE, 0L, true, null, null))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        null);
+        Map<String, String> mapping = new LinkedHashMap<>();
+        mapping.put("b", "x");
+        mapping.put("a", "a");
+        FieldMapperTransform transform =
+                new FieldMapperTransform(
+                        FieldMapperTransformConfig.of(
+                                ReadonlyConfig.fromMap(
+                                        Collections.singletonMap(FIELD_MAPPER.key(), mapping))),
+                        input);
+
+        TableSchema output = transform.getProducedCatalogTable().getTableSchema();
+        Assertions.assertArrayEquals(new String[] {"x", "a"}, output.getFieldNames());
+        Assertions.assertEquals(BasicType.INT_TYPE, output.getColumns().get(0).getDataType());
+        Assertions.assertEquals(BasicType.STRING_TYPE, output.getColumns().get(1).getDataType());
+        SeaTunnelRow row = transform.map(new SeaTunnelRow(new Object[] {"A", 42}));
+        Assertions.assertArrayEquals(new Object[] {42, "A"}, row.getFields());
     }
 
     @Test
