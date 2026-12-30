@@ -1709,6 +1709,128 @@ public class KafkaIT extends AbstractKafkaIT {
     }
 
     @TestTemplate
+    @DisabledOnContainer(
+            type = {EngineType.SPARK, EngineType.FLINK},
+            value = {})
+    public void testSignedAvroTinyintAfterCheckpointRestore(TestContainer container)
+            throws Exception {
+        String prefix = startModeTopic(container, "signed-avro");
+        String source = prefix + "_source";
+        String sink = prefix + "_sink";
+        createKafkaTopic(source);
+        createKafkaTopic(sink);
+        long id = System.currentTimeMillis();
+        String jobId = Long.toString(id);
+        String restoredId = Long.toString(id + 1);
+        List<String> variables = buildKafkaRestoreVariables(source, sink, prefix + "_group");
+        String config = "/avro/kafka_signed_tinyint_restore.conf";
+
+        Map<Integer, Integer> committed = new HashMap<>();
+        committed.put(1, -128);
+        committed.put(2, 127);
+        Map<Integer, Integer> inFlight = new HashMap<>(committed);
+        inFlight.put(3, -1);
+        inFlight.put(4, -42);
+        sendTextRecordAndWait(source, "1,-128");
+        sendTextRecordAndWait(source, "2,127");
+        CompletableFuture<Container.ExecResult> initial =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(
+                                        config, jobId, variables.toArray(new String[0]));
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+        try {
+            awaitJobRunning(container, jobId);
+            awaitSignedRows(sink, IsolationLevel.READ_COMMITTED, committed);
+            Awaitility.await()
+                    .atMost(10, SECONDS)
+                    .until(() -> container.getCompletedCheckpointCount(jobId) > 0);
+            sendTextRecordAndWait(source, "3,-1");
+            sendTextRecordAndWait(source, "4,-42");
+            // The broker has received the second transaction, but no checkpoint has committed it.
+            awaitSignedRows(sink, IsolationLevel.READ_UNCOMMITTED, inFlight);
+            Assertions.assertEquals(committed, readSignedRows(sink, IsolationLevel.READ_COMMITTED));
+        } finally {
+            assertCommandSucceeded("Cancel initial job", container.cancelJob(jobId));
+            assertCommandSucceeded("Initial job", waitForJobResult(initial));
+        }
+        Assertions.assertEquals(committed, readSignedRows(sink, IsolationLevel.READ_COMMITTED));
+
+        Map<Integer, Integer> expected = new HashMap<>(inFlight);
+        expected.put(5, -64);
+        expected.put(6, 0);
+        CompletableFuture<Container.ExecResult> restored =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.restoreJobWithCheckpoint(
+                                        config, jobId, restoredId, variables);
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+        try {
+            awaitJobRunning(container, restoredId);
+            sendTextRecordAndWait(source, "5,-64");
+            sendTextRecordAndWait(source, "6,0");
+            awaitSignedRows(sink, IsolationLevel.READ_COMMITTED, expected);
+        } finally {
+            assertCommandSucceeded("Cancel restored job", container.cancelJob(restoredId));
+            assertCommandSucceeded("Restored job", waitForJobResult(restored));
+        }
+        Assertions.assertEquals(expected, readSignedRows(sink, IsolationLevel.READ_COMMITTED));
+    }
+
+    private void awaitSignedRows(
+            String topic, IsolationLevel isolation, Map<Integer, Integer> expected) {
+        Awaitility.await()
+                .pollInterval(1, SECONDS)
+                .atMost(2, MINUTES)
+                .untilAsserted(
+                        () -> Assertions.assertEquals(expected, readSignedRows(topic, isolation)));
+    }
+
+    private Map<Integer, Integer> readSignedRows(String topic, IsolationLevel isolation)
+            throws IOException {
+        // Decode the wire int directly. Narrowing it to a byte would also accept 255 for -1.
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "delta"},
+                        new SeaTunnelDataType<?>[] {BasicType.INT_TYPE, BasicType.INT_TYPE});
+        AvroDeserializationSchema decoder =
+                new AvroDeserializationSchema(
+                        CatalogTableUtil.getCatalogTable("", "", "", "test", rowType));
+        Properties properties = kafkaByteConsumerConfig();
+        properties.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, false);
+        properties.put(
+                ConsumerConfig.ISOLATION_LEVEL_CONFIG, isolation.name().toLowerCase(Locale.ROOT));
+        Map<Integer, Integer> rows = new HashMap<>();
+        try (KafkaConsumer<byte[], byte[]> consumer = new KafkaConsumer<>(properties)) {
+            TopicPartition partition = new TopicPartition(topic, 0);
+            consumer.assign(Collections.singletonList(partition));
+            consumer.seek(partition, 0L);
+            long end = consumer.endOffsets(Collections.singletonList(partition)).get(partition);
+            long deadline = System.nanoTime() + SECONDS.toNanos(15);
+            // Commit and abort markers advance position without yielding a record.
+            while (consumer.position(partition) < end) {
+                Assertions.assertTrue(System.nanoTime() < deadline, "Timed out reading " + topic);
+                for (ConsumerRecord<byte[], byte[]> record :
+                        consumer.poll(Duration.ofMillis(200))) {
+                    SeaTunnelRow row = decoder.deserialize(record.value());
+                    Integer id = (Integer) row.getField(0);
+                    Assertions.assertFalse(rows.containsKey(id), "Duplicate id " + id);
+                    rows.put(id, (Integer) row.getField(1));
+                }
+            }
+        }
+        return rows;
+    }
+
+    @TestTemplate
     @DisabledOnContainer(value = {TestContainerId.SPARK_2_4})
     public void testKafkaAvroToAssert(TestContainer container)
             throws IOException, InterruptedException {

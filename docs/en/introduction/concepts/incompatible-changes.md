@@ -5,6 +5,15 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Avro preserves the sign of `TINYINT` values
+
+SeaTunnel writes `TINYINT` as an Avro `int`. Earlier writers encoded values from `-128` through `-1`
+as `128` through `255`. After the upgrade, a new record with `-1` contains `-1` instead of `255`.
+Existing files and Kafka messages retain their original values.
+
+If your consumer subtracts `256` to recover the sign, apply that correction only to values in
+`128` through `255` from historical `TINYINT` fields. Read new signed values directly.
+
 ### Tablestore source completion and recovery
 
 `BATCH` now uses `BaseData` and waits for Tablestore to confirm the full read before finishing.
