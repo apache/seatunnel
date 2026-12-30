@@ -688,12 +688,15 @@ def _check_verdict(proc: subprocess.CompletedProcess[str]) -> str:
     """Read the static ConfigValidationResult. Exit 1 alone can also mean JVM startup failed."""
     from .memory import redact_credentials
 
-    diagnostic = proc.stderr.strip()
+    stdout = ""
     try:
         result = json.loads(proc.stdout)
     except (ValueError, RecursionError):
-        diagnostic = diagnostic or proc.stdout.strip()
         result = None
+        # A JVM startup error can be plain text. Do not echo a partial JSON object.
+        raw = proc.stdout.strip()
+        if not re.match(r"^(?:\[\s*)?\{", raw):
+            stdout = raw
 
     if (
         isinstance(result, dict)
@@ -720,17 +723,28 @@ def _check_verdict(proc: subprocess.CompletedProcess[str]) -> str:
                 # The starter substitutes this placeholder for a missing exception message.
                 if any(message != "Validation failed" for message in messages):
                     return "FAIL: " + "\n".join(messages)
-    if isinstance(result, dict) and not diagnostic:
+    if isinstance(result, dict):
         for key in ("error", "message"):
             message = result.get(key)
             if isinstance(message, str) and message.strip():
-                diagnostic = message.strip()
+                stdout = message.strip()
                 break
 
-    # Older launchers may print plain text (or nothing) even on exit 0. Keep
-    # diagnostics for the user, but never send them to the repair loop.
+    # A notice on stderr can accompany the actual error on stdout. Redact before
+    # trimming so the key identifying a credential cannot be cut off first.
+    stderr = redact_credentials(proc.stderr.strip())
+    stdout = redact_credentials(stdout)
+    limit = 500
+    if stderr and stdout and stderr != stdout:
+        # Keep both tails and let a short stream give the other more room.
+        reserved = min(len(stdout), limit // 2)
+        stderr = stderr[-(limit - reserved - 1):]
+        stdout = stdout[-(limit - len(stderr) - 1):]
+        diagnostic = f"{stderr}\n{stdout}"
+    else:
+        diagnostic = (stderr or stdout)[-limit:]
     reason = f"ERROR: no usable --check JSON result (exit {proc.returncode})"
-    return f"{reason}: {redact_credentials(diagnostic)[-500:]}" if diagnostic else reason
+    return f"{reason}: {diagnostic}" if diagnostic else reason
 
 
 def _engine_rejection(dryrun: dict) -> str | None:

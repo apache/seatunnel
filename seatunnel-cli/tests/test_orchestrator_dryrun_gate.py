@@ -395,6 +395,40 @@ class LauncherFailureIsNotAnEngineVerdictTest(unittest.TestCase):
                 self.assertNotIn("example-secret", result["summary"])
                 self.assertIsNone(_engine_rejection(result))
 
+    def test_jvm_notice_does_not_hide_a_launcher_error_on_stdout(self):
+        notice = "Picked up JAVA_TOOL_OPTIONS: -Ddb.password=private-value"
+        error = "Initial heap size exceeds maximum, token=private-token"
+        for stdout in (error, json.dumps({"error": error, "config": "private-config"})):
+            with self.subTest(stdout=stdout):
+                path = self._launcher(
+                    f"echo {shlex.quote(notice)} >&2\necho {shlex.quote(stdout)}\nexit 1\n"
+                )
+                result = self._run(path)
+                self.assertIn("INCOMPLETE", result["summary"])
+                self.assertIn("Picked up JAVA_TOOL_OPTIONS", result["phase2_check"])
+                self.assertIn("Initial heap size", result["phase2_check"])
+                self.assertNotIn("private-", result["summary"])
+                self.assertIsNone(_engine_rejection(result))
+
+    def test_long_launcher_diagnostics_keep_both_tails_within_the_limit(self):
+        padding = "x" * 600
+        path = self._launcher(f"echo '{padding} stderr' >&2\necho '{padding} stdout'\nexit 1\n")
+        result = self._run(path)
+        detail = result["phase2_check"].split("(exit 1): ", 1)[1]
+        self.assertLessEqual(len(detail), 500)
+        self.assertIn("stderr", detail)
+        self.assertIn("stdout", detail)
+        self.assertIsNone(_engine_rejection(result))
+
+    def test_incomplete_json_is_not_echoed_with_the_launcher_diagnostic(self):
+        path = self._launcher(
+            'echo "launcher stopped" >&2\necho \'{"token":"private-value",\'\nexit 1\n'
+        )
+        result = self._run(path)
+        self.assertIn("launcher stopped", result["summary"])
+        self.assertNotIn("private-value", result["summary"])
+        self.assertIsNone(_engine_rejection(result))
+
     def test_nullable_error_fields_are_required_even_when_unavailable(self):
         error = {
             "location": None, "plugin": None, "optionPath": None,
