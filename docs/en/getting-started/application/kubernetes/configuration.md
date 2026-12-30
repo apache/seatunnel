@@ -97,11 +97,14 @@ The master uses the same timeout separately for workers.
 :::
 
 :::note
-Master HTTP/HTTPS follows `seatunnel.yaml` (workers always disable both). Unlike
-`application.master.port`, `application.master.http-port` only publishes the headless Service
-port and fails master startup if HTTP is disabled, dynamic port is enabled, or the port differs.
-The bundled `seatunnel.yaml` enables HTTP on `8080` without auth; disable it when unused, or
-enable basic auth from a Secret (not a ConfigMap) with `NetworkPolicy`.
+The master and workers use the HTTP and HTTPS settings in `seatunnel.yaml`.
+`application.master.http-port` publishes the `http` port only on the master headless Service.
+Leaving it unset keeps the Pod listeners unchanged. If you set it, the master fails to start
+when HTTP is disabled, dynamic ports are enabled, or the configured HTTP port differs.
+
+The bundled `seatunnel.yaml` enables HTTP on port `8080` without authentication on every Pod.
+Disable unused listeners. For endpoints you keep, enable basic auth using a Secret and restrict
+access to both master and worker Pods with `NetworkPolicy`.
 :::
 
 ## Images and registry credentials

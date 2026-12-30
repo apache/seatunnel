@@ -213,7 +213,7 @@ class SeatunnelApplicationConfigTest {
     }
 
     @Test
-    void preservesMasterHttpConfigAndValidatesServicePortWhileWorkerDisablesHttp() {
+    void preservesMasterHttpConfigAndValidatesServicePort() {
         Map<String, String> enabledOptions = new HashMap<>();
         enabledOptions.put("application.master.port", "5901");
         enabledOptions.put("application.worker.slots", "4");
@@ -307,19 +307,41 @@ class SeatunnelApplicationConfigTest {
         assertTrue(directMaster.getEngineConfig().getHttpConfig().isEnabled());
         assertEquals(18081, directMaster.getEngineConfig().getHttpConfig().getPort());
         assertTrue(directMaster.getEngineConfig().getHttpConfig().isEnableHttps());
+    }
 
-        // Workers unconditionally disable HTTP and HTTPS without mutating defaults or prior config.
+    @Test
+    void preservesWorkerHttpAndHttpsSettings() {
         SeaTunnelConfig worker = new SeaTunnelConfig();
-        HttpConfig workerHttp = new HttpConfig();
-        workerHttp.setEnabled(true);
-        workerHttp.setEnableHttps(true);
-        workerHttp.setPort(18080);
-        worker.getEngineConfig().setHttpConfig(workerHttp);
+        HttpConfig http = new HttpConfig();
+        http.setEnabled(true);
+        http.setPort(18080);
+        http.setEnableHttps(true);
+        http.setHttpsPort(18443);
+        http.setEnableBasicAuth(true);
+        worker.getEngineConfig().setHttpConfig(http);
+
         SeatunnelApplicationConfig.configure(worker, "unique-application", "master:5801", 3);
+
+        HttpConfig configured = worker.getEngineConfig().getHttpConfig();
+        assertTrue(configured.isEnabled());
+        assertEquals(18080, configured.getPort());
+        assertTrue(configured.isEnableHttps());
+        assertEquals(18443, configured.getHttpsPort());
+        assertTrue(configured.isEnableBasicAuth());
+    }
+
+    @Test
+    void keepsDisabledWorkerListenersOff() {
+        SeaTunnelConfig worker = new SeaTunnelConfig();
+        HttpConfig http = new HttpConfig();
+        http.setEnabled(false);
+        http.setEnableHttps(false);
+        worker.getEngineConfig().setHttpConfig(http);
+
+        SeatunnelApplicationConfig.configure(worker, "unique-application", "master:5801", 3);
+
         assertFalse(worker.getEngineConfig().getHttpConfig().isEnabled());
         assertFalse(worker.getEngineConfig().getHttpConfig().isEnableHttps());
-        assertTrue(workerHttp.isEnabled());
-        assertTrue(workerHttp.isEnableHttps());
     }
 
     @Test

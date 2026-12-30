@@ -267,12 +267,11 @@ public final class SeatunnelApplicationConfig {
     /**
      * Selects application membership, node role, fixed slots and distribution-local connector jars.
      *
-     * <p>A null master address configures the sole master, preserving the {@link HttpConfig} loaded
-     * from {@code seatunnel.yaml}. Workers require the specified master, cannot start an
-     * independent cluster, and disable HTTP and HTTPS listeners. Both roles use TCP discovery
-     * without inherited session peers, zero backup replicas and lifecycle hooks owned by the
-     * application runtime. This method mutates only the supplied configuration and does not
-     * transfer its ownership.
+     * <p>A null master address configures the sole master. Workers require the specified master and
+     * cannot start an independent cluster. Both roles preserve the {@link HttpConfig} loaded from
+     * {@code seatunnel.yaml} and use TCP discovery without inherited session peers, zero backup
+     * replicas and lifecycle hooks owned by the application runtime. This method mutates only the
+     * supplied configuration and does not transfer its ownership.
      *
      * @param config exclusively owned configuration to prepare before member startup
      * @param clusterName nonempty identity shared only by this application's members
@@ -319,12 +318,6 @@ public final class SeatunnelApplicationConfig {
         ConnectorJarStorageConfig jars = new ConnectorJarStorageConfig();
         jars.setEnable(false);
         config.getEngineConfig().setConnectorJarStorageConfig(jars);
-        if (worker) {
-            HttpConfig http = new HttpConfig();
-            http.setEnabled(false);
-            http.setEnableHttps(false);
-            config.getEngineConfig().setHttpConfig(http);
-        }
         SlotServiceConfig slotConfig = new SlotServiceConfig();
         slotConfig.setDynamicSlot(false);
         slotConfig.setSlotNum(slots);

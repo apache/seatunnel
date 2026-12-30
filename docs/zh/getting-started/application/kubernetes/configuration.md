@@ -94,10 +94,14 @@ Application Mode 在提交机上读取部署文件（`-a`，包含 `application.
 :::
 
 :::note
-Master 的 HTTP/HTTPS 跟随 `seatunnel.yaml`（Worker 始终禁用）。与 `application.master.port`
-不同，`application.master.http-port` 只发布 headless Service 端口；若 `seatunnel.yaml` 未开启
-HTTP、开启了动态端口或端口不一致，Master 启动时报错。默认 `seatunnel.yaml` 开启无鉴权 `8080`，不需
-要请关闭，或通过 Secret（勿用 ConfigMap）配置 Basic Auth 并配合 `NetworkPolicy`。
+Master 和 Worker 都按 `seatunnel.yaml` 配置 HTTP 和 HTTPS。
+`application.master.http-port` 只在 Master 的 headless Service 上发布 `http` 端口。
+不设置此项时，Pod 仍按原配置监听。设置后，如果 HTTP 未开启、启用了动态端口或 HTTP
+端口与该配置不一致，Master 会提示错误并停止启动。
+
+随包提供的 `seatunnel.yaml` 会在每个 Pod 的 `8080` 端口开启无需认证的 HTTP 服务。
+请关闭不用的监听端口。如需保留，请用 Secret 配置 Basic Auth，并通过 `NetworkPolicy`
+限制对 Master 和 Worker Pod 的访问。
 :::
 
 ## 镜像与凭据

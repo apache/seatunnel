@@ -73,4 +73,4 @@ Job 会一直处于 `Active`，`status --wait` 会持续轮询；可以用 `--wa
 - 不在日志中暴露 Connector 凭据，优先使用 Connector、文件系统或集群支持的凭据机制。
 - 将 `kubernetes.kubeconfig` 写入权限受限的部署配置文件，或使用 Kubernetes SDK 默认配置。不要通过 `-D` 传递，因为提交主机上的其他用户可能看到命令行参数。
 - 使用 NetworkPolicy 时仅放行需要的 Hazelcast 和外部数据系统流量。
-- Master 的 HTTP/HTTPS 跟随 `seatunnel.yaml`（默认开启无鉴权 `8080`）。不需要请关闭，或通过 Secret（勿用 ConfigMap）开启 Basic Auth 并在 NetworkPolicy 中限制访问。
+- 随包提供的 `seatunnel.yaml` 会在 Master 和每个 Worker 的 `8080` 端口开启无需认证的 HTTP 服务。如不需要，请关闭 HTTP。如需使用，请用 Secret 配置 Basic Auth，并通过 `NetworkPolicy` 限制对所有应用 Pod 的访问。

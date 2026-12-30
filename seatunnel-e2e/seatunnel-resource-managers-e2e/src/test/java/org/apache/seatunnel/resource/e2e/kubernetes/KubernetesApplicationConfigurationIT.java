@@ -372,13 +372,8 @@ public class KubernetesApplicationConfigurationIT extends AbstractKubernetesAppl
                                 + "/services/http:"
                                 + application.getClusterId()
                                 + ":18080/proxy/overview");
-                assertOverviewAvailable(
-                        application,
-                        "/api/v1/namespaces/"
-                                + namespace
-                                + "/pods/"
-                                + master.getMetadata().getName()
-                                + ":18080/proxy/overview");
+                assertPodOverviewAvailable(application, master);
+                assertPodOverviewAvailable(application, workers(application).get(0));
                 assertRestSubmitRejected(
                         application,
                         "/api/v1/namespaces/"
@@ -393,7 +388,7 @@ public class KubernetesApplicationConfigurationIT extends AbstractKubernetesAppl
     }
 
     @Test
-    void keepsMasterHttpEnabledWithoutServicePortWhenMasterHttpPortIsUnset() throws Exception {
+    void keepsMasterAndWorkerHttpEnabledWithoutServicePort() throws Exception {
         ApplicationSpecification withoutServicePort =
                 specification("configuration-http").toBuilder().masterHttpPort(null).build();
         try (KubernetesApplicationClient application =
@@ -406,17 +401,23 @@ public class KubernetesApplicationConfigurationIT extends AbstractKubernetesAppl
                 assertFalse(
                         service.getSpec().getPorts().stream()
                                 .anyMatch(port -> "http".equals(port.getName())));
-                assertOverviewAvailable(
-                        application,
-                        "/api/v1/namespaces/"
-                                + namespace
-                                + "/pods/"
-                                + master.getMetadata().getName()
-                                + ":18080/proxy/overview");
+                assertPodOverviewAvailable(application, master);
+                assertPodOverviewAvailable(application, workers(application).get(0));
             } finally {
                 cancelAndAwait(application);
             }
         }
+    }
+
+    private static void assertPodOverviewAvailable(
+            KubernetesApplicationClient application, V1Pod pod) {
+        assertOverviewAvailable(
+                application,
+                "/api/v1/namespaces/"
+                        + namespace
+                        + "/pods/"
+                        + pod.getMetadata().getName()
+                        + ":18080/proxy/overview");
     }
 
     private static void assertOverviewAvailable(
