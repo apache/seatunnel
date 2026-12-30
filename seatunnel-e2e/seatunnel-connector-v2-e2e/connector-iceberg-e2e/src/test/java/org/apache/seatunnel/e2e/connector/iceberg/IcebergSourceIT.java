@@ -359,12 +359,13 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
                 continue;
             }
             String row = line.substring(marker + ROW_MARKER.length());
-            String[] fields = row.split(", ");
-            Assertions.assertTrue(fields.length > 1, "unexpected Console row layout: " + row);
+            // Both snapshot projections skip f8. Keep commas inside the f12 and f13 byte
+            // arrays and stop splitting after f13, before the remaining complex fields.
+            String[] fields = row.split(", (?![^\\[\\]]*\\])", 13);
+            Assertions.assertEquals(13, fields.length, "unexpected Console row layout: " + row);
             long id = Long.parseLong(fields[1]);
             String expectedBinary = id % 2 == 0 ? "[1, 2, 3, 4]" : "[1, 2]";
-            Assertions.assertTrue(
-                    row.contains(", " + expectedBinary + ", "), "Unexpected f13 bytes in " + row);
+            Assertions.assertEquals(expectedBinary, fields[11], "Unexpected f13 bytes in " + row);
             ids.add(id);
         }
         Collections.sort(ids);
