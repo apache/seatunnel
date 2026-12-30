@@ -32,10 +32,18 @@ import com.hazelcast.instance.impl.HazelcastInstanceProxy;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.cluster.Joiner;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 
 /**
@@ -195,6 +203,58 @@ class LiteNodeDropOutTcpIpJoinerTest {
         } finally {
             instance.shutdown();
         }
+    }
+
+    /**
+     * Members that start together claim mastership at the same time and reject each other. They
+     * must not repeat this in step until the join timeout. The joiner of this test answers a claim
+     * with a small delay, like a network, so that the first claims always overlap.
+     */
+    @Test
+    void membersStartedTogetherShouldFormOneCluster() throws Exception {
+        String clusterName = TestUtils.getClusterName("LiteNodeDropOutTcpIpJoinerTest_together");
+        int firstPort = TestUtils.getAvailablePort();
+        int secondPort = TestUtils.getAvailablePort();
+        while (secondPort == firstPort) {
+            secondPort = TestUtils.getAvailablePort();
+        }
+        String[] members = {HOST + ":" + firstPort, HOST + ":" + secondPort};
+        CyclicBarrier joinTogether = new CyclicBarrier(2);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<HazelcastInstanceImpl>> starts = new ArrayList<>();
+            for (int port : new int[] {firstPort, secondPort}) {
+                Config config = newConfig(clusterName, port, members);
+                config.setProperty("hazelcast.max.join.seconds", "30");
+                config.setProperty("hazelcast.wait.seconds.before.join", "0");
+                starts.add(executor.submit(() -> startTogether(config, joinTogether)));
+            }
+
+            HazelcastInstanceImpl first = starts.get(0).get(60, SECONDS);
+            HazelcastInstanceImpl second = starts.get(1).get(60, SECONDS);
+            Assertions.assertEquals(2, first.node.getClusterService().getMembers().size());
+            Assertions.assertEquals(2, second.node.getClusterService().getMembers().size());
+            Assertions.assertNotEquals(first.node.isMaster(), second.node.isMaster());
+        } finally {
+            executor.shutdownNow();
+            HazelcastInstanceFactory.shutdownAll();
+        }
+    }
+
+    private static HazelcastInstanceImpl startTogether(Config config, CyclicBarrier joinTogether) {
+        HazelcastInstanceProxy proxy =
+                (HazelcastInstanceProxy)
+                        HazelcastInstanceFactory.newHazelcastInstance(
+                                config,
+                                HazelcastInstanceFactory.createInstanceName(config),
+                                new DefaultNodeContext() {
+                                    @Override
+                                    public Joiner createJoiner(Node node) {
+                                        return new DelayedAnswerJoiner(node, joinTogether);
+                                    }
+                                });
+        return proxy.getOriginal();
     }
 
     /** A reachable master must stay excluded when its address is permanently blacklisted. */
@@ -377,6 +437,37 @@ class LiteNodeDropOutTcpIpJoinerTest {
         @Override
         public Joiner createJoiner(Node node) {
             return new CountingBlacklistJoiner(node, blacklistLatch);
+        }
+    }
+
+    /** Starts to join together with the other member and delays the answer to a claim. */
+    private static class DelayedAnswerJoiner extends LiteNodeDropOutTcpIpJoiner {
+
+        private static final long NETWORK_DELAY_MILLIS = 50L;
+
+        private final CyclicBarrier joinTogether;
+
+        private DelayedAnswerJoiner(Node node, CyclicBarrier joinTogether) {
+            super(node);
+            this.joinTogether = joinTogether;
+        }
+
+        @Override
+        public void doJoin() {
+            try {
+                joinTogether.await(30, SECONDS);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            super.doJoin();
+        }
+
+        @Override
+        public boolean isClaimingMastership() {
+            LockSupport.parkNanos(MILLISECONDS.toNanos(NETWORK_DELAY_MILLIS));
+            boolean claiming = super.isClaimingMastership();
+            LockSupport.parkNanos(MILLISECONDS.toNanos(NETWORK_DELAY_MILLIS));
+            return claiming;
         }
     }
 }

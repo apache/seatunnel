@@ -45,6 +45,7 @@ import java.util.LinkedList;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import static com.hazelcast.config.ConfigAccessor.getActiveMemberNetworkConfig;
@@ -250,6 +251,13 @@ public class LiteNodeDropOutTcpIpJoiner extends TcpIpJoiner {
 
                 if (tryClaimMastership(possibleAddresses)) {
                     return;
+                }
+
+                if (!node.isLiteMember()) {
+                    // Members that start together claim mastership at the same time and reject
+                    // each other. Without a random wait they retry in step until the join timeout.
+                    clusterService.blockOnJoin(
+                            ThreadLocalRandom.current().nextLong(1, JOIN_RETRY_WAIT_TIME));
                 }
 
                 clusterService.setMasterAddressToJoin(null);
