@@ -21,7 +21,6 @@ import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTestin
 
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
-import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
@@ -43,12 +42,12 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
-import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
 import static org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager.ALL_WORKERS;
 
 /** Handle each slot request from resource manager */
@@ -56,16 +55,14 @@ public class ResourceRequestHandler {
 
     private static final ILogger LOGGER = Logger.getLogger(ResourceRequestHandler.class);
     private final CompletableFuture<List<SlotProfile>> completableFuture;
-    /*
-     * Cache the slot already request successes, and not request success or not request finished will be null.
-     * The key match with {@link resourceProfile} index. Meaning which value in resultSlotProfiles index is null, the
-     * resourceProfile with same index in resourceProfile haven't requested successes yet.
-     */
+    // Keep every acknowledged slot until the whole round succeeds or rollback finishes.
     private final ConcurrentMap<Integer, SlotProfile> resultSlotProfiles;
     private final ConcurrentMap<Address, WorkerProfile> registerWorker;
     private final Predicate<WorkerProfile> workerFilter;
 
     private static final int MAX_RETRY_TIMES = 3;
+    private static final long INITIAL_RETRY_BACKOFF_MILLIS = 50L;
+    private static final long MAX_RETRY_BACKOFF_MILLIS = 1000L;
 
     private final long jobId;
 
@@ -76,6 +73,14 @@ public class ResourceRequestHandler {
     private final AllocateStrategy allocateStrategy;
 
     private final SlotAllocationStrategy slotAllocationStrategy;
+
+    private final int maxRetryTimes;
+
+    private final long initialRetryBackoffMillis;
+
+    private final long maxRetryBackoffMillis;
+
+    private final AtomicBoolean requestStarted = new AtomicBoolean();
 
     private final AtomicBoolean completionStarted = new AtomicBoolean(false);
 
@@ -108,74 +113,221 @@ public class ResourceRequestHandler {
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy,
             Predicate<WorkerProfile> workerFilter) {
-        this.workerFilter = workerFilter;
+        this(
+                jobId,
+                resourceProfile,
+                registerWorker,
+                resourceManager,
+                slotAllocationStrategy,
+                workerFilter,
+                MAX_RETRY_TIMES,
+                INITIAL_RETRY_BACKOFF_MILLIS,
+                MAX_RETRY_BACKOFF_MILLIS);
+    }
+
+    @VisibleForTesting
+    ResourceRequestHandler(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            ConcurrentMap<Address, WorkerProfile> registerWorker,
+            AbstractResourceManager resourceManager,
+            SlotAllocationStrategy slotAllocationStrategy,
+            int maxRetryTimes,
+            long initialRetryBackoffMillis,
+            long maxRetryBackoffMillis) {
+        this(
+                jobId,
+                resourceProfile,
+                registerWorker,
+                resourceManager,
+                slotAllocationStrategy,
+                ALL_WORKERS,
+                maxRetryTimes,
+                initialRetryBackoffMillis,
+                maxRetryBackoffMillis);
+    }
+
+    private ResourceRequestHandler(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            ConcurrentMap<Address, WorkerProfile> registerWorker,
+            AbstractResourceManager resourceManager,
+            SlotAllocationStrategy slotAllocationStrategy,
+            Predicate<WorkerProfile> workerFilter,
+            int maxRetryTimes,
+            long initialRetryBackoffMillis,
+            long maxRetryBackoffMillis) {
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
         this.jobId = jobId;
-        this.resourceProfile = resourceProfile;
+        this.resourceProfile = Collections.unmodifiableList(new ArrayList<>(resourceProfile));
         this.registerWorker = registerWorker;
+        this.workerFilter = workerFilter;
         this.resourceManager = resourceManager;
         this.allocateStrategy =
                 resourceManager.getEngineConfig().getSlotServiceConfig().getAllocateStrategy();
         this.slotAllocationStrategy = slotAllocationStrategy;
         this.refreshRound = resourceManager.currentWorkerProfileRefreshRound();
+        this.maxRetryTimes = Math.max(1, maxRetryTimes);
+        this.initialRetryBackoffMillis = Math.max(0L, initialRetryBackoffMillis);
+        this.maxRetryBackoffMillis =
+                Math.max(this.initialRetryBackoffMillis, maxRetryBackoffMillis);
     }
 
+    /** Starts this request once. All callers observe the same allocation or rollback. */
     public CompletableFuture<List<SlotProfile>> request(Map<String, String> tags) {
-        // No slot reply will arrive to complete an empty request.
-        if (resourceProfile.isEmpty()) {
-            if (completionStarted.compareAndSet(false, true)) {
-                completableFuture.complete(Collections.emptyList());
-            }
+        if (!requestStarted.compareAndSet(false, true)) {
             return completableFuture;
         }
-        requestSlotWithRetry(stillNeedRequestIndexes(), MAX_RETRY_TIMES, tags);
+        if (resourceProfile.isEmpty()) {
+            completableFuture.complete(Collections.emptyList());
+        } else {
+            requestSlotWithRetry(
+                    stillNeedRequestIndexes(),
+                    maxRetryTimes,
+                    AbstractResourceManager.copyTagFilter(tags));
+        }
         return completableFuture;
     }
 
-    /** Continue on the last reply. Never block a response thread waiting for its own retry. */
+    /** Waits for every in-flight RPC before deciding whether to commit, retry or roll back. */
     private void requestSlotWithRetry(
-            List<Integer> indexes, int attemptsLeft, Map<String, String> tags) {
-        List<CompletableFuture<SlotAndWorkerProfile>> replies =
-                requestSlotsWithStaleSnapshotRefresh(indexes);
-        getAllOfFuture(replies)
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure != null) {
-                                completeRequestWithException(toExternalException(failure));
-                                return;
-                            }
-                            List<Integer> missing = stillNeedRequestIndexes();
-                            if (missing.isEmpty()) {
-                                return;
-                            }
-                            try {
-                                if (attemptsLeft > 1) {
-                                    requestSlotWithRetry(missing, attemptsLeft - 1, tags);
-                                } else if (resourceManager.supportDynamicWorker()) {
-                                    applyByDynamicWorker(missing, tags);
-                                } else {
-                                    String message =
-                                            "can't apply resource request with retry times: "
-                                                    + MAX_RETRY_TIMES;
-                                    for (WorkerProfile worker : getCandidateWorkers()) {
-                                        if (!worker.accepts(jobId)) {
-                                            message +=
-                                                    ", worker "
-                                                            + worker.getAddress()
-                                                            + ": "
-                                                            + worker.processRejection();
-                                            break;
-                                        }
+            List<Integer> requestIndexes, int remainingAttempts, Map<String, String> tags) {
+        if (completionStarted.get()) {
+            return;
+        }
+        try {
+            checkRunning();
+            getAllOfFuture(requestSlotsWithStaleSnapshotRefresh(requestIndexes))
+                    .whenComplete(
+                            (unused, error) -> {
+                                try {
+                                    if (error != null) {
+                                        completeRequestWithException(toExternalException(error));
+                                        return;
                                     }
-                                    LOGGER.warning(message + ". " + buildFailureMessage());
-                                    completeRequestWithException(
-                                            new NoEnoughResourceException(message));
+                                    checkRunning();
+                                    List<Integer> missing = stillNeedRequestIndexes();
+                                    if (missing.isEmpty()) {
+                                        completeRequest();
+                                    } else if (remainingAttempts <= 1) {
+                                        handleRetryExhausted(missing, tags);
+                                    } else {
+                                        scheduleRetry(missing, remainingAttempts, tags);
+                                    }
+                                } catch (Throwable t) {
+                                    completeRequestWithException(toExternalException(t));
                                 }
-                            } catch (RuntimeException error) {
-                                completeRequestWithException(toExternalException(error));
-                            }
-                        });
+                            });
+        } catch (Throwable t) {
+            completeRequestWithException(toExternalException(t));
+        }
+    }
+
+    private void checkRunning() {
+        if (!resourceManager.isRunning()) {
+            throw new IllegalStateException("Resource manager has already been closed");
+        }
+    }
+
+    private void completeRequest() {
+        List<SlotProfile> slots = new ArrayList<>(resourceProfile.size());
+        for (int i = 0; i < resourceProfile.size(); i++) {
+            slots.add(Objects.requireNonNull(resultSlotProfiles.get(i)));
+        }
+        if (resourceManager.tryCommitSlotAllocation(
+                () -> completionStarted.compareAndSet(false, true))) {
+            if (!completableFuture.complete(slots)) {
+                releaseOrphanedSlots();
+            }
+            return;
+        }
+        if (!completionStarted.get()) {
+            completeRequestWithException(
+                    toExternalException(
+                            new IllegalStateException("Resource manager has already been closed")));
+        }
+    }
+
+    private void releaseOrphanedSlots() {
+        try {
+            releaseAllResourceInternal(Collections.emptyList(), true)
+                    .whenComplete(
+                            (ignored, releaseError) -> {
+                                if (releaseError != null) {
+                                    LOGGER.warning(
+                                            String.format(
+                                                    "Failed to release slots after cancelled request for job %d",
+                                                    jobId),
+                                            releaseError);
+                                }
+                            });
+        } catch (Throwable t) {
+            LOGGER.warning(
+                    String.format(
+                            "Failed to release slots after cancelled request for job %d", jobId),
+                    t);
+        }
+    }
+
+    private void scheduleRetry(
+            List<Integer> missing, int remainingAttempts, Map<String, String> tags) {
+        long delay = calculateRetryBackoffMillis(maxRetryTimes - remainingAttempts + 1);
+        LOGGER.info(
+                String.format(
+                        "Retrying slot request for job %d (%d unassigned slots, remaining attempts: %d, backoff: %dms)",
+                        jobId, missing.size(), remainingAttempts - 1, delay));
+        resourceManager.scheduleSlotRequestRetry(
+                delay,
+                () -> requestSlotWithRetry(missing, remainingAttempts - 1, tags),
+                error -> completeRequestWithException(toExternalException(error)));
+    }
+
+    private void handleRetryExhausted(List<Integer> missing, Map<String, String> tags) {
+        if (resourceManager.supportDynamicWorker()) {
+            checkRunning();
+            dispatchDynamicWorkerFallback(missing, tags);
+            return;
+        }
+        LOGGER.warning(buildFailureMessage());
+        completeRequestWithException(
+                new NoEnoughResourceException(
+                        "can't apply resource request with retry times: " + maxRetryTimes));
+    }
+
+    /** Offloads blocking worker provisioning so it never stalls the shared retry scheduler. */
+    private void dispatchDynamicWorkerFallback(List<Integer> missing, Map<String, String> tags) {
+        try {
+            CompletableFuture.EXECUTOR.execute(
+                    () -> {
+                        try {
+                            checkRunning();
+                            applyByDynamicWorker(missing, tags);
+                        } catch (Throwable t) {
+                            completeRequestWithException(toExternalException(t));
+                        }
+                    });
+        } catch (Throwable t) {
+            completeRequestWithException(toExternalException(t));
+        }
+    }
+
+    private long calculateRetryBackoffMillis(int retryAttempt) {
+        if (initialRetryBackoffMillis <= 0 || maxRetryBackoffMillis <= 0) {
+            return 0L;
+        }
+        long baseDelay = initialRetryBackoffMillis;
+        for (int i = 1; i < retryAttempt && baseDelay < maxRetryBackoffMillis; i++) {
+            if (baseDelay > maxRetryBackoffMillis / 2) {
+                baseDelay = maxRetryBackoffMillis;
+                break;
+            }
+            baseDelay *= 2;
+        }
+        long remainingHeadroom = maxRetryBackoffMillis - baseDelay;
+        long jitterBound = Math.max(0L, baseDelay / 4 - 1);
+        long maxJitter = Math.min(remainingHeadroom, jitterBound);
+        return baseDelay + ThreadLocalRandom.current().nextLong(maxJitter + 1);
     }
 
     private List<Integer> stillNeedRequestIndexes() {
@@ -194,7 +346,7 @@ public class ResourceRequestHandler {
                 return i;
             }
         }
-        return 0;
+        return -1;
     }
 
     /**
@@ -220,9 +372,17 @@ public class ResourceRequestHandler {
         if (firstRound.unsentIndexes.isEmpty()) {
             return allRequestFuture;
         }
-        refreshWorkerProfilesFromLiveMembers();
-        SlotRequestRound refreshedRound = requestSlots(firstRound.unsentIndexes);
-        allRequestFuture.addAll(refreshedRound.futures);
+        try {
+            if (refreshWorkerProfilesFromLiveMembers()) {
+                SlotRequestRound refreshedRound = requestSlots(firstRound.unsentIndexes);
+                allRequestFuture.addAll(refreshedRound.futures);
+            }
+        } catch (Throwable error) {
+            // Other RPCs in this round may still return slots that need to be released.
+            CompletableFuture<SlotAndWorkerProfile> failed = new CompletableFuture<>();
+            failed.completeExceptionally(error);
+            allRequestFuture.add(failed);
+        }
         return allRequestFuture;
     }
 
@@ -231,19 +391,28 @@ public class ResourceRequestHandler {
         List<Integer> unsentIndexes = new ArrayList<>();
 
         for (int index : requestIndexes) {
-            ResourceProfile r = resourceProfile.get(index);
-            WorkerSelection selection = selectWorker(r);
-            if (selection.workerProfile.isPresent()) {
-                // request slot to member
-                CompletableFuture<SlotAndWorkerProfile> internalCompletableFuture =
-                        singleResourceRequestToMember(
-                                index, r, selection.workerProfile.get(), selection.reservation);
-                allRequestFuture.add(internalCompletableFuture);
-            } else {
-                // Leave the original index unassigned so a live-profile refresh, retry, or
-                // dynamic-worker provisioning can handle it after in-flight slot requests finish.
-                LOGGER.fine("pre check worker resource failed, can't apply resource request: " + r);
-                unsentIndexes.add(index);
+            try {
+                ResourceProfile resource = resourceProfile.get(index);
+                WorkerSelection selection = selectWorker(resource);
+                if (selection.workerProfile.isPresent()) {
+                    allRequestFuture.add(
+                            singleResourceRequestToMember(
+                                    index,
+                                    resource,
+                                    selection.workerProfile.get(),
+                                    selection.reservation));
+                } else {
+                    // Leave the original index unassigned so a live-profile refresh, retry, or
+                    // dynamic-worker provisioning can handle it after in-flight slot requests
+                    // finish.
+                    LOGGER.fine("No suitable worker for resource: " + resource);
+                    unsentIndexes.add(index);
+                }
+            } catch (Throwable error) {
+                // Other RPCs in this round may still return slots that need to be released.
+                CompletableFuture<SlotAndWorkerProfile> failed = new CompletableFuture<>();
+                failed.completeExceptionally(error);
+                allRequestFuture.add(failed);
             }
         }
         return new SlotRequestRound(allRequestFuture, unsentIndexes);
@@ -264,19 +433,27 @@ public class ResourceRequestHandler {
      * AbstractResourceManager#syncLiveWorkerProfile}. Runs outside {@link
      * AbstractResourceManager#fixedSlotReservationLock()}. Only the first caller in a refresh round
      * performs the sweep; other handlers and retries in that round skip it.
+     *
+     * @return {@code true} if at least one live worker profile was fetched in this sweep
      */
-    private void refreshWorkerProfilesFromLiveMembers() {
+    private boolean refreshWorkerProfilesFromLiveMembers() {
         if (!refreshRound.tryStartRefresh()) {
-            return;
+            return false;
         }
+        boolean refreshedAny = false;
         for (WorkerProfile candidate : getCandidateWorkers()) {
+            checkRunning();
             Address address = candidate.getAddress();
             WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
-            // Only callers with a separate registry need to publish the refreshed profile.
-            if (fresh != null && registerWorker != resourceManager.getRegisterWorker()) {
-                registerWorker.put(address, fresh);
+            if (fresh != null) {
+                // The manager publishes its own snapshots in heartbeat order.
+                if (registerWorker != resourceManager.getRegisterWorker()) {
+                    registerWorker.put(address, fresh);
+                }
+                refreshedAny = true;
             }
         }
+        return refreshedAny;
     }
 
     /**
@@ -287,14 +464,14 @@ public class ResourceRequestHandler {
      * with {@link NoEnoughResourceException} when the worker rejects the extra request. Dynamic
      * slots are not reserved; the worker mints a new slot when unassigned resource remains.
      */
-    private WorkerSelection selectWorker(ResourceProfile resourceProfile) {
+    private WorkerSelection selectWorker(ResourceProfile resource) {
         synchronized (resourceManager.fixedSlotReservationLock()) {
-            Optional<WorkerProfile> workerProfile = preCheckWorkerResource(resourceProfile);
+            Optional<WorkerProfile> workerProfile = preCheckWorkerResource(resource);
             if (!workerProfile.isPresent() || workerProfile.get().isDynamicSlot()) {
                 return new WorkerSelection(workerProfile, null);
             }
             FixedSlotReservations.FixedSlotReservation reservation =
-                    resourceManager.reserveFixedSlot(workerProfile.get(), resourceProfile);
+                    resourceManager.reserveFixedSlot(workerProfile.get(), resource);
             if (reservation == null) {
                 return new WorkerSelection(Optional.empty(), null);
             }
@@ -302,43 +479,40 @@ public class ResourceRequestHandler {
         }
     }
 
-    private void completeRequestWithException(Throwable e) {
+    private void completeRequestWithException(Throwable error) {
+        completeRequestWithException(error, Collections.emptyList());
+    }
+
+    private void completeRequestWithException(Throwable error, List<SlotProfile> extraSlots) {
         if (!completionStarted.compareAndSet(false, true)) {
             return;
         }
-        releaseAllResourceInternal()
-                .whenComplete(
-                        (ignored, releaseError) -> {
-                            if (releaseError != null) {
-                                e.addSuppressed(releaseError);
-                            }
-                            completableFuture.completeExceptionally(e);
-                        });
+        try {
+            releaseAllResourceInternal(extraSlots, false)
+                    .whenComplete((ignored, releaseError) -> finishRollback(error, releaseError));
+        } catch (Throwable t) {
+            finishRollback(error, t);
+        }
     }
 
-    private void addSlotToCacheMap(int index, SlotProfile slotProfile) {
-        // null value means the slot request failed, no suitable slot found
-        if (null != slotProfile) {
-            resultSlotProfiles.put(index, slotProfile);
-            if (resultSlotProfiles.size() == resourceProfile.size()
-                    && completionStarted.compareAndSet(false, true)) {
-                List<SlotProfile> value = new ArrayList<>();
-                for (int i = 0; i < resultSlotProfiles.size(); i++) {
-                    value.add(resultSlotProfiles.get(i));
-                }
-                completableFuture.complete(value);
-            }
-        } else {
-            LOGGER.fine("no suitable slot found for resource: " + resourceProfile.get(index));
+    private void finishRollback(Throwable error, Throwable releaseError) {
+        if (releaseError != null && releaseError != error) {
+            error.addSuppressed(releaseError);
+        }
+        if (!completableFuture.completeExceptionally(error) && releaseError != null) {
+            LOGGER.warning(
+                    String.format(
+                            "Failed to release slots during rollback of already-completed request for job %d",
+                            jobId),
+                    releaseError);
         }
     }
 
     private CompletableFuture<SlotAndWorkerProfile> singleResourceRequestToMember(
-            int i,
+            int index,
             ResourceProfile r,
             WorkerProfile workerProfile,
             FixedSlotReservations.FixedSlotReservation reservation) {
-        long invocationStartNanos = System.nanoTime();
         AtomicBoolean reservationReleased = new AtomicBoolean(false);
         Runnable releaseReservation =
                 () -> {
@@ -346,58 +520,60 @@ public class ResourceRequestHandler {
                         resourceManager.releaseFixedSlotReservation(reservation);
                     }
                 };
-        final CompletableFuture<SlotAndWorkerProfile> future;
         try {
-            future = resourceManager.requestSlot(jobId, r, workerProfile);
-        } catch (Throwable sendError) {
+            checkRunning();
+        } catch (Throwable error) {
             releaseReservation.run();
-            rethrow(sendError);
-            throw new IllegalStateException(sendError);
+            CompletableFuture<SlotAndWorkerProfile> failed = new CompletableFuture<>();
+            failed.completeExceptionally(error);
+            return failed;
+        }
+        long invocationStartNanos = System.nanoTime();
+        CompletableFuture<SlotAndWorkerProfile> future;
+        try {
+            future = Objects.requireNonNull(resourceManager.requestSlot(jobId, r, workerProfile));
+        } catch (Throwable error) {
+            future = new CompletableFuture<>();
+            future.completeExceptionally(error);
         }
         try {
             return future.whenComplete(
-                    withTryCatch(
-                            LOGGER,
-                            (slotAndWorkerProfile, error) -> {
-                                long elapsedMillis = elapsedMillisSince(invocationStartNanos);
-                                try {
-                                    if (error != null) {
-                                        resourceManager.recordRequestSlotOperationFailure(
-                                                elapsedMillis);
-                                        throw new RuntimeException(error);
-                                    } else {
-                                        if (slotAndWorkerProfile.getSlotProfile() == null) {
-                                            resourceManager.recordRequestSlotOperationNoSlot(
-                                                    elapsedMillis);
-                                        } else {
-                                            resourceManager.recordRequestSlotOperationSuccess(
-                                                    elapsedMillis);
-                                        }
-                                        // Apply the worker snapshot before dropping the lease so a
-                                        // concurrent handler observes the assignment first.
-                                        resourceManager.heartbeat(
-                                                slotAndWorkerProfile.getWorkerProfile());
-                                    }
-                                } finally {
-                                    releaseReservation.run();
-                                }
-                                if (error == null) {
-                                    addSlotToCacheMap(i, slotAndWorkerProfile.getSlotProfile());
-                                }
-                            }));
+                    (slotAndWorkerProfile, error) -> {
+                        long elapsedMillis = elapsedMillisSince(invocationStartNanos);
+                        try {
+                            if (error != null) {
+                                resourceManager.recordRequestSlotOperationFailure(elapsedMillis);
+                                return;
+                            }
+                            if (slotAndWorkerProfile == null) {
+                                resourceManager.recordRequestSlotOperationFailure(elapsedMillis);
+                                throw new IllegalStateException(
+                                        "Missing slot response for job "
+                                                + jobId
+                                                + " from "
+                                                + workerProfile.getAddress());
+                            }
+                            SlotProfile slot = slotAndWorkerProfile.getSlotProfile();
+                            if (slot != null) {
+                                // Record ownership before metrics or heartbeat so rollback never
+                                // loses an acknowledged allocation.
+                                resultSlotProfiles.put(index, slot);
+                                resourceManager.recordRequestSlotOperationSuccess(elapsedMillis);
+                            } else {
+                                resourceManager.recordRequestSlotOperationNoSlot(elapsedMillis);
+                            }
+                            // Apply the worker snapshot before dropping the lease so a
+                            // concurrent handler observes the assignment first.
+                            resourceManager.heartbeat(slotAndWorkerProfile.getWorkerProfile());
+                        } finally {
+                            releaseReservation.run();
+                        }
+                    });
         } catch (Throwable callbackError) {
             releaseReservation.run();
-            rethrow(callbackError);
-            throw new IllegalStateException(callbackError);
-        }
-    }
-
-    private static void rethrow(Throwable error) {
-        if (error instanceof RuntimeException) {
-            throw (RuntimeException) error;
-        }
-        if (error instanceof Error) {
-            throw (Error) error;
+            CompletableFuture<SlotAndWorkerProfile> failed = new CompletableFuture<>();
+            failed.completeExceptionally(callbackError);
+            return failed;
         }
     }
 
@@ -439,55 +615,76 @@ public class ResourceRequestHandler {
         return workerProfile;
     }
 
-    /**
-     * When the {@link DeployType} supports dynamic workers and the resources of the current worker
-     * cannot meet the requirements of resource application, we can dynamically request the
-     * third-party resource management to create a new worker, and then complete the resource
-     * application
-     */
+    /** Requests only missing slots and validates the entire reply before publishing allocations. */
     private void applyByDynamicWorker(List<Integer> needApplyIndex, Map<String, String> tags) {
-        List<ResourceProfile> needApplyResource =
+        List<ResourceProfile> resources =
                 needApplyIndex.stream().map(resourceProfile::get).collect(Collectors.toList());
-        resourceManager.findNewWorker(needApplyResource, tags);
+        resourceManager.findNewWorker(resources, tags);
+        checkRunning();
         resourceManager
-                .applyResources(jobId, needApplyResource, tags)
+                .applyResources(jobId, resources, tags)
                 .whenComplete(
-                        withTryCatch(
-                                LOGGER,
-                                (s, e) -> {
-                                    if (e != null) {
-                                        completeRequestWithException(e);
-                                        return;
-                                    }
-                                    for (int i = 0; i < s.size(); i++) {
-                                        addSlotToCacheMap(needApplyIndex.get(i), s.get(i));
-                                    }
-                                }));
+                        (slots, error) -> {
+                            try {
+                                if (error != null) {
+                                    completeRequestWithException(toExternalException(error));
+                                    return;
+                                }
+                                if (slots == null
+                                        || slots.isEmpty()
+                                        || slots.size() != needApplyIndex.size()
+                                        || slots.stream().anyMatch(Objects::isNull)) {
+                                    // Even surplus slots without a matching index must be released.
+                                    completeRequestWithException(
+                                            toExternalException(
+                                                    new IllegalStateException(
+                                                            "Invalid dynamic slot response for job "
+                                                                    + jobId)),
+                                            slots == null ? Collections.emptyList() : slots);
+                                    return;
+                                }
+                                for (int i = 0; i < slots.size(); i++) {
+                                    resultSlotProfiles.put(needApplyIndex.get(i), slots.get(i));
+                                }
+                                completeRequest();
+                            } catch (Throwable t) {
+                                completeRequestWithException(toExternalException(t));
+                            }
+                        });
     }
 
-    private CompletableFuture<Void> releaseAllResourceInternal() {
-        int appliedCount = resultSlotProfiles.size();
+    private CompletableFuture<Void> releaseAllResourceInternal(
+            List<SlotProfile> extraSlots, boolean orphanRelease) {
+        List<SlotProfile> acquiredSlots = new ArrayList<>(resultSlotProfiles.values());
+        extraSlots.stream().filter(Objects::nonNull).forEach(acquiredSlots::add);
+        int appliedCount = acquiredSlots.size();
         int requiredCount = resourceProfile.size();
 
         String slotIds =
-                resultSlotProfiles.values().stream()
-                        .filter(Objects::nonNull)
+                acquiredSlots.stream()
                         .map(
                                 slot ->
                                         String.format(
                                                 "Slot-%d@%s", slot.getSlotID(), slot.getWorker()))
                         .collect(Collectors.joining(", "));
 
-        LOGGER.warning(
-                String.format(
-                        "Apply resource not success for job: %d, required: %d slots, applied: %d slots, "
-                                + "releasing slots: [%s], remaining: %d slots not assigned",
-                        jobId, requiredCount, appliedCount, slotIds, requiredCount - appliedCount));
+        if (orphanRelease) {
+            LOGGER.warning(
+                    String.format(
+                            "Releasing %d granted slots after cancelled request for job: %d, slots: [%s]",
+                            appliedCount, jobId, slotIds));
+        } else {
+            LOGGER.warning(
+                    String.format(
+                            "Apply resource not success for job: %d, required: %d slots, applied: %d slots, "
+                                    + "releasing slots: [%s], remaining: %d slots not assigned",
+                            jobId,
+                            requiredCount,
+                            appliedCount,
+                            slotIds,
+                            Math.max(0, requiredCount - appliedCount)));
+        }
 
-        List<SlotProfile> acquiredSlots =
-                resultSlotProfiles.values().stream()
-                        .filter(Objects::nonNull)
-                        .collect(Collectors.toList());
         acquiredSlots.forEach(
                 profile ->
                         LOGGER.fine(
@@ -499,18 +696,25 @@ public class ResourceRequestHandler {
                         .map(
                                 profile ->
                                         releaseResourceWithRetry(
-                                                profile, Constant.OPERATION_RETRY_TIME))
+                                                resourceManager,
+                                                jobId,
+                                                profile,
+                                                Constant.OPERATION_RETRY_TIME))
                         .collect(Collectors.toList());
         return getAllOfFuture(releaseFutures);
     }
 
-    private CompletableFuture<Void> releaseResourceWithRetry(
-            SlotProfile slotProfile, int remainingAttempts) {
+    static CompletableFuture<Void> releaseResourceWithRetry(
+            AbstractResourceManager resourceManager,
+            long jobId,
+            SlotProfile slotProfile,
+            int remainingAttempts) {
         CompletableFuture<Void> result = new CompletableFuture<>();
         CompletableFuture<Void> releaseFuture;
         try {
-            releaseFuture = resourceManager.releaseResource(jobId, slotProfile);
-        } catch (Exception e) {
+            releaseFuture =
+                    Objects.requireNonNull(resourceManager.releaseResource(jobId, slotProfile));
+        } catch (Throwable e) {
             releaseFuture = new CompletableFuture<>();
             releaseFuture.completeExceptionally(e);
         }
@@ -518,13 +722,15 @@ public class ResourceRequestHandler {
                 (ignored, error) -> {
                     if (error == null) {
                         result.complete(null);
-                    } else if (remainingAttempts > 1) {
+                    } else if (remainingAttempts > 1
+                            && !(unwrapCompletionException(error) instanceof Error)) {
                         LOGGER.warning(
                                 String.format(
                                         "Release slot %d for job %d failed, retrying (%d attempts left)",
                                         slotProfile.getSlotID(), jobId, remainingAttempts - 1),
                                 error);
-                        releaseResourceWithRetry(slotProfile, remainingAttempts - 1)
+                        releaseResourceWithRetry(
+                                        resourceManager, jobId, slotProfile, remainingAttempts - 1)
                                 .whenComplete(
                                         (retryIgnored, retryError) -> {
                                             if (retryError == null) {
@@ -540,20 +746,19 @@ public class ResourceRequestHandler {
         return result;
     }
 
-    private NoEnoughResourceException toExternalException(Throwable error) {
+    private Throwable toExternalException(Throwable error) {
         Throwable root = unwrapCompletionException(error);
-        if (root instanceof NoEnoughResourceException) {
-            return (NoEnoughResourceException) root;
+        if (root instanceof Error || root instanceof NoEnoughResourceException) {
+            return root;
         }
         return new NoEnoughResourceException(buildFailureMessage(), root);
     }
 
     private String buildFailureMessage() {
         int failedIndex = findNullIndexInResultSlotProfiles();
-        String failedResource =
-                failedIndex >= 0 && failedIndex < resourceProfile.size()
-                        ? String.valueOf(resourceProfile.get(failedIndex))
-                        : "unknown";
+        if (failedIndex < 0) {
+            return "Failed to finalize slot allocation for job " + jobId;
+        }
         return String.format(
                 "Apply resource not success for job: %d, required: %d slots, obtained: %d slots, "
                         + "first unassigned resource at index %d: %s",
@@ -561,7 +766,7 @@ public class ResourceRequestHandler {
                 resourceProfile.size(),
                 resultSlotProfiles.size(),
                 failedIndex,
-                failedResource);
+                resourceProfile.get(failedIndex));
     }
 
     private static Throwable unwrapCompletionException(Throwable error) {

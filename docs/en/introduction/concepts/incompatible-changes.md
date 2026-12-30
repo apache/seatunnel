@@ -5,6 +5,17 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Tablestore source completion and recovery
+
+`BATCH` now uses `BaseData` and waits for Tablestore to confirm the full read before finishing.
+Recovery rescans unfinished tables. `STREAMING` replays changes from a checkpointed timestamp.
+Allow for duplicates in both modes. The table's Stream retention period must cover the age of the
+replay timestamp at recovery plus five minutes, or recovery can fail.
+
+Finish batch jobs before upgrading. If an older checkpoint omitted active splits, start a fresh
+full read and reconcile the results with the sink. A full read alone cannot recover historical
+changes to rows that have since been updated or deleted. See [Tablestore recovery](../../connectors/source/Tablestore.md#recovery).
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.
@@ -79,6 +90,19 @@ relying on checkpoint flushes. `wal_write = false` still does not protect agains
 crash.
 No configuration or checkpoint-format migration is required.
 
+### MongoDB and MongoDB CDC sources reject invalid conversions from BSON `Double` to integers
+
+Two conversions that previously produced incorrect integers now fail the source read in both batch and CDC jobs.
+
+| BSON `Double` value | Target type | Previous result |
+| --- | --- | --- |
+| `NaN` | `INT` or `BIGINT` | `0` |
+| `2^63` (`9223372036854775808`) | `BIGINT` | `9223372036854775807` |
+
+Both sources truncate finite fractions toward zero. For `BIGINT`, the valid range is `[-2^63, 2^63)`.
+
+Before upgrading, check fields mapped to `INT` or `BIGINT`. If the job requires integers, correct non-finite and out-of-range values in MongoDB. To preserve the original values, map the field to `DOUBLE` in the source schema, for example `schema.fields.quantity = "double"`. For multi-collection CDC jobs, update the corresponding schema in `tables_configs`.
+
 ### MongoDB sink: omitted buffer and retry options now use their documented defaults
 
 - **Behavior change: a non-transactional MongoDB sink without `buffer-flush.*` or `retry.*` options writes in batches and retries failed writes**
@@ -151,6 +175,19 @@ for connector requirements and the restrictions on shared physical destinations.
 - **Migration**: no configuration change is required. A job that finished while losing rows now
   fails; fix the rows or the table that Cassandra rejects, for example values above its mutation
   size limit. A restored job may write the rows since the last checkpoint again.
+
+### RocketMQ sink: a message that cannot be sent fails the job
+
+- **Affected jobs**: jobs with the RocketMQ sink and `producer.send.sync = false`, the default.
+- **Behavior change**: a message that RocketMQ did not accept was only logged, and the job finished
+  without it. Now the sink waits for the messages sent so far at every checkpoint and when it closes,
+  and a failed message fails the job with error `ROCKETMQ-05`. At most 1000 messages per writer wait
+  for an answer at the same time, so a fast source no longer runs into send timeouts.
+  The answers `FLUSH_DISK_TIMEOUT`, `FLUSH_SLAVE_TIMEOUT` and `SLAVE_NOT_AVAILABLE`, which only brokers
+  with synchronous flush or replication send, count as failed too.
+- **Migration**: no configuration change is required. A job that finished while losing messages now
+  fails; fix the cause that RocketMQ reports, for example a message above `max.message.size`. A
+  restored job may send the messages since the last checkpoint again.
 
 ### Doris source: `case_sensitive = false` now lowercases a single-table `database`/`table`
 
@@ -260,6 +297,14 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Description**: GraphQL servers usually answer a rejected query or mutation with HTTP 200 and an `errors` array. The sink only checked the status code, and for a status other than 200 it only logged the response, so a rejected mutation was dropped and the job finished. The source read such a response as if it were data, so a rejected query produced no rows. Both now fail with the server's errors in the message, and the sink also fails on a status other than 200. Date and time fields are now sent as ISO 8601 strings; before, they were sent as nested JSON objects on Java 11 and the write failed on Java 17. When `variables` is not set, an empty object is now sent instead of the string `"{}"`, which servers reject; before, a sink without `variables` failed on every row.
   - **Impact**: A job whose requests the server rejects now fails instead of finishing with missing rows. This includes a source response with both `data` and a non-empty `errors` array, which was read as rows with `null` in the fields that failed: it now fails the job, and there is no option to keep the old behavior. In the streaming HTTP query mode, one poll answered with errors now fails the task, where before that poll produced no rows and polling went on. Subscription mode is unchanged.
   - **Migration Guide**: No configuration change is needed. If a job starts failing, the error message shows what the server rejected. Fix the query, the mutation, the variable types or the permissions on the server; for example, Hasura expects `float8` for a PostgreSQL `double precision` column, not `Float`.
+
+### GraphQL sink preserves explicit nulls in mutation variables
+
+The sink previously omitted variables and nested input fields whose value was `null`. It now sends them as JSON `null`. With `valueCover = true`, a configured variable still takes precedence over the row field.
+
+For a mutation that declares `$name: String = "guest"`, a row with `name = null` now passes `null` to the resolver. Previously the server used `"guest"`. If the mutation declares a non-null variable such as `$name: String! = "guest"`, the server rejects an explicit `null` and the job fails.
+
+To use the server default, keep the declaration in the mutation and omit `name` from both the sink input and the `variables` configuration. For example, if the input contains `id` and `name`, add `Filter { exclude_fields = ["name"] }` before the sink to use the default for every row.
 
 ### Lance sink: TIMESTAMP values keep their microseconds
 

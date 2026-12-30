@@ -87,6 +87,10 @@ You must define the SeaTunnel schema explicitly. BSON values are converted accor
 | Document | MAP / ROW |
 | Null / Undefined / Decimal128 NaN | null |
 
+For `DATE`, `TIME` and `TIMESTAMP`, the source reads BSON Date values as epoch milliseconds
+and BSON Timestamp values as unsigned 32-bit epoch seconds. It ignores the increment within
+each second and converts the instant using the JVM default time zone.
+
 Decimal128 values are rounded to the configured scale. If the resulting precision exceeds the
 declared DECIMAL precision, conversion fails with an error instead of silently producing `null`.
 
