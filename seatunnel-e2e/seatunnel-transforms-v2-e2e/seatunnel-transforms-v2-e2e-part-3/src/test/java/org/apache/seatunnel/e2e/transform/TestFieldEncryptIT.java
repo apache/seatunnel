@@ -68,4 +68,18 @@ public class TestFieldEncryptIT extends TestSuiteBase {
                         "/field_encrypt_transform/field_encrypt_transform_table_transform_only.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
     }
+
+    /** Invalid Base64 cipher text must fail the job with a SeaTunnel illegal-argument error. */
+    @TestTemplate
+    public void testDecryptionWithInvalidBase64CipherText(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult execResult =
+                container.executeJob("/field_encrypt_transform/field_decrypt_invalid_base64.conf");
+        Assertions.assertNotEquals(0, execResult.getExitCode());
+
+        String output = execResult.getStdout() + execResult.getStderr();
+        Assertions.assertTrue(
+                output.contains("illegal argument"),
+                "job output should contain the illegal-argument error, but was: " + output);
+    }
 }

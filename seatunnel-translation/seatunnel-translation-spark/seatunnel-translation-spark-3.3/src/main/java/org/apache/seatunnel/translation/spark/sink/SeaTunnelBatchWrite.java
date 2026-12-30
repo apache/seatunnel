@@ -175,6 +175,8 @@ public class SeaTunnelBatchWrite<StateT, CommitInfoT, AggregatedCommitInfoT>
         }
         List<CommitInfoT> commitInfos =
                 Arrays.stream(messages)
+                        // Spark leaves the entry of a partition that did not finish as null
+                        .filter(Objects::nonNull)
                         .map(m -> ((SeaTunnelSparkWriterCommitMessage<CommitInfoT>) m).getMessage())
                         .filter(Objects::nonNull)
                         .collect(Collectors.toList());

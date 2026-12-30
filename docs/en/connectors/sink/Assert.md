@@ -82,6 +82,8 @@ Field type declarations should adhere to this [guide](../../introduction/concept
 
 This option is optional. If it is not configured, the connector checks a field value against the actual field type of the incoming row (the upstream schema), so you do not have to repeat the type declaration. If it is configured, the field value must match the declared type; a mismatch makes the row fail the rule and the job fails. In both cases the type check only applies to non-null values, and the rules in `field_value` are always evaluated with the field type of the incoming row. Whether a null value is allowed is decided by the `NOT_NULL` and `NULL` rules in `field_value`.
 
+A non-null nested `ROW` must have exactly the declared number of fields. Assert checks each field recursively by position. Missing or extra fields cause the rule to fail.
+
 ### field_value [ConfigList]
 
 A list value rule define the data value validation
@@ -105,6 +107,8 @@ The value related to rule type. When the `rule_type` is `MIN`, `MAX`, `MIN_LENGT
 ### equals_to [boolean | numeric | string | ConfigList | ConfigMap]
 
 `equals_to` is used to compare whether the field value is equal to the configured expected value. You can assign values of all types to `equals_to`. These types are detailed [here](../../introduction/concepts/schema-feature.md#what-type-supported-at-now). For instance, if one field is a row with three fields, and the declaration of row type is `{a = array<string>, b = map<string, decimal(30, 2)>, c={c_0 = int, b = string}}`, users can assign the value `[["a", "b"], { k0 = 9999.99, k1 = 111.11 }, [123, "abcd"]]` to `equals_to`.
+
+For `ROW` fields, `ARRAY` elements, and `MAP` values, a nested `null` matches only a `null` in the same position or under the same key. For example, `equals_to = [1, null]` matches `[1, null]` and rejects `[1, 2]`.
 
 > The way of defining field values is consistent with [FakeSource](../source/FakeSource.md#customize-the-data-content-simple).
 >
