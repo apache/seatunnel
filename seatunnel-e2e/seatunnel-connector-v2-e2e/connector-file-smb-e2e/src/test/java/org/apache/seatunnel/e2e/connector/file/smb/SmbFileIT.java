@@ -115,6 +115,19 @@ public class SmbFileIT extends TestSuiteBase implements TestResource {
         helper.execute("/text/smb_file_text_to_assert.conf");
     }
 
+    @TestTemplate
+    public void testSmbFileRecoversAfterFailedHandshake(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult failedResult =
+                container.executeJob("/text/smb_file_invalid_auth_to_assert.conf");
+        Assertions.assertNotEquals(
+                0,
+                failedResult.getExitCode(),
+                "Job with invalid SMB credentials should fail handshake");
+        TestHelper helper = new TestHelper(container);
+        helper.execute("/text/smb_file_text_to_assert.conf");
+    }
+
     @SneakyThrows
     private List<String> getFileListFromContainer(String path) {
         Container.ExecResult result = smbContainer.execInContainer("sh", "-c", "ls -1 " + path);

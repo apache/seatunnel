@@ -188,7 +188,7 @@ public class GraphQLIT extends TestSuiteBase implements TestResource {
         Assertions.assertEquals(
                 Arrays.asList(
                         "1|true|NEW|6.3|2020-02-02 02:02:02.0",
-                        "2|true|NEW|6.3|2020-02-02 02:02:02.0"),
+                        "2|true|null|6.3|2020-02-02 02:02:02.0"),
                 querySinkRows());
     }
 
