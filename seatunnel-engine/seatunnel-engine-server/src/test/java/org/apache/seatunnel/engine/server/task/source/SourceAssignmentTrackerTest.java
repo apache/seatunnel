@@ -32,6 +32,27 @@ import java.util.concurrent.TimeUnit;
 class SourceAssignmentTrackerTest {
 
     @Test
+    void oneEntryWindowReopensInEitherAckOrder() {
+        for (boolean appliedFirst : new boolean[] {false, true}) {
+            SourceAssignmentTracker tracker = new SourceAssignmentTracker(1, 4096L, false);
+            Assertions.assertFalse(tracker.isNearCapacity());
+            recordAssignment(tracker, "command", 1L, 0, "reader");
+            if (appliedFirst) {
+                tracker.markApplied("command", "reader", Arrays.asList("split-1", "split-2"));
+            } else {
+                tracker.markAdmitted("command", "reader");
+            }
+            Assertions.assertTrue(tracker.isNearCapacity());
+            if (appliedFirst) {
+                tracker.markAdmitted("command", "reader");
+            } else {
+                tracker.markApplied("command", "reader", Arrays.asList("split-1", "split-2"));
+            }
+            Assertions.assertFalse(tracker.isNearCapacity());
+        }
+    }
+
+    @Test
     void shouldRetainOwnershipUntilReaderCheckpointCompletes() throws Exception {
         SourceAssignmentTracker tracker = new SourceAssignmentTracker(10, 16_384L);
         recordAssignment(tracker, "command-1", 1L, 0, "attempt-1");

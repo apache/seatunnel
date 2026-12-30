@@ -40,6 +40,17 @@ class ManagedSourceRuntimeSelectorTest {
     }
 
     @Test
+    void enabledClusterStillRequiresJobOptIn() {
+        SeaTunnelSource<?, ?, ?> source = Mockito.mock(SeaTunnelSource.class);
+        ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();
+        config.setEnabled(true);
+        Assertions.assertEquals(
+                ManagedSourceRuntimeMode.LEGACY,
+                ManagedSourceRuntimeSelector.select(source, config).getMode());
+        Mockito.verifyNoInteractions(source);
+    }
+
+    @Test
     void shouldSelectCompatibleCapabilityWhenFeatureEnabled() {
         SeaTunnelSource<?, ?, ?> source = Mockito.mock(SeaTunnelSource.class);
         Mockito.when(source.getPluginName()).thenReturn("FakeSource");
@@ -59,7 +70,7 @@ class ManagedSourceRuntimeSelectorTest {
         config.setEnabled(true);
 
         ManagedSourceRuntimeSelection selection =
-                ManagedSourceRuntimeSelector.select(source, config);
+                ManagedSourceRuntimeSelector.select(source, config, "MANAGED");
 
         Assertions.assertEquals(
                 ManagedSourceRuntimeMode.MANAGED_READER_AND_COORDINATOR, selection.getMode());
@@ -127,7 +138,7 @@ class ManagedSourceRuntimeSelectorTest {
 
         Assertions.assertThrows(
                 IllegalStateException.class,
-                () -> ManagedSourceRuntimeSelector.select(source, config));
+                () -> ManagedSourceRuntimeSelector.select(source, config, "MANAGED"));
     }
 
     @Test
@@ -151,7 +162,7 @@ class ManagedSourceRuntimeSelectorTest {
 
         Assertions.assertThrows(
                 IllegalStateException.class,
-                () -> ManagedSourceRuntimeSelector.select(source, config));
+                () -> ManagedSourceRuntimeSelector.select(source, config, "MANAGED"));
     }
 
     @Test
@@ -174,7 +185,7 @@ class ManagedSourceRuntimeSelectorTest {
 
         Assertions.assertThrows(
                 IllegalStateException.class,
-                () -> ManagedSourceRuntimeSelector.select(source, config));
+                () -> ManagedSourceRuntimeSelector.select(source, config, "MANAGED"));
     }
 
     @Test

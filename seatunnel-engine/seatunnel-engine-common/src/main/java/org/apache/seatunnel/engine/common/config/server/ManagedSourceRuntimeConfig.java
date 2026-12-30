@@ -33,6 +33,10 @@ public class ManagedSourceRuntimeConfig implements Serializable {
 
     public static final int MEBIBYTE = 1024 * 1024;
     public static final int KIBIBYTE = 1024;
+    public static final int COMMAND_FIXED_BYTES = 192;
+    /** Epoch, both attempts, command and assignment group are generated as UUID strings. */
+    public static final int COMMAND_HEADER_BYTES = COMMAND_FIXED_BYTES + 5 * 36;
+
     public static final int MAX_WIRE_PAYLOAD_BYTES = 16 * MEBIBYTE;
 
     private boolean enabled;
@@ -106,9 +110,10 @@ public class ManagedSourceRuntimeConfig implements Serializable {
             throw new IllegalArgumentException(
                     "max-command-payload-bytes exceeds the 16 MiB wire limit");
         }
-        if (maxCommandPayloadBytes > readerMailboxMaxBytes - readerReservedControlBytes) {
+        if (maxCommandPayloadBytes + (long) COMMAND_HEADER_BYTES
+                > readerMailboxMaxBytes - readerReservedControlBytes) {
             throw new IllegalArgumentException(
-                    "max-command-payload-bytes exceeds normal reader mailbox capacity");
+                    "max-command-payload-bytes plus command header exceeds normal reader mailbox capacity");
         }
         if (pollSoftDurationMillis >= pollHardDurationMillis) {
             throw new IllegalArgumentException(

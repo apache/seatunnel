@@ -634,6 +634,10 @@ public final class ManagedCoordinatorScheduler implements CoordinatorScheduler, 
         }
     }
 
+    void bindOwner() {
+        checkOwnerThread();
+    }
+
     private void checkOwnerThread() {
         long current = Thread.currentThread().getId();
         if (ownerThreadId == null) {

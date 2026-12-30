@@ -30,6 +30,16 @@ import java.nio.file.Paths;
 class ManagedSourceRuntimeConfigTest {
 
     @Test
+    void shouldIsolateFeatureSwitchAndCreditsBetweenEngineInstances() {
+        ManagedSourceRuntimeConfig pilot = new EngineConfig().getManagedSourceRuntimeConfig();
+        ManagedSourceRuntimeConfig other = new EngineConfig().getManagedSourceRuntimeConfig();
+        Assertions.assertNotSame(pilot, other);
+        pilot.setEnabled(true);
+        pilot.setAssignmentTrackerMaxEntries(1);
+        Assertions.assertEquals(new ManagedSourceRuntimeConfig(), other);
+    }
+
+    @Test
     void shouldParseManagedSourceRuntimeLimits() throws Exception {
         String configPath =
                 Paths.get(
@@ -48,6 +58,21 @@ class ManagedSourceRuntimeConfigTest {
         Assertions.assertEquals(2_097_152L, config.getReaderMailboxMaxBytes());
         Assertions.assertEquals(8, config.getCoordinatorAsyncIoThreads());
         Assertions.assertEquals(16_777_216L, config.getAssignmentTrackerMaxBytes());
+    }
+
+    @Test
+    void shouldChargeTheHeaderEvenWhenTheWindowIsEmpty() {
+        ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();
+        long exact =
+                config.getReaderReservedControlBytes()
+                        + config.getMaxCommandPayloadBytes()
+                        + ManagedSourceRuntimeConfig.COMMAND_HEADER_BYTES;
+        config.setReaderMailboxMaxBytes(exact - 1);
+        Assertions.assertThrows(IllegalArgumentException.class, config::validate);
+        config.setReaderMailboxMaxBytes(exact);
+        Assertions.assertDoesNotThrow(config::validate);
+        config.setReaderMailboxMaxBytes(exact + 1);
+        Assertions.assertDoesNotThrow(config::validate);
     }
 
     @Test

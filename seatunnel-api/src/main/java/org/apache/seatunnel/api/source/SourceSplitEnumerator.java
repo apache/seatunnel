@@ -112,6 +112,16 @@ public interface SourceSplitEnumerator<SplitT extends SourceSplit, StateT>
          */
         Set<Integer> registeredReaders();
 
+        /**
+         * Offers an ordered batch and returns the accepted prefix length. A managed enumerator
+         * keeps the suffix in its snapshot and resumes it on handleSplitRequest; it must not signal
+         * completion while work remains. Other engines retain all-or-fail assignment.
+         */
+        default int tryAssignSplits(int subtaskId, List<SplitT> splits) {
+            assignSplit(subtaskId, splits);
+            return splits.size();
+        }
+
         /** Assign the splits. */
         void assignSplit(int subtaskId, List<SplitT> splits);
 

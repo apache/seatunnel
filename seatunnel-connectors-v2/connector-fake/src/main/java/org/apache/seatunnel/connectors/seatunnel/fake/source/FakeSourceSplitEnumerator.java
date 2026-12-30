@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.fake.source;
 
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.source.managed.ManagedSplitEnumerator;
 import org.apache.seatunnel.connectors.seatunnel.fake.config.FakeConfig;
 import org.apache.seatunnel.connectors.seatunnel.fake.config.MultipleTableFakeSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.fake.state.FakeSourceState;
@@ -35,7 +36,7 @@ import java.util.Set;
 
 @Slf4j
 public class FakeSourceSplitEnumerator
-        implements SourceSplitEnumerator<FakeSourceSplit, FakeSourceState> {
+        implements SourceSplitEnumerator<FakeSourceSplit, FakeSourceState>, ManagedSplitEnumerator {
     private final SourceSplitEnumerator.Context<FakeSourceSplit> enumeratorContext;
     private final Map<Integer, Set<FakeSourceSplit>> pendingSplits;
 
@@ -45,15 +46,28 @@ public class FakeSourceSplitEnumerator
 
     private final Object lock = new Object();
     private volatile boolean splitsDiscovered = false;
+    private final boolean restoredInventory;
 
     public FakeSourceSplitEnumerator(
             SourceSplitEnumerator.Context<FakeSourceSplit> enumeratorContext,
             MultipleTableFakeSourceConfig multipleTableFakeSourceConfig,
             Set<FakeSourceSplit> assignedSplits) {
+        this(enumeratorContext, multipleTableFakeSourceConfig, assignedSplits, null);
+    }
+
+    FakeSourceSplitEnumerator(
+            SourceSplitEnumerator.Context<FakeSourceSplit> enumeratorContext,
+            MultipleTableFakeSourceConfig multipleTableFakeSourceConfig,
+            Set<FakeSourceSplit> assignedSplits,
+            Set<FakeSourceSplit> restoredPending) {
         this.enumeratorContext = enumeratorContext;
         this.pendingSplits = new HashMap<>();
         this.multipleTableFakeSourceConfig = multipleTableFakeSourceConfig;
         this.assignedSplits = new HashSet<>(assignedSplits);
+        restoredInventory = restoredPending != null;
+        if (restoredInventory) {
+            addSplitChangeToPendingAssignments(restoredPending);
+        }
     }
 
     @Override
@@ -61,7 +75,9 @@ public class FakeSourceSplitEnumerator
 
     @Override
     public void run() throws Exception {
-        discoverySplits();
+        if (!restoredInventory) {
+            discoverySplits();
+        }
         splitsDiscovered = true;
         assignPendingSplits();
     }
@@ -102,6 +118,11 @@ public class FakeSourceSplitEnumerator
         log.debug("Get lock, begin snapshot fakesource split enumerator...");
         synchronized (lock) {
             log.debug("Begin snapshot fakesource split enumerator...");
+            if (enumeratorContext.isManagedCoordinatorRuntime() && splitsDiscovered) {
+                Set<FakeSourceSplit> pending = new HashSet<>();
+                pendingSplits.values().forEach(pending::addAll);
+                return new FakeSourceState(new HashSet<>(assignedSplits), pending);
+            }
             return new FakeSourceState(assignedSplits);
         }
     }
@@ -157,6 +178,23 @@ public class FakeSourceSplitEnumerator
 
     private void assignPendingSplits(int pendingReader) {
         synchronized (lock) {
+            if (enumeratorContext.isManagedCoordinatorRuntime()) {
+                Set<FakeSourceSplit> remaining = pendingSplits.get(pendingReader);
+                if (remaining != null && !remaining.isEmpty()) {
+                    List<FakeSourceSplit> offered = new ArrayList<>(remaining);
+                    int count = enumeratorContext.tryAssignSplits(pendingReader, offered);
+                    for (FakeSourceSplit accepted : offered.subList(0, count)) {
+                        assignedSplits.add(accepted);
+                        remaining.remove(accepted);
+                    }
+                    if (!remaining.isEmpty()) {
+                        return;
+                    }
+                    pendingSplits.remove(pendingReader);
+                }
+                enumeratorContext.signalNoMoreSplits(pendingReader);
+                return;
+            }
             final Set<FakeSourceSplit> pendingAssignmentForReader =
                     pendingSplits.remove(pendingReader);
 

@@ -205,6 +205,19 @@ public class SourceSeaTunnelTask<T, SplitT extends SourceSplit> extends SeaTunne
     }
 
     @Override
+    protected boolean advancePrepareClose() throws Exception {
+        if (!isManagedReaderRuntime()) {
+            return super.advancePrepareClose();
+        }
+        return ((SourceFlowLifeCycle<?, ?>) startFlowLifeCycle).advanceManagedClose(closeCalled);
+    }
+
+    @Override
+    protected void onFinalCheckpointAcknowledged(long checkpointId) {
+        ((SourceFlowLifeCycle<?, ?>) startFlowLifeCycle).finalCheckpointAcknowledged(checkpointId);
+    }
+
+    @Override
     protected boolean waitForCheckpointAcknowledge() {
         return !isManagedReaderRuntime();
     }

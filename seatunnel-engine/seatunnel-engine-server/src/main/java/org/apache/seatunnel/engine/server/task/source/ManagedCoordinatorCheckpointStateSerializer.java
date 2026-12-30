@@ -33,10 +33,13 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.zip.CRC32;
 
-/** Version 1 serializer for managed Source coordinator checkpoint state. */
+/**
+ * Version 2 preserves the v1 layout but requires enumerators to restore pending work. Older engines
+ * must reject the envelope rather than silently discard pending splits.
+ */
 public final class ManagedCoordinatorCheckpointStateSerializer {
     private static final int MAGIC = 0x53544d43;
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     private static final int MAX_READERS = 1_000_000;
 
     private ManagedCoordinatorCheckpointStateSerializer() {}
@@ -84,7 +87,9 @@ public final class ManagedCoordinatorCheckpointStateSerializer {
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(serialized))) {
             require(in.readInt() == MAGIC, "Not a managed coordinator checkpoint");
             int version = in.readInt();
-            require(version == VERSION, "Unsupported managed coordinator version " + version);
+            require(
+                    version == 1 || version == VERSION,
+                    "Unsupported managed coordinator version " + version);
             int payloadLength = in.readInt();
             require(
                     payloadLength >= 0 && payloadLength <= in.available() - Long.BYTES,

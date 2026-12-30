@@ -231,10 +231,8 @@ public final class SourceAssignmentTracker {
     /**
      * Advances entries to {@code CHECKPOINT_INCLUDED} using a Reader checkpoint ownership proof.
      *
-     * <p>This is the transfer point of the whole protocol: once a split is durably part of the
-     * Reader's checkpoint state, restoring that checkpoint restores the split, so the engine no
-     * longer has to replay it. Entries are only advanced when the proof comes from the attempt that
-     * currently owns them and covers the identifiers they hold.
+     * <p>Coverage is provisional until the master completes the checkpoint. Only the current
+     * attempt can report it; an aborted snapshot cannot release the ledger's replay data.
      *
      * @param subtask Reader subtask the proof came from
      * @param readerAttemptId Reader attempt the proof came from; stale attempts are ignored
@@ -403,8 +401,10 @@ public final class SourceAssignmentTracker {
      */
     public boolean isNearCapacity() {
         checkOwner();
-        long softEntryLimit = maxEntries - Math.max(1L, maxEntries / SOFT_LIMIT_DENOMINATOR);
-        long softByteLimit = maxBytes - Math.max(1L, maxBytes / SOFT_LIMIT_DENOMINATOR);
+        long softEntryLimit =
+                Math.max(1L, maxEntries - Math.max(1L, maxEntries / SOFT_LIMIT_DENOMINATOR));
+        long softByteLimit =
+                Math.max(1L, maxBytes - Math.max(1L, maxBytes / SOFT_LIMIT_DENOMINATOR));
         return entries.size() >= softEntryLimit || trackedBytes >= softByteLimit;
     }
 
@@ -547,12 +547,12 @@ public final class SourceAssignmentTracker {
                     && payloadsEqual(splitPayloads, currentSplitPayloads);
         }
 
+        static long headerBytes(String commandId, String groupId, String attemptId) {
+            return 192L + utf8Length(commandId) + utf8Length(groupId) + utf8Length(attemptId);
+        }
+
         long estimatedBytes() {
-            long bytes =
-                    192L
-                            + utf8Length(commandId)
-                            + utf8Length(assignmentGroupId)
-                            + utf8Length(targetAttemptId);
+            long bytes = headerBytes(commandId, assignmentGroupId, targetAttemptId);
             for (String splitId : splitIds) {
                 bytes = Math.addExact(bytes, utf8Length(splitId));
             }

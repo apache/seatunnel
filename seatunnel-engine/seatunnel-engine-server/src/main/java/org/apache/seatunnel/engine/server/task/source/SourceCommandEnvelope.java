@@ -209,7 +209,7 @@ public final class SourceCommandEnvelope implements Serializable {
     }
 
     public int estimatedSizeBytes() {
-        return 192
+        return ManagedSourceRuntimeConfig.COMMAND_FIXED_BYTES
                 + payload.length
                 + utf8Length(coordinatorEpoch)
                 + utf8Length(senderAttemptId)

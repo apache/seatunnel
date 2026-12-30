@@ -110,7 +110,12 @@ class ManagedSourceRecoveryTest extends AbstractSeaTunnelServerTest<ManagedSourc
                     }
                 }
                 assertEquals(3, readers);
-                assertTrue(!pending.isEmpty() && pending.size() < 120);
+                assertTrue(
+                        !pending.isEmpty() && pending.size() < 120,
+                        "Expected a partially consumed snapshot, checkpoint="
+                                + last
+                                + ", pending="
+                                + pending.size());
                 if (previous != null) {
                     assertTrue(
                             previous.containsAll(pending) && pending.size() < previous.size(),

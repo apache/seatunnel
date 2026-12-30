@@ -84,8 +84,9 @@ public class EngineConfig {
     private QueueType queueType =
             ServerConfigOptions.WorkerServerConfigOptions.QUEUE_TYPE.defaultValue();
 
+    // The option default is shared, but each cluster must own its mutable runtime limits.
     private ManagedSourceRuntimeConfig managedSourceRuntimeConfig =
-            ServerConfigOptions.MANAGED_SOURCE_RUNTIME.defaultValue();
+            new ManagedSourceRuntimeConfig();
 
     private int timerFlushPoolSize =
             ServerConfigOptions.WorkerServerConfigOptions.TIMER_FLUSH_POOL_SIZE.defaultValue();

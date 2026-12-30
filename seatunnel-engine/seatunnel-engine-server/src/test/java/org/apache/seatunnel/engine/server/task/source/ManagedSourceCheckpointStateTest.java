@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task.source;
 
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.source.managed.ManagedSourceReader;
 import org.apache.seatunnel.api.source.managed.PollStatus;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -36,6 +37,7 @@ import org.apache.seatunnel.engine.server.task.Progress;
 import org.apache.seatunnel.engine.server.task.SeaTunnelSourceCollector;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.operation.source.ManagedCoordinatorCommandOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
@@ -208,11 +210,152 @@ class ManagedSourceCheckpointStateTest {
         Assertions.assertEquals(
                 new HashSet<>(Arrays.asList(0, 1)), restored.getNoMoreSplitsSubtasks());
         Assertions.assertTrue(restored.isAllReadersNoMoreSplits());
+        java.nio.ByteBuffer header = java.nio.ByteBuffer.wrap(serialized);
+        Assertions.assertEquals(2, header.getInt(4));
+        header.putInt(4, 1);
+        Assertions.assertEquals(
+                2,
+                ManagedCoordinatorCheckpointStateSerializer.deserialize(serialized)
+                        .getSourceParallelism());
+        header.putInt(4, 3);
+        Assertions.assertThrows(
+                IOException.class,
+                () -> ManagedCoordinatorCheckpointStateSerializer.deserialize(serialized));
+        header.putInt(4, 2);
 
         serialized[serialized.length - 1] ^= 1;
         Assertions.assertThrows(
                 IOException.class,
                 () -> ManagedCoordinatorCheckpointStateSerializer.deserialize(serialized));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void terminalCloseRequiresMatchingAckAndAppliedCallback(boolean ackFirst) {
+        FinalCheckpointGate gate = new FinalCheckpointGate();
+        gate.begin(31L, 60_000L);
+        gate.acknowledged(30L);
+        gate.applied(30L);
+        if (ackFirst) {
+            gate.acknowledged(31L);
+        } else {
+            gate.applied(31L);
+        }
+        Assertions.assertFalse(gate.canClose(System.nanoTime()));
+        gate.acknowledged(31L);
+        gate.applied(31L);
+        Assertions.assertTrue(gate.canClose(System.nanoTime()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private ManagedSourceCoordinatorRuntime<SourceSplit> coordinator(
+            ManagedSourceMemoryBudget budget) {
+        SourceSplitEnumeratorTask<SourceSplit> task = Mockito.mock(SourceSplitEnumeratorTask.class);
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        Mockito.when(task.getExecutionContext()).thenReturn(context);
+        Mockito.when(task.getSourceAction()).thenReturn(Mockito.mock(SourceAction.class));
+        Mockito.when(task.getSourceAction().getParallelism()).thenReturn(3);
+        Mockito.when(task.getMetricsContext()).thenReturn(new SeaTunnelMetricsContext());
+        TaskExecutionService service = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(context.getTaskExecutionService()).thenReturn(service);
+        Mockito.when(service.getManagedSourceMemoryBudget()).thenReturn(budget);
+        ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();
+        config.setAssignmentTrackerMaxEntries(1);
+        ManagedSourceRuntimeSelection selection =
+                new ManagedSourceRuntimeSelection(
+                        ManagedSourceRuntimeMode.MANAGED_READER_AND_COORDINATOR, 1, 1, "digest");
+        return new ManagedSourceCoordinatorRuntime<>(
+                task,
+                Mockito.mock(Serializer.class),
+                Mockito.mock(Serializer.class),
+                config,
+                selection,
+                getClass().getClassLoader());
+    }
+
+    @Test
+    void oneAssignmentCreditDoesNotSerializeReportsFromDifferentReaders() throws Exception {
+        ManagedSourceMemoryBudget budget = new ManagedSourceMemoryBudget(4096);
+        try (ManagedSourceCoordinatorRuntime<SourceSplit> runtime = coordinator(budget)) {
+            for (int chunk = 0; chunk < 2; chunk++) {
+                for (int reader = 0; reader < 3; reader++) {
+                    SourceCommandEnvelope command =
+                            SourceCommandEnvelope.create(
+                                    1L,
+                                    1L,
+                                    "epoch",
+                                    "reader-" + reader,
+                                    "coordinator",
+                                    chunk + 1L,
+                                    SourceCommandKind.READER_CHECKPOINT_REPORT,
+                                    SourceCommandDurability.CHECKPOINT_COUPLED,
+                                    SourceCommandCodec.PAYLOAD_VERSION,
+                                    SourceCommandCodec.READER_CHECKPOINT_REPORT_CODEC,
+                                    "report-" + reader,
+                                    chunk,
+                                    2,
+                                    SourceCommandCodec.encodeReaderCheckpointReport(
+                                            42L,
+                                            3L,
+                                            Collections.singletonList(
+                                                    "split-" + reader + "-" + chunk)));
+                    runtime.applyReaderCheckpointReport(reader, command);
+                }
+                if (chunk == 0) {
+                    Assertions.assertTrue(budget.getUsedBytes() > 0L);
+                }
+            }
+            Assertions.assertEquals(0L, budget.getUsedBytes());
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void rejectsOldEnumeratorBeforeItCanOpenOrDiscardPendingSplits() {
+        try (ManagedSourceCoordinatorRuntime<SourceSplit> runtime =
+                coordinator(new ManagedSourceMemoryBudget(4096))) {
+            SourceSplitEnumerator<SourceSplit, java.io.Serializable> old =
+                    Mockito.mock(SourceSplitEnumerator.class);
+            Assertions.assertThrows(IllegalStateException.class, () -> runtime.setEnumerator(old));
+            Mockito.verifyNoInteractions(old);
+        }
+    }
+
+    @Test
+    void abortOrTimeoutCannotGrantClose() {
+        FinalCheckpointGate gate = new FinalCheckpointGate();
+        gate.begin(7L, 100L);
+        gate.aborted(6L);
+        Assertions.assertThrows(IllegalStateException.class, () -> gate.aborted(7L));
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () -> gate.canClose(System.nanoTime() + TimeUnit.SECONDS.toNanos(1)));
+    }
+
+    @Test
+    void assignmentSizingBoundsSerializationAndAccountsForTheReverseProof() throws Exception {
+        ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();
+        config.setMaxCommandPayloadBytes(50);
+        Serializer<SourceSplit> serializer = Mockito.mock(Serializer.class);
+        Mockito.when(serializer.serialize(Mockito.any())).thenReturn(new byte[1]);
+        List<SourceSplit> offered = Arrays.asList(() -> "a", () -> "b", () -> "c");
+        SourceAssignmentBatch batch =
+                new SourceAssignmentBatch(offered, serializer, "target", config, 0L);
+        Assertions.assertEquals(Collections.singletonList("a"), batch.ids);
+        Mockito.verify(serializer, Mockito.times(2)).serialize(Mockito.any());
+        config.setMaxCommandPayloadBytes(48);
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> new SourceAssignmentBatch(offered, serializer, "target", config, 0L));
+        config.setMaxCommandPayloadBytes(512);
+        Assertions.assertTrue(
+                new SourceAssignmentBatch(
+                                offered,
+                                serializer,
+                                "target",
+                                config,
+                                config.getAssignmentTrackerMaxBytes() - 1)
+                        .ids.isEmpty());
     }
 
     @Test
@@ -294,6 +437,7 @@ class ManagedSourceCheckpointStateTest {
     void restoreInstallsSplitsLocallyAndWaitsForProofAdmissionBeforeAcknowledgingEpoch(
             boolean waitingToStart) throws Exception {
         ManagedSourceRuntimeConfig config = new ManagedSourceRuntimeConfig();
+        config.setReaderMailboxMaxCommands(config.getReaderReservedControlCommands() + 1);
         ManagedSourceMemoryBudget budget =
                 new ManagedSourceMemoryBudget(config.getWorkerMailboxMaxBytes());
         SourceSeaTunnelTask<Object, SourceSplit> task =
@@ -438,6 +582,36 @@ class ManagedSourceCheckpointStateTest {
                             .getCommandId());
             if (waitingToStart) {
                 SourceCommandEnvelope proof = sent.get(1);
+                SourceCommandEnvelope assignment =
+                        SourceCommandEnvelope.create(
+                                1L,
+                                location.getTaskID(),
+                                "epoch",
+                                "coordinator",
+                                runtime.getReaderAttemptId(),
+                                2L,
+                                SourceCommandKind.ASSIGN_SPLITS,
+                                SourceCommandDurability.CHECKPOINT_COUPLED,
+                                SourceCommandCodec.PAYLOAD_VERSION,
+                                SourceCommandCodec.SPLIT_ASSIGNMENT_CODEC,
+                                "group",
+                                0,
+                                1,
+                                SourceCommandCodec.encodeSplitAssignment(
+                                        Collections.singletonList("split-99"),
+                                        Collections.singletonList(new byte[] {99})));
+                Mockito.doAnswer(
+                                call -> {
+                                    runtime.requestSplit();
+                                    return null;
+                                })
+                        .when(reader)
+                        .addSplits(Mockito.anyList());
+                Assertions.assertEquals(
+                        SourceCommandAdmissionStatus.ACCEPTED,
+                        runtime.admitCommand(assignment).getStatus());
+                Assertions.assertFalse(runtime.runOneControlTurn());
+                Assertions.assertEquals(2, sent.size());
                 replies.get(1)
                         .accept(
                                 SourceCommandAdmissionAck.of(
@@ -448,8 +622,23 @@ class ManagedSourceCheckpointStateTest {
                                         ""),
                                 null);
                 task.call();
-                Assertions.assertEquals(0L, budget.getUsedBytes());
                 task.call();
+                Assertions.assertEquals(3, sent.size());
+                SourceCommandEnvelope applied = sent.get(2);
+                Assertions.assertEquals(SourceCommandKind.COMMAND_APPLIED, applied.getKind());
+                replies.get(2)
+                        .accept(
+                                SourceCommandAdmissionAck.of(
+                                        SourceCommandAdmissionStatus.ACCEPTED,
+                                        applied,
+                                        applied.getSenderSequence() + 1L,
+                                        0L,
+                                        ""),
+                                null);
+                task.call();
+                Assertions.assertEquals(0L, budget.getUsedBytes());
+                Assertions.assertTrue(runtime.runOneTurn());
+                Assertions.assertEquals(SourceCommandKind.REQUEST_SPLIT, sent.get(3).getKind());
                 Mockito.verify(reader, Mockito.never())
                         .pollNextManaged(Mockito.any(), Mockito.any());
                 Assertions.assertTrue(runtime.runOneTurn());

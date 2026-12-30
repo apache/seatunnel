@@ -849,6 +849,14 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         return managedReaderRuntime.admitCommand(command);
     }
 
+    public boolean advanceManagedClose(boolean closeRequested) throws Exception {
+        return managedReaderRuntime.advanceClose(closeRequested);
+    }
+
+    public void finalCheckpointAcknowledged(long checkpointId) {
+        managedReaderRuntime.finalCheckpointAcknowledged(checkpointId);
+    }
+
     /** Propagates an asynchronous checkpoint transport failure to the managed Reader owner. */
     public void reportManagedRuntimeFailure(Throwable failure) {
         if (!isManagedReaderRuntime() || managedReaderRuntime == null) {

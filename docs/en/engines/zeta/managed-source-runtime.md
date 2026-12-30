@@ -33,8 +33,8 @@ off. Once enabled, a Source can enter the managed lane only when all of the foll
 2. The connector declares a compatible `ManagedSourceCapability`.
 3. The runtime protocol and restored checkpoint metadata match.
 
-Set `source.runtime.mode` in the job's `env`. Omitting it inherits the cluster policy:
-`LEGACY` when disabled and `MANAGED` when enabled.
+Set `source.runtime.mode` in the job's `env`. Omission means `LEGACY` even on an enabled cluster.
+Opt in with `source.runtime.mode = "MANAGED"` for a strict canary, or choose `AUTO` per job.
 
 | Mode | Behavior |
 | --- | --- |
@@ -110,14 +110,14 @@ Byte values are raw bytes and duration values are milliseconds.
 
 | Option | Default | Purpose |
 |---|---:|---|
-| `enabled` | `false` | Enables managed-lane selection for new physical plans and defaults to strict selection unless overridden per job |
+| `enabled` | `false` | Permits explicit job opt-in; never migrates unconfigured jobs |
 | `runtime-protocol-version` | `1` | Required engine/connector wire protocol |
 | `reader-mailbox-max-commands` | `1024` | Total Reader command capacity |
 | `reader-mailbox-max-bytes` | `4194304` | Per-Reader command bytes |
 | `reader-reserved-control-commands` | `64` | Commands reserved for checkpoint and terminal control |
 | `reader-reserved-control-bytes` | `262144` | Bytes reserved for checkpoint and terminal control |
 | `worker-mailbox-max-bytes` | `268435456` | Worker-wide managed Source memory budget |
-| `max-command-payload-bytes` | `524288` | Maximum payload before split/report chunking, at most 16 MiB and within the unreserved reader mailbox |
+| `max-command-payload-bytes` | `524288` | Maximum payload before split/report chunking, at most 16 MiB and must leave 372 bytes for the envelope in the unreserved reader mailbox |
 | `poll-max-records` | `4096` | Maximum records per turn; byte and time budgets can end the turn earlier |
 | `poll-max-bytes` | `1048576` | Maximum estimated output bytes per poll turn |
 | `poll-soft-duration-ms` | `5` | Cooperative deadline, not a hard timeout. Fast turns check the clock at most 16 yield checks apart, switching back to every check near the deadline. Record and byte limits are checked every time. |
@@ -148,7 +148,7 @@ thread while waiting for the pipeline start signal. Record polling begins after 
 `ACCEPTED` means the receiving runtime owns delivery of the command in its current attempt. It does
 not mean the command is durable in a completed checkpoint.
 
-For split assignment:
+For periodic checkpoints, split assignment proceeds as follows:
 
 1. The coordinator records `DISPATCHED` before transport.
 2. Reader admission moves the ledger to `ADMITTED`.
@@ -160,8 +160,14 @@ For split assignment:
 
 Failover restores the last completed connector state and engine metadata. Old attempt IDs and
 in-flight async work are fenced. During rescale, completed-checkpoint split identity is reconciled
-before unresolved assignments are returned to the enumerator. Checkpoint-disabled jobs keep the
-ledger only until application proof and cannot claim checkpoint durability.
+before unresolved assignments are returned to the enumerator. Without periodic checkpoints, admission plus application proof releases the ledger credit.
+A later snapshot requires all participating Readers to be ready. FIFO barriers cover earlier
+assignments, so it omits the handoff ledger, not the connector's pending splits or Reader offsets.
+Replacing a Reader independently in this mode requires pipeline recovery.
+
+A final barrier stops new assignments and polling. Both owners continue processing control events
+until the final acknowledgement RPC and the matching local completion callback succeed, in either
+order. Abort, failure or checkpoint timeout fails the attempt rather than reporting a clean close.
 Each target has one command in flight. Assignments are encoded from the bounded ledger only at
 the head of the queue. End signals and barriers cannot overtake them. Transport admission releases
 send credits, not checkpoint ownership.
@@ -185,8 +191,12 @@ Implement `SeaTunnelSource.getManagedSourceCapability()` using `ManagedSourceCap
 Declare the protocol and state versions, both managed Reader and coordinator support, and
 `usesSourceEvents(false)` for protocol 1. Readers must honor bounded polling, wakeup and attempt
 fencing. Use stable split IDs across recovery. Managed coordinators must declare asynchronous
-enumerator support and keep blocking I/O off the event loop. Enabled mode rejects unsupported
-sources during planning. Use `LEGACY` or `AUTO` for legacy sources.
+enumerator support and keep blocking I/O off the event loop. Implement `ManagedSplitEnumerator`.
+Call `tryAssignSplits` on the owner thread; remove only the accepted prefix. Snapshot the rest
+with its original offsets and resume on `handleSplitRequest` when credit returns. A split that
+cannot fit an empty window fails explicitly. The coordinator writes state envelope v2 and reads
+v1/v2 with strict capability checks. Older plugins without this contract cannot run managed;
+do not downgrade a v2 checkpoint to an earlier draft. Use `LEGACY` or `AUTO` for legacy sources.
 
 The metric names below are prefixes. Each ends in `#<sourceRuntimeId>#attempt-<executionId>`.
 Per-record forwarding time (`SourceManagedCollectBlockedNs`) is measured only with engine observability enabled and published once per poll. Soft-budget warnings are limited to one per reader per minute; the violation counter still records every overrun.

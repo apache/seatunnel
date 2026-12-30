@@ -96,6 +96,20 @@ public final class ManagedSourceRuntimeSelection implements Serializable {
                 checkpointEnabled);
     }
 
+    /**
+     * Checkpoint compatibility is independent of the transport handshake. For v1 capability
+     * descriptors there is no migration between different state versions or capability sets.
+     */
+    public void validateRestore(
+            ManagedSourceRuntimeMode restoredMode, int protocol, int stateVersion, String digest) {
+        if (mode != restoredMode
+                || protocol != runtimeProtocolVersion
+                || stateVersion != connectorStateVersion
+                || !capabilityDigest.equals(digest)) {
+            throw new IllegalStateException("Managed Source restore capability or lane mismatch");
+        }
+    }
+
     public static ManagedSourceRuntimeSelection legacy() {
         return new ManagedSourceRuntimeSelection(ManagedSourceRuntimeMode.LEGACY, 0, 0, "");
     }

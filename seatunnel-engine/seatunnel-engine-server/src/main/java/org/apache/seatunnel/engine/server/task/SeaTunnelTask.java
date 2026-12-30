@@ -295,10 +295,8 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 }
                 break;
             case PREPARE_CLOSE:
-                if (closeCalled) {
+                if (advancePrepareClose()) {
                     currState = CLOSED;
-                } else {
-                    Thread.sleep(100);
                 }
                 break;
             case CLOSED:
@@ -314,6 +312,15 @@ public abstract class SeaTunnelTask extends AbstractTask {
             default:
                 throw new IllegalArgumentException("Unknown Enumerator State: " + currState);
         }
+    }
+
+    /** Managed sources override this to drain controls without polling new records. */
+    protected boolean advancePrepareClose() throws Exception {
+        if (closeCalled) {
+            return true;
+        }
+        Thread.sleep(100);
+        return false;
     }
 
     /** Advances the managed Source handshake on the reader task before the pipeline can start. */
@@ -547,12 +554,16 @@ public abstract class SeaTunnelTask extends AbstractTask {
                             (ignored, failure) -> {
                                 if (failure != null) {
                                     onCheckpointAcknowledgeFailure(barrier.getId(), failure);
+                                } else if (barrier.prepareClose(taskLocation)) {
+                                    onFinalCheckpointAcknowledged(barrier.getId());
                                 }
                             });
                 }
             }
         }
     }
+
+    protected void onFinalCheckpointAcknowledged(long checkpointId) {}
 
     /** Legacy tasks retain synchronous checkpoint acknowledgement semantics. */
     protected boolean waitForCheckpointAcknowledge() {

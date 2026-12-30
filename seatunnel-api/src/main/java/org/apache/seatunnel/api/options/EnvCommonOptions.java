@@ -51,7 +51,7 @@ public class EnvCommonOptions {
                     .stringType()
                     .noDefaultValue()
                     .withDescription(
-                            "Zeta Source lane: LEGACY, AUTO or MANAGED. If absent, inherit the cluster switch.");
+                            "Zeta Source lane: LEGACY, AUTO or MANAGED. Defaults to LEGACY; AUTO and MANAGED require cluster permission to use the managed lane.");
 
     public static Option<Integer> JOB_RETRY_TIMES =
             Options.key("job.retry.times")

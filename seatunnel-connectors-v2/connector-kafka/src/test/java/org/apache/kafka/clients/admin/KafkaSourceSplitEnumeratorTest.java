@@ -354,6 +354,38 @@ class KafkaSourceSplitEnumeratorTest {
     }
 
     @Test
+    void pausedAssignmentKeepsOriginalOffsetsUntilAccepted() throws Exception {
+        Map<TopicPartition, KafkaSourceSplit> pending = new HashMap<>();
+        KafkaSourceSplit split = new KafkaSourceSplit(TablePath.of("test"), partition0, 37L, 98L);
+        pending.put(partition0, split);
+        KafkaSourceSplitEnumerator enumerator =
+                new KafkaSourceSplitEnumerator(
+                        adminClient, kafkaSourceConfig, pending, new HashMap<>());
+        SourceSplitEnumerator.Context<KafkaSourceSplit> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.isManagedCoordinatorRuntime()).thenReturn(true);
+        Mockito.when(context.currentParallelism()).thenReturn(1);
+        Mockito.when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        Mockito.when(context.tryAssignSplits(Mockito.eq(0), Mockito.anyList())).thenReturn(0, 1);
+        Field contextField = KafkaSourceSplitEnumerator.class.getDeclaredField("context");
+        contextField.setAccessible(true);
+        contextField.set(enumerator, context);
+        enumerator.open();
+        setInitialized(enumerator, true);
+        enumerator.handleSplitRequest(0);
+        Mockito.verify(context, Mockito.never()).signalNoMoreSplits(0);
+        Assertions.assertEquals(
+                37L,
+                enumerator.snapshotState(1L).getPendingSplits().iterator().next().getStartOffset());
+        enumerator.handleSplitRequest(0);
+        Assertions.assertTrue(enumerator.snapshotState(2L).getPendingSplits().isEmpty());
+        Assertions.assertEquals(
+                98L,
+                enumerator.snapshotState(2L).getAssignedSplit().iterator().next().getEndOffset());
+        Mockito.verify(context).signalNoMoreSplits(0);
+    }
+
+    @Test
     void managedDiscoveryRetriesOnlyTransientPeriodicFailures() throws Exception {
         KafkaSourceSplitEnumerator enumerator =
                 new KafkaSourceSplitEnumerator(

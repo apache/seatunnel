@@ -28,6 +28,7 @@ import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.connectors.seatunnel.fake.config.MultipleTableFakeSourceConfig;
+import org.apache.seatunnel.connectors.seatunnel.fake.state.FakeSourceState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -143,8 +144,46 @@ class FakeSourceSplitEnumeratorTest {
         return new MultipleTableFakeSourceConfig(readonlyConfig);
     }
 
+    @Test
+    void pausedPrefixRestoresOnlyTheSuffixAtNewParallelism() throws Exception {
+        TestingEnumeratorContext first = new TestingEnumeratorContext(1, Collections.singleton(0));
+        first.batchSize = 1;
+        Set<FakeSourceSplit> inventory = new HashSet<>();
+        for (int i = 0; i < 4; i++) {
+            inventory.add(new FakeSourceSplit("table", i, 100 - i));
+        }
+        FakeSourceSplitEnumerator enumerator =
+                new FakeSourceSplitEnumerator(first, null, Collections.emptySet(), inventory);
+        enumerator.run();
+        Assertions.assertTrue(first.noMoreSplitsReaders.isEmpty());
+        FakeSourceState snapshot = enumerator.snapshotState(1L);
+        Assertions.assertEquals(1, snapshot.getAssignedSplits().size());
+        Assertions.assertEquals(3, snapshot.getPendingSplits().size());
+        TestingEnumeratorContext next =
+                new TestingEnumeratorContext(2, new HashSet<>(Arrays.asList(0, 1)));
+        next.batchSize = 1;
+        FakeSourceSplitEnumerator restored =
+                new FakeSourceSplitEnumerator(
+                        next, null, snapshot.getAssignedSplits(), snapshot.getPendingSplits());
+        restored.run();
+        restored.handleSplitRequest(0);
+        restored.handleSplitRequest(1);
+        Assertions.assertEquals(3, next.getAllAssignedSplits().size());
+        Assertions.assertEquals(
+                snapshot.getPendingSplits(), new HashSet<>(next.getAllAssignedSplits()));
+        next.assignedSplitsByReader.forEach(
+                (reader, splits) ->
+                        splits.forEach(
+                                split ->
+                                        Assertions.assertEquals(
+                                                reader.intValue(), split.getSplitId() % 2)));
+        Assertions.assertEquals(2, next.noMoreSplitsReaders.size());
+        Assertions.assertTrue(restored.snapshotState(2L).getPendingSplits().isEmpty());
+    }
+
     private static final class TestingEnumeratorContext
             implements SourceSplitEnumerator.Context<FakeSourceSplit> {
+        private int batchSize;
         private final int parallelism;
         private final Set<Integer> registeredReaders;
         private final Map<Integer, List<FakeSourceSplit>> assignedSplitsByReader = new HashMap<>();
@@ -171,6 +210,18 @@ class FakeSourceSplitEnumeratorTest {
         @Override
         public Set<Integer> registeredReaders() {
             return registeredReaders;
+        }
+
+        @Override
+        public boolean isManagedCoordinatorRuntime() {
+            return batchSize > 0;
+        }
+
+        @Override
+        public int tryAssignSplits(int subtaskId, List<FakeSourceSplit> splits) {
+            int count = Math.min(batchSize, splits.size());
+            assignSplit(subtaskId, splits.subList(0, count));
+            return count;
         }
 
         @Override

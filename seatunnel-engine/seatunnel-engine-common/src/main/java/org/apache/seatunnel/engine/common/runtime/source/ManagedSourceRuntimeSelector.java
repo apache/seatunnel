@@ -61,7 +61,7 @@ public final class ManagedSourceRuntimeSelector {
         return select(source, config, null);
     }
 
-    /** A job can narrow the cluster permission, never turn on a disabled engine feature. */
+    /** The cluster switch grants permission. Only an explicit job choice can opt in. */
     public static ManagedSourceRuntimeSelection select(
             SeaTunnelSource<?, ?, ?> source,
             ManagedSourceRuntimeConfig config,
@@ -69,7 +69,7 @@ public final class ManagedSourceRuntimeSelector {
         config.validate();
         String mode =
                 configuredMode == null
-                        ? (config.isEnabled() ? "MANAGED" : "LEGACY")
+                        ? "LEGACY"
                         : configuredMode.trim().toUpperCase(java.util.Locale.ROOT);
         if (!"AUTO".equals(mode) && !"MANAGED".equals(mode) && !"LEGACY".equals(mode)) {
             throw new IllegalArgumentException(

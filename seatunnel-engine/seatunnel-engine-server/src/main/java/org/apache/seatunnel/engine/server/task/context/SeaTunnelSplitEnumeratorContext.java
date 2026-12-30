@@ -75,6 +75,15 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
     }
 
     @Override
+    public int tryAssignSplits(int subtaskIndex, List<SplitT> splits) {
+        if (task.isManagedCoordinatorRuntime()) {
+            return task.tryAssignManagedSplits(subtaskIndex, splits);
+        }
+        assignSplit(subtaskIndex, splits);
+        return splits.size();
+    }
+
+    @Override
     public void assignSplit(int subtaskIndex, List<SplitT> splits) {
         if (registeredReaders().isEmpty()) {
             log.warn("No reader is obtained, skip this assign!");

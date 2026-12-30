@@ -106,6 +106,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
 
     private volatile boolean prepareCloseTriggered;
 
+    private transient boolean managedOpened;
     private transient ManagedSourceCoordinatorRuntime<SplitT> managedCoordinatorRuntime;
     private transient ManagedSourceRuntimeConfig managedSourceRuntimeConfig;
 
@@ -274,9 +275,9 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
         }
         if (isManagedCoordinatorRuntime()) {
             managedCoordinatorRuntime.setEnumerator(enumerator);
+        } else {
+            openEnumerator();
         }
-        enumerator.open();
-        enumeratorContext.getEventListener().onEvent(new EnumeratorOpenEvent());
         restoreComplete.complete(null);
         log.debug("restoreState split enumerator [{}] finished", actionStateList);
     }
@@ -401,6 +402,11 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
         }
     }
 
+    private void openEnumerator() throws Exception {
+        enumerator.open();
+        enumeratorContext.getEventListener().onEvent(new EnumeratorOpenEvent());
+    }
+
     private void stateProcess() throws Exception {
         switch (currState) {
             case INIT:
@@ -410,6 +416,13 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
             case WAITING_RESTORE:
                 boolean bootstrapProgress = false;
                 if (isManagedCoordinatorRuntime() && restoreComplete.isDone()) {
+                    if (!managedOpened) {
+                        // restoreComplete publishes the constructed enumerator, not a thread
+                        // binding.
+                        managedCoordinatorRuntime.bindOwner();
+                        openEnumerator();
+                        managedOpened = true;
+                    }
                     bootstrapProgress = managedCoordinatorRuntime.runOneTurn();
                 }
                 if (restoreComplete.isDone() && readerRegisterComplete) {
@@ -449,12 +462,12 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                 }
                 break;
             case PREPARE_CLOSE:
-                if (closeCalled) {
+                if (isManagedCoordinatorRuntime()) {
+                    if (managedCoordinatorRuntime.advanceClose(closeCalled)) {
+                        currState = CLOSED;
+                    }
+                } else if (closeCalled) {
                     currState = CLOSED;
-                } else if (isManagedCoordinatorRuntime()
-                        && managedCoordinatorRuntime.runOneTurn()) {
-                    // Keep draining checkpoint notifications until the final checkpoint closes
-                    // the bounded Source. Otherwise closeCalled can never be set.
                 } else {
                     Thread.sleep(100);
                 }
@@ -535,13 +548,6 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
         }
     }
 
-    @Override
-    public void notifyCheckpointEnd(long checkpointId) throws Exception {
-        if (isManagedCoordinatorRuntime()) {
-            managedCoordinatorRuntime.admitCheckpointEnd(checkpointId);
-        }
-    }
-
     public boolean isManagedCoordinatorRuntime() {
         return runtimeSelection != null && runtimeSelection.getMode().hasManagedCoordinator();
     }
@@ -564,6 +570,10 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
                     "Source coordinator is in the legacy lane");
         }
         return managedCoordinatorRuntime.admitReaderCommand(command);
+    }
+
+    public int tryAssignManagedSplits(int subtask, List<SplitT> splits) {
+        return managedCoordinatorRuntime.tryAssignSplits(subtask, splits);
     }
 
     public void dispatchManagedSourceSplits(int subtask, List<SplitT> splits) {

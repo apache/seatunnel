@@ -29,8 +29,8 @@ import java.util.concurrent.locks.ReentrantLock;
 /**
  * Bounded, sequence-aware Reader mailbox.
  *
- * <p>Admission transfers checkpoint ownership from the sender to the runtime. Commands may arrive
- * out of order, but only the next contiguous sender sequence is exposed to the event loop.
+ * <p>Admission reserves volatile delivery capacity, not checkpoint ownership. Only the next
+ * contiguous sender sequence is accepted; the sender retries gaps.
  */
 public final class ReaderCommandMailbox {
     private final int maxCommands;

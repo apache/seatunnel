@@ -125,8 +125,8 @@ public interface SeaTunnelSource<T, SplitT extends SourceSplit, StateT extends S
     /**
      * Returns the versioned behavioral contract supported by this source.
      *
-     * <p>With managed mode disabled, the engine selects the legacy lane. With managed mode enabled,
-     * the default legacy declaration or an incompatible capability rejects deployment.
+     * <p>Unconfigured jobs keep the legacy lane. Explicit MANAGED requires cluster permission and
+     * both managed capabilities. AUTO may select legacy for an unqualified source.
      */
     default ManagedSourceCapability getManagedSourceCapability() {
         return ManagedSourceCapability.legacy();

@@ -80,7 +80,10 @@ public class FakeSource
         return new FakeSourceSplitEnumerator(
                 enumeratorContext,
                 multipleTableFakeSourceConfig,
-                checkpointState.getAssignedSplits());
+                checkpointState.getAssignedSplits(),
+                enumeratorContext.isManagedCoordinatorRuntime()
+                        ? checkpointState.getPendingSplits()
+                        : null);
     }
 
     @Override

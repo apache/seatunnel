@@ -279,6 +279,10 @@ public final class SourceCommandCodec {
         }
     }
 
+    static int commandAppliedBaseSize(String commandId) {
+        return Math.addExact(encodedStringSize(commandId), Integer.BYTES);
+    }
+
     static int splitAssignmentBaseSize() {
         return Integer.BYTES * 3;
     }

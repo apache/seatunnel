@@ -32,7 +32,8 @@ Source 才会在新部署时进入受管通道：
 2. 连接器声明了兼容的 `ManagedSourceCapability`。
 3. 运行时协议与恢复 checkpoint 中的元数据一致。
 
-在作业的 `env` 中设置 `source.runtime.mode`。未设置时沿用集群策略：关闭时为 `LEGACY`，开启时为 `MANAGED`。
+在作业的 `env` 中设置 `source.runtime.mode`。即使集群开启，未设置时也走 `LEGACY`。
+灰度作业显式指定 `source.runtime.mode = "MANAGED"`，需要逐 Source 选择时使用 `AUTO`。
 
 | 模式 | 行为 |
 | --- | --- |
@@ -101,14 +102,14 @@ seatunnel:
 
 | 配置项 | 默认值 | 作用 |
 |---|---:|---|
-| `enabled` | `false` | 是否允许新 physical plan 选择受管通道；默认严格模式下，不兼容的 Source 连接器会在部署期直接失败 |
+| `enabled` | `false` | 允许作业显式选择受管通道，不迁移未配置的作业 |
 | `runtime-protocol-version` | `1` | 引擎与连接器必须一致的协议版本 |
 | `reader-mailbox-max-commands` | `1024` | 单 Reader command 总容量 |
 | `reader-mailbox-max-bytes` | `4194304` | 单 Reader command 字节容量 |
 | `reader-reserved-control-commands` | `64` | 为 checkpoint 和 terminal control 保留的 command |
 | `reader-reserved-control-bytes` | `262144` | 为 checkpoint 和 terminal control 保留的字节 |
 | `worker-mailbox-max-bytes` | `268435456` | Worker 级受管 Source 共享内存上限 |
-| `max-command-payload-bytes` | `524288` | split/report 分片前的最大 payload，上限为 16 MiB，且不能超过 Reader 邮箱的非预留容量 |
+| `max-command-payload-bytes` | `524288` | split/report 分片前的最大 payload，上限为 16 MiB，且须在 Reader 邮箱的非预留容量内为消息头留出 372 字节 |
 | `poll-max-records` | `4096` | 单次轮询记录数上限。每次检查记录和字节预算；快速处理时最多间隔 16 次让出判断读取一次时钟，接近软截止时间后恢复逐次计时。 |
 | `poll-max-bytes` | `1048576` | 单次 poll turn 最大估算输出字节数 |
 | `poll-soft-duration-ms` | `5` | 协作式 poll deadline 和告警阈值 |
@@ -138,7 +139,7 @@ seatunnel:
 `ACCEPTED` 只表示接收方运行时在当前 attempt 中接管了 command 投递，不表示 command 已经进入
 完成的 checkpoint。
 
-Split assignment 按以下协议推进：
+开启周期 checkpoint 后，分片分配按以下协议推进：
 
 1. Coordinator 在发送前记录 `DISPATCHED`。
 2. Reader 准入后，ledger 进入 `ADMITTED`。
@@ -150,8 +151,13 @@ Split assignment 按以下协议推进：
 
 故障恢复使用最后一次完成的连接器状态与引擎元数据，旧 attempt 和旧 async work 会被 fencing。
 Rescale 时先用完成 checkpoint 中的 split identity 对账，再把无法确认的 assignment 返回
-Enumerator。关闭 checkpoint 的作业只保留 ledger 到 application proof，不能声称 checkpoint
-durability。
+Enumerator。无周期 checkpoint 时，传输准入和应用确认均成功后即可释放账本额度。
+后续快照要求参与的 Reader 全部就绪，由 FIFO 屏障覆盖之前的分配。快照仅省略交接账本，
+仍保存未派分片和 Reader 位点。此时不能单独替换 Reader，必须恢复整条 pipeline。
+
+最终屏障到达后停止新分配和轮询。Reader 和 Enumerator 继续处理控制事件，直到最终 ACK RPC
+和对应的本地完成回调都成功，不限先后顺序。中止、失败或超过 checkpoint 超时均不能当作正常关闭。
+
 每个目标只有一个在途命令。分片在发送队首才从有界账本编码，结束信号和 barrier 不得超越它。
 传输准入只释放发送额度，不转移 checkpoint 所有权。
 
@@ -172,8 +178,10 @@ Schema-change checkpoint 使用显式状态机。Schema change 过程中收到 g
 使用 `ManagedSourceCapability.builder()` 实现 `SeaTunnelSource.getManagedSourceCapability()`，
 声明协议版本、状态版本以及受管 Reader 和 Coordinator。协议 1 必须声明
 `usesSourceEvents(false)`。Reader 应支持有界轮询、唤醒及执行尝试隔离，恢复前后保持 split ID 稳定。
-受管 Coordinator 必须声明支持异步枚举，并将阻塞 I/O 移出事件循环。启用受管模式后，不兼容的
-Source 会在计划阶段被拒绝。运行旧版 Source 时请选择 `LEGACY` 或 `AUTO`。
+受管 Coordinator 必须声明支持异步枚举，并将阻塞 I/O 移出事件循环。枚举器需实现 `ManagedSplitEnumerator`。
+在所属线程调用 `tryAssignSplits`，只移除已接收的前缀。快照保留剩余分片及原始位点，额度释放后
+通过 `handleSplitRequest` 续派。单个分片即使在空窗口也放不下时明确失败。协调器状态外层写入 v2，
+读取 v1/v2 时严格校验能力摘要。缺少新契约的旧插件不能在受管通道运行，不能将 v2 快照降级到旧草稿。运行旧版 Source 时请选择 `LEGACY` 或 `AUTO`。
 
 下列指标名称均为前缀，实际后缀为 `#<sourceRuntimeId>#attempt-<executionId>`。
 仅在开启引擎可观测性时逐条计量转发耗时（`SourceManagedCollectBlockedNs`），每轮汇总一次。每个 Reader 每分钟最多输出一条软预算超时警告，计数器仍记录每次超时。

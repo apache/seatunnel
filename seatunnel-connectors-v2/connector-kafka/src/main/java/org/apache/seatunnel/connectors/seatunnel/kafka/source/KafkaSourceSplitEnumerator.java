@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.source;
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.source.managed.ManagedSplitEnumerator;
 import org.apache.seatunnel.api.source.scheduler.AsyncFailurePolicy;
 import org.apache.seatunnel.api.source.scheduler.AsyncTaskKey;
 import org.apache.seatunnel.api.source.scheduler.AsyncTaskOptions;
@@ -68,7 +69,8 @@ import java.util.stream.Collectors;
 
 @Slf4j
 public class KafkaSourceSplitEnumerator
-        implements SourceSplitEnumerator<KafkaSourceSplit, KafkaSourceState> {
+        implements SourceSplitEnumerator<KafkaSourceSplit, KafkaSourceState>,
+                ManagedSplitEnumerator {
 
     private static final String CLIENT_ID_PREFIX = "seatunnel";
     private static final AsyncTaskKey MANAGED_DISCOVERY_TASK_KEY =
@@ -114,13 +116,19 @@ public class KafkaSourceSplitEnumerator
         this.tablePathMetadataMap = kafkaSourceConfig.getMapMetadata();
         this.context = context;
         this.assignedSplit = new HashMap<>();
+        this.pendingSplit = new HashMap<>();
         if (isRestored && context.isManagedCoordinatorRuntime()) {
             // Readers own the checkpointed offsets. Discovery only needs the partition inventory.
             sourceState
                     .getAssignedSplit()
                     .forEach(split -> assignedSplit.put(split.getTopicPartition(), split.copy()));
+            if (sourceState.getPendingSplits() != null) {
+                sourceState
+                        .getPendingSplits()
+                        .forEach(
+                                split -> pendingSplit.put(split.getTopicPartition(), split.copy()));
+            }
         }
-        this.pendingSplit = new HashMap<>();
         this.adminClient = initAdminClient(this.kafkaSourceConfig.getProperties());
         this.discoveryIntervalMillis = kafkaSourceConfig.getDiscoveryIntervalMillis();
         this.isStreamingMode = isStreamingMode;
@@ -384,7 +392,9 @@ public class KafkaSourceSplitEnumerator
 
     @Override
     public void handleSplitRequest(int subtaskId) {
-        // Do nothing because Kafka source push split.
+        if (managedCoordinator && !pendingSplit.isEmpty()) {
+            assignSplit(initialized, subtaskId);
+        }
     }
 
     @Override
@@ -397,6 +407,11 @@ public class KafkaSourceSplitEnumerator
     @Override
     public KafkaSourceState snapshotState(long checkpointId) throws Exception {
         synchronized (lock) {
+            if (managedCoordinator) {
+                return new KafkaSourceState(
+                        new HashSet<>(assignedSplit.values()),
+                        new HashSet<>(pendingSplit.values()));
+            }
             return new KafkaSourceState(new HashSet<>(assignedSplit.values()));
         }
     }
@@ -507,11 +522,16 @@ public class KafkaSourceSplitEnumerator
         assignSplit(true);
     }
 
-    private synchronized void assignSplit(boolean signalCompletion) {
+    private void assignSplit(boolean signalCompletion) {
+        assignSplit(signalCompletion, null);
+    }
+
+    private synchronized void assignSplit(boolean signalCompletion, Integer onlyReader) {
         Map<Integer, List<KafkaSourceSplit>> readySplit = new HashMap<>(Common.COLLECTION_SIZE);
         Set<Integer> registeredReaders = context.registeredReaders();
         for (int taskID = 0; taskID < context.currentParallelism(); taskID++) {
-            if (registeredReaders.contains(taskID)) {
+            if ((onlyReader == null || onlyReader == taskID)
+                    && registeredReaders.contains(taskID)) {
                 readySplit.computeIfAbsent(taskID, id -> new ArrayList<>());
             }
         }
@@ -530,9 +550,15 @@ public class KafkaSourceSplitEnumerator
         Set<TopicPartition> dispatchedPartitions = new HashSet<>();
         readySplit.forEach(
                 (id, split) -> {
-                    context.assignSplit(id, split);
-                    split.forEach(value -> dispatchedPartitions.add(value.getTopicPartition()));
-                    if (signalCompletion && discoveryIntervalMillis <= 0) {
+                    int count = split.size();
+                    if (managedCoordinator) {
+                        count = context.tryAssignSplits(id, split);
+                    } else {
+                        context.assignSplit(id, split);
+                    }
+                    split.subList(0, count)
+                            .forEach(value -> dispatchedPartitions.add(value.getTopicPartition()));
+                    if (count == split.size() && signalCompletion && discoveryIntervalMillis <= 0) {
                         context.signalNoMoreSplits(id);
                     }
                 });

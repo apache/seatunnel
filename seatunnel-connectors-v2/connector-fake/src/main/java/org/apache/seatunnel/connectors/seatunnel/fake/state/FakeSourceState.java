@@ -30,4 +30,10 @@ import java.util.Set;
 public class FakeSourceState implements Serializable {
     private static final long serialVersionUID = 3518027332238448485L;
     private final Set<FakeSourceSplit> assignedSplits;
+    // Null means an older inventory-only snapshot. Empty means all work was assigned.
+    private final Set<FakeSourceSplit> pendingSplits;
+
+    public FakeSourceState(Set<FakeSourceSplit> assignedSplits) {
+        this(assignedSplits, null);
+    }
 }

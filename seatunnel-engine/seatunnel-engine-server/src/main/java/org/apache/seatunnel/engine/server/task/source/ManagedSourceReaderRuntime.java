@@ -107,6 +107,8 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     private final AtomicBoolean availabilitySignalled = new AtomicBoolean(true);
     private final Object admissionLock = new Object();
     private final Object pollWatchdogLock = new Object();
+    private final FinalCheckpointGate finalCheckpoint = new FinalCheckpointGate();
+    private boolean splitRequestPending;
     private final Set<Long> completedCheckpoints = new HashSet<>();
     private final Set<Long> abortedCheckpoints = new HashSet<>();
     private final Set<String> uncheckpointedAssignmentSplitIds = new LinkedHashSet<>();
@@ -210,7 +212,13 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         if (restoredStates.isEmpty()) {
             return;
         }
-        restoredStates.forEach(this::validateRestoredSelection);
+        restoredStates.forEach(
+                state ->
+                        selection.validateRestore(
+                                state.getRuntimeMode(),
+                                state.getRuntimeProtocolVersion(),
+                                state.getConnectorStateVersion(),
+                                state.getCapabilityDigest()));
         ManagedReaderCheckpointState first = restoredStates.get(0);
         lifecycle.restoreForNewAssignment(first.getLifecycleSnapshot());
         appliedCommandGaps.clear();
@@ -393,6 +401,14 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                     "Managed Source reader runtime failed", lifecycle.getFailure());
         }
 
+        OutboundCommand outstanding = gateway.inFlight();
+        if (outstanding != null
+                && System.nanoTime() - outstanding.firstAttemptNanos
+                        >= java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
+                                config.getCommandRetryDeadlineMillis())) {
+            throw new IllegalStateException(
+                    "Managed Source acknowledgement timed out: " + outstanding.command.getKind());
+        }
         ControlEvent event;
         synchronized (admissionLock) {
             turnGeneration = signalGeneration;
@@ -400,12 +416,23 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
             if (event != null && !event.reserved) {
                 normalOrderedEvents--;
             }
+            if (event == null && !orderedEvents.isEmpty()) {
+                // A blocked assignment or barrier must not be overtaken by another poll.
+                return false;
+            }
         }
         if (event != null) {
             event.action.run();
             return true;
         }
-        if (!allowPoll || !lifecycle.canPoll() || !availabilitySignalled.getAndSet(false)) {
+        if (!allowPoll || !lifecycle.canPoll()) {
+            return false;
+        }
+        if (splitRequestPending && gateway.inFlight() == null) {
+            sendSplitRequest();
+            return true;
+        }
+        if (!availabilitySignalled.getAndSet(false)) {
             return false;
         }
         PollStatus status = pollManagedReader();
@@ -425,7 +452,16 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         }
     }
 
+    /**
+     * open() and addSplits() can request work before registration or while a proof is in flight.
+     */
     public void requestSplit() {
+        // addSplits can synchronously ask for more work. Its application proof owns the slot first.
+        splitRequestPending = true;
+    }
+
+    private void sendSplitRequest() {
+        splitRequestPending = false;
         sendCoordinatorCommand(
                 SourceCommandKind.REQUEST_SPLIT,
                 SourceCommandDurability.RECONSTRUCTABLE,
@@ -456,6 +492,26 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
                 1,
                 new byte[0],
                 () -> {});
+    }
+
+    public void finalCheckpointAcknowledged(long checkpointId) {
+        finalCheckpoint.acknowledged(checkpointId);
+        signalOwner();
+    }
+
+    /** Terminal notifications run on the same owner as poll, even after the last barrier. */
+    public boolean advanceClose(boolean closeRequested) throws Exception {
+        boolean progressed = runOneControlTurn();
+        if (finalCheckpoint.canClose(System.nanoTime())
+                && closeRequested
+                && lifecycle.getSchemaState() == SchemaChangeSubState.IDLE
+                && asynchronousFailure.get() == null) {
+            return true;
+        }
+        if (!progressed) {
+            awaitProgress();
+        }
+        return false;
     }
 
     public boolean isReady() {
@@ -765,7 +821,10 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
 
     private void applySplits(List<SplitT> splits, String commandId, List<String> splitIds) {
         reader.addSplits(splits);
-        uncheckpointedAssignmentSplitIds.addAll(splitIds);
+        // Without periodic checkpoints a successful barrier covers all prior FIFO assignments.
+        if (selection.isCheckpointEnabled()) {
+            uncheckpointedAssignmentSplitIds.addAll(splitIds);
+        }
         sendCommandApplied(commandId, splitIds);
         availabilitySignalled.set(true);
     }
@@ -773,6 +832,14 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     private void applyBarrier(Barrier barrier) throws Exception {
         if (barrier.prepareClose(readerLocation)) {
             // A savepoint stop is transient; keep it out of the persisted lifecycle state.
+            finalCheckpoint.begin(
+                    barrier.getId(),
+                    task.getExecutionContext()
+                            .getTaskExecutionService()
+                            .getSeaTunnelConfig()
+                            .getEngineConfig()
+                            .getCheckpointConfig()
+                            .getCheckpointTimeout());
             lifecycle.gracefulCloseForBarrier();
         }
         bindSchemaCheckpointIfNeeded(barrier);
@@ -908,6 +975,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         }
         trimCheckpointHistory();
         reader.notifyCheckpointComplete(checkpointId);
+        finalCheckpoint.applied(checkpointId);
         Set<String> includedAssignments = checkpointAssignmentProofs.remove(checkpointId);
         if (includedAssignments != null) {
             uncheckpointedAssignmentSplitIds.removeAll(includedAssignments);
@@ -921,6 +989,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         }
         trimCheckpointHistory();
         reader.notifyCheckpointAborted(checkpointId);
+        finalCheckpoint.aborted(checkpointId);
         checkpointAssignmentProofs.remove(checkpointId);
         lifecycle.checkpointAborted(checkpointId);
     }
@@ -989,6 +1058,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     }
 
     private void sendCommandApplied(String commandId, List<String> splitIds) {
+        // Application is distinct from the transport-level admission acknowledgement.
         sendCoordinatorCommand(
                 SourceCommandKind.COMMAND_APPLIED,
                 SourceCommandDurability.RECONSTRUCTABLE,
@@ -1337,16 +1407,6 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
         }
     }
 
-    private void validateRestoredSelection(ManagedReaderCheckpointState restored) {
-        if (restored.getRuntimeMode() != selection.getMode()
-                || restored.getRuntimeProtocolVersion() != selection.getRuntimeProtocolVersion()
-                || restored.getConnectorStateVersion() != selection.getConnectorStateVersion()
-                || !selection.getCapabilityDigest().equals(restored.getCapabilityDigest())) {
-            throw new IllegalStateException(
-                    "Managed Source reader restore capability or lane mismatch");
-        }
-    }
-
     private SourceCommandAdmissionAck ack(
             SourceCommandAdmissionStatus status, SourceCommandEnvelope command, String detail) {
         metrics.recordAdmission(status);
@@ -1414,7 +1474,7 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
 
     private void requireLocalAdmission(
             CheckedRunnable action, String description, boolean reserved) {
-        if (!admitLocal(action, description, reserved)) {
+        if (!admitLocal(action, description, reserved) && !closed) {
             asynchronousFailure.compareAndSet(
                     null,
                     new IllegalStateException(
@@ -1434,7 +1494,11 @@ public final class ManagedSourceReaderRuntime<T, SplitT extends SourceSplit>
     }
 
     private ControlEvent pollNextReadyEvent() {
-        if (!restoreInProgress && !lifecycle.isCheckpointBarrierPending()) {
+        // Do not apply another assignment until its predecessor's reverse acknowledgement
+        // has released the single outbound slot. Transport results may always make progress.
+        if (!restoreInProgress
+                && !lifecycle.isCheckpointBarrierPending()
+                && gateway.inFlight() == null) {
             return orderedEvents.poll();
         }
         Iterator<ControlEvent> iterator = orderedEvents.iterator();

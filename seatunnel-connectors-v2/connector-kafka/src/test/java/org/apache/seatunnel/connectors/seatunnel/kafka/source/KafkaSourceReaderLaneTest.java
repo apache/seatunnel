@@ -74,11 +74,46 @@ class KafkaSourceReaderLaneTest {
                 new KafkaSourceSplitEnumerator(kafkaSourceConfig, context, state, true, true);
         try {
             enumerator.open();
+            when(context.tryAssignSplits(0, Collections.singletonList(orphan))).thenReturn(1);
             enumerator.addSplitsBack(Collections.singletonList(orphan), 0);
             enumerator.run();
-            verify(context).assignSplit(0, Collections.singletonList(orphan));
+            verify(context).tryAssignSplits(0, Collections.singletonList(orphan));
             verify(context, never()).signalNoMoreSplits(any(Integer.class));
             assertEquals(state.getAssignedSplit(), enumerator.snapshotState(1).getAssignedSplit());
+            assertEquals(Collections.emptySet(), enumerator.snapshotState(1).getPendingSplits());
+        } finally {
+            enumerator.close();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void managedRestoreResumesPendingOffsetsBeforeDiscovery() throws Exception {
+        KafkaSourceConfig config = mock(KafkaSourceConfig.class);
+        when(config.getBootstrap()).thenReturn("localhost:9092");
+        when(config.getProperties()).thenReturn(new Properties());
+        SourceSplitEnumerator.Context<KafkaSourceSplit> context =
+                mock(SourceSplitEnumerator.Context.class);
+        when(context.isManagedCoordinatorRuntime()).thenReturn(true);
+        when(context.isAssignmentCapacityAvailable()).thenReturn(true);
+        when(context.getCoordinatorScheduler()).thenReturn(mock(CoordinatorScheduler.class));
+        when(context.currentParallelism()).thenReturn(1);
+        when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        KafkaSourceSplit pending =
+                new KafkaSourceSplit(TablePath.DEFAULT, new TopicPartition("topic", 1), 72L, 99L);
+        KafkaSourceState snapshot =
+                new KafkaSourceState(Collections.emptySet(), Collections.singleton(pending));
+        when(context.tryAssignSplits(0, Collections.singletonList(pending))).thenReturn(1);
+        KafkaSourceSplitEnumerator enumerator =
+                new KafkaSourceSplitEnumerator(config, context, snapshot, true, false);
+        try {
+            enumerator.open();
+            enumerator.run();
+            KafkaSourceSplit accepted =
+                    enumerator.snapshotState(2L).getAssignedSplit().iterator().next();
+            assertEquals(72L, accepted.getStartOffset());
+            assertEquals(99L, accepted.getEndOffset());
+            verify(context, never()).signalNoMoreSplits(any(Integer.class));
         } finally {
             enumerator.close();
         }
