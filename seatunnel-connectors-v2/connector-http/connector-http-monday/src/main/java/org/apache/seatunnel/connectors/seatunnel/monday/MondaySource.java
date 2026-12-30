@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.connectors.seatunnel.monday;
 
-import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
-
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.source.Boundedness;
@@ -61,7 +59,10 @@ public class MondaySource extends AbstractSingleSplitSource<SeaTunnelRow> {
         token = config.get(MondaySourceOptions.TOKEN);
         boardId = config.get(MondaySourceOptions.BOARD_ID);
         pageSize = config.get(MondaySourceOptions.PAGE_SIZE);
-        if (StringUtils.isBlank(token) || token.chars().anyMatch(Character::isISOControl)) {
+        if (token == null
+                || token.chars()
+                        .allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))
+                || token.chars().anyMatch(Character::isISOControl)) {
             throw new HttpConnectorException(
                     HttpConnectorErrorCode.CONFIG_VALIDATION_FAILED,
                     "Monday token must be non-blank and contain no control characters");

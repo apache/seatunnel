@@ -96,6 +96,8 @@ class MondaySourceTest {
                     "",
                     " ",
                     "\u3000",
+                    "\u00A0",
+                    "\u2003\u00A0 ",
                     "\u2003",
                     " \u3000\u2003 ",
                     "fake-token\nheader",
