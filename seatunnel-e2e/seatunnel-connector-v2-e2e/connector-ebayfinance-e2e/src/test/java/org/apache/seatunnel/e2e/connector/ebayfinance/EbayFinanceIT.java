@@ -1300,7 +1300,9 @@ class EbayFinanceIT extends TestSuiteBase {
                     variables = new String[] {output, "api.signing_key=" + signingKey.asText()};
                 }
                 Files.writeString(
-                        jobConfig, template.replace("${api.source}", sourceConfig.toString()));
+                        jobConfig,
+                        template.replace(
+                                "EbayFinance {}", "EbayFinance " + sourceConfig.toString()));
                 String resource = "/" + jobConfig.getFileName();
                 return restore
                         ? engine.restoreJob(resource, id, variables)
@@ -1313,7 +1315,6 @@ class EbayFinanceIT extends TestSuiteBase {
         private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "EbayFinance")
                             .put("parallelism", 1)
                             .put("plugin_output", "ebayfinance_rows")
                             .put("client_id", EbayFinancePeer.ACCESS_KEY)
@@ -1445,8 +1446,9 @@ class EbayFinanceIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/ebayfinance.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
