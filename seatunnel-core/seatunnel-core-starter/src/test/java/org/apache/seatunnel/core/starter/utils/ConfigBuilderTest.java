@@ -17,11 +17,15 @@
 
 package org.apache.seatunnel.core.starter.utils;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigUtil;
 
 import org.apache.seatunnel.api.configuration.ConfigAdapter;
+import org.apache.seatunnel.api.configuration.Option;
+import org.apache.seatunnel.api.configuration.Options;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.core.starter.exception.ConfigCheckException;
 
 import org.junit.jupiter.api.Assertions;
@@ -29,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -519,5 +524,61 @@ public class ConfigBuilderTest {
 
         Assertions.assertThrows(
                 ConfigCheckException.class, () -> ConfigBuilder.extractUserVariables(variables));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testFileConfigPreservesUnquotedDecimalBounds(@TempDir Path tempDir) throws IOException {
+        String hocon =
+                "env {\n"
+                        + "  job.mode = BATCH\n"
+                        + "  parallelism = 1\n"
+                        + "}\n"
+                        + "source {\n"
+                        + "  FakeSource {\n"
+                        + "    schema {\n"
+                        + "      fields {\n"
+                        + "        id = bigint\n"
+                        + "      }\n"
+                        + "    }\n"
+                        + "    rows = [{ kind = INSERT, fields = [9007199254740993] }]\n"
+                        + "  }\n"
+                        + "}\n"
+                        + "sink {\n"
+                        + "  Assert {\n"
+                        + "    rules {\n"
+                        + "      field_rules = [{\n"
+                        + "        field_name = \"id\"\n"
+                        + "        field_type = bigint\n"
+                        + "        field_value = [\n"
+                        + "          { rule_type = MAX, rule_value = 9007199254740993.0 },\n"
+                        + "          { rule_type = MIN, rule_value = 9007199254740995.0 },\n"
+                        + "          { rule_type = MAX, rule_value = 10.5 }\n"
+                        + "        ]\n"
+                        + "      }]\n"
+                        + "    }\n"
+                        + "  }\n"
+                        + "}\n";
+        Path configFile = tempDir.resolve("assert_decimal_bounds.conf");
+        Files.write(configFile, hocon.getBytes(StandardCharsets.UTF_8));
+
+        Config parsedConfig = ConfigBuilder.of(configFile);
+        Config assertSink = parsedConfig.getConfigList("sink").get(0);
+        ReadonlyConfig readonlyConfig = ReadonlyConfig.fromConfig(assertSink);
+
+        Option<Map<String, Object>> rulesOption =
+                Options.key("rules")
+                        .type(new TypeReference<Map<String, Object>>() {})
+                        .noDefaultValue();
+        Map<String, Object> rules = readonlyConfig.get(rulesOption);
+        List<Map<String, Object>> fieldRules = (List<Map<String, Object>>) rules.get("field_rules");
+        List<Map<String, Object>> fieldValues =
+                (List<Map<String, Object>>) fieldRules.get(0).get("field_value");
+
+        Assertions.assertEquals(
+                new BigDecimal("9007199254740993.0"), fieldValues.get(0).get("rule_value"));
+        Assertions.assertEquals(
+                new BigDecimal("9007199254740995.0"), fieldValues.get(1).get("rule_value"));
+        Assertions.assertEquals(10.5, fieldValues.get(2).get("rule_value"));
     }
 }

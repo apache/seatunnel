@@ -89,19 +89,24 @@ public class ReadonlyConfig implements Serializable {
         String originalText = ConfigNumberUtils.getOriginalText(value);
         if (originalText != null && isDecimalText(originalText)) {
             try {
-                BigDecimal exact = new BigDecimal(originalText);
-                double asDouble = Double.parseDouble(originalText);
-                if (Double.isFinite(asDouble)) {
-                    if (BigDecimal.valueOf(asDouble).compareTo(exact) == 0) {
-                        return asDouble;
-                    }
-                    return exact;
-                }
+                return normalizeDecimal(new BigDecimal(originalText));
             } catch (NumberFormatException ignored) {
                 // Fall back to Typesafe Config's unwrapped value for non-decimal formats.
             }
         }
         return value.unwrapped();
+    }
+
+    /**
+     * Returns a {@link Double} when {@code exact} can be represented without precision loss,
+     * otherwise keeps the exact {@link BigDecimal}.
+     */
+    public static Object normalizeDecimal(BigDecimal exact) {
+        double asDouble = exact.doubleValue();
+        if (Double.isFinite(asDouble) && BigDecimal.valueOf(asDouble).compareTo(exact) == 0) {
+            return asDouble;
+        }
+        return exact;
     }
 
     private static boolean isDecimalText(String text) {

@@ -17,17 +17,15 @@
 
 package org.apache.seatunnel.core.starter.utils;
 
-import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.seatunnel.shade.com.google.common.base.Preconditions;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
-import org.apache.seatunnel.shade.com.typesafe.config.ConfigRenderOptions;
 
 import org.apache.seatunnel.api.configuration.ConfigShade;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigMapPathUtils;
 import org.apache.seatunnel.common.Constants;
 import org.apache.seatunnel.common.config.TypesafeConfigUtils;
-import org.apache.seatunnel.common.utils.JsonUtils;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -160,9 +158,7 @@ public final class ConfigShadeUtils {
     @SuppressWarnings("unchecked")
     private static Config processConfig(
             String identifier, Config config, boolean isDecrypted, Map<String, Object> props) {
-        String jsonString = config.root().render(ConfigRenderOptions.concise());
-        ObjectNode jsonNodes = JsonUtils.parseObject(jsonString);
-        Map<String, Object> configMap = JsonUtils.toMap(jsonNodes);
+        Map<String, Object> configMap = ReadonlyConfig.fromConfig(config).getSourceMap();
 
         List<Map<String, Object>> sources =
                 (List<Map<String, Object>>) configMap.get(Constants.SOURCE);

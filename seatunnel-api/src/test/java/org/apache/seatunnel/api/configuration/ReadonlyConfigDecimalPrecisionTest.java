@@ -99,4 +99,41 @@ public class ReadonlyConfigDecimalPrecisionTest {
 
         assertEquals(new BigDecimal("9007199254740993.0"), fieldValues.get(0).get("rule_value"));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testGetNestedOptionPreservesExactDecimal() {
+        String hocon =
+                "rules {\n"
+                        + "  field_rules = [{\n"
+                        + "    field_name = \"id\"\n"
+                        + "    field_value = [\n"
+                        + "      { rule_type = MAX, rule_value = 9007199254740993.0 },\n"
+                        + "      { rule_type = MIN, rule_value = 9007199254740995.0 },\n"
+                        + "      { rule_type = MAX, rule_value = 10.5 }\n"
+                        + "    ]\n"
+                        + "  }]\n"
+                        + "}\n";
+
+        Option<Map<String, Object>> rulesOption =
+                Options.key("rules")
+                        .type(
+                                new org.apache.seatunnel.shade.com.fasterxml.jackson.core.type
+                                                .TypeReference<
+                                        Map<String, Object>>() {})
+                        .noDefaultValue();
+
+        ReadonlyConfig readonlyConfig = ReadonlyConfig.fromConfig(ConfigFactory.parseString(hocon));
+        Map<String, Object> rules = readonlyConfig.get(rulesOption);
+        List<Map<String, Object>> fieldRules = (List<Map<String, Object>>) rules.get("field_rules");
+        List<Map<String, Object>> fieldValues =
+                (List<Map<String, Object>>) fieldRules.get(0).get("field_value");
+
+        assertEquals(new BigDecimal("9007199254740993.0"), fieldValues.get(0).get("rule_value"));
+        assertInstanceOf(BigDecimal.class, fieldValues.get(0).get("rule_value"));
+        assertEquals(new BigDecimal("9007199254740995.0"), fieldValues.get(1).get("rule_value"));
+        assertInstanceOf(BigDecimal.class, fieldValues.get(1).get("rule_value"));
+        assertEquals(10.5, fieldValues.get(2).get("rule_value"));
+        assertInstanceOf(Double.class, fieldValues.get(2).get("rule_value"));
+    }
 }

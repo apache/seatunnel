@@ -19,26 +19,33 @@ package org.apache.seatunnel.api.configuration.util;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
 
 import org.apache.seatunnel.api.configuration.Option;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 
 import lombok.extern.slf4j.Slf4j;
 
 import java.lang.reflect.ParameterizedType;
+import java.math.BigDecimal;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.LongFunction;
 import java.util.stream.Collectors;
 
 @Slf4j
 public class ConfigUtil {
 
-    private static final ObjectMapper JACKSON_MAPPER = new ObjectMapper();
+    private static final ObjectMapper JACKSON_MAPPER =
+            new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
     @SuppressWarnings("unchecked")
     public static <T> T convertValue(Object rawValue, Option<T> option) {
@@ -57,7 +64,8 @@ public class ConfigUtil {
         }
         try {
             // complex type && untreated type
-            return JACKSON_MAPPER.readValue(convertToJsonString(rawValue), typeReference);
+            Object parsed = JACKSON_MAPPER.readValue(convertToJsonString(rawValue), typeReference);
+            return (T) normalizeDecimals(parsed);
         } catch (JsonProcessingException e) {
             if (typeReference.getType() instanceof ParameterizedType
                     && List.class.equals(
@@ -82,6 +90,28 @@ public class ConfigUtil {
                             rawValue, typeReference.getType().getTypeName()),
                     e);
         }
+    }
+
+    private static Object normalizeDecimals(Object value) {
+        if (value instanceof BigDecimal) {
+            return ReadonlyConfig.normalizeDecimal((BigDecimal) value);
+        }
+        if (value instanceof Map) {
+            Map<Object, Object> normalized = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
+                normalized.put(entry.getKey(), normalizeDecimals(entry.getValue()));
+            }
+            return normalized;
+        }
+        if (value instanceof List) {
+            List<Object> list = (List<Object>) value;
+            List<Object> normalized = new ArrayList<>(list.size());
+            for (Object item : list) {
+                normalized.add(normalizeDecimals(item));
+            }
+            return normalized;
+        }
+        return value;
     }
 
     static <T> List<T> convertToList(Object rawValue, Class<T> clazz) {
