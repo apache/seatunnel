@@ -316,8 +316,14 @@ public class StringFunction {
         if (s == null) {
             return 0;
         }
+        if (search == null) {
+            return null;
+        }
         int start = 1;
         if (args.size() == 3 && functionName.equalsIgnoreCase(ZetaSQLFunction.LOCATE)) {
+            if (args.get(2) == null) {
+                return null;
+            }
             start = ((Number) args.get(2)).intValue();
         }
         if (start < 0) {
@@ -332,8 +338,14 @@ public class StringFunction {
             return 0;
         }
         String search = (String) args.get(1);
+        if (search == null) {
+            return null;
+        }
         int start = 1;
         if (args.size() == 3) {
+            if (args.get(2) == null) {
+                return null;
+            }
             start = ((Number) args.get(2)).intValue();
         }
         if (start < 0) {
@@ -350,7 +362,7 @@ public class StringFunction {
             padding = null;
         }
         String v1 = (String) args.get(0);
-        if (v1 == null) {
+        if (v1 == null || args.get(1) == null) {
             return null;
         }
         int v2 = ((Number) args.get(1)).intValue();
@@ -597,7 +609,7 @@ public class StringFunction {
 
     public static String repeat(List<Object> args) {
         String s = (String) args.get(0);
-        if (s == null) {
+        if (s == null || args.get(1) == null) {
             return null;
         }
         int count = ((Number) args.get(1)).intValue();

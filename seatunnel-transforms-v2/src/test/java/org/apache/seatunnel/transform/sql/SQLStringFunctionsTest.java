@@ -233,6 +233,35 @@ public class SQLStringFunctionsTest {
     }
 
     @Test
+    public void testLocatePadAndRepeatWithNullColumns() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"text", "search", "num"},
+                        new SeaTunnelDataType[] {
+                            BasicType.STRING_TYPE, BasicType.STRING_TYPE, BasicType.INT_TYPE
+                        });
+        String query =
+                "select LOCATE(search, text) as l1,"
+                        + " LOCATE('lo', text, num) as l2,"
+                        + " INSTR(text, search) as i1,"
+                        + " INSTR(text, 'lo', num) as i2,"
+                        + " POSITION(search, text) as p1,"
+                        + " LPAD(text, num, 'x') as lp,"
+                        + " RPAD(text, num, 'x') as rp,"
+                        + " REPEAT(text, num) as r"
+                        + " from dual";
+
+        SeaTunnelRow nullRow = runSql(query, rowType, "hello", null, null);
+        for (int i = 0; i < nullRow.getArity(); i++) {
+            Assertions.assertNull(nullRow.getField(i), "field " + i);
+        }
+
+        SeaTunnelRow row = runSql(query, rowType, "hello", "lo", 2);
+        Assertions.assertArrayEquals(
+                new Object[] {4, 4, 4, 4, 4, "he", "he", "hellohello"}, row.getFields());
+    }
+
+    @Test
     public void testInsertLeftRightAndPad() {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(
