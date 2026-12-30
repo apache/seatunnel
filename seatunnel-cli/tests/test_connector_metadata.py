@@ -18,7 +18,7 @@
 import unittest
 from unittest.mock import patch
 
-from seatunnel_cli import connectors
+from seatunnel_cli import connectors, skills
 from seatunnel_cli.skills import PipelineSlot, SkillExecutor, StructuredPlan
 
 
@@ -88,7 +88,35 @@ def _api_transform_response():
     }
 
 
+def _jdbc_api():
+    required = [
+        {"key": "url", "type": "java.lang.String"},
+        {
+            "key": "schema_save_mode",
+            "type": "org.apache.seatunnel.api.sink.SchemaSaveMode",
+            "defaultValue": "CREATE_SCHEMA_WHEN_NOT_EXIST",
+        },
+    ]
+    conditional = [{"key": "query", "type": "java.lang.String"}]
+    return {
+        "pluginName": "Jdbc",
+        "pluginType": "sink",
+        "optionRule": {
+            "requiredOptions": [
+                {"ruleType": "ABSOLUTELY_REQUIRED", "options": required},
+                {"ruleType": "CONDITIONAL", "options": conditional},
+            ]
+        },
+    }
+
+
 class ConnectorMetadataSyncTest(unittest.TestCase):
+    def test_collect_required_options_from_runtime_api(self):
+        with patch.object(connectors, "_fetch_option_rules", return_value=_jdbc_api()):
+            required = skills._collect_required_options("Jdbc", "sink")
+
+        self.assertEqual([opt["key"] for opt in required], ["url"])
+
     def test_api_response_preserves_value_constraints(self):
         detail = connectors._api_response_to_detail(_api_transform_response())
 
@@ -388,6 +416,67 @@ class ConnectorMetadataSyncTest(unittest.TestCase):
         required_options = check_missing.call_args[0][2]
         self.assertEqual(required_options[0]["key"], "query")
         self.assertEqual(required_options[0]["connector_type"], "transform")
+
+
+class ValidateConnectorOptionsTest(unittest.TestCase):
+    """A required option can still carry a defaultValue -- e.g.
+    JdbcSinkOptions.SCHEMA_SAVE_MODE, which JdbcSinkFactory lists in
+    `.required(...)` while the Option itself defaults to
+    CREATE_SCHEMA_WHEN_NOT_EXIST. Omitting it is valid; the engine supplies
+    the default. `validate_connector_options` used to flag it as missing
+    regardless, and since it runs at the local (phase 1) gate, that false
+    positive stopped the config from ever reaching the engine's own
+    `--check`.
+    """
+
+    def test_validate_required_options_from_runtime_api(self):
+        with patch.object(connectors, "_fetch_option_rules", return_value=_jdbc_api()):
+            missing = connectors.validate_connector_options("Jdbc", set(), "sink")
+            complete = connectors.validate_connector_options("Jdbc", {"url"}, "sink")
+
+        self.assertEqual(missing["missing_required"], ["url"])
+        self.assertFalse(missing["valid"])
+        self.assertEqual(complete["missing_required"], [])
+        self.assertTrue(complete["valid"])
+
+    def test_a_required_option_with_a_default_is_not_reported_missing(self):
+        metadata = {
+            "required": [
+                {"key": "url", "rule_type": "absolutely_required"},
+                {
+                    "key": "schema_save_mode",
+                    "rule_type": "absolutely_required",
+                    "default": "CREATE_SCHEMA_WHEN_NOT_EXIST",
+                },
+            ],
+            "optional": [],
+        }
+        with patch(
+            "seatunnel_cli.connectors.fetch_connector_metadata",
+            return_value=metadata,
+        ):
+            result = connectors.validate_connector_options(
+                "Jdbc", {"url"}, connector_type="sink"
+            )
+
+        self.assertEqual(result["missing_required"], [])
+        self.assertTrue(result["valid"])
+
+    def test_a_required_option_without_a_default_is_still_reported_missing(self):
+        metadata = {
+            "required": [{"key": "url", "rule_type": "absolutely_required"}],
+            "optional": [],
+        }
+        with patch(
+            "seatunnel_cli.connectors.fetch_connector_metadata",
+            return_value=metadata,
+        ):
+            result = connectors.validate_connector_options(
+                "Jdbc", set(), connector_type="sink"
+            )
+
+        self.assertEqual(result["missing_required"], ["url"])
+        self.assertFalse(result["valid"])
 
 
 if __name__ == "__main__":

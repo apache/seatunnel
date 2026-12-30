@@ -326,10 +326,6 @@ public class DorisStreamLoad implements Serializable {
         return true;
     }
 
-    boolean isCsvBatchPipelineEnabled() {
-        return assembleCsvBatch;
-    }
-
     boolean hasActiveCsvPipeline() {
         return assembleCsvBatch && loading;
     }

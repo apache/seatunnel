@@ -24,6 +24,8 @@ Replace 用于替换指定字段中的匹配文本。默认 `is_regex = false`�
 
 要修改的字段名非空列表，例如 `replace_fields = ["name", "title"]`。每个字段都必须存在于输入模式中。转换前，字段值会被转为字符串；null 值保持不变。
 
+Replace 按字段在 `replace_fields` 中首次出现的顺序处理，每行的每个字段只处理一次。例如，`["name", "name"]` 与 `["name"]` 的效果相同。
+
 为了向后兼容，仍接受旧配置 `replace_field = "name"`。新配置请使用 `replace_fields`。
 
 输入模式刷新时，Replace 会重新解析配置的字段名。重排其他列不会改变选中的字段。如果模式刷新后缺少某个配置字段，转换会在处理后续数据行之前失败；重启作业前请更新 `replace_fields`。
@@ -200,7 +202,7 @@ sink {
 | `test.xyz` | `A12B34` | `A#B34` |
 | `test.www` | `Plain` | `Plain`（原样通过） |
 
-示例使用 FakeSource 的 `rows` 选项提供固定输入。配置已与 Replace 选项定义、工厂校验逻辑及现有 E2E 配置进行核对，但本次文档修改没有实际运行这些配置。
+示例使用 FakeSource 的 `rows` 选项提供固定输入。
 
 ## 更新日志
 

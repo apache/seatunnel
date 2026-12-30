@@ -59,8 +59,8 @@ The following table lists the field data type mapping from MongoDB BSON type to 
 | ObjectId          | STRING              |
 | String            | STRING              |
 | Boolean           | BOOLEAN             |
-| Binary            | BINARY              |
-| Int32             | INTEGER             |
+| Binary            | BYTES               |
+| Int32             | INT                 |
 | Int64             | BIGINT              |
 | Double            | DOUBLE              |
 | Decimal128        | DECIMAL             |
@@ -68,6 +68,8 @@ The following table lists the field data type mapping from MongoDB BSON type to 
 | Timestamp         | Timestamp           |
 | Object            | ROW                 |
 | Array             | ARRAY               |
+
+When the schema maps a BSON `Double` to `INT` or `BIGINT`, the source truncates fractions toward zero. The read fails for `NaN`, infinity, or a truncated value outside the target range. For `BIGINT`, `-2^63` is valid and `2^63` is out of range.
 
 For specific types in MongoDB, the connector uses Extended JSON format and maps them to the
 SeaTunnel `STRING` type.

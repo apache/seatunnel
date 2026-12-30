@@ -61,7 +61,7 @@ import ChangeLog from '../changelog/connector-hive.md';
 
 ### compress_codec [string]
 
-显式指定输出压缩格式，默认 `none`。Parquet 支持的继承压缩格式见 `use_table_compression`。ORC 支持 `NONE`、`SNAPPY`、`ZLIB`、`LZ4` 和 `LZO`。配置后优先于表属性；继承表属性请参阅 `use_table_compression`。
+显式指定输出压缩格式，默认 `none`。Parquet 支持的继承压缩格式见 `use_table_compression`。ORC 支持 `NONE`、`SNAPPY`、`ZLIB`、`LZ4`、`LZO` 和 `ZSTD`。配置后优先于表属性；继承表属性请参阅 `use_table_compression`。
 
 ### use_table_compression [boolean]
 

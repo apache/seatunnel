@@ -49,6 +49,7 @@ import org.apache.seatunnel.connectors.doris.util.UnsupportedTypeConverterUtils;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
@@ -61,6 +62,7 @@ import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkState;
@@ -90,7 +92,10 @@ public class DorisSinkWriter
     private DorisSerializer serializer;
     private final CatalogTable catalogTable;
     private final ScheduledExecutorService scheduledExecutorService;
-    private volatile Exception loadException = null;
+    // Sticky terminal load failure shared between the writer thread and the background checkDone
+    // scheduler. The first recorded failure wins atomically via compareAndSet and is never cleared
+    // for the lifetime of this writer instance.
+    private final AtomicReference<Exception> loadException = new AtomicReference<>();
     private TableSchema tableSchema;
     private final TablePath sinkTablePath;
     protected TableSchemaChangeEventDispatcher tableSchemaChanger =
@@ -303,6 +308,7 @@ public class DorisSinkWriter
      */
     @Override
     public List<DorisSinkState> snapshotState(long checkpointId) {
+        checkLoadException();
         checkState(dorisStreamLoad != null);
         // Some non-2PC engine adapters may snapshot without calling prepareCommit first.
         if (dorisStreamLoad.hasActiveCsvPipeline()) {
@@ -322,6 +328,11 @@ public class DorisSinkWriter
         this.schemaChangeManager = schemaChangeManager;
     }
 
+    // visible for testing
+    Exception getLoadException() {
+        return loadException.get();
+    }
+
     /**
      * Cleans pending transactions under this writer's active identity in 2PC mode. Startup recovery
      * separately handles any raw restored identity before this writer begins accepting records.
@@ -338,29 +349,29 @@ public class DorisSinkWriter
     }
 
     /**
-     * Flushes non-2PC data before closing the scheduler and owned stream-load handles. A failed
-     * pipelined upload still releases its handles and propagates the flush error.
+     * Flushes non-2PC data before closing the scheduler and owned stream-load handles. Unchecked
+     * flush failures are wrapped in {@link IOException} so engine task teardown can finish closing
+     * remaining lifecycles while preserving the original failure as the cause.
      */
     @Override
     public void close() throws IOException {
-        if (!dorisSinkConfig.getEnable2PC()) {
-            try {
-                flush();
-            } catch (IOException | RuntimeException e) {
-                if (dorisStreamLoad != null && dorisStreamLoad.isCsvBatchPipelineEnabled()) {
-                    cleanupStreamLoads(dorisStreamLoad, controlStreamLoad);
+        DorisStreamLoad dataLoad = dorisStreamLoad;
+        DorisStreamLoad controlLoad = controlStreamLoad != dataLoad ? controlStreamLoad : null;
+        try (Closeable closeControl = controlLoad == null ? null : controlLoad::close;
+                Closeable closeData = dataLoad == null ? null : dataLoad::close;
+                Closeable stopScheduler =
+                        scheduledExecutorService == null
+                                ? null
+                                : scheduledExecutorService::shutdownNow) {
+            if (!dorisSinkConfig.getEnable2PC()) {
+                try {
+                    flush();
+                } catch (RuntimeException e) {
+                    Exception recorded = loadException.get();
+                    Throwable cause = recorded != null ? recorded : e;
+                    throw new IOException(cause.getMessage(), cause);
                 }
-                throw e;
             }
-        }
-        if (scheduledExecutorService != null) {
-            scheduledExecutorService.shutdownNow();
-        }
-        if (dorisStreamLoad != null) {
-            dorisStreamLoad.close();
-        }
-        if (controlStreamLoad != null && controlStreamLoad != dorisStreamLoad) {
-            controlStreamLoad.close();
         }
     }
 
@@ -459,7 +470,7 @@ public class DorisSinkWriter
         } catch (RuntimeException e) {
             this.dorisStreamLoad = null;
             this.controlStreamLoad = null;
-            cleanupStreamLoads(initializedDorisStreamLoad, initializedControlStreamLoad);
+            cleanupInitializedStreamLoads(initializedDorisStreamLoad, initializedControlStreamLoad);
             throw e;
         }
     }
@@ -481,15 +492,29 @@ public class DorisSinkWriter
     }
 
     private RespContent flush() throws IOException {
+        checkLoadException();
         // disable exception checker before stop load.
         checkState(dorisStreamLoad != null);
-        RespContent respContent = dorisStreamLoad.stopLoad();
+        RespContent respContent;
+        try {
+            respContent = dorisStreamLoad.stopLoad();
+        } catch (IOException | RuntimeException e) {
+            if (!recordLoadException(e)) {
+                checkLoadException();
+            }
+            throw e;
+        }
         if (respContent != null && !DORIS_SUCCESS_STATUS.contains(respContent.getStatus())) {
             String errMsg =
                     String.format(
                             "stream load error: %s, see more in %s",
                             respContent.getMessage(), respContent.getErrorURL());
-            throw new DorisConnectorException(DorisConnectorErrorCode.STREAM_LOAD_FAILED, errMsg);
+            DorisConnectorException exception =
+                    new DorisConnectorException(DorisConnectorErrorCode.STREAM_LOAD_FAILED, errMsg);
+            if (!recordLoadException(exception)) {
+                checkLoadException();
+            }
+            throw exception;
         }
         return respContent;
     }
@@ -515,19 +540,30 @@ public class DorisSinkWriter
         log.debug("start timer checker, interval {} ms", intervalTime);
         if ((errorMsg = dorisStreamLoad.getLoadFailedMsg()) != null) {
             log.error("stream load finished unexpectedly: {}", errorMsg);
-            loadException =
-                    new DorisConnectorException(
-                            DorisConnectorErrorCode.STREAM_LOAD_FAILED, errorMsg);
             // Stop the scheduler to prevent repeated error logging when downstream is unavailable.
-            // Once loadException is set, write() will throw on the next call via
+            // Once loadException is set, subsequent write/flush/snapshotState calls will throw via
             // checkLoadException().
-            scheduledExecutorService.shutdownNow();
+            recordLoadException(
+                    new DorisConnectorException(
+                            DorisConnectorErrorCode.STREAM_LOAD_FAILED, errorMsg));
         }
     }
 
+    private boolean recordLoadException(Exception exception) {
+        boolean recorded = loadException.compareAndSet(null, exception);
+        if (scheduledExecutorService != null) {
+            scheduledExecutorService.shutdownNow();
+        }
+        return recorded;
+    }
+
     private void checkLoadException() {
-        if (loadException != null) {
-            throw new RuntimeException("error while loading data.", loadException);
+        Exception recorded = loadException.get();
+        if (recorded != null) {
+            if (recorded instanceof RuntimeException) {
+                throw (RuntimeException) recorded;
+            }
+            throw new RuntimeException("error while loading data.", recorded);
         }
     }
 
@@ -625,7 +661,7 @@ public class DorisSinkWriter
                 "No Doris stream load node initialized.");
     }
 
-    private void cleanupStreamLoads(
+    private void cleanupInitializedStreamLoads(
             DorisStreamLoad dataStreamLoad, DorisStreamLoad cleanupControlStreamLoad) {
         closeStreamLoadQuietly(dataStreamLoad, "data stream load");
         if (cleanupControlStreamLoad != dataStreamLoad) {
@@ -641,7 +677,10 @@ public class DorisSinkWriter
         try {
             streamLoad.close();
         } catch (IOException closeException) {
-            log.warn("Failed to close {} during cleanup.", streamLoadName, closeException);
+            log.warn(
+                    "Failed to close {} during initialization cleanup.",
+                    streamLoadName,
+                    closeException);
         }
     }
 

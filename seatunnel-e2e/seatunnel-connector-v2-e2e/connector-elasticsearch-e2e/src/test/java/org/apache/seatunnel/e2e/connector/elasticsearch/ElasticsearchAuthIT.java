@@ -328,8 +328,14 @@ public class ElasticsearchAuthIT extends TestSuiteBase implements TestResource {
     }
 
     private void createTestIndex() throws Exception {
+        // The readiness probes read the count from _cat/indices, which is not a search request.
+        // Without an explicit refresh_interval, a shard that sees no search for
+        // index.search.idle.after (30s by default) skips its background refreshes, so documents
+        // bulked after that point never show up in the count. An explicit interval turns that
+        // search-idle behavior off for this index.
         String mapping =
                 "{"
+                        + "\"settings\": {\"index\": {\"refresh_interval\": \"1s\"}},"
                         + "\"mappings\": {"
                         + "\"properties\": {"
                         + "\"id\": {\"type\": \"integer\"},"

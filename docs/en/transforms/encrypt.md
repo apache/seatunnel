@@ -1,4 +1,4 @@
-# Encrypt
+# FieldEncrypt
 
 ## Support Those Engines
 
@@ -8,7 +8,7 @@
 
 ## Description
 
-The Encrypt transform encrypts or decrypts string fields of each record with a symmetric AES algorithm. One input row produces one output row: the configured fields are replaced by their Base64 text and every other field is copied unchanged. The output schema and the table path are identical to the input, so the transform never adds, removes or reorders columns.
+The FieldEncrypt transform encrypts or decrypts string fields of each record with a symmetric AES algorithm. One input row produces one output row: the configured fields are replaced by their Base64 text and every other field is copied unchanged. The output schema and the table path are identical to the input, so the transform never adds, removes or reorders columns.
 
 Only `string` columns can be processed. A configured column that exists in the input schema but is not `string` fails at job submission with an unsupported data type error; a configured name that is missing from the input schema fails with a field-not-found error. `null` values are skipped and stay `null`.
 
@@ -26,7 +26,7 @@ The `key` is part of the job configuration. Configuration files are copied betwe
 | algorithm | String | No | `AES_GCM` | Cipher used for both encryption and decryption. Case-sensitive; see the accepted values below. |
 | key | String | Yes | - | Base64-encoded AES key, with or without a `base64:` prefix. The decoded key must be 16, 24 or 32 bytes. |
 | mode | String | No | `encrypt` | `encrypt` or `decrypt`. The comparison ignores case. |
-| max_field_length | Integer | No | `10485760` | Maximum length of an input value in UTF-16 code units, checked before the value is transformed. Must be greater than 0. |
+| max_field_length | Integer | No | `10485760` | Maximum length of an input value in UTF-16 code units (the Java `String` length), measured on the plaintext in `encrypt` mode and on the Base64 text in `decrypt` mode, checked before the value is transformed. Must be greater than 0. |
 | table_match_regex | String | No | `.*` | Match upstream table paths to which the transform-level rule applies. |
 | table_transform | Array&lt;Map&gt; | No | `[]` | Complete rules for individual tables, selected by an exact `table_path`. |
 | rule_match_mode | Enum | No | `FIRST_MATCH` | Select the first matching per-table rule or apply all matching rules in order. See the duplicate-path behavior below. |
@@ -70,7 +70,9 @@ Both forms are the same 16-byte key. The example key is all zero bytes and is on
 
 `encrypt` replaces each configured field with its ciphertext. `decrypt` replaces each configured field with the plaintext obtained from its ciphertext. The comparison ignores case, so `ENCRYPT` and `Decrypt` are accepted, but the default and the documented value are lowercase.
 
-Any other value fails when the transform processes its first record with a `mode only support encrypt or decrypt` error. The transform does one direction only; to encrypt and then restore values, chain two Encrypt transforms as shown in the round-trip example below.
+Any other value fails when the transform processes its first record with a `mode only support encrypt or decrypt` error. The transform does one direction only; to encrypt and then restore values, chain two FieldEncrypt transforms as shown in the round-trip example below.
+
+In `decrypt` mode, a field value that is not valid Base64 fails the job with a SeaTunnel illegal-argument error. The diagnostic reports the affected field generically and does not include the raw value, so it is safe to share in logs.
 
 ### max_field_length [Integer]
 
@@ -166,7 +168,7 @@ sink {
 
 ### Encrypt and decrypt in one job
 
-Two Encrypt transforms are chained: the first encrypts `name`, the second decrypts it with the same key and algorithm. The final rows are identical to the source rows, which shows that the encoded value keeps everything decryption needs apart from the key.
+Two FieldEncrypt transforms are chained: the first encrypts `name`, the second decrypts it with the same key and algorithm. The final rows are identical to the source rows, which shows that the encoded value keeps everything decryption needs apart from the key.
 
 ```hocon
 env {

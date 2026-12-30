@@ -192,6 +192,7 @@ source {
 ### 简单示例
 
 > 此示例读取 Kafka 的 topic_1、topic_2 和 topic_3 的数据并将其打印到客户端。如果尚未安装和部署 SeaTunnel，请按照 [安装指南](../../getting-started/locally/deployment.md) 进行安装和部署。然后，按照 [快速开始](../../getting-started/locally/quick-start-seatunnel-engine.md) 运行此任务。
+> 批处理模式下，连接器会在分片分配时获取每个分区的最新位点（latest offset）作为消费的停止位点；若同时配置了 `start_mode = timestamp` 与 `start_mode.end_timestamp`，则消费到该时间戳对应的位点为止。
 
 ```hocon
 # 定义运行环境

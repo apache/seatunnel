@@ -41,7 +41,7 @@ import ChangeLog from '../changelog/connector-activemq.md';
 | max_thread_pool_size                    | int     | 否    | 1000  | ActiveMQ 连接工厂内部用于消息分发的线程池最大大小。默认值为 `1000`。                                            |
 | send_timeout                            | int     | 否    | 0     | ActiveMQ 连接工厂的发送超时时间，单位毫秒。值为 `0` 表示不超时。默认值为 `0`。                                  |
 | use_compression                         | boolean | 否    | false | 是否在发送消息前对消息体进行压缩。默认值为 `false`。                                                          |
-| connect_response_timeout               | int     | 否    | 0     | 连接建立时等待 Broker 响应的超时时间，单位毫秒。值为 `0` 表示不超时。默认值为 `0`。                              |
+| connect_response_timeout               | int     | 否    | -     | 连接建立时等待 Broker 响应的超时时间，单位毫秒。值为 `0` 表示不超时。仅在显式配置时生效；未配置时使用 `uri` 中对应的 `jms.*` 参数（如存在）或 ActiveMQ 客户端默认值。                              |
 | delivery_mode                          | int     | 否    | 2     | JMS 投递模式：`1` 为非持久化，`2` 为持久化。默认值为 `2`（持久化）。                                              |
 | priority                               | int     | 否    | 4     | JMS 消息优先级，0（最低）到 9（最高）。默认值为 `4`。                                                            |
 | producer_window_size                   | int     | 否    | 0     | 异步发送时的流控窗口大小，单位字节。值为 `0` 表示不限流。默认值为 `0`。                                          |

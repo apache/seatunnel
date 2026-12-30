@@ -55,8 +55,8 @@ enumerator 会先恢复这些待处理的 split，然后对整张集合重新执
 | ObjectId          | STRING            |
 | String            | STRING            |
 | Boolean           | BOOLEAN           |
-| Binary            | BINARY            |
-| Int32             | INTEGER           |
+| Binary            | BYTES             |
+| Int32             | INT               |
 | Int64             | BIGINT            |
 | Double            | DOUBLE            |
 | Decimal128        | DECIMAL           |
@@ -64,6 +64,8 @@ enumerator 会先恢复这些待处理的 split，然后对整张集合重新执
 | Timestamp         | Timestamp         |
 | Object            | ROW               |
 | Array             | ARRAY             |
+
+当 schema 将 BSON `Double` 映射为 `INT` 或 `BIGINT` 时，数据源会向零截断小数。遇到 `NaN`、无穷大或截断后超出目标类型范围的值时，读取会失败。对于 `BIGINT`，`-2^63` 是有效值，`2^63` 则超出范围。
 
 针对 MongoDB 中的特殊类型，连接器使用扩展 JSON（Extended JSON）格式映射到 SeaTunnel 的
 `STRING` 类型。
