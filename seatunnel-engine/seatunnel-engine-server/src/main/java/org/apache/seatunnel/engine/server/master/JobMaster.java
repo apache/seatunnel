@@ -803,16 +803,27 @@ public class JobMaster {
             // releases the pre-application) or after SCHEDULED (the normal cancellation flow
             // releases the deployed pipelines' resources). The release itself stays outside
             // the monitor because terminal states are immutable.
+            //
+            // A missing status is handled like a terminal one: the plan constructor is the
+            // only writer that creates this entry and only the terminal-job cleanup removes
+            // it, so null means the job already reached a terminal state and the delayed
+            // cleanup wiped its state maps while the pre-application was still in flight.
+            // Such a job cannot be started - PhysicalPlan#updateJobState refuses every
+            // transition and stateProcess() fails on the null status - and dispatching it
+            // anyway used to throw out of startJob() and skip the release below, leaving
+            // the late grant stranded exactly like a visible terminal state must not.
             JobStatus terminalStatusBeforeDispatch;
+            boolean jobStateRemoved;
             synchronized (physicalPlan) {
                 JobStatus jobStatus = physicalPlan.getJobStatus();
-                boolean terminal = jobStatus != null && jobStatus.isEndState();
+                jobStateRemoved = jobStatus == null;
+                boolean terminal = jobStateRemoved || jobStatus.isEndState();
                 if (!terminal) {
                     physicalPlan.startJob();
                 }
-                terminalStatusBeforeDispatch = terminal ? jobStatus : null;
+                terminalStatusBeforeDispatch = terminal && !jobStateRemoved ? jobStatus : null;
             }
-            if (terminalStatusBeforeDispatch != null) {
+            if (terminalStatusBeforeDispatch != null || jobStateRemoved) {
                 // The job reached a terminal state (for example through a client cancel) while
                 // its pre-application was in flight and acquired the resources. The
                 // terminal-state fence in PhysicalPlan#updateJobState refuses the late
@@ -820,12 +831,26 @@ public class JobMaster {
                 // cleanup already ran before the application completed - so it has to be
                 // returned here: leaving it allocated strands inelastic fixed slots for every
                 // later job until the worker restarts.
-                LOGGER.info(
-                        String.format(
-                                "Job %s (%s) is in terminal state %s before it is dispatched, release the pre-applied resources instead of deploying it",
-                                physicalPlan.getJobImmutableInformation().getJobConfig().getName(),
-                                physicalPlan.getJobImmutableInformation().getJobId(),
-                                terminalStatusBeforeDispatch));
+                if (jobStateRemoved) {
+                    LOGGER.info(
+                            String.format(
+                                    "Job %s (%s) state has already been cleaned up before it is dispatched, release the pre-applied resources instead of deploying it",
+                                    physicalPlan
+                                            .getJobImmutableInformation()
+                                            .getJobConfig()
+                                            .getName(),
+                                    physicalPlan.getJobImmutableInformation().getJobId()));
+                } else {
+                    LOGGER.info(
+                            String.format(
+                                    "Job %s (%s) is in terminal state %s before it is dispatched, release the pre-applied resources instead of deploying it",
+                                    physicalPlan
+                                            .getJobImmutableInformation()
+                                            .getJobConfig()
+                                            .getName(),
+                                    physicalPlan.getJobImmutableInformation().getJobId(),
+                                    terminalStatusBeforeDispatch));
+                }
                 releasePreAppliedResources();
             }
         } catch (Throwable e) {

@@ -550,7 +550,14 @@ public class CoordinatorService {
                         try {
                             String jobFullName = jobMaster.getPhysicalPlan().getJobFullName();
                             JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
+                            // A null status means the job is terminal and its delayed
+                            // cleanup already removed the state maps while the
+                            // pre-application was in flight. Nothing can be restored for
+                            // it; JobMaster#run() observes the same missing state and
+                            // releases the late grant instead of deploying the job, so
+                            // the dispatch must be reached rather than fail here.
                             if (pendingSourceState == PendingSourceState.RESTORE
+                                    && jobStatus != null
                                     && !jobStatus.isEndState()) {
                                 jobMaster
                                         .getPhysicalPlan()
