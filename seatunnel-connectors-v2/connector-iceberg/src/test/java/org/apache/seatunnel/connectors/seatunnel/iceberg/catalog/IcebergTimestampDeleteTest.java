@@ -211,6 +211,53 @@ class IcebergTimestampDeleteTest {
     }
 
     @Test
+    void deleteWithAliasMatchingScalarColumnBindsPredicate() throws Exception {
+        Map<String, Object> config = new HashMap<>();
+        config.put(IcebergCommonOptions.KEY_CATALOG_NAME.key(), "test");
+        config.put(IcebergCommonOptions.CATALOG_PROPS.key(), Collections.emptyMap());
+        try (InMemoryCatalog setup = new InMemoryCatalog();
+                MockedConstruction<IcebergCatalogLoader> ignored =
+                        Mockito.mockConstruction(
+                                IcebergCatalogLoader.class,
+                                (loader, context) ->
+                                        Mockito.when(loader.loadCatalog()).thenReturn(setup))) {
+            setup.initialize("test", Collections.emptyMap());
+            setup.createNamespace(Namespace.of("test"));
+            IcebergCatalog catalog = new IcebergCatalog("test", ReadonlyConfig.fromMap(config));
+            Schema schema =
+                    new Schema(
+                            Types.NestedField.required(1, "id", Types.IntegerType.get()),
+                            Types.NestedField.optional(2, "TRADEDATE", Types.IntegerType.get()),
+                            Types.NestedField.optional(3, "OBJECT_ID", Types.StringType.get()));
+            Table table =
+                    setup.createTable(
+                            TableIdentifier.of("test", "events"),
+                            schema,
+                            PartitionSpec.unpartitioned());
+            appendCaseRecord(table, 1, 20170102, "a");
+            appendCaseRecord(table, 2, 20170115, "b");
+            appendCaseRecord(table, 3, 20170131, "c");
+            appendCaseRecord(table, 4, 20161231, "d");
+            appendCaseRecord(table, 5, 20170201, "e");
+            catalog.open();
+            try {
+                // The explicit alias object_id matches the scalar OBJECT_ID
+                // column; it must still bind as the table qualifier, in
+                // either column casing, not as a nested reference.
+                catalog.executeSql(
+                        TablePath.of("test", "events"),
+                        "DELETE FROM test.events AS object_id"
+                                + " WHERE object_id.TRADEDATE >= 20170101"
+                                + " AND object_id.tradedate <= 20170131");
+                table.refresh();
+                assertEquals(new HashSet<>(Arrays.asList(4, 5)), readIds(table));
+            } finally {
+                catalog.close();
+            }
+        }
+    }
+
+    @Test
     void deleteWithUnresolvedNestedReferenceFailsBeforeCommit() throws Exception {
         for (boolean caseSensitive : new boolean[] {false, true}) {
             assertUnresolvedDeleteFailsBeforeCommit(caseSensitive);

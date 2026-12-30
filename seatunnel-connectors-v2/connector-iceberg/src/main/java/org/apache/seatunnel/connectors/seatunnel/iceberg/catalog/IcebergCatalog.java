@@ -260,6 +260,23 @@ public class IcebergCatalog implements Catalog {
                         : targetTablePath.getDatabaseName()
                                 + "."
                                 + targetTablePath.getTableName();
+        // An explicit alias replaces the table name as the only valid
+        // qualifier (DELETE FROM test.events AS object_id ... WHERE
+        // object_id.TRADEDATE ...), so bind against the alias when one is
+        // present. Without this, an alias that matches a scalar column
+        // (OBJECT_ID) is misread as a nested reference under that column
+        // and the predicate never resolves.
+        if (delete.getTable().getAlias() != null
+                && delete.getTable().getAlias().getName() != null) {
+            String alias =
+                    delete.getTable()
+                            .getAlias()
+                            .getName()
+                            .replaceAll("^[`\"\\[]|[`\"\\]]$", "");
+            if (!alias.isEmpty()) {
+                resolvedDeleteTarget = alias;
+            }
+        }
         Expression expression;
         try {
             expression =
