@@ -59,6 +59,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -84,7 +85,8 @@ public class ExcelReadStrategy extends AbstractReadStrategy {
     @SneakyThrows
     @Override
     public void read(String path, String tableId, Collector<SeaTunnelRow> output) {
-        Map<String, String> partitionsMap = parsePartitionsByPath(path);
+        Map<String, String> partitionsMap =
+                isMergePartition ? parsePartitionsByPath(path) : Collections.emptyMap();
         // Only enforce the POI file-size guard when the user explicitly chose the POI
         // engine. EasyExcel streams rows lazily, so the same bound should not apply —
         // otherwise the documented escape hatch would silently break for archived files.
@@ -133,16 +135,24 @@ public class ExcelReadStrategy extends AbstractReadStrategy {
                         dateTimeFormatterPattern,
                         timeFormatterPattern);
 
+        // Resolve path fields once per file in output schema order, after the projected cells.
+        SeaTunnelRowType outputType = getActualSeaTunnelRowTypeInfo();
+        cellCount = outputType.getTotalFields();
+        Object[] rowTemplate = new Object[cellCount];
+        for (int i = seaTunnelRowType.getTotalFields(); i < cellCount; i++) {
+            rowTemplate[i] = partitionsMap.get(outputType.getFieldName(i));
+        }
+
         ExcelEngine excelEngine = getExcelEngine();
         if (ExcelEngine.EASY_EXCEL.equals(excelEngine)) {
-            readByEasyExcel(tableId, output, inputStream, excelCellUtils);
+            readByEasyExcel(tableId, output, inputStream, rowTemplate, excelCellUtils);
         } else {
             readByPoi(
                     split,
                     tableId,
                     output,
                     inputStream,
-                    partitionsMap,
+                    rowTemplate,
                     currentFileName,
                     excelCellUtils);
         }
@@ -177,12 +187,14 @@ public class ExcelReadStrategy extends AbstractReadStrategy {
      * @param tableId table identifier
      * @param output row collector
      * @param inputStream Excel input stream
+     * @param rowTemplate output fields with path partition values already filled in
      * @param excelCellUtils cell conversion utility
      */
     private void readByEasyExcel(
             String tableId,
             Collector<SeaTunnelRow> output,
             InputStream inputStream,
+            Object[] rowTemplate,
             ExcelCellUtils excelCellUtils) {
         log.info("Parsing Excel with EasyExcel");
 
@@ -195,7 +207,8 @@ public class ExcelReadStrategy extends AbstractReadStrategy {
                                 excelCellUtils,
                                 seaTunnelRowType,
                                 indexes,
-                                useHeaderLine));
+                                useHeaderLine,
+                                rowTemplate));
         if (pluginConfig.hasPath(FileBaseSourceOptions.SHEET_NAME.key())) {
             read.sheet(pluginConfig.getString(FileBaseSourceOptions.SHEET_NAME.key()))
                     .headRowNumber((int) skipHeaderNumber)
@@ -213,7 +226,7 @@ public class ExcelReadStrategy extends AbstractReadStrategy {
      * @param tableId table identifier
      * @param output row collector
      * @param inputStream Excel input stream
-     * @param partitionsMap partition values inferred from the path
+     * @param rowTemplate output fields with path partition values already filled in
      * @param currentFileName file name used to select the workbook type
      * @param excelCellUtils cell conversion utility
      * @throws IOException if the file size or workbook cannot be read
@@ -223,7 +236,7 @@ public class ExcelReadStrategy extends AbstractReadStrategy {
             String tableId,
             Collector<SeaTunnelRow> output,
             InputStream inputStream,
-            Map<String, String> partitionsMap,
+            Object[] rowTemplate,
             String currentFileName,
             ExcelCellUtils excelCellUtils)
             throws IOException {
@@ -258,8 +271,6 @@ public class ExcelReadStrategy extends AbstractReadStrategy {
                         ? workbook.getSheet(
                                 pluginConfig.getString(FileBaseSourceOptions.SHEET_NAME.key()))
                         : workbook.getSheetAt(0);
-        cellCount = seaTunnelRowType.getTotalFields();
-        cellCount = partitionsMap.isEmpty() ? cellCount : cellCount + partitionsMap.size();
         SeaTunnelDataType<?>[] fieldTypes = seaTunnelRowType.getFieldTypes();
         int firstRowNum = sheet.getFirstRowNum();
         int lastRowNum = sheet.getLastRowNum();
@@ -273,7 +284,8 @@ public class ExcelReadStrategy extends AbstractReadStrategy {
                     CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
                     "Skip the number of rows exceeds the maximum or minimum limit of Sheet");
         }
-        int[] cellIndexes = indexes == null ? IntStream.range(0, cellCount).toArray() : indexes;
+        int[] cellIndexes =
+                indexes == null ? IntStream.range(0, fieldTypes.length).toArray() : indexes;
         // Maps output field indexes to Excel column indexes.
         // Header mapping is opt-in; skipping rows alone keeps positional reads.
         Map<Integer, Integer> headerColumns = new HashMap<>();
@@ -302,7 +314,7 @@ public class ExcelReadStrategy extends AbstractReadStrategy {
                 .filter(Objects::nonNull)
                 .forEach(
                         rowData -> {
-                            SeaTunnelRow seaTunnelRow = new SeaTunnelRow(cellCount);
+                            SeaTunnelRow seaTunnelRow = new SeaTunnelRow(rowTemplate.clone());
                             for (int i = 0; i < fieldTypes.length; i++) {
                                 Integer columnIndex;
                                 columnIndex =
@@ -323,12 +335,6 @@ public class ExcelReadStrategy extends AbstractReadStrategy {
                                                                 formatter),
                                                         fieldTypes[i],
                                                         null));
-                            }
-                            if (isMergePartition) {
-                                int index = seaTunnelRowType.getTotalFields();
-                                for (String value : partitionsMap.values()) {
-                                    seaTunnelRow.setField(index++, value);
-                                }
                             }
                             seaTunnelRow.setTableId(tableId);
                             output.collect(seaTunnelRow);

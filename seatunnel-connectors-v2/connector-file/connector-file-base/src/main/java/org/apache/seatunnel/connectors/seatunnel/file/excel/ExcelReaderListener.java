@@ -55,6 +55,7 @@ public class ExcelReaderListener extends AnalysisEventListener<Map<Integer, Obje
     private SeaTunnelDataType<?>[] fieldTypes;
     private final int[] indexes;
     private final boolean useHeaderLine;
+    private final Object[] rowTemplate;
     // Maps output field indexes to Excel column indexes.
     private final Map<Integer, Integer> headerColumns = new HashMap<>();
 
@@ -86,12 +87,32 @@ public class ExcelReaderListener extends AnalysisEventListener<Map<Integer, Obje
             SeaTunnelRowType seaTunnelRowType,
             int[] indexes,
             boolean useHeaderLine) {
+        this(
+                tableId,
+                output,
+                excelCellUtils,
+                seaTunnelRowType,
+                indexes,
+                useHeaderLine,
+                new Object[seaTunnelRowType.getTotalFields()]);
+    }
+
+    /** Copies the file's partition values into each row while mapping only worksheet fields. */
+    public ExcelReaderListener(
+            String tableId,
+            Collector<SeaTunnelRow> output,
+            ExcelCellUtils excelCellUtils,
+            SeaTunnelRowType seaTunnelRowType,
+            int[] indexes,
+            boolean useHeaderLine,
+            Object[] rowTemplate) {
         this.tableId = tableId;
         this.output = output;
         this.excelCellUtils = excelCellUtils;
         this.seaTunnelRowType = seaTunnelRowType;
         this.indexes = indexes;
         this.useHeaderLine = useHeaderLine;
+        this.rowTemplate = rowTemplate;
 
         fieldTypes = seaTunnelRowType.getFieldTypes();
     }
@@ -127,7 +148,7 @@ public class ExcelReaderListener extends AnalysisEventListener<Map<Integer, Obje
     @Override
     public void invoke(Map<Integer, Object> data, AnalysisContext context) {
         cellCount = data.size();
-        SeaTunnelRow seaTunnelRow = new SeaTunnelRow(fieldTypes.length);
+        SeaTunnelRow seaTunnelRow = new SeaTunnelRow(rowTemplate.clone());
         Map<Integer, Cell> cellMap = context.readRowHolder().getCellMap();
         int i = 0;
         for (; i < fieldTypes.length; i++) {

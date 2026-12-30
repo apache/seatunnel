@@ -271,7 +271,7 @@ public class LocalFileIT extends TestSuiteBase {
                     // Temporary files can be owner-only; allow the container process to read it.
                     container.copyFileToContainer(
                             MountableFile.forHostPath(headerProjectionFile, 0644),
-                            "/seatunnel/read/excel_header_projection/e2e.xlsx");
+                            "/seatunnel/read/excel_header_projection/region=east/e2e.xlsx");
                 } finally {
                     Files.deleteIfExists(headerProjectionFile);
                 }
