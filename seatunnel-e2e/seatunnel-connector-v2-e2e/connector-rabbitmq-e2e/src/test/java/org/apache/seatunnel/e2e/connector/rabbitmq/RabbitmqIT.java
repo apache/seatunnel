@@ -26,9 +26,7 @@ import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
-import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
-import org.apache.seatunnel.api.table.catalog.TableIdentifier;
-import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.factory.FactoryUtil;
 import org.apache.seatunnel.api.table.factory.SupportSourceDryRunValidation;
 import org.apache.seatunnel.api.table.factory.TableSourceFactory;
@@ -125,6 +123,8 @@ public class RabbitmqIT extends TestSuiteBase implements TestResource {
                     + "  int32 id = 1;\n"
                     + "  string name = 2;\n"
                     + "  bool active = 3;\n"
+                    + "  int32 tiny_delta = 4;\n"
+                    + "  int32 small_delta = 5;\n"
                     + "}";
 
     private static final Pair<SeaTunnelRowType, List<SeaTunnelRow>> TEST_DATASET =
@@ -755,62 +755,35 @@ public class RabbitmqIT extends TestSuiteBase implements TestResource {
     }
 
     private SeaTunnelRowType buildProtobufRowType() {
+        // Read the full int32 values here so narrowing cannot hide a sign change in the job.
         return new SeaTunnelRowType(
-                new String[] {"id", "name", "active"},
-                new SeaTunnelDataType[] {
-                    BasicType.INT_TYPE, BasicType.STRING_TYPE, BasicType.BOOLEAN_TYPE
+                new String[] {"id", "name", "active", "tiny_delta", "small_delta"},
+                new SeaTunnelDataType<?>[] {
+                    BasicType.INT_TYPE,
+                    BasicType.STRING_TYPE,
+                    BasicType.BOOLEAN_TYPE,
+                    BasicType.INT_TYPE,
+                    BasicType.INT_TYPE
                 });
     }
 
     private List<SeaTunnelRow> buildProtobufRows() {
         List<SeaTunnelRow> rows = new ArrayList<>();
-        rows.add(new SeaTunnelRow(new Object[] {1, "rabbitmq_protobuf_1", true}));
-        rows.add(new SeaTunnelRow(new Object[] {2, "rabbitmq_protobuf_2", false}));
-        rows.add(new SeaTunnelRow(new Object[] {3, "rabbitmq_protobuf_3", true}));
+        rows.add(new SeaTunnelRow(new Object[] {1, "rabbitmq_protobuf_1", true, -128, -32768}));
+        rows.add(new SeaTunnelRow(new Object[] {2, "rabbitmq_protobuf_2", false, -1, -1}));
+        rows.add(new SeaTunnelRow(new Object[] {3, "rabbitmq_protobuf_3", true, 127, 32767}));
         return rows;
     }
 
     private String rowToComparableString(SeaTunnelRow row) {
-        return row.getField(0) + ":" + row.getField(1) + ":" + row.getField(2);
+        return Arrays.toString(row.getFields());
     }
 
     private CatalogTable buildProtobufCatalogTable(SeaTunnelRowType rowType) {
-        TableSchema tableSchema =
-                TableSchema.builder()
-                        .columns(
-                                Arrays.asList(
-                                        PhysicalColumn.of(
-                                                rowType.getFieldName(0),
-                                                rowType.getFieldType(0),
-                                                0L,
-                                                true,
-                                                null,
-                                                null),
-                                        PhysicalColumn.of(
-                                                rowType.getFieldName(1),
-                                                rowType.getFieldType(1),
-                                                0L,
-                                                true,
-                                                null,
-                                                null),
-                                        PhysicalColumn.of(
-                                                rowType.getFieldName(2),
-                                                rowType.getFieldType(2),
-                                                0L,
-                                                true,
-                                                null,
-                                                null)))
-                        .build();
-
-        Map<String, String> options = new HashMap<>();
-        options.put("protobuf_message_name", PROTOBUF_MESSAGE_NAME);
-        options.put("protobuf_schema", PROTOBUF_SCHEMA);
-        return CatalogTable.of(
-                TableIdentifier.of("", "", "", "rabbitmq_protobuf"),
-                tableSchema,
-                options,
-                Collections.emptyList(),
-                "RabbitMQ Protobuf E2E table.");
+        CatalogTable table = CatalogTableUtil.getCatalogTable("rabbitmq_protobuf", rowType);
+        table.getOptions().put("protobuf_message_name", PROTOBUF_MESSAGE_NAME);
+        table.getOptions().put("protobuf_schema", PROTOBUF_SCHEMA);
+        return table;
     }
 
     /**

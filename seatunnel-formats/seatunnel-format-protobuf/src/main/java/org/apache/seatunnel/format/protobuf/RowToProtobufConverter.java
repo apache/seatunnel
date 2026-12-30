@@ -50,14 +50,14 @@ public class RowToProtobufConverter implements Serializable {
         for (int i = 0; i < fieldNames.length; i++) {
             String fieldName = rowType.getFieldName(i);
             Object value = element.getField(i);
+            Descriptors.FieldDescriptor field = descriptor.findFieldByName(fieldName.toLowerCase());
             Object resolvedValue =
-                    resolveObject(fieldName, value, rowType.getFieldType(i), builder);
+                    resolveObject(fieldName, value, rowType.getFieldType(i), field, builder);
             if (resolvedValue != null) {
                 if (resolvedValue instanceof byte[]) {
                     resolvedValue = ByteString.copyFrom((byte[]) resolvedValue);
                 }
-                builder.setField(
-                        descriptor.findFieldByName(fieldName.toLowerCase()), resolvedValue);
+                builder.setField(field, resolvedValue);
             }
         }
 
@@ -68,6 +68,7 @@ public class RowToProtobufConverter implements Serializable {
             String fieldName,
             Object data,
             SeaTunnelDataType<?> seaTunnelDataType,
+            Descriptors.FieldDescriptor field,
             DynamicMessage.Builder builder) {
         if (data == null) {
             return null;
@@ -75,7 +76,6 @@ public class RowToProtobufConverter implements Serializable {
 
         switch (seaTunnelDataType.getSqlType()) {
             case STRING:
-            case SMALLINT:
             case INT:
             case BIGINT:
             case FLOAT:
@@ -88,7 +88,14 @@ public class RowToProtobufConverter implements Serializable {
                 return data;
             case TINYINT:
                 if (data instanceof Byte) {
-                    return Byte.toUnsignedInt((Byte) data);
+                    return isSignedInt32(field)
+                            ? ((Byte) data).intValue()
+                            : Byte.toUnsignedInt((Byte) data);
+                }
+                return data;
+            case SMALLINT:
+                if (data instanceof Short && isSignedInt32(field)) {
+                    return ((Short) data).intValue();
                 }
                 return data;
             case MAP:
@@ -104,6 +111,17 @@ public class RowToProtobufConverter implements Serializable {
                                 "SeaTunnel protobuf format is not supported for this data type [%s]",
                                 seaTunnelDataType.getSqlType()));
         }
+    }
+
+    /** Protobuf reflection expects an Integer for all three signed 32-bit encodings. */
+    private static boolean isSignedInt32(Descriptors.FieldDescriptor field) {
+        if (field == null) {
+            return false;
+        }
+        Descriptors.FieldDescriptor.Type type = field.getType();
+        return type == Descriptors.FieldDescriptor.Type.INT32
+                || type == Descriptors.FieldDescriptor.Type.SINT32
+                || type == Descriptors.FieldDescriptor.Type.SFIXED32;
     }
 
     private Object handleMapType(
@@ -140,11 +158,15 @@ public class RowToProtobufConverter implements Serializable {
         DynamicMessage.Builder nestedBuilder = DynamicMessage.newBuilder(nestedTypeDescriptor);
 
         for (int i = 0; i < fieldNames.length; i++) {
+            Descriptors.FieldDescriptor field = nestedTypeDescriptor.findFieldByName(fieldNames[i]);
             Object resolvedValue =
                     resolveObject(
-                            fieldNames[i], seaTunnelRow.getField(i), fieldTypes[i], nestedBuilder);
-            nestedBuilder.setField(
-                    nestedTypeDescriptor.findFieldByName(fieldNames[i]), resolvedValue);
+                            fieldNames[i],
+                            seaTunnelRow.getField(i),
+                            fieldTypes[i],
+                            field,
+                            nestedBuilder);
+            nestedBuilder.setField(field, resolvedValue);
         }
 
         return nestedBuilder.build();
