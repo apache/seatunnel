@@ -63,6 +63,8 @@ Two-tier resolution keeps option knowledge accurate without hand-maintained prom
 1. **Runtime API** — a running SeaTunnel engine's option-rules endpoint (always current);
 2. **Bundled metadata** — `connector_metadata.json`, exported from the engine via reflection, shipped with the CLI. Includes required/optional options, conditional groups, and value constraints for sources, sinks, and transforms.
 
+The CLI recognizes `ABSOLUTELY_REQUIRED` regardless of case. When an option has an engine default, the CLI skips it during clarification and accepts its omission during local validation.
+
 Prompts are assembled per request: only the metadata for the connectors the Planner selected is injected, with conditional options explicitly grouped under their trigger conditions ("only include when `format = text`") — the single most effective measure against invented or misplaced options.
 
 A three-layer generation strategy stacks on top: **Skill SOPs** (scenario playbooks — batch sync, CDC realtime, multi-pipeline, ...) → **Golden Examples** (verified working configs for common pairs) → **Connector Metadata** (authoritative option rules).

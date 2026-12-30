@@ -518,8 +518,7 @@ class DataScopeIT extends TestSuiteBase {
                         catalog("locations", nativeRow("locations", "1", null, EXTRA))
                                 .put("mode", "partial")));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -551,7 +550,7 @@ class DataScopeIT extends TestSuiteBase {
                                 catalog("lists", next).put("mode", "partial")));
         assertRows(s.name, List.of(expected("locations", first)));
         program("resource-restored", List.of(catalog("lists", next)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.runJob(engine, id, true));
         consumed("resource-restored", 1);
         assertRows(s.name, List.of(expected("locations", first), expected("lists", next)));
     }
@@ -580,7 +579,7 @@ class DataScopeIT extends TestSuiteBase {
                             : List.of(
                                     answers("2024-02-28", "2024-03-01", 2, 200, c),
                                     answers("2024-02-28", "2024-03-01", 3, 200)));
-            Container.ExecResult result = engine.restoreJob(s.file(), id, s.variables());
+            Container.ExecResult result = s.runJob(engine, id, true);
             if (overlap) {
                 assertNotEquals(0, result.getExitCode(), result.getStdout() + result.getStderr());
                 assertTrue(
@@ -607,8 +606,7 @@ class DataScopeIT extends TestSuiteBase {
         String row = nativeRow("locations", "1", null, EXTRA);
         program(s.name, List.of(catalog("locations", row)));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -623,8 +621,7 @@ class DataScopeIT extends TestSuiteBase {
         }
         consumed(s.name, 1);
         program("terminal-restored", List.of());
-        Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> resumed = tasks.submit(() -> s.runJob(engine, id, true));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -766,8 +763,7 @@ class DataScopeIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -840,7 +836,7 @@ class DataScopeIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return settings.runJob(engine, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -909,9 +905,9 @@ class DataScopeIT extends TestSuiteBase {
     }
 
     /**
-     * Provides a complete native source object through a HOCON value substitution.
+     * Builds a native source object before plugin discovery.
      *
-     * <p>The synthetic credential and PEM path are passed as argv variables, never shell text.
+     * <p>The synthetic credential is passed as an argv variable.
      */
     private static final class Settings {
         final String name;
@@ -934,17 +930,34 @@ class DataScopeIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
+        private Container.ExecResult runJob(Engine engine, String id, boolean restore)
+                throws Exception {
+            // The container discovers plugins before the CLI applies job variables.
+            Path template = ContainerUtil.getResourcesFile(config).toPath();
+            String document = Files.readString(template);
+            String marker = "DataScope {}";
+            if (!document.contains(marker)) {
+                throw new IOException("Missing DataScope source in " + config);
+            }
+            Path job = Files.createTempFile(template.getParent(), "datascope-job-", ".conf");
+            try {
+                Files.writeString(job, document.replace(marker, "DataScope " + source()));
+                String resource = "/" + job.getFileName();
+                String[] variables = {"api.output=" + name, "api.token=" + DataScopePeer.SECRET};
+                return restore
+                        ? engine.restoreJob(resource, id, variables)
+                        : engine.executeJob(resource, id, variables);
+            } finally {
+                Files.deleteIfExists(job);
+            }
         }
 
-        String[] variables() {
+        private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "DataScope")
                             .put("parallelism", parallelism)
                             .put("plugin_output", "datascope_rows")
-                            .put("token", DataScopePeer.SECRET)
+                            .put("token", "${api.token}")
                             .put("endpoint", "https://" + DataScopePeer.HOST)
                             .put("trust_certificate", trust)
                             .put("account_timezone", zone)
@@ -960,7 +973,7 @@ class DataScopeIT extends TestSuiteBase {
             ArrayNode selected = source.putArray("resources");
             for (String resource : resources.split(",")) selected.add(resource);
             if (metadata != null) source.put("metadata_type", metadata);
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
 
@@ -1062,8 +1075,9 @@ class DataScopeIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/datascope.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
