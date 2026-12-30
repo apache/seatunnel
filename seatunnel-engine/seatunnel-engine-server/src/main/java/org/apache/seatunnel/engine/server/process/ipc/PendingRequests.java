@@ -83,10 +83,8 @@ final class PendingRequests {
                                 if (!(failure instanceof TimeoutException)) {
                                     return;
                                 }
-                                // A logical failure does not release the peer's frame. A channel
-                                // which cannot
-                                // drain even after another full deadline must not accumulate
-                                // abandoned calls.
+                                // A timed-out caller still owns its frame until the peer drains.
+                                // The drain timeout must run independently of reply delivery.
                                 drained.orTimeout(60, TimeUnit.SECONDS)
                                         .whenCompleteAsync(
                                                 (value, stalled) -> {
@@ -96,7 +94,8 @@ final class PendingRequests {
                                                                         "Job IPC did not drain "
                                                                                 + command));
                                                     }
-                                                });
+                                                },
+                                                CompletableFuture.EXECUTOR);
                                 delivery.execute(
                                         () ->
                                                 result.completeExceptionally(
