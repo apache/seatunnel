@@ -15,14 +15,14 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.ipc;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.exception.JobProcessBusyException;
-import org.apache.seatunnel.engine.server.process.PendingRequests.Request;
-import org.apache.seatunnel.engine.server.process.PendingRequests.TrafficClass;
+import org.apache.seatunnel.engine.server.process.ipc.PendingRequests.Request;
+import org.apache.seatunnel.engine.server.process.ipc.PendingRequests.TrafficClass;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.ObjectDataOutputStream;
@@ -44,7 +44,7 @@ import java.util.function.Consumer;
  * the write end of the child's input pipe.
  */
 public final class JobProcessChannel implements AutoCloseable {
-    static final int MAX_FRAME = 64 * 1024 * 1024;
+    public static final int MAX_FRAME = 64 * 1024 * 1024;
     static final int MAX_ORDINARY_BYTES = 32 * 1024 * 1024;
     static final int MAX_CHECKPOINT_BYTES = MAX_FRAME;
     private static final int MAX_PRIORITY_BYTES = 256 * 1024;
@@ -53,13 +53,13 @@ public final class JobProcessChannel implements AutoCloseable {
     private volatile IpcBudget budget = IpcBudget.FULL;
     private boolean negotiated;
     private static final long CHECKPOINT_BYTE_WAIT_MILLIS = 5_000L;
-    static final String TERMINAL = "terminal";
-    static final String CHECKPOINT_CALLBACK = "checkpoint-callback";
-    static final String FINAL_BARRIER = "final-barrier";
-    static final String CHECKPOINT_MASTER = "checkpoint-master";
-    static final int MAX_PENDING = 256;
+    public static final String TERMINAL = "terminal";
+    public static final String CHECKPOINT_CALLBACK = "checkpoint-callback";
+    public static final String FINAL_BARRIER = "final-barrier";
+    public static final String CHECKPOINT_MASTER = "checkpoint-master";
+    public static final int MAX_PENDING = 256;
     static final int RESERVED_CONTROL_PENDING = 8;
-    static final int RESERVED_CHECKPOINT_PENDING = 64;
+    public static final int RESERVED_CHECKPOINT_PENDING = 64;
     static final int MAX_ORDINARY_PENDING =
             MAX_PENDING - RESERVED_CONTROL_PENDING - RESERVED_CHECKPOINT_PENDING;
     private static final String RESPONSE = "response";
@@ -92,7 +92,7 @@ public final class JobProcessChannel implements AutoCloseable {
         this(serializer, () -> input, output, disconnected);
     }
 
-    JobProcessChannel(
+    public JobProcessChannel(
             InternalSerializationService serializer,
             SupplierWithException<InputStream, IOException> openInput,
             OutputStream output,
@@ -117,7 +117,7 @@ public final class JobProcessChannel implements AutoCloseable {
      * Only READY and the watchdog may be in flight. Shrink the initial counters in place so an
      * outstanding credit is returned to the same pool even if it arrives after publication.
      */
-    synchronized void negotiate(int offered) throws IOException {
+    public synchronized void negotiate(int offered) throws IOException {
         IpcBudget agreed = budget.narrow(offered);
         if (negotiated
                 || !ordinaryOutboundBytes.tryAcquire(budget.ordinary - agreed.ordinary)
@@ -129,7 +129,7 @@ public final class JobProcessChannel implements AutoCloseable {
         negotiated = true;
     }
 
-    int maxFrameBytes() {
+    public int maxFrameBytes() {
         return budget.frame;
     }
 
@@ -185,7 +185,7 @@ public final class JobProcessChannel implements AutoCloseable {
      * Preserve headroom for checkpoint replies, cancellation and lease traffic. This observation
      * only affects new slot grants, never a message already in progress.
      */
-    boolean underPressure() {
+    public boolean underPressure() {
         return pending.underPressure()
                 || ordinaryOutboundBytes.availablePermits() < budget.ordinary / 4
                 || checkpointOutboundBytes.availablePermits() < budget.frame / 4

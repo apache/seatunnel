@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.ipc;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -297,7 +297,7 @@ class JobProcessChannelTest {
             var original =
                     new TaskExecutionState(
                             group, ExecutionState.FAILING, "IOException: " + detail, 43L);
-            var bounded = JobProcessRunner.statusForWire(original);
+            var bounded = TaskIpc.statusForWire(original);
             assertEquals(group, bounded.getTaskGroupLocation());
             assertEquals(43L, bounded.getExecutionId());
             assertEquals(original.getExecutionState(), bounded.getExecutionState());

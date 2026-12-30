@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.ipc;
 
 import java.io.IOException;
 import java.io.OutputStream;

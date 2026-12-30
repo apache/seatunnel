@@ -21,7 +21,6 @@ import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.api.common.metrics.Measurement;
 import org.apache.seatunnel.api.common.metrics.MetricTags;
-import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.common.constants.JobMode;
@@ -36,7 +35,6 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
-import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
@@ -62,7 +60,6 @@ import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
-import org.apache.seatunnel.engine.server.exception.JobProcessBusyException;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.SlotAllocation;
@@ -79,6 +76,8 @@ import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
+import org.apache.seatunnel.engine.server.process.jvm.JobProcessCgroup;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -2575,398 +2574,6 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
                         .orElse(null));
     }
 
-    /** A full terminal frame bypasses lifecycle permits, without consuming control capacity. */
-    @Test
-    @Timeout(30)
-    void terminalSnapshotBypassesBlockedLifecycleAndOrdinaryHandlers() throws Exception {
-        InternalSerializationService serializer =
-                (InternalSerializationService) nodeEngine.getSerializationService();
-        TaskGroupLocation group = new TaskGroupLocation(75004L, 1, 1L);
-        TaskLocation task = new TaskLocation(group, 1L, 0);
-        SeaTunnelMetricsContext metrics = new SeaTunnelMetricsContext();
-        metrics.counter("rows").set(100);
-        CountDownLatch busy = new CountDownLatch(32);
-        CountDownLatch unblock = new CountDownLatch(1);
-        CountDownLatch receiving = new CountDownLatch(1);
-        CountDownLatch acknowledge = new CountDownLatch(1);
-        try (PipedInputStream toWorker = new PipedInputStream(65536);
-                PipedOutputStream upload = new PipedOutputStream(toWorker);
-                PipedInputStream toChild = new PipedInputStream(65536);
-                PipedOutputStream download = new PipedOutputStream(toChild);
-                JobProcessChannel worker =
-                        new JobProcessChannel(serializer, toWorker, download, e -> {});
-                JobProcessChannel child =
-                        new JobProcessChannel(serializer, toChild, upload, e -> {})) {
-            worker.start(
-                    (command, data) -> {
-                        if (JobProcessChannel.TERMINAL.equals(command)) {
-                            TaskExecutionState state = data.readObject();
-                            assertEquals(group, state.getTaskGroupLocation());
-                            assertTrue(data.<Boolean>readObject());
-                            Map<TaskLocation, SeaTunnelMetricsContext> sample = data.readObject();
-                            Map<TaskLocation, String> names = data.readObject();
-                            assertEquals("sink", names.get(task));
-                            assertEquals(7L, state.getExecutionId());
-                            assertEquals(ExecutionState.CANCELED, state.getExecutionState());
-                            assertEquals(100, sample.get(task).counter("rows").getCount());
-                            receiving.countDown();
-                            acknowledge.await(15, TimeUnit.SECONDS);
-                        } else if (!"lease".equals(command) && !"cancel".equals(command)) {
-                            busy.countDown();
-                            unblock.await(20, TimeUnit.SECONDS);
-                        }
-                        return null;
-                    });
-            child.start((command, input) -> null);
-            List<Future<Object>> blocked = new ArrayList<>();
-            var commands = new TaskIpc(child);
-            blocked.add(commands.request("report"));
-            for (int i = 1; i < 32; i++) {
-                blocked.add(commands.request(i < 4 ? "event" : "invoke"));
-            }
-            try {
-                assertTrue(busy.await(5, TimeUnit.SECONDS));
-                JobProcessRunner runner =
-                        Mockito.mock(JobProcessRunner.class, Mockito.CALLS_REAL_METHODS);
-                ReflectionUtils.setField(runner, "channel", child);
-                ReflectionUtils.setField(runner, "commands", commands);
-                Future<Void> terminal =
-                        CompletableFuture.runAsync(
-                                () ->
-                                        runner.reportMetricsSnapshot(
-                                                Map.of(task, metrics),
-                                                Map.of(task, "sink"),
-                                                Map.of(group, 7L),
-                                                new TaskExecutionState(
-                                                        group, ExecutionState.CANCELED, 7L)));
-                assertTrue(receiving.await(5, TimeUnit.SECONDS));
-                child.request("lease").get(3, TimeUnit.SECONDS);
-                child.request("cancel").get(3, TimeUnit.SECONDS);
-                acknowledge.countDown();
-                terminal.get(3, TimeUnit.SECONDS);
-                assertTrue(blocked.stream().noneMatch(Future::isDone));
-            } finally {
-                acknowledge.countDown();
-                unblock.countDown();
-            }
-            for (Future<Object> reply : blocked) {
-                reply.get(5, TimeUnit.SECONDS);
-            }
-        }
-    }
-
-    @Test
-    @Timeout(30)
-    void concurrentReaderClosesLeaveCapacityForNestedMasterCalls() throws Exception {
-        InternalSerializationService serializer =
-                (InternalSerializationService) nodeEngine.getSerializationService();
-        Address local = new Address("127.0.0.1", 5801);
-        long job = 75002L;
-        TaskLocation enumerator = new TaskLocation(new TaskGroupLocation(job, 1, 1L), 1L, 0);
-        CountDownLatch firstBatch = new CountDownLatch(4);
-        CountDownLatch releaseMaster = new CountDownLatch(1);
-        AtomicInteger closed = new AtomicInteger();
-        try (PipedInputStream toWorker = new PipedInputStream(65536);
-                PipedOutputStream upload = new PipedOutputStream(toWorker);
-                PipedInputStream toChild = new PipedInputStream(65536);
-                PipedOutputStream download = new PipedOutputStream(toChild);
-                JobProcessChannel worker =
-                        new JobProcessChannel(serializer, toWorker, download, e -> {});
-                JobProcessChannel child =
-                        new JobProcessChannel(serializer, toChild, upload, e -> {})) {
-            TaskServices services = Mockito.mock(TaskServices.class, Mockito.RETURNS_DEEP_STUBS);
-            TaskExecutionService tasks = services.getTaskExecutionService();
-            SourceAction<?, ?, ?> source =
-                    Mockito.mock(SourceAction.class, Mockito.RETURNS_DEEP_STUBS);
-            Mockito.when(source.getSource().getBoundedness()).thenReturn(Boundedness.UNBOUNDED);
-            SourceSplitEnumeratorTask<?> task =
-                    new SourceSplitEnumeratorTask<>(job, enumerator, source);
-            var childCommands = new TaskIpc(child);
-            var workerCommands = new TaskIpc(worker);
-            task.setTaskExecutionContext(
-                    new ProcessTaskExecutionContext(
-                            task, tasks, childCommands, TaskExecutionLease.UNRESTRICTED));
-            task.init();
-            Mockito.doReturn(task).when(tasks).getTask(enumerator);
-            var context = tasks.getExecutionContext(enumerator.getTaskGroupLocation());
-            Mockito.doReturn(getClass().getClassLoader())
-                    .when(context)
-                    .getClassLoader(enumerator.getTaskID());
-            // One reader keeps consuming changes while the other 17 close.
-            List<TaskLocation> readers = new ArrayList<>();
-            for (int i = 0; i < 18; i++) {
-                TaskLocation reader = new TaskLocation(new TaskGroupLocation(job, 1, 2L), 1L, i);
-                task.addTaskMemberMapping(reader, local);
-                readers.add(reader);
-            }
-            worker.start(
-                    (command, data) -> {
-                        if ("member".equals(command)) {
-                            return workerCommands
-                                    .invoke(data.readObject(), data.readObject())
-                                    .join();
-                        }
-                        assertEquals("master", command);
-                        CloseIdleReaderOperation close = data.readObject();
-                        assertTrue(close.targetsMasterJob(job));
-                        firstBatch.countDown();
-                        assertTrue(releaseMaster.await(15, TimeUnit.SECONDS));
-                        closed.incrementAndGet();
-                        return null;
-                    });
-            child.start(
-                    (command, data) -> {
-                        assertEquals("invoke", command);
-                        SourceNoMoreElementOperation op = data.readObject();
-                        assertTrue(op.targetsJob(job));
-                        data.readObject(); // caller address
-                        op.setService(services);
-                        op.run();
-                        return null;
-                    });
-
-            // Each local close needs two worker handlers. Without backpressure 17 exceed 32.
-            Future<List<Future<Object>>> submitted =
-                    CompletableFuture.supplyAsync(
-                            () -> {
-                                List<Future<Object>> replies = new ArrayList<>();
-                                for (TaskLocation reader : readers.subList(1, readers.size())) {
-                                    replies.add(
-                                            childCommands.sendToMember(
-                                                    new SourceNoMoreElementOperation(
-                                                            reader, enumerator),
-                                                    local));
-                                }
-                                return replies;
-                            });
-            try {
-                assertTrue(firstBatch.await(10, TimeUnit.SECONDS));
-                assertThrows(
-                        TimeoutException.class, () -> submitted.get(200, TimeUnit.MILLISECONDS));
-            } finally {
-                releaseMaster.countDown();
-            }
-            for (Future<Object> reply : submitted.get(10, TimeUnit.SECONDS)) {
-                reply.get(5, TimeUnit.SECONDS);
-            }
-            assertEquals(17, closed.get());
-        }
-    }
-
-    /**
-     * F5: (a) Two enumerators each send 33 barriers over the same 32-thread channel while unrelated
-     * calls can still run. (b) Under worker-side pool saturation, LastCheckpointNotifyOperation
-     * retries pre-dispatch busy rejections up to a bound and fails the task explicitly if
-     * saturation persists, never stranding in PREPARE_CLOSE.
-     */
-    @Test
-    @Timeout(30)
-    void enumeratorBoundsBarrierFanoutAndNeverStrandsLastCheckpointNotify() throws Exception {
-        InternalSerializationService serializer =
-                (InternalSerializationService) nodeEngine.getSerializationService();
-        Address remote = new Address("127.0.0.1", 5801);
-
-        // Part A: 33 readers over a real JobProcessChannel (max 32 handlers) with first 16 held.
-        AtomicInteger activeBarriers = new AtomicInteger();
-        AtomicInteger maxActiveBarriers = new AtomicInteger();
-        AtomicInteger deliveredBarriers = new AtomicInteger();
-        CountDownLatch windowFilled = new CountDownLatch(16);
-        CountDownLatch releaseBarriers = new CountDownLatch(1);
-        try (PipedInputStream c2wIn = new PipedInputStream(1024 * 1024);
-                PipedOutputStream c2wOut = new PipedOutputStream(c2wIn);
-                PipedInputStream w2cIn = new PipedInputStream(1024 * 1024);
-                PipedOutputStream w2cOut = new PipedOutputStream(w2cIn);
-                JobProcessChannel worker =
-                        new JobProcessChannel(serializer, c2wIn, w2cOut, e -> {});
-                JobProcessChannel child =
-                        new JobProcessChannel(serializer, w2cIn, c2wOut, e -> {})) {
-            worker.start(
-                    (command, data) -> {
-                        if ("member".equals(command)) {
-                            Operation op = data.readObject();
-                            data.readObject(); // member address
-                            if (op instanceof BarrierFlowOperation) {
-                                int current = activeBarriers.incrementAndGet();
-                                maxActiveBarriers.accumulateAndGet(current, Math::max);
-                                windowFilled.countDown();
-                                try {
-                                    assertTrue(releaseBarriers.await(15, TimeUnit.SECONDS));
-                                } finally {
-                                    activeBarriers.decrementAndGet();
-                                }
-                                deliveredBarriers.incrementAndGet();
-                                return null;
-                            }
-                        }
-                        return null;
-                    });
-            child.start((command, data) -> null);
-
-            var commands = new TaskIpc(child);
-            TaskExecutionService childService = Mockito.mock(TaskExecutionService.class);
-
-            SourceSplitEnumeratorTask<?> enumerator =
-                    new SourceSplitEnumeratorTask<>(
-                            75001L,
-                            new TaskLocation(new TaskGroupLocation(75001L, 1, 1L), 1L, 0),
-                            null);
-            enumerator.setTaskExecutionContext(
-                    new ProcessTaskExecutionContext(
-                            enumerator, childService, commands, TaskExecutionLease.UNRESTRICTED));
-            Map<TaskLocation, Address> readers = new LinkedHashMap<>();
-            for (int i = 0; i < 33; i++) {
-                readers.put(
-                        new TaskLocation(new TaskGroupLocation(75001L, 1, 100L + i), 100L + i, i),
-                        remote);
-            }
-            ReflectionUtils.setField(
-                    enumerator, SourceSplitEnumeratorTask.class, "taskMemberMapping", readers);
-
-            CheckpointBarrier barrier =
-                    new CheckpointBarrier(
-                            1L,
-                            System.currentTimeMillis(),
-                            CheckpointType.CHECKPOINT_TYPE,
-                            new HashSet<>(),
-                            new HashSet<>());
-            var sendMethod =
-                    SourceSplitEnumeratorTask.class.getDeclaredMethod(
-                            "sendToActiveReader",
-                            org.apache.seatunnel.engine.server.task.record.Barrier.class);
-            sendMethod.setAccessible(true);
-
-            Future<?> fanout =
-                    CompletableFuture.runAsync(
-                            () -> {
-                                try {
-                                    sendMethod.invoke(enumerator, barrier);
-                                } catch (Exception e) {
-                                    throw new RuntimeException(e);
-                                }
-                            });
-            assertTrue(windowFilled.await(10, TimeUnit.SECONDS));
-            SourceSplitEnumeratorTask<?> sibling =
-                    new SourceSplitEnumeratorTask<>(
-                            75001L,
-                            new TaskLocation(new TaskGroupLocation(75001L, 2, 1L), 1L, 0),
-                            null);
-            sibling.setTaskExecutionContext(
-                    new ProcessTaskExecutionContext(
-                            sibling, childService, commands, TaskExecutionLease.UNRESTRICTED));
-            ReflectionUtils.setField(
-                    sibling, SourceSplitEnumeratorTask.class, "taskMemberMapping", readers);
-            CountDownLatch started = new CountDownLatch(1);
-            Future<?> second =
-                    CompletableFuture.runAsync(
-                            () -> {
-                                started.countDown();
-                                try {
-                                    sendMethod.invoke(sibling, barrier);
-                                } catch (Exception e) {
-                                    throw new RuntimeException(e);
-                                }
-                            });
-            assertTrue(started.await(5, TimeUnit.SECONDS));
-            TimeUnit.MILLISECONDS.sleep(200);
-            // Both enumerators share one channel. Unrelated RPCs must still make progress.
-            child.request("probe").get(5, TimeUnit.SECONDS);
-            // A cancelled task still closes its reader and reports its final counters.
-            try {
-                Thread.currentThread().interrupt();
-                commands.request("event").join();
-                commands.request("report").join();
-                assertTrue(Thread.currentThread().isInterrupted());
-            } finally {
-                Thread.interrupted();
-            }
-            assertEquals(16, maxActiveBarriers.get());
-            releaseBarriers.countDown();
-            fanout.get(15, TimeUnit.SECONDS);
-            second.get(15, TimeUnit.SECONDS);
-            assertEquals(66, deliveredBarriers.get());
-            assertTrue(maxActiveBarriers.get() <= 16);
-        } finally {
-            releaseBarriers.countDown();
-        }
-
-        // Part B: Saturate worker-side 32-thread pool during final close -> fails explicitly and
-        // never transitions to PREPARE_CLOSE when saturation persists.
-        CountDownLatch saturated = new CountDownLatch(32);
-        CountDownLatch releaseSaturation = new CountDownLatch(1);
-        try (PipedInputStream c2wIn = new PipedInputStream(1024 * 1024);
-                PipedOutputStream c2wOut = new PipedOutputStream(c2wIn);
-                PipedInputStream w2cIn = new PipedInputStream(1024 * 1024);
-                PipedOutputStream w2cOut = new PipedOutputStream(w2cIn);
-                JobProcessChannel worker =
-                        new JobProcessChannel(serializer, c2wIn, w2cOut, e -> {});
-                JobProcessChannel child =
-                        new JobProcessChannel(serializer, w2cIn, c2wOut, e -> {})) {
-            worker.start(
-                    (command, data) -> {
-                        if ("block".equals(command)) {
-                            saturated.countDown();
-                            releaseSaturation.await(15, TimeUnit.SECONDS);
-                            return "done";
-                        }
-                        if ("master".equals(command)) {
-                            Operation op = data.readObject();
-                            assertTrue(op instanceof LastCheckpointNotifyOperation);
-                            return null;
-                        }
-                        return null;
-                    });
-            child.start((command, data) -> null);
-
-            List<CompletableFuture<Object>> blockers = new ArrayList<>();
-            for (int i = 0; i < 32; i++) {
-                blockers.add(child.request("block"));
-            }
-            assertTrue(saturated.await(10, TimeUnit.SECONDS));
-
-            var commands = new TaskIpc(child);
-            TaskExecutionService childService = Mockito.mock(TaskExecutionService.class);
-
-            SourceSplitEnumeratorTask<?> enumerator =
-                    new SourceSplitEnumeratorTask<>(
-                            75002L,
-                            new TaskLocation(new TaskGroupLocation(75002L, 1, 1L), 1L, 0),
-                            null);
-            enumerator.setTaskExecutionContext(
-                    new ProcessTaskExecutionContext(
-                            enumerator, childService, commands, TaskExecutionLease.UNRESTRICTED));
-            ReflectionUtils.setField(
-                    enumerator,
-                    SourceSplitEnumeratorTask.class,
-                    "currState",
-                    SeaTunnelTaskState.RUNNING);
-            ReflectionUtils.setField(enumerator, AbstractTask.class, "prepareCloseStatus", true);
-
-            // While pool stays saturated past bounded retries, call() MUST fail with busy instead
-            // of moving to PREPARE_CLOSE.
-            Exception failure = assertThrows(Exception.class, enumerator::call);
-            assertTrue(hasCause(failure, JobProcessBusyException.class));
-            assertEquals(
-                    SeaTunnelTaskState.RUNNING,
-                    ReflectionUtils.getField(
-                                    enumerator, SourceSplitEnumeratorTask.class, "currState")
-                            .orElse(null));
-
-            // Once saturation clears, retry succeeds and transitions cleanly to PREPARE_CLOSE.
-            releaseSaturation.countDown();
-            for (CompletableFuture<Object> b : blockers) {
-                assertEquals("done", b.get(10, TimeUnit.SECONDS));
-            }
-            enumerator.call();
-            assertEquals(
-                    SeaTunnelTaskState.PREPARE_CLOSE,
-                    ReflectionUtils.getField(
-                                    enumerator, SourceSplitEnumeratorTask.class, "currState")
-                            .orElse(null));
-        } finally {
-            releaseSaturation.countDown();
-        }
-    }
-
     /** Fail after acquiring the only permit, before the master can respond. */
     public static final class FailingRestoreTask extends SourceSeaTunnelTask<Object, SourceSplit> {
         public FailingRestoreTask(long jobId, TaskGroupLocation group) {
@@ -2982,50 +2589,6 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         @Override
         protected void reportTaskStatus(SeaTunnelTaskState status) {
             throw new IllegalStateException(status + " pid=" + ProcessHandle.current().pid());
-        }
-    }
-
-    @Test
-    void snapshotAdmissionCoversStateCreationAndReleasesOnFailure() {
-        JobProcessRunner runner = Mockito.mock(JobProcessRunner.class, Mockito.CALLS_REAL_METHODS);
-        Semaphore snapshots = new Semaphore(1);
-        ReflectionUtils.setField(runner, "snapshots", snapshots);
-        assertThrows(
-                IllegalStateException.class,
-                () ->
-                        runner.runReaderSnapshot(
-                                () -> {
-                                    assertEquals(0, snapshots.availablePermits());
-                                    throw new IllegalStateException("snapshot failed");
-                                }));
-        assertEquals(1, snapshots.availablePermits());
-        runner.runReaderSnapshot(() -> assertEquals(0, snapshots.availablePermits()));
-        assertEquals(1, snapshots.availablePermits());
-    }
-
-    @Test
-    void restorePermitIsHeldUntilCompletionFailureOrCancellation() {
-        JobProcessRunner runner = Mockito.mock(JobProcessRunner.class, Mockito.CALLS_REAL_METHODS);
-        Semaphore permits = new Semaphore(1);
-        ReflectionUtils.setField(runner, "restores", permits);
-        TaskExecutionService tasks =
-                Mockito.mock(TaskExecutionService.class, Mockito.CALLS_REAL_METHODS);
-        ReflectionUtils.setField(tasks, "runner", runner);
-        for (int outcome = 0; outcome < 3; outcome++) {
-            CompletableFuture<Void> active = new CompletableFuture<>();
-            assertTrue(tasks.tryStartProcessRestore(active));
-            CompletableFuture<Void> deferred = new CompletableFuture<>();
-            assertFalse(tasks.tryStartProcessRestore(deferred));
-            deferred.cancel(false);
-            assertEquals(0, permits.availablePermits());
-            if (outcome == 0) {
-                active.complete(null);
-            } else if (outcome == 1) {
-                active.completeExceptionally(new IOException("restore failed"));
-            } else {
-                active.cancel(false);
-            }
-            assertEquals(1, permits.availablePermits());
         }
     }
 
@@ -3859,17 +3422,6 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             total += ((Number) measurement.value()).longValue();
         }
         return total;
-    }
-
-    private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
-        Throwable cursor = error;
-        while (cursor != null) {
-            if (type.isInstance(cursor)) {
-                return true;
-            }
-            cursor = cursor.getCause();
-        }
-        return false;
     }
 
     private TaskGroupImmutableInformation singleTaskInfo(

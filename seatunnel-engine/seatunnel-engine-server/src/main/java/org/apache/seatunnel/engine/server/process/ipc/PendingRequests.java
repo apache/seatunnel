@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.ipc;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 
@@ -30,9 +30,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.MAX_ORDINARY_PENDING;
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.MAX_PENDING;
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.RESERVED_CONTROL_PENDING;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.MAX_ORDINARY_PENDING;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.MAX_PENDING;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.RESERVED_CONTROL_PENDING;
 
 /**
  * Tracks the physical lifetime of one direction of an IPC channel. A caller timing out or

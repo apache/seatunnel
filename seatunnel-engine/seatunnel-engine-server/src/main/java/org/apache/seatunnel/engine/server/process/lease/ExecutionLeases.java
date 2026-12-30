@@ -15,10 +15,11 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.lease;
 
 import org.apache.seatunnel.engine.server.execution.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation;
 
 import java.util.ArrayList;
@@ -31,11 +32,11 @@ import java.util.concurrent.TimeUnit;
  * Permissions are attached to executions, never to the process or a thread. The watchdog is the
  * only sender. It snapshots each phase before the RPC and applies replies to that exact snapshot.
  */
-final class ExecutionLeases {
+public final class ExecutionLeases {
     // A four-long claim fits comfortably inside the lease lane. Even a priority response fits
     // the small response window. Keep at most one such request outstanding per child.
-    static final int WIDTH = 4;
-    static final int PAGE = 384;
+    public static final int WIDTH = 4;
+    public static final int PAGE = 384;
     private final Map<TaskGroupLocation, Permission> current = new ConcurrentHashMap<>();
     private final long duration;
     private final long hardLimit;
@@ -45,7 +46,7 @@ final class ExecutionLeases {
         this.hardLimit = hardLimit;
     }
 
-    Permission begin(TaskGroupLocation group, long id) {
+    public Permission begin(TaskGroupLocation group, long id) {
         return current.compute(
                 group,
                 (key, previous) -> {
@@ -59,7 +60,7 @@ final class ExecutionLeases {
                 });
     }
 
-    void finish(TaskGroupLocation group, long id, boolean retain) {
+    public void finish(TaskGroupLocation group, long id, boolean retain) {
         current.computeIfPresent(
                 group,
                 (key, permission) -> {
@@ -104,7 +105,7 @@ final class ExecutionLeases {
         return true;
     }
 
-    final class Permission implements TaskExecutionLease {
+    public final class Permission implements TaskExecutionLease {
         private final TaskGroupLocation group;
         private final long id;
         private volatile boolean retained;

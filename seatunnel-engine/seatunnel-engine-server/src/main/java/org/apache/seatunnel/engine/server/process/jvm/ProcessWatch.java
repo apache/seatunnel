@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.jvm;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 

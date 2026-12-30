@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.ipc;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
@@ -26,7 +26,7 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskRuntimeGateway.TerminalMetricsTooLarge;
-import org.apache.seatunnel.engine.server.process.PendingRequests.TrafficClass;
+import org.apache.seatunnel.engine.server.process.ipc.PendingRequests.TrafficClass;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -47,13 +47,43 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.CHECKPOINT_MASTER;
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.isCheckpoint;
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.isControl;
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.isLease;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.CHECKPOINT_MASTER;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.isCheckpoint;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.isControl;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.isLease;
 
 /** Per-endpoint routing and backpressure for task commands. Shared by all local task groups. */
-final class TaskIpc {
+public final class TaskIpc {
+    /**
+     * Reserve 16 KiB of the control frame for the execution identity, envelope and marker. Java
+     * serialization encodes strings in modified UTF-8, including two bytes for NUL and three per
+     * surrogate. Keep the exception type and the start of the message intact.
+     */
+    public static TaskExecutionState statusForWire(TaskExecutionState state) {
+        String detail = state.getThrowableMsg();
+        if (detail == null || detail.length() <= 16 * 1024) {
+            return state;
+        }
+        int remaining = 48 * 1024;
+        for (int i = 0; i < detail.length(); i++) {
+            char ch = detail.charAt(i);
+            remaining -= ch > 0 && ch <= 0x7f ? 1 : ch <= 0x7ff ? 2 : 3;
+            if (remaining < 0) {
+                int end =
+                        Character.isLowSurrogate(ch)
+                                        && Character.isHighSurrogate(detail.charAt(i - 1))
+                                ? i - 1
+                                : i;
+                return new TaskExecutionState(
+                        state.getTaskGroupLocation(),
+                        state.getExecutionState(),
+                        detail.substring(0, end) + " [truncated]",
+                        state.getExecutionId());
+            }
+        }
+        return state;
+    }
+
     private final JobProcessChannel channel;
     // Each end of the pipe bounds its own fan-out. Even when all three windows are full,
     // four of the 32 handlers remain available for nested assignments and reader callbacks.
@@ -64,7 +94,7 @@ final class TaskIpc {
     // Readiness must not wait for a split permit held until the enumerator opens.
     private final Semaphore lifecycle = new Semaphore(4, true);
 
-    TaskIpc(JobProcessChannel channel) {
+    public TaskIpc(JobProcessChannel channel) {
         this.channel = channel;
     }
 
@@ -74,7 +104,7 @@ final class TaskIpc {
     private java.util.concurrent.CompletableFuture<Void> previous =
             java.util.concurrent.CompletableFuture.completedFuture(null);
 
-    synchronized <E> CompletableFuture<E> sendControl(String command, Object... args) {
+    public synchronized <E> CompletableFuture<E> sendControl(String command, Object... args) {
         var delivery =
                 previous.thenCompose(
                         ignored -> {
@@ -110,7 +140,7 @@ final class TaskIpc {
     }
 
     /** Only a proven rejection may be retried. Never downgrade a timeout to a bare status. */
-    void handOffTerminal(Object... payload) {
+    public void handOffTerminal(Object... payload) {
         for (; ; ) {
             try {
                 channel.request(JobProcessChannel.TERMINAL, payload).join();
@@ -134,7 +164,7 @@ final class TaskIpc {
         }
     }
 
-    <E> CompletableFuture<E> sendToMaster(Operation op) {
+    public <E> CompletableFuture<E> sendToMaster(Operation op) {
         if (op instanceof TaskAcknowledgeOperation
                 || op instanceof CheckpointErrorReportOperation) {
             return request(CHECKPOINT_MASTER, op);
@@ -163,16 +193,16 @@ final class TaskIpc {
         }
     }
 
-    <E> CompletableFuture<E> sendToMember(Operation op, Address address) {
+    public <E> CompletableFuture<E> sendToMember(Operation op, Address address) {
         return request("member", op, address);
     }
 
     // The worker also forwards operations from remote members, including thread-mode senders.
-    <E> CompletableFuture<E> invoke(Operation op, Address caller) {
+    public <E> CompletableFuture<E> invoke(Operation op, Address caller) {
         return request("invoke", op, caller);
     }
 
-    <E> CompletableFuture<E> request(String command, Object... args) {
+    public <E> CompletableFuture<E> request(String command, Object... args) {
         Object op = args.length == 0 ? null : args[0];
         boolean notification = "event".equals(command) || "report".equals(command);
         Semaphore window;

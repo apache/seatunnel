@@ -15,18 +15,18 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.ipc;
 
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.MAX_PENDING;
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.daemon;
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.isCheckpoint;
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.isControl;
-import static org.apache.seatunnel.engine.server.process.JobProcessChannel.isLease;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.MAX_PENDING;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.daemon;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.isCheckpoint;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.isControl;
+import static org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel.isLease;
 
 /**
  * An RPC handler can synchronously call back into the other JVM. Neither reading a frame nor

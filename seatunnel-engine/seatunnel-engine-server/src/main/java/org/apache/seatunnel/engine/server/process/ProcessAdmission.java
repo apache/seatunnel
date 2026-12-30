@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.process;
 
 import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.process.ProcessBackend.Generation;
+import org.apache.seatunnel.engine.server.process.ipc.IpcBudget;
 
 import java.nio.file.Path;
 import java.util.HashMap;

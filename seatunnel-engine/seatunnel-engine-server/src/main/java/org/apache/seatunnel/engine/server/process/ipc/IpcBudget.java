@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.ipc;
 
 /**
  * One endpoint charges both directions before a JVM starts. For frame limit F each direction
@@ -23,15 +23,15 @@ package org.apache.seatunnel.engine.server.process;
  * Allow another full frame per direction for decoding and queued objects. These are wire budgets,
  * not an estimate of the live set of arbitrary connector objects.
  */
-final class IpcBudget {
+public final class IpcBudget {
     private static final int MIB = 1024 * 1024;
     private static final int MIN_FRAME = 4 * MIB;
     static final IpcBudget FULL = new IpcBudget(JobProcessChannel.MAX_FRAME);
 
-    final int frame;
+    public final int frame;
     final int ordinary;
     final int inbound;
-    final int charge;
+    public final int charge;
 
     private IpcBudget(int frame) {
         this.frame = frame;
@@ -41,12 +41,12 @@ final class IpcBudget {
     }
 
     /** Leave at least a quarter of the child heap to the runtime and tasks. */
-    static IpcBudget child(long heap) {
+    public static IpcBudget child(long heap) {
         return affordable(heap - heap / 4);
     }
 
     /** Split half the Worker heap across the configured processes, subject to a usable minimum. */
-    static IpcBudget worker(long pool, int processes, long maxChildHeap) {
+    public static IpcBudget worker(long pool, int processes, long maxChildHeap) {
         long share = Math.max(new IpcBudget(MIN_FRAME).charge, pool / Math.max(1, processes));
         return affordable(Math.min(pool, share)).narrow(child(maxChildHeap).frame);
     }
@@ -59,7 +59,7 @@ final class IpcBudget {
         return FULL.narrow((int) frame / MIB * MIB);
     }
 
-    IpcBudget narrow(int offered) {
+    public IpcBudget narrow(int offered) {
         if (offered < MIN_FRAME || offered > FULL.frame || offered % MIB != 0) {
             throw new IllegalArgumentException("Invalid job IPC frame offer: " + offered);
         }

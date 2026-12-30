@@ -15,9 +15,9 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.ipc;
 
-import org.apache.seatunnel.engine.server.process.PendingRequests.TrafficClass;
+import org.apache.seatunnel.engine.server.process.ipc.PendingRequests.TrafficClass;
 
 import java.io.DataOutputStream;
 import java.io.IOException;

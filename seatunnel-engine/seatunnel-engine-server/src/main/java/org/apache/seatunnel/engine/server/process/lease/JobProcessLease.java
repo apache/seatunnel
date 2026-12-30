@@ -15,9 +15,10 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.lease;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
 
 import java.util.Map;
 import java.util.concurrent.CancellationException;
@@ -31,7 +32,7 @@ import java.util.concurrent.TimeoutException;
  * child JVM, independent of task threads and the parent's clock. Check it at sink boundaries too:
  * after a whole-process suspension a writer can run before the watchdog wakes up.
  */
-final class JobProcessLease {
+public final class JobProcessLease {
 
     /** Lease validity window in nanoseconds (monotonic {@link System#nanoTime()} units). */
     private final long duration;
@@ -52,7 +53,7 @@ final class JobProcessLease {
     private final Map<CompletableFuture<?>, Long> closing = new ConcurrentHashMap<>();
 
     /** Each deployment owns a unique completion. Repeated cancellation never restarts its clock. */
-    void watchCleanup(CompletableFuture<?> completion, long now) {
+    public void watchCleanup(CompletableFuture<?> completion, long now) {
         if (closing.putIfAbsent(completion, now) == null) {
             completion.whenComplete((ignored, error) -> closing.remove(completion));
         }
@@ -79,11 +80,11 @@ final class JobProcessLease {
     }
 
     /** The worker's ownership RPC budget and the child's write window must agree. */
-    static long writeMillis(long haltMillis) {
+    public static long writeMillis(long haltMillis) {
         return Math.min(5000L, haltMillis);
     }
 
-    static JobProcessLease create(long haltMillis, Runnable terminate) {
+    public static JobProcessLease create(long haltMillis, Runnable terminate) {
         return new JobProcessLease(
                 TimeUnit.MILLISECONDS.toNanos(writeMillis(haltMillis)),
                 TimeUnit.MILLISECONDS.toNanos(haltMillis),
@@ -91,11 +92,11 @@ final class JobProcessLease {
                 terminate);
     }
 
-    ExecutionLeases executionLeases() {
+    public ExecutionLeases executionLeases() {
         return new ExecutionLeases(duration, haltAfter);
     }
 
-    void start(JobProcessChannel channel, ExecutionLeases executions) {
+    public void start(JobProcessChannel channel, ExecutionLeases executions) {
         Thread watchdog =
                 new Thread(() -> watch(() -> executions.poll(channel)), "job-process-lease");
         watchdog.setDaemon(true);
@@ -104,7 +105,7 @@ final class JobProcessLease {
 
     // Only the expired path waits. The watchdog handles renewal independently of sink threads.
     // Recheck on every wakeup, including after suspension of the entire child JVM.
-    void awaitPermission() {
+    public void awaitPermission() {
         if (!stopped && remaining(System.nanoTime()) > 0) {
             return;
         }

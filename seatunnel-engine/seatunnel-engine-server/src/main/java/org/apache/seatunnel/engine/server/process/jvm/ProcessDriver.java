@@ -15,11 +15,12 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.jvm;
 
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -34,7 +35,7 @@ import java.util.concurrent.TimeoutException;
 
 /** Owns startup and termination of one local JVM. It never decides which tasks may run. */
 @Slf4j
-final class ProcessDriver {
+public final class ProcessDriver {
     private final long jobId;
     private final String session;
     private Path leaf;
@@ -43,12 +44,12 @@ final class ProcessDriver {
     // No OS resources have been allocated yet. Once forked, this also waits for OS exit.
     private CompletionStage<Boolean> cleanup = CompletableFuture.completedFuture(true);
 
-    ProcessDriver(long jobId, String session) {
+    public ProcessDriver(long jobId, String session) {
         this.session = session;
         this.jobId = jobId;
     }
 
-    SupplierWithException<InputStream, IOException> launch(
+    public SupplierWithException<InputStream, IOException> launch(
             EngineConfig config,
             int heapMb,
             int port,
@@ -92,19 +93,19 @@ final class ProcessDriver {
         return replies;
     }
 
-    Path leaf() {
+    public Path leaf() {
         return leaf;
     }
 
-    Process process() {
+    public Process process() {
         return process;
     }
 
-    CompletionStage<Boolean> cleanup() {
+    public CompletionStage<Boolean> cleanup() {
         return cleanup;
     }
 
-    void disconnected(Throwable failure) {
+    public void disconnected(Throwable failure) {
         if (!stopping && process.isAlive()) {
             log.warn("Closing job {} JVM {} after channel loss", jobId, process.pid(), failure);
             abort();
@@ -112,14 +113,14 @@ final class ProcessDriver {
     }
 
     /** Before a channel exists there is no graceful shutdown protocol. */
-    void abort() {
+    public void abort() {
         if (process != null && process.isAlive()) {
             process.toHandle().destroyForcibly();
         }
     }
 
     /** Graceful shutdown must keep stdin open. EOF is interpreted as loss of the parent. */
-    boolean release(JobProcessChannel channel, boolean published) {
+    public boolean release(JobProcessChannel channel, boolean published) {
         stopping = true;
         try {
             if (published && process.isAlive()) {
@@ -183,7 +184,7 @@ final class ProcessDriver {
     }
 
     @FunctionalInterface
-    interface MemoryCheck {
+    public interface MemoryCheck {
         void verify() throws IOException;
     }
 }

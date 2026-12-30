@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.jvm;
 
 import org.apache.seatunnel.api.event.Event;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
@@ -32,6 +32,11 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskRuntimeGateway;
 import org.apache.seatunnel.engine.server.execution.TaskServices;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.process.ipc.IpcBudget;
+import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
+import org.apache.seatunnel.engine.server.process.ipc.TaskIpc;
+import org.apache.seatunnel.engine.server.process.lease.ExecutionLeases;
+import org.apache.seatunnel.engine.server.process.lease.JobProcessLease;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
@@ -132,45 +137,15 @@ public final class JobProcessRunner implements CounterStateStore<String>, TaskRu
         return channel.<SeaTunnelMetricsContext>request("metrics", location).join();
     }
 
-    /**
-     * Reserve 16 KiB of the control frame for the execution identity, envelope and marker. Java
-     * serialization encodes strings in modified UTF-8, including two bytes for NUL and three per
-     * surrogate. Keep the exception type and the start of the message intact.
-     */
-    static TaskExecutionState statusForWire(TaskExecutionState state) {
-        String detail = state.getThrowableMsg();
-        if (detail == null || detail.length() <= 16 * 1024) {
-            return state;
-        }
-        int remaining = 48 * 1024;
-        for (int i = 0; i < detail.length(); i++) {
-            char ch = detail.charAt(i);
-            remaining -= ch > 0 && ch <= 0x7f ? 1 : ch <= 0x7ff ? 2 : 3;
-            if (remaining < 0) {
-                int end =
-                        Character.isLowSurrogate(ch)
-                                        && Character.isHighSurrogate(detail.charAt(i - 1))
-                                ? i - 1
-                                : i;
-                return new TaskExecutionState(
-                        state.getTaskGroupLocation(),
-                        state.getExecutionState(),
-                        detail.substring(0, end) + " [truncated]",
-                        state.getExecutionId());
-            }
-        }
-        return state;
-    }
-
     @Override
     public void reportTaskStatus(TaskExecutionState state) {
         // A rejected oversized snapshot is still a terminal delivery, never a FAILING notice.
-        commands.handOffTerminal(statusForWire(state), false);
+        commands.handOffTerminal(TaskIpc.statusForWire(state), false);
     }
 
     @Override
     public CompletableFuture<Object> reportTaskStatusAsync(TaskExecutionState state) {
-        return commands.sendControl("status", statusForWire(state));
+        return commands.sendControl("status", TaskIpc.statusForWire(state));
     }
 
     @Override
@@ -188,7 +163,7 @@ public final class JobProcessRunner implements CounterStateStore<String>, TaskRu
         if (terminal == null) {
             commands.request("report", snapshot, names, executions).join();
         } else {
-            commands.handOffTerminal(statusForWire(terminal), true, snapshot, names);
+            commands.handOffTerminal(TaskIpc.statusForWire(terminal), true, snapshot, names);
         }
     }
 

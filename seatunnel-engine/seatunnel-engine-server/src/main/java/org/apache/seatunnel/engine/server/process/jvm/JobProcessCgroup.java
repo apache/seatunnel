@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.server.process;
+package org.apache.seatunnel.engine.server.process.jvm;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 
@@ -96,7 +96,7 @@ public final class JobProcessCgroup {
      * A parent crash may leave a child alive until its lease expires. Wait for the kernel to
      * confirm that the previous subtree has no processes before admitting new jobs.
      */
-    synchronized void checkPriorGenerations() {
+    public synchronized void checkPriorGenerations() {
         prior.removeIf(JobProcessCgroup::isEmpty);
         if (!prior.isEmpty() && !priorActive) {
             log.warn("Waiting for prior job cgroups under {} to become empty", root);
@@ -104,7 +104,7 @@ public final class JobProcessCgroup {
         priorActive = !prior.isEmpty();
     }
 
-    static boolean isEmpty(Path leaf) {
+    public static boolean isEmpty(Path leaf) {
         try {
             return Files.notExists(leaf)
                     || read(leaf, "cgroup.events").lines().anyMatch("populated 0"::equals);
@@ -113,7 +113,7 @@ public final class JobProcessCgroup {
         }
     }
 
-    boolean hasPriorGenerations() {
+    public boolean hasPriorGenerations() {
         return priorActive;
     }
 
