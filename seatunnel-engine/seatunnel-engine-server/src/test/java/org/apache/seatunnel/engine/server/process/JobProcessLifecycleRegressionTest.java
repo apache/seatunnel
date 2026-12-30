@@ -140,6 +140,7 @@ import java.io.PipedOutputStream;
 import java.lang.management.ManagementFactory;
 import java.lang.reflect.Modifier;
 import java.net.URL;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -1185,6 +1186,167 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
         } finally {
             finish.countDown();
             pool.shutdownNow();
+        }
+    }
+
+    /** Requires a dedicated cgroup v2 subtree with enough memory for both child limits. */
+    @Test
+    @Timeout(100)
+    @EnabledIfEnvironmentVariable(named = "SEATUNNEL_TEST_CGROUP_ROOT", matches = ".+")
+    void cgroupOomOnlyFailsTheAffectedJob(@TempDir Path directory) throws Exception {
+        Path root = Path.of(System.getenv("SEATUNNEL_TEST_CGROUP_ROOT"));
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessCgroupRoot(root.toString());
+        config.setJobProcessLimit(3);
+        config.setJobProcessHeapMb(256);
+        config.setJobProcessMaxHeapMb(256);
+        config.setJobProcessCpuMillis(500);
+        config.setJobProcessMemoryMb(352);
+        config.setJobProcessTotalMemoryMb(704);
+        config.setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
+        var healthy = new TaskGroupLocation(74001L, 1, 1L);
+        var victim = new TaskGroupLocation(74002L, 1, 1L);
+        var replacement = new TaskGroupLocation(74003L, 1, 1L);
+        BlockingQueue<TaskExecutionState> reports = new LinkedBlockingQueue<>();
+        TaskExecutionService owner = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(owner.getNodeEngine())
+                .thenReturn(server.getTaskExecutionService().getNodeEngine());
+        Mockito.doAnswer(
+                        call -> {
+                            reports.add(call.getArgument(1));
+                            return null;
+                        })
+                .when(owner)
+                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+
+        try (ProcessBackend manager =
+                new ProcessBackend(
+                        owner,
+                        config,
+                        Mockito.mock(EngineStateStores.class, Mockito.RETURNS_DEEP_STUBS),
+                        CompletableFuture.EXECUTOR,
+                        JobProcessCgroup.from(config))) {
+            var first =
+                    singleTaskInfo(
+                            healthy.getJobId(),
+                            1L,
+                            healthy,
+                            new TestTask(new AtomicBoolean(false), 50, false));
+            var second =
+                    singleTaskInfo(victim.getJobId(), 2L, victim, new CgroupOomTask(directory));
+            var pool = Executors.newFixedThreadPool(2);
+            try {
+                var a = pool.submit(() -> manager.deploy(first));
+                var b = pool.submit(() -> manager.deploy(second));
+                assertTrue(a.get(30, TimeUnit.SECONDS).isSuccess());
+                assertTrue(b.get(30, TimeUnit.SECONDS).isSuccess());
+            } finally {
+                pool.shutdownNow();
+            }
+            assertFalse(manager.reserve(replacement.getJobId(), "full"));
+            Path survivorGroup = jobCgroup(root, healthy);
+            Path victimGroup = jobCgroup(root, victim);
+            ProcessHandle survivor = childIn(survivorGroup);
+            ProcessHandle child = childIn(victimGroup);
+            assertNotEquals(survivor.pid(), child.pid());
+            long kills = oomKills(root);
+            // Only the PID verified inside the bounded leaf can start allocating.
+            Files.createFile(directory.resolve(child.pid() + ".oom"));
+            child.onExit().get(30, TimeUnit.SECONDS);
+            TaskExecutionState failure = reports.poll(15, TimeUnit.SECONDS);
+            assertNotNull(failure);
+            assertEquals(victim, failure.getTaskGroupLocation());
+            assertEquals(ExecutionState.FAILED, failure.getExecutionState());
+            await().atMost(15, TimeUnit.SECONDS)
+                    .until(() -> !manager.active(victim) && Files.notExists(victimGroup));
+            // One group OOM can increment the kernel kill counter more than once.
+            assertTrue(oomKills(root) > kills);
+            assertEquals(0, oomKills(survivorGroup));
+            assertTrue(
+                    manager.deploy(
+                                    singleTaskInfo(
+                                            replacement.getJobId(),
+                                            3L,
+                                            replacement,
+                                            new TestTask(new AtomicBoolean(false), 50, false)))
+                            .isSuccess());
+            assertFalse(manager.reserve(victim.getJobId(), "full-again"));
+            assertTrue(survivor.isAlive());
+            assertEquals(survivor.pid(), childIn(survivorGroup).pid());
+            assertTrue(manager.active(healthy));
+            assertTrue(manager.active(replacement));
+            assertTrue(reports.isEmpty());
+            manager.cancel(healthy);
+            manager.cancel(replacement);
+            Set<TaskGroupLocation> canceled = new HashSet<>();
+            for (int i = 0; i < 2; i++) {
+                TaskExecutionState report = reports.poll(15, TimeUnit.SECONDS);
+                assertNotNull(report);
+                assertEquals(ExecutionState.CANCELED, report.getExecutionState());
+                canceled.add(report.getTaskGroupLocation());
+            }
+            assertEquals(Set.of(healthy, replacement), canceled);
+            assertTrue(reports.isEmpty());
+        }
+    }
+
+    private static Path jobCgroup(Path root, TaskGroupLocation group) throws IOException {
+        try (var dirs = Files.newDirectoryStream(root, "seatunnel-" + group.getJobId() + "-*")) {
+            var iterator = dirs.iterator();
+            Path leaf = iterator.next();
+            assertFalse(iterator.hasNext());
+            assertEquals("50000 100000", Files.readString(leaf.resolve("cpu.max")).trim());
+            assertEquals("1", Files.readString(leaf.resolve("memory.oom.group")).trim());
+            assertEquals(
+                    352L << 20,
+                    Long.parseLong(Files.readString(leaf.resolve("memory.max")).trim()));
+            return leaf;
+        }
+    }
+
+    private static ProcessHandle childIn(Path leaf) throws IOException {
+        long pid = Long.parseLong(Files.readString(leaf.resolve("cgroup.procs")).trim());
+        assertNotEquals(ProcessHandle.current().pid(), pid);
+        return ProcessHandle.of(pid).orElseThrow();
+    }
+
+    private static long oomKills(Path group) throws IOException {
+        try (Stream<String> events = Files.lines(group.resolve("memory.events"))) {
+            return events.filter(line -> line.startsWith("oom_kill "))
+                    .mapToLong(line -> Long.parseLong(line.substring("oom_kill ".length())))
+                    .findFirst()
+                    .orElseThrow();
+        }
+    }
+
+    private static final class CgroupOomTask extends TestTask {
+        private final String directory;
+
+        private CgroupOomTask(Path directory) {
+            super(new AtomicBoolean(false), 50, false);
+            this.directory = directory.toString();
+        }
+
+        @Override
+        public ProgressState call() {
+            if (!Files.exists(Path.of(directory, ProcessHandle.current().pid() + ".oom"))) {
+                return super.call();
+            }
+            // Stay below the JVM heap and direct memory limits separately, but exceed
+            // the cgroup limit together with the resident JVM pages.
+            List<Object> pages = new ArrayList<>();
+            for (int i = 0; i < 220; i++) {
+                pages.add(ByteBuffer.allocateDirect(1 << 20));
+                if (i % 2 == 0) {
+                    byte[] heap = new byte[1 << 20];
+                    for (int j = 0; j < heap.length; j += 4096) {
+                        heap[j] = 1;
+                    }
+                    pages.add(heap);
+                }
+            }
+            throw new AssertionError(
+                    "Expected a cgroup OOM after allocating " + pages.size() + " MiB");
         }
     }
 
