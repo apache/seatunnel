@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.clickhouse.source;
 
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -32,6 +33,8 @@ import org.apache.seatunnel.connectors.seatunnel.clickhouse.util.ClickhouseProxy
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
@@ -51,6 +54,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -60,7 +64,12 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -368,6 +377,119 @@ public class ClickhouseValueReaderTest {
         keyValues = Arrays.asList(100L, "test");
         result = buildKeysetWhereConditionMethod.invoke(reader, sortingKey, keyValues);
         Assertions.assertEquals("", result);
+    }
+
+    /**
+     * The next page starts after the last sorting key of the previous page. The cursor has to be
+     * exactly the stored value, otherwise the next query finds rows again or skips rows.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testTimestampCursorKeepsFraction(boolean sqlStrategyRead) {
+        List<SeaTunnelRow> stored =
+                Stream.of(
+                                "2024-01-01T10:00:05",
+                                "2024-01-01T10:00:05.400",
+                                "2024-01-01T10:00:05.400001",
+                                "2024-01-01T10:00:05.999999999",
+                                "2024-01-01T10:00:06")
+                        .map(ts -> new SeaTunnelRow(new Object[] {LocalDateTime.parse(ts), 1}))
+                        .collect(Collectors.toList());
+        List<String> cursors = new ArrayList<>();
+        List<SeaTunnelRow> read =
+                readAllPages(
+                        sqlStrategyRead,
+                        LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                        stored,
+                        literal -> LocalDateTime.parse(literal.replace("'", "").replace(' ', 'T')),
+                        cursors);
+
+        Assertions.assertEquals(stored, read);
+        Assertions.assertEquals(
+                Arrays.asList(
+                        "'2024-01-01 10:00:05.4'",
+                        "'2024-01-01 10:00:05.999999999'",
+                        "'2024-01-01 10:00:06'"),
+                cursors);
+    }
+
+    /** The server compares a Float32 column with the literal as Float64. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testFloatCursorIsTheStoredValue(boolean sqlStrategyRead) {
+        List<SeaTunnelRow> stored = new ArrayList<>();
+        // 0.1f is above 0.1 and 0.7f is below 0.7
+        for (float key : new float[] {-0.7f, 1.0E-5f, 0.1f, 0.7f, 1.5f}) {
+            for (int id = 1; id <= 3; id++) {
+                stored.add(new SeaTunnelRow(new Object[] {key, id}));
+            }
+        }
+        List<SeaTunnelRow> read =
+                readAllPages(
+                        sqlStrategyRead,
+                        BasicType.FLOAT_TYPE,
+                        stored,
+                        Double::parseDouble,
+                        new ArrayList<>());
+
+        Assertions.assertEquals(stored, read);
+    }
+
+    /**
+     * Reads a table with the sorting key (k, id) from a proxy that answers like the server: the
+     * rows after the cursor, two per page.
+     */
+    private <T extends Comparable<? super T>> List<SeaTunnelRow> readAllPages(
+            boolean sqlStrategyRead,
+            SeaTunnelDataType<?> keyType,
+            List<SeaTunnelRow> stored,
+            Function<String, T> parseLiteral,
+            List<String> cursors) {
+        SeaTunnelRowType keyRowType =
+                new SeaTunnelRowType(
+                        new String[] {"k", "id"},
+                        new SeaTunnelDataType<?>[] {keyType, BasicType.INT_TYPE});
+        when(sourceTable.getClickhouseTable().getSortingKey()).thenReturn("k, id");
+        sourceTable.setSqlStrategyRead(sqlStrategyRead);
+        split.getParts().remove(1);
+
+        Pattern cursor = Pattern.compile("\\(k, id\\) > \\((.+), (\\d+)\\)");
+        when(mockProxy.batchFetchRecords(any(), any(), any()))
+                .thenAnswer(
+                        invocation -> {
+                            Matcher matcher = cursor.matcher(invocation.getArgument(0));
+                            if (!matcher.find()) {
+                                return stored.subList(0, 2);
+                            }
+                            cursors.add(matcher.group(1));
+                            T lastKey = parseLiteral.apply(matcher.group(1));
+                            int lastId = Integer.parseInt(matcher.group(2));
+                            return stored.stream()
+                                    .filter(
+                                            row -> {
+                                                int order =
+                                                        parseLiteral
+                                                                .apply(storedValue(row.getField(0)))
+                                                                .compareTo(lastKey);
+                                                return order > 0
+                                                        || order == 0
+                                                                && (int) row.getField(1) > lastId;
+                                            })
+                                    .limit(2)
+                                    .collect(Collectors.toList());
+                        });
+
+        ClickhouseValueReader keyReader = new ClickhouseValueReader(split, keyRowType, sourceTable);
+        ReflectionUtils.setField(keyReader, ClickhouseValueReader.class, "proxy", mockProxy);
+        List<SeaTunnelRow> read = new ArrayList<>();
+        for (int page = 0; page < 20 && keyReader.hasNext(); page++) {
+            read.addAll(keyReader.next());
+        }
+        return read;
+    }
+
+    private static String storedValue(Object key) {
+        return key instanceof Float ? Double.toString(((Float) key).doubleValue()) : key.toString();
     }
 
     @Test

@@ -75,7 +75,7 @@ public class ClickhouseValueReader implements Serializable {
     private static final DateTimeFormatter TS_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    private static final DateTimeFormatter TIMESTAMP_TZ_CURSOR_FORMATTER =
+    private static final DateTimeFormatter TIMESTAMP_CURSOR_FORMATTER =
             new DateTimeFormatterBuilder()
                     .append(TS_FORMATTER)
                     .appendFraction(ChronoField.NANO_OF_SECOND, 0, 9, true)
@@ -427,10 +427,12 @@ public class ClickhouseValueReader implements Serializable {
             case SMALLINT:
             case INT:
             case BIGINT:
-            case FLOAT:
             case DOUBLE:
             case DECIMAL:
                 return value.toString();
+            case FLOAT:
+                // The server compares a Float32 with this literal as Float64.
+                return Double.toString(((Number) value).doubleValue());
             case DATE:
                 if (value instanceof LocalDate) {
                     return quoteString(value.toString());
@@ -440,13 +442,14 @@ public class ClickhouseValueReader implements Serializable {
                 OffsetDateTime utc = ((OffsetDateTime) value).withOffsetSameInstant(ZoneOffset.UTC);
                 int scale = timestampTzScales.get(rowTypeInfo.getFieldName(idx));
                 return "toDateTime64('"
-                        + TIMESTAMP_TZ_CURSOR_FORMATTER.format(utc)
+                        + TIMESTAMP_CURSOR_FORMATTER.format(utc)
                         + "', "
                         + scale
                         + ", 'UTC')";
             case TIMESTAMP:
                 if (value instanceof LocalDateTime) {
-                    return quoteString(TS_FORMATTER.format((LocalDateTime) value));
+                    // Without the fraction, the next page would start with the same rows again.
+                    return quoteString(TIMESTAMP_CURSOR_FORMATTER.format((LocalDateTime) value));
                 }
                 return quoteString(String.valueOf(value));
             default:
