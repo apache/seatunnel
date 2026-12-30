@@ -161,10 +161,13 @@ public class BinlogOffset extends Offset {
                     }
                     return Long.compare(this.getRestartSkipRows(), that.getRestartSkipRows());
                 }
-                // The GTIDs are not an exact match, so figure out if this is a subset of the target
-                // offset
-                // ...
-                return gtidSet.isContainedWithin(targetGtidSet) ? -1 : 1;
+                if (gtidSet.isContainedWithin(targetGtidSet)) {
+                    return -1;
+                }
+                if (!targetGtidSet.isContainedWithin(gtidSet)) {
+                    return comparePositionalRanges(gtidSet, targetGtidSet);
+                }
+                return 1;
             }
             // The target offset did use GTIDs while this did not use GTIDs. So, we assume
             // that this offset is older since GTIDs are often enabled but rarely disabled.
@@ -233,6 +236,24 @@ public class BinlogOffset extends Offset {
 
         // The completed events are the same, so compare the row number ...
         return Long.compare(this.getRestartSkipRows(), that.getRestartSkipRows());
+    }
+
+    // A positional start may omit the prefix of an untagged stream. For example, 80-84
+    // has passed a latest stop of 1-83. Never infer progress across tags, servers or holes.
+    private static int comparePositionalRanges(GtidSet current, GtidSet target) {
+        if (current.getUUIDSets().size() == 1 && target.getUUIDSets().size() == 1) {
+            GtidSet.UUIDSet left = current.getUUIDSets().iterator().next();
+            GtidSet.UUIDSet right = target.getUUIDSets().iterator().next();
+            if (left.getTag() == null
+                    && right.getTag() == null
+                    && left.getServerId().equals(right.getServerId())
+                    && left.getIntervals().size() == 1
+                    && right.getIntervals().size() == 1) {
+                return Long.compare(
+                        left.getIntervals().get(0).getEnd(), right.getIntervals().get(0).getEnd());
+            }
+        }
+        throw new IllegalArgumentException("Cannot order divergent MySQL GTID histories");
     }
 
     @Override

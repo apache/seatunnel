@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### MySQL CDC tagged GTID validation and recovery
+
+- Invalid `startup.specific-offset.gtid-set` values previously accepted by a permissive parser may now fail at startup. Check UUIDs, tags and intervals against the source before upgrading.
+- The checkpoint format is unchanged. Existing untagged checkpoints remain readable. Tagged recovery distinguishes each UUID and tag, preserves intentional timestamp and file-position skips, and stops if required history is missing. Explicit GTID sets must include all transactions intended to be skipped.
+- A partial tagged checkpoint that omits the skipped prefix can replay retained transactions or fail if they were purged. Verify the original start coordinates and the exact skipped set before migrating. Use a verified complete checkpoint or restart from a known boundary and reconcile the sink. Divergent GTID histories now fail comparison unless both are single continuous untagged ranges for the same UUID. Check the replication topology before retrying.
+- Back up the checkpoint and original startup settings. Test recovery with the same settings before switching over. If history is unavailable, reconcile the sink before taking a new snapshot. Older connectors may fail to parse tagged checkpoints. Keep a compatible pre-upgrade checkpoint and its required binlogs for rollback.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.

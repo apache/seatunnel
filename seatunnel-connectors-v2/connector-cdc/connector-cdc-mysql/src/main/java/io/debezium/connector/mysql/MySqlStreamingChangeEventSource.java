@@ -32,6 +32,7 @@ import com.github.shyiko.mysql.binlog.event.EventHeaderV4;
 import com.github.shyiko.mysql.binlog.event.EventType;
 import com.github.shyiko.mysql.binlog.event.GtidEventData;
 import com.github.shyiko.mysql.binlog.event.GtidTaggedEventData;
+import com.github.shyiko.mysql.binlog.event.MySqlGtid;
 import com.github.shyiko.mysql.binlog.event.QueryEventData;
 import com.github.shyiko.mysql.binlog.event.RotateEventData;
 import com.github.shyiko.mysql.binlog.event.RowsQueryEventData;
@@ -572,15 +573,16 @@ public class MySqlStreamingChangeEventSource
     protected void handleGtidEvent(MySqlOffsetContext offsetContext, Event event) {
         LOGGER.debug("GTID transaction: {}", event);
         EventData data = unwrapData(event);
-        String gtid =
+        MySqlGtid transaction =
                 data instanceof GtidTaggedEventData
-                        ? ((GtidTaggedEventData) data).getGtid()
-                        : ((GtidEventData) data).getGtid();
-        gtidSet.add(gtid);
+                        ? ((GtidTaggedEventData) data).getMySqlGtid()
+                        : ((GtidEventData) data).getMySqlGtid();
+        gtidSet.addGtid(transaction);
+        String gtid = transaction.toString();
         offsetContext.startGtid(gtid, gtidSet.toString()); // rather than use the client's GTID set
         ignoreDmlEventByGtidSource = false;
-        if (gtidDmlSourceFilter != null && gtid != null) {
-            String uuid = gtid.trim().substring(0, gtid.indexOf(":"));
+        if (gtidDmlSourceFilter != null) {
+            String uuid = transaction.getServerId().toString();
             if (!gtidDmlSourceFilter.test(uuid)) {
                 ignoreDmlEventByGtidSource = true;
             }
@@ -1120,7 +1122,39 @@ public class MySqlStreamingChangeEventSource
                             context);
             listener = (event) -> buffer.add(partition, effectiveOffsetContext, event);
         }
-        client.registerEventListener(listener);
+        final boolean isGtidModeEnabled = connection.isGtidModeEnabled();
+        metrics.setIsGtidModeEnabled(isGtidModeEnabled);
+        String availableServerGtidStr = connection.knownGtidSet();
+        boolean readStartupBoundary =
+                isGtidModeEnabled
+                        && effectiveOffsetContext.gtidSet() == null
+                        && GtidUtils.hasTag(availableServerGtidStr)
+                        && effectiveOffsetContext.getSource().binlogFilename() != null
+                        && !effectiveOffsetContext.getSource().binlogFilename().isEmpty();
+        if (readStartupBoundary) {
+            TaggedBinlogStartup startup =
+                    new TaggedBinlogStartup(effectiveOffsetContext.getSource().binlogPosition());
+            client.registerEventListener(
+                    event -> {
+                        if (startup.isComplete()) {
+                            listener.onEvent(event);
+                            return;
+                        }
+                        try {
+                            if (startup.consume(event)) {
+                                gtidSet = startup.completed();
+                                effectiveOffsetContext.setCompletedGtidSet(gtidSet.toString());
+                            }
+                        } catch (RuntimeException failure) {
+                            errorHandler.setProducerThrowable(
+                                    new DebeziumException(
+                                            "Cannot establish tagged GTID startup boundary",
+                                            failure));
+                        }
+                    });
+        } else {
+            client.registerEventListener(listener);
+        }
 
         client.registerLifecycleListener(new ReaderThreadLifecycleListener(effectiveOffsetContext));
         client.registerEventListener((event) -> onEvent(effectiveOffsetContext, event));
@@ -1128,12 +1162,6 @@ public class MySqlStreamingChangeEventSource
             client.registerEventListener((event) -> logEvent(effectiveOffsetContext, event));
         }
 
-        final boolean isGtidModeEnabled = connection.isGtidModeEnabled();
-        metrics.setIsGtidModeEnabled(isGtidModeEnabled);
-
-        // Get the current GtidSet from MySQL so we can get a filtered/merged GtidSet based off of
-        // the last Debezium checkpoint.
-        String availableServerGtidStr = connection.knownGtidSet();
         if (isGtidModeEnabled) {
             // The server is using GTIDs, so enable the handler ...
             eventHandlers.put(
@@ -1152,7 +1180,10 @@ public class MySqlStreamingChangeEventSource
                 // We've not yet seen any GTIDs, so that means we have to start reading the binlog
                 // from the beginning ...
                 client.setBinlogFilename(effectiveOffsetContext.getSource().binlogFilename());
-                client.setBinlogPosition(effectiveOffsetContext.getSource().binlogPosition());
+                client.setBinlogPosition(
+                        readStartupBoundary
+                                ? 4L
+                                : effectiveOffsetContext.getSource().binlogPosition());
                 gtidSet = new com.github.shyiko.mysql.binlog.GtidSet("");
             }
         } else {
