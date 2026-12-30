@@ -34,7 +34,7 @@ import ChangeLog from '../changelog/connector-hbase.md';
 | schema               | config  | 是   | -      | SeaTunnel 表结构。行键写作 `rowkey`，普通单元格写作 `列簇:列名`。 |
 | hbase_extra_config   | config  | 否   | -      | 额外的 HBase 或 Hadoop 客户端配置。 |
 | caching              | int     | 否   | -1     | 每次 RPC 获取的行数。`-1` 表示使用 HBase 客户端默认值。 |
-| batch                | int     | 否   | -1     | 每次 RPC 返回的最大单元格数量。`-1` 表示使用 HBase 客户端默认值。 |
+| batch                | int     | 否   | -1     | 每个 HBase 扫描结果包含的最大单元格数。`-1` 表示使用 HBase 客户端默认值。 |
 | cache_blocks         | boolean | 否   | false  | 扫描结果是否写入 HBase block cache。 |
 | is_binary_rowkey     | boolean | 否   | false  | 是否把行键字段按二进制字节处理。 |
 | start_rowkey         | string  | 否   | -      | 范围扫描的起始行键。 |
@@ -70,7 +70,7 @@ caching 参数用于设置在扫描过程中一次从服务器端获取的行数
 
 ### batch
 
-batch 参数用于设置在扫描过程中每次返回的最大单元格数。这对于处理有很多列的行特别有用，可以避免一次性返回过多数据，从而节省内存并提高性能。
+`batch` 限制每个 HBase 扫描结果包含的单元格数。如果同一行分多次返回，SeaTunnel 会先合并这些结果，再输出该行。例如，设置 `batch = 1` 时，包含 `info:name` 和 `info:score` 的一行数据会输出为一条同时包含这两个值的记录。
 
 ### cache_blocks
 

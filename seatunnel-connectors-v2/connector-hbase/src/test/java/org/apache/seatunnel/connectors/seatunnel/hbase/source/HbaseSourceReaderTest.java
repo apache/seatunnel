@@ -42,6 +42,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -141,6 +142,53 @@ public class HbaseSourceReaderTest {
         verify(scanner0, times(1)).close();
         verify(scanner1, times(1)).close();
         verify(readerContext, times(1)).signalNoMoreElement();
+    }
+
+    @Test
+    void testPollNextReassemblesBatchedRows() throws Exception {
+        HbaseParameters parameters = HbaseParameters.builder().table("test_table").batch(1).build();
+        HbaseSourceSplit split = new HbaseSourceSplit(0, Bytes.toBytes("a"), Bytes.toBytes("z"));
+        HbaseClient client = mock(HbaseClient.class);
+        ResultScanner scanner = mock(ResultScanner.class);
+        // A full batch may still be the last one for a key, even at the end of the scan.
+        List<Result> results =
+                Arrays.asList(
+                        cellBatch("rk1", "a", "A", true),
+                        cellBatch("rk1", "b", "B", false),
+                        cellBatch("rk2", "b", "C", true),
+                        cellBatch("rk3", "a", "D", true),
+                        cellBatch("rk3", "b", "E", true));
+        when(scanner.iterator()).thenReturn(results.iterator());
+        when(client.scan(split, parameters, Arrays.asList("f:a", "f:b"))).thenReturn(scanner);
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"rowkey", "f:a", "f:b"},
+                        new SeaTunnelDataType[] {
+                            BasicType.STRING_TYPE, BasicType.STRING_TYPE, BasicType.STRING_TYPE
+                        });
+        HbaseSourceReader reader =
+                new HbaseSourceReader(
+                        parameters, mock(SourceReader.Context.class), rowType, client);
+        reader.addSplits(Collections.singletonList(split));
+        RecordingCollector collector = new RecordingCollector();
+
+        reader.pollNext(collector);
+
+        assertEquals(3, collector.rows.size());
+        assertArrayEquals(new Object[] {"rk1", "A", "B"}, collector.rows.get(0).getFields());
+        assertArrayEquals(new Object[] {"rk2", null, "C"}, collector.rows.get(1).getFields());
+        assertArrayEquals(new Object[] {"rk3", "D", "E"}, collector.rows.get(2).getFields());
+    }
+
+    private static Result cellBatch(
+            String rowKey, String qualifier, String value, boolean mayHaveMoreCells) {
+        KeyValue cell =
+                new KeyValue(
+                        Bytes.toBytes(rowKey),
+                        Bytes.toBytes("f"),
+                        Bytes.toBytes(qualifier),
+                        Bytes.toBytes(value));
+        return Result.create(Collections.singletonList(cell), null, false, mayHaveMoreCells);
     }
 
     @Test

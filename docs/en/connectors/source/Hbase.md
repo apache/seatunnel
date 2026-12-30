@@ -36,7 +36,7 @@ source: changes that happen after the scan starts are not delivered.
 | schema              | config  | Yes      | -       | SeaTunnel schema. Use `rowkey` for the row key and `family:qualifier` for cells. |
 | hbase_extra_config  | config  | No       | -       | Extra HBase or Hadoop client configuration. |
 | caching             | int     | No       | -1      | Number of rows fetched per RPC. `-1` keeps the HBase client default. |
-| batch               | int     | No       | -1      | Maximum number of cells returned per RPC. `-1` keeps the HBase client default. |
+| batch               | int     | No       | -1      | Maximum number of cells per HBase scan result. `-1` keeps the HBase client default. |
 | cache_blocks        | boolean | No       | false   | Whether scan results should populate the HBase block cache. |
 | is_binary_rowkey    | boolean | No       | false   | Whether the row key column should be handled as binary bytes. |
 | start_rowkey        | string  | No       | -       | Start row key for range scans. |
@@ -72,7 +72,7 @@ The caching parameter sets the number of rows fetched per server trip during sca
 
 ### batch
 
-The batch parameter sets the maximum number of cells returned per scan. This is useful for rows with many columns to avoid fetching excessive data at once, thus saving memory and improving performance.
+`batch` limits the number of cells in each HBase scan result. When a row spans multiple results, SeaTunnel combines them before emitting the row. For example, with `batch = 1`, a row containing `info:name` and `info:score` produces one record with both values.
 
 ### cache_blocks
 

@@ -20,6 +20,8 @@ package org.apache.seatunnel.connectors.seatunnel.hbase.source;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 import org.apache.seatunnel.shade.com.google.common.base.Preconditions;
+import org.apache.seatunnel.shade.com.google.common.collect.Iterators;
+import org.apache.seatunnel.shade.com.google.common.collect.PeekingIterator;
 
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
@@ -134,7 +136,9 @@ public class HbaseSourceReader implements SourceReader<SeaTunnelRow, HbaseSource
                 // read logic
                 try (ResultScanner scanner =
                         hbaseClient.scan(split, hbaseParameters, this.columnNames)) {
-                    for (Result result : scanner) {
+                    PeekingIterator<Result> results = Iterators.peekingIterator(scanner.iterator());
+                    while (results.hasNext()) {
+                        Result result = readRow(results);
                         SeaTunnelRow seaTunnelRow =
                                 hbaseDeserializationFormat.deserialize(
                                         convertRawRow(result), seaTunnelRowType);
@@ -150,6 +154,25 @@ public class HbaseSourceReader implements SourceReader<SeaTunnelRow, HbaseSource
                 Thread.sleep(1000L);
             }
         }
+    }
+
+    private static Result readRow(PeekingIterator<Result> results) throws IOException {
+        Result first = results.next();
+        if (!first.mayHaveMoreCellsInRow()) {
+            return first;
+        }
+
+        // A full batch can be the last one for this row. Peek before consuming the next key.
+        List<Result> batches = new ArrayList<>();
+        batches.add(first);
+        while (results.hasNext() && Arrays.equals(first.getRow(), results.peek().getRow())) {
+            Result next = results.next();
+            batches.add(next);
+            if (!next.mayHaveMoreCellsInRow()) {
+                break;
+            }
+        }
+        return Result.createCompleteResult(batches);
     }
 
     private byte[][] convertRawRow(Result result) {
