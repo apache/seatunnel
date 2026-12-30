@@ -791,7 +791,9 @@ DATEADD(CREATED, 1, 'MONTH')
 
 ```DATEDIFF(aDateAndTime, bDateAndTime, datetimeFieldString) -> LONG```
 
-Returns the number of crossed unit boundaries between two date-time values. The datetimeField indicates the unit.
+Returns the difference from `aDateAndTime` to `bDateAndTime` in the specified unit.
+
+For two `DATE` values, `'WEEK'` counts complete seven-day periods. Partial weeks are truncated toward zero. For example, `DATEDIFF(DATE '2024-01-01', DATE '2024-01-09', 'WEEK')` returns `1`. Reversing the dates returns `-1`.
 
 Example:
 

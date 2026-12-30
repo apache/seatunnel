@@ -37,6 +37,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.time.temporal.Temporal;
 import java.time.temporal.TemporalAccessor;
 import java.time.temporal.WeekFields;
@@ -243,6 +244,9 @@ public class DateTimeFunction {
                 }
                 break;
             case "WEEK":
+                if (datetime1 instanceof LocalDate && datetime2 instanceof LocalDate) {
+                    return ChronoUnit.WEEKS.between(datetime1, datetime2);
+                }
                 return Duration.between(datetime1, datetime2).toDays() / 7L;
             case "DAY":
                 if (date1 != null && date2 != null) {
