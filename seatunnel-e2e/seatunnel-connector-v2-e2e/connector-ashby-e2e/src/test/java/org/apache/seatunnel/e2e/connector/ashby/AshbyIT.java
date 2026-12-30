@@ -930,13 +930,13 @@ class AshbyIT extends TestSuiteBase {
         String anchorSource =
                 anchor
                         ? "FakeSource {\n plugin_output=anchor\n row.num=1000\n split.num=1000\n"
-                                + " split.read-interval=250\n schema.fields.value=\"string\"\n}\n"
+                                + " split.read-interval=250\n schema { fields { value = \"string\" } }\n}\n"
                         : "";
         String anchorSink = anchor ? "Console {\n plugin_input=anchor\n}\n" : "";
         String config =
                 "env {\n job.mode="
                         + (streaming ? "STREAMING" : "BATCH")
-                        + "\n parallelism=1\n checkpoint.interval=350\n}\n"
+                        + "\n parallelism=1\n job.retry.times=0\n checkpoint.interval=350\n}\n"
                         + "source {\n Ashby "
                         + settings
                         + "\n"
