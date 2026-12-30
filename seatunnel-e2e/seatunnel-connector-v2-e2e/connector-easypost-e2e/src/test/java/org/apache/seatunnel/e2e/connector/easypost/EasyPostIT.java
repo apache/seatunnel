@@ -781,8 +781,7 @@ class EasyPostIT extends TestSuiteBase {
         Settings s = new Settings("cancel");
         program(s.name, List.of(addresses(ADDRESS).put("mode", "partial")));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -812,7 +811,7 @@ class EasyPostIT extends TestSuiteBase {
                         s, List.of(addresses(ADDRESS), carrier.deepCopy().put("mode", "partial")));
         assertRows(s.name, List.of(expected("addresses", "adr_first", null, ADDRESS)));
         program("resource-restored", List.of(carrier));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.runJob(engine, id, true));
         consumed("resource-restored", 1);
         assertRows(
                 s.name,
@@ -836,7 +835,7 @@ class EasyPostIT extends TestSuiteBase {
                                 next.deepCopy().put("mode", "partial")));
         assertRows(s.name, List.of(expected("users_children", "user_child", START, SAFE_CHILD)));
         program("cursor-restored", List.of(next));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.runJob(engine, id, true));
         consumed("cursor-restored", 1);
         assertRows(
                 s.name,
@@ -860,7 +859,7 @@ class EasyPostIT extends TestSuiteBase {
                                         .put("mode", "partial")));
         s.includeSensitive = true;
         program("scope-changed", List.of());
-        Container.ExecResult result = engine.restoreJob(s.file(), id, s.variables());
+        Container.ExecResult result = s.runJob(engine, id, true);
         assertNotEquals(0, result.getExitCode(), result.getStdout());
         assertTrue(
                 (result.getStdout() + result.getStderr()).contains("read scope changed"),
@@ -877,8 +876,7 @@ class EasyPostIT extends TestSuiteBase {
         program(s.name, List.of(addresses(ADDRESS)));
         String id = jobId();
         List<JsonNode> one = List.of(expected("addresses", "adr_first", null, ADDRESS));
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(35, TimeUnit.SECONDS)
@@ -893,8 +891,7 @@ class EasyPostIT extends TestSuiteBase {
         }
         consumed(s.name, 1);
         program("terminal-restored", List.of());
-        Future<Container.ExecResult> resumed =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> resumed = tasks.submit(() -> s.runJob(engine, id, true));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1058,8 +1055,7 @@ class EasyPostIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1132,7 +1128,7 @@ class EasyPostIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return settings.runJob(engine, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1200,7 +1196,7 @@ class EasyPostIT extends TestSuiteBase {
     }
 
     /**
-     * Passes source options as one structured argument for the real engine job.
+     * Builds the native source options for the real engine job.
      *
      * <p>Each scenario owns its response program and LocalFile destination.
      */
@@ -1230,16 +1226,33 @@ class EasyPostIT extends TestSuiteBase {
             this.resources = resources;
         }
 
-        String file() {
-            return config;
+        private Container.ExecResult runJob(Engine engine, String id, boolean restore)
+                throws Exception {
+            // The container discovers plugins before the CLI applies job variables.
+            Path template = ContainerUtil.getResourcesFile(config).toPath();
+            String document = Files.readString(template);
+            String marker = "EasyPost {}";
+            if (!document.contains(marker)) {
+                throw new IOException("Missing EasyPost source in " + config);
+            }
+            Path job = Files.createTempFile(template.getParent(), "easypost-job-", ".conf");
+            try {
+                Files.writeString(job, document.replace(marker, "EasyPost " + source()));
+                String resource = "/" + job.getFileName();
+                String[] variables = {"api.output=" + name, "api.token=" + EasyPostPeer.SECRET};
+                return restore
+                        ? engine.restoreJob(resource, id, variables)
+                        : engine.executeJob(resource, id, variables);
+            } finally {
+                Files.deleteIfExists(job);
+            }
         }
 
-        String[] variables() {
+        private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "EasyPost")
                             .put("parallelism", 1)
-                            .put("token", EasyPostPeer.SECRET)
+                            .put("token", "${api.token}")
                             .put("endpoint", "https://" + EasyPostPeer.HOST)
                             .put("plugin_output", "easypost_rows")
                             .put("max_attempts", attempts)
@@ -1261,7 +1274,7 @@ class EasyPostIT extends TestSuiteBase {
                 else if (value instanceof Boolean) source.put(override, (Boolean) value);
                 else source.put(override, (String) value);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
 
@@ -1363,8 +1376,9 @@ class EasyPostIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/easypost.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),
