@@ -250,6 +250,16 @@ public class IcebergCatalog implements Catalog {
 
         TableIdentifier icebergTableIdentifier = toIcebergTableIdentifier(targetTablePath);
         Table table = catalog.loadTable(icebergTableIdentifier);
+        // Bind the predicate against the resolved target path, not the name
+        // as written in the SQL: DELETE FROM object_id still targets
+        // test.object_id, so a predicate qualified as
+        // test.object_id.TRADEDATE must strip that full prefix.
+        String resolvedDeleteTarget =
+                targetTablePath.getDatabaseName() == null
+                        ? targetTablePath.getTableName()
+                        : targetTablePath.getDatabaseName()
+                                + "."
+                                + targetTablePath.getTableName();
         Expression expression;
         try {
             expression =
@@ -257,7 +267,7 @@ public class IcebergCatalog implements Catalog {
                             delete.getWhere(),
                             table.schema(),
                             caseSensitive,
-                            delete.getTable().getFullyQualifiedName());
+                            resolvedDeleteTarget);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     "Failed to resolve delete predicate for table "
