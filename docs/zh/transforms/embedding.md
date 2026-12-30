@@ -47,6 +47,8 @@ Embedding 转换插件利用 embedding 模型将文本和多模态数据转换�
 用于生成 embedding 的模型提供商。常见选项包括 `AMAZON`、 `DOUBAO`、`QIANFAN`、`ZHIPU`、`OPENAI` 等，同时可选择 `CUSTOM` 实现自定义 embedding
 模型的请求以及获取。
 
+> 注意：`LOCAL` 同样是枚举中的合法取值，但 Embedding 转换并未实现该提供者，初始化时会抛出不支持的异常；LLM 转换同样未实现它。
+
 ### api_key
 
 用于验证 embedding 服务请求的API密钥。通常由模型提供商在你注册他们的服务时提供，对于使用`AMAZON` 模型则对应IAM access key。
