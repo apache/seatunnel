@@ -23,11 +23,11 @@ import org.apache.seatunnel.resource.process.ipc.protocol.IpcReply;
  * Consumes a matching inbound event or forwards it through the current context. The pipeline skips
  * this step when the runtime message type does not match.
  *
- * @param <InboundT> type accepted by this stage, such as a decoded frame
+ * @param <IN> type accepted by this stage, such as a decoded frame
  */
-public interface IpcInboundHandler<InboundT> extends IpcChannelHandler {
+public interface IpcInboundHandler<IN> extends IpcChannelHandler {
     /** Runtime message type used by the pipeline to skip incompatible handlers. */
-    Class<InboundT> inboundType();
+    Class<IN> inboundType();
 
     /**
      * Handles the current message or calls {@link IpcChannelHandlerContext#fireChannelRead} to pass
@@ -38,5 +38,5 @@ public interface IpcInboundHandler<InboundT> extends IpcChannelHandler {
      * @return a reply, or {@code null} when this step completed or scheduled the call
      * @throws Exception if decoding or handling fails
      */
-    IpcReply<?> channelRead(IpcChannelHandlerContext ctx, InboundT message) throws Exception;
+    IpcReply<?> channelRead(IpcChannelHandlerContext ctx, IN message) throws Exception;
 }

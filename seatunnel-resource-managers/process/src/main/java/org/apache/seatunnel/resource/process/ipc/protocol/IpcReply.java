@@ -25,14 +25,14 @@ import java.io.IOException;
  * Reply for an existing request. It echoes the peer's request ID without taking a new
  * pending-request slot.
  *
- * @param <ResponseT> successful command result or failure diagnostics
+ * @param <R> successful command result or failure diagnostics
  */
-public final class IpcReply<ResponseT> implements IpcEnvelope {
+public final class IpcReply<R> implements IpcEnvelope {
     public final long id;
     public final IpcMessage type;
-    public final ResponseT result;
+    public final R result;
 
-    public IpcReply(long id, IpcMessage type, ResponseT result) {
+    public IpcReply(long id, IpcMessage type, R result) {
         if (!type.isReply() || id <= 0) {
             throw new IllegalArgumentException("Invalid IPC reply " + type + " with ID " + id);
         }

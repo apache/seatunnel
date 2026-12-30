@@ -124,14 +124,12 @@ public final class JobProcessChannel implements AutoCloseable {
      *
      * @param command contract shared with the receiving handler
      * @param payload value to encode using this command
-     * @param <RequestT> payload type
-     * @param <ResponseT> expected reply type
+     * @param <T> payload type
+     * @param <R> expected reply type
      * @return future completed by the matching reply, admission failure or disconnect
      */
-    public <RequestT, ResponseT> CompletableFuture<ResponseT> request(
-            IpcCommand<RequestT, ResponseT> command, RequestT payload) {
-        IpcRequest<RequestT, ResponseT> request =
-                new IpcRequest<>(sequence.incrementAndGet(), command, payload);
+    public <T, R> CompletableFuture<R> request(IpcCommand<T, R> command, T payload) {
+        IpcRequest<T, R> request = new IpcRequest<>(sequence.incrementAndGet(), command, payload);
         IpcChannelPipeline current = pipeline;
         if (current == null || closed.get()) {
             request.completion()
@@ -148,7 +146,7 @@ public final class JobProcessChannel implements AutoCloseable {
     }
 
     /** Sends a signal whose command declares an empty request body. */
-    public <ResponseT> CompletableFuture<ResponseT> request(IpcCommand<Void, ResponseT> signal) {
+    public <R> CompletableFuture<R> request(IpcCommand<Void, R> signal) {
         return request(signal, null);
     }
 

@@ -147,11 +147,11 @@ final class TaskIpcClient implements TaskOperationGateway {
      * because the peer has not yet run the handler.
      *
      * @param operation master operation produced by the local task
-     * @param <ResponseT> original response type
+     * @param <R> original response type
      * @return future for the original response
      */
     @Override
-    public <ResponseT> CompletableFuture<ResponseT> sendToMaster(TracingOperation operation) {
+    public <R> CompletableFuture<R> sendToMaster(TracingOperation operation) {
         if (operation instanceof TaskAcknowledgeOperation
                 || operation instanceof CheckpointErrorReportOperation) {
             return operationResponse(channel.request(TaskCommands.CHECKPOINT_MASTER, operation));
@@ -162,7 +162,7 @@ final class TaskIpcClient implements TaskOperationGateway {
         // A child must confirm delivery before entering PREPARE_CLOSE. Only a BUSY reply
         // guarantees the handler never started. Timeouts and application errors cannot be retried.
         for (int attempt = 0; ; attempt++) {
-            CompletableFuture<ResponseT> reply =
+            CompletableFuture<R> reply =
                     operationResponse(channel.request(TaskCommands.MASTER, operation));
             try {
                 reply.join();
@@ -187,12 +187,11 @@ final class TaskIpcClient implements TaskOperationGateway {
      *
      * @param operation task operation
      * @param address destination member
-     * @param <ResponseT> original response type
+     * @param <R> original response type
      * @return future for the peer's response
      */
     @Override
-    public <ResponseT> CompletableFuture<ResponseT> sendToMember(
-            TracingOperation operation, Address address) {
+    public <R> CompletableFuture<R> sendToMember(TracingOperation operation, Address address) {
         return operationResponse(
                 channel.request(TaskCommands.MEMBER, new OperationCall(operation, address)));
     }
@@ -202,8 +201,7 @@ final class TaskIpcClient implements TaskOperationGateway {
      * existing task API boundary so all other command results remain statically checked.
      */
     @SuppressWarnings("unchecked")
-    private static <ResponseT> CompletableFuture<ResponseT> operationResponse(
-            CompletableFuture<Object> response) {
-        return response.thenApply(value -> (ResponseT) value);
+    private static <R> CompletableFuture<R> operationResponse(CompletableFuture<Object> response) {
+        return response.thenApply(value -> (R) value);
     }
 }

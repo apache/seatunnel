@@ -20,11 +20,11 @@ package org.apache.seatunnel.resource.process.ipc.channel;
 /**
  * Handles the typed payload of one command after routing and ownership checks.
  *
- * @param <RequestT> decoded request type
- * @param <ResponseT> reply type shared with the caller
+ * @param <T> decoded request type
+ * @param <R> reply type shared with the caller
  */
 @FunctionalInterface
-public interface IpcMessageHandler<RequestT, ResponseT> {
+public interface IpcMessageHandler<T, R> {
     /**
      * Processes an accepted request on its dispatch lane.
      *
@@ -32,5 +32,5 @@ public interface IpcMessageHandler<RequestT, ResponseT> {
      * @return the response or {@code null} for a void acknowledgement
      * @throws Exception if validation or execution fails, producing a failure reply
      */
-    ResponseT handle(RequestT payload) throws Exception;
+    R handle(T payload) throws Exception;
 }

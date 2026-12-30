@@ -21,11 +21,11 @@ package org.apache.seatunnel.resource.process.ipc.channel;
  * Accepts an outbound value before the next encoding or transport step. Writes travel towards the
  * head of the channel.
  *
- * @param <OutboundT> type accepted by this stage, such as an RPC envelope or encoded frame
+ * @param <OUT> type accepted by this stage, such as an RPC envelope or encoded frame
  */
-public interface IpcOutboundHandler<OutboundT> extends IpcChannelHandler {
+public interface IpcOutboundHandler<OUT> extends IpcChannelHandler {
     /** Runtime message type used by the pipeline to skip incompatible handlers. */
-    Class<OutboundT> outboundType();
+    Class<OUT> outboundType();
 
     /**
      * Transforms or consumes one outbound message. Forwarding with {@link
@@ -35,5 +35,5 @@ public interface IpcOutboundHandler<OutboundT> extends IpcChannelHandler {
      * @param message request, reply or encoded frame at this stage
      * @throws Exception if the message cannot be admitted, encoded or enqueued
      */
-    void write(IpcChannelHandlerContext ctx, OutboundT message) throws Exception;
+    void write(IpcChannelHandlerContext ctx, OUT message) throws Exception;
 }

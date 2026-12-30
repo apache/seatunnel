@@ -226,7 +226,7 @@ Parent worker receives reply              ▼
 
 ### Request and response types
 
-The sender and the handler share an `IpcCommand<RequestT, ResponseT>` from `TaskCommands`. Each command encodes and decodes its own fields. Handlers receive typed values and `IpcPromise<ResponseT>` checks the result before completing the call. Forwarded Hazelcast operations determine their own result type at runtime.
+The sender and the handler share an `IpcCommand<T, R>` from `TaskCommands`. Each command encodes and decodes its own fields. Handlers receive typed values and `IpcPromise<R>` checks the result before completing the call. Forwarded Hazelcast operations determine their own result type at runtime.
 
 | Command | Request | Response | Receiver |
 | --- | --- | --- | --- |

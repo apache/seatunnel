@@ -21,8 +21,7 @@ package org.apache.seatunnel.resource.process.ipc.channel;
  * Intercepts both directions on one connection. A request registry can observe outbound requests
  * and complete them when replies arrive.
  *
- * @param <InboundT> type consumed on the read path
- * @param <OutboundT> type consumed on the write path
+ * @param <IN> type consumed on the read path
+ * @param <OUT> type consumed on the write path
  */
-public interface IpcDuplexHandler<InboundT, OutboundT>
-        extends IpcInboundHandler<InboundT>, IpcOutboundHandler<OutboundT> {}
+public interface IpcDuplexHandler<IN, OUT> extends IpcInboundHandler<IN>, IpcOutboundHandler<OUT> {}

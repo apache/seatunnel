@@ -226,7 +226,7 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 
 ### 请求与响应类型
 
-发送方和处理器共用 `TaskCommands` 中的 `IpcCommand<RequestT, ResponseT>`。命令负责请求字段的编码和解码。处理器直接接收业务参数，`IpcPromise<ResponseT>` 在交付应答前检查返回类型。转发现有 Hazelcast Operation 时，具体返回类型由原操作决定。
+发送方和处理器共用 `TaskCommands` 中的 `IpcCommand<T, R>`。命令负责请求字段的编码和解码。处理器直接接收业务参数，`IpcPromise<R>` 在交付应答前检查返回类型。转发现有 Hazelcast Operation 时，具体返回类型由原操作决定。
 
 | 命令 | 请求类型 | 响应类型 | 接收方 |
 | --- | --- | --- | --- |

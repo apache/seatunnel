@@ -33,18 +33,18 @@ public interface TaskOperationGateway {
      * Invokes the current coordinator.
      *
      * @param operation task operation with its tracing context
-     * @param <ResponseT> type of the operation response
+     * @param <R> type of the operation response
      * @return the transport's asynchronous response
      */
-    <ResponseT> CompletionStage<ResponseT> sendToMaster(TracingOperation operation);
+    <R> CompletionStage<R> sendToMaster(TracingOperation operation);
 
     /**
      * Invokes the worker assigned by the scheduler, including a peer on the same member.
      *
      * @param operation task operation with its tracing context
      * @param member address of the receiving worker
-     * @param <ResponseT> type of the operation response
+     * @param <R> type of the operation response
      * @return the transport's asynchronous response
      */
-    <ResponseT> CompletionStage<ResponseT> sendToMember(TracingOperation operation, Address member);
+    <R> CompletionStage<R> sendToMember(TracingOperation operation, Address member);
 }

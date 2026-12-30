@@ -27,12 +27,12 @@ import java.util.function.Function;
 /**
  * A pending RPC holding only its reply contract, independent of the serialized request payload.
  *
- * @param <ResponseT> successful response type
+ * @param <R> successful response type
  */
-public final class IpcPromise<ResponseT> extends CompletableFuture<ResponseT> {
-    private final Class<ResponseT> responseType;
+public final class IpcPromise<R> extends CompletableFuture<R> {
+    private final Class<R> responseType;
 
-    IpcPromise(Class<ResponseT> responseType) {
+    IpcPromise(Class<R> responseType) {
         this.responseType = responseType;
     }
 
@@ -47,7 +47,7 @@ public final class IpcPromise<ResponseT> extends CompletableFuture<ResponseT> {
     }
 
     /** A caller can cancel this view without cancelling a request already on the wire. */
-    public CompletableFuture<ResponseT> view() {
+    public CompletableFuture<R> view() {
         return thenApply(Function.identity());
     }
 }

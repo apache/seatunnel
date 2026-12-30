@@ -82,15 +82,14 @@ public final class IpcChannelPipeline {
      * untouched so only one handler deserializes the arguments.
      *
      * @param command shared payload and result contract
-     * @param <RequestT> request payload type
-     * @param <ResponseT> successful response type
+     * @param <T> request payload type
+     * @param <R> successful response type
      * @param handler terminal handler for this code
      * @return this pipeline for ordered registration
      * @throws IllegalStateException if registration has finished or this code already has a handler
      */
-    public <RequestT, ResponseT> IpcChannelPipeline addLast(
-            IpcCommand<RequestT, ResponseT> command,
-            IpcMessageHandler<RequestT, ResponseT> handler) {
+    public <T, R> IpcChannelPipeline addLast(
+            IpcCommand<T, R> command, IpcMessageHandler<T, R> handler) {
         checkInitializing();
         Objects.requireNonNull(handler);
         IpcMessage type = command.type();
@@ -100,7 +99,7 @@ public final class IpcChannelPipeline {
         return addLast(
                 (ctx, frame) -> {
                     if (frame.type == type) {
-                        ResponseT response = handler.handle(command.decode(frame.data));
+                        R response = handler.handle(command.decode(frame.data));
                         return new IpcReply<>(frame.id, IpcMessage.RESPONSE, response);
                     }
                     return ctx.fireChannelRead(frame);
@@ -117,14 +116,14 @@ public final class IpcChannelPipeline {
      * Starts an inbound event at the head. A handler forwarding an existing event uses its context
      * instead.
      */
-    public <MessageT> IpcReply<?> fireChannelRead(MessageT message) throws Exception {
+    public <T> IpcReply<?> fireChannelRead(T message) throws Exception {
         return head.fireChannelRead(message);
     }
 
     /**
      * Starts a locally initiated write at the tail. A reply resumes from the dispatcher context.
      */
-    public <MessageT> void write(MessageT message) throws Exception {
+    public <T> void write(T message) throws Exception {
         tail.writeFromHere(message);
     }
 

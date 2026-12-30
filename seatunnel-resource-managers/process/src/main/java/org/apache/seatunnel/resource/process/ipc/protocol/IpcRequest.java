@@ -27,18 +27,18 @@ import java.io.IOException;
  * One locally issued RPC. The frame carries the request ID, command code and encoded payload. The
  * reply promise stays on the sending side.
  *
- * @param <RequestT> payload defined by the selected command
- * @param <ResponseT> result delivered to the caller
+ * @param <T> payload defined by the selected command
+ * @param <R> result delivered to the caller
  */
-public final class IpcRequest<RequestT, ResponseT> implements IpcEnvelope {
+public final class IpcRequest<T, R> implements IpcEnvelope {
     public final long id;
     public final IpcMessage type;
-    public final RequestT payload;
-    private final IpcCommand<RequestT, ResponseT> command;
-    private final IpcPromise<ResponseT> completion;
+    public final T payload;
+    private final IpcCommand<T, R> command;
+    private final IpcPromise<R> completion;
     private TrafficClass trafficClass;
 
-    public IpcRequest(long id, IpcCommand<RequestT, ResponseT> command, RequestT payload) {
+    public IpcRequest(long id, IpcCommand<T, R> command, T payload) {
         if (id <= 0) {
             throw new IllegalArgumentException("Invalid IPC request ID " + id);
         }
@@ -57,12 +57,12 @@ public final class IpcRequest<RequestT, ResponseT> implements IpcEnvelope {
     }
 
     /** Internal wire completion retained by the correlation table without retaining the payload. */
-    public IpcPromise<ResponseT> completion() {
+    public IpcPromise<R> completion() {
         return completion;
     }
 
     /** Returns a checked view whose cancellation cannot release the underlying reservation. */
-    public CompletableFuture<ResponseT> response() {
+    public CompletableFuture<R> response() {
         return completion.view();
     }
 

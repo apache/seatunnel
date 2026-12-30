@@ -31,14 +31,14 @@ import java.io.IOException;
  * <p>Only the stable message code and the encoded fields cross the pipe. A command has no per-call
  * state and can be reused across worker connections.
  *
- * @param <RequestT> request payload, or {@link Void} for a signal
- * @param <ResponseT> successful reply type, or {@link Void} for an acknowledgement
+ * @param <T> request payload, or {@link Void} for a signal
+ * @param <R> successful reply type, or {@link Void} for an acknowledgement
  */
-public final class IpcCommand<RequestT, ResponseT> {
+public final class IpcCommand<T, R> {
     private final IpcMessage type;
-    private final IpcPayloadWriter<RequestT> writer;
-    private final FunctionWithException<ObjectDataInput, RequestT, IOException> reader;
-    private final Class<ResponseT> responseType;
+    private final IpcPayloadWriter<T> writer;
+    private final FunctionWithException<ObjectDataInput, T, IOException> reader;
+    private final Class<R> responseType;
 
     /**
      * Defines a request whose fields have a specific wire order.
@@ -50,9 +50,9 @@ public final class IpcCommand<RequestT, ResponseT> {
      */
     public IpcCommand(
             IpcMessage type,
-            IpcPayloadWriter<RequestT> writer,
-            FunctionWithException<ObjectDataInput, RequestT, IOException> reader,
-            Class<ResponseT> responseType) {
+            IpcPayloadWriter<T> writer,
+            FunctionWithException<ObjectDataInput, T, IOException> reader,
+            Class<R> responseType) {
         if (type.isReply()) {
             throw new IllegalArgumentException("Cannot register a reply as a command: " + type);
         }
@@ -69,12 +69,12 @@ public final class IpcCommand<RequestT, ResponseT> {
      * @param type request code
      * @param payloadType class expected when reading the request
      * @param responseType class expected when reading the reply
-     * @param <RequestT> request payload
-     * @param <ResponseT> successful response
+     * @param <T> request payload
+     * @param <R> successful response
      * @return reusable command contract
      */
-    public static <RequestT, ResponseT> IpcCommand<RequestT, ResponseT> single(
-            IpcMessage type, Class<RequestT> payloadType, Class<ResponseT> responseType) {
+    public static <T, R> IpcCommand<T, R> single(
+            IpcMessage type, Class<T> payloadType, Class<R> responseType) {
         return new IpcCommand<>(
                 type,
                 (payload, out) -> out.writeObject(payload),
@@ -87,11 +87,10 @@ public final class IpcCommand<RequestT, ResponseT> {
      *
      * @param type request code
      * @param responseType class expected when reading the reply
-     * @param <ResponseT> successful response
+     * @param <R> successful response
      * @return command that can be sent without an argument
      */
-    public static <ResponseT> IpcCommand<Void, ResponseT> signal(
-            IpcMessage type, Class<ResponseT> responseType) {
+    public static <R> IpcCommand<Void, R> signal(IpcMessage type, Class<R> responseType) {
         return new IpcCommand<>(type, (ignored, out) -> {}, in -> null, responseType);
     }
 
@@ -107,19 +106,19 @@ public final class IpcCommand<RequestT, ResponseT> {
      * @return decoded argument for the registered handler
      * @throws IOException if the request is truncated or contains trailing bytes
      */
-    public RequestT decode(ObjectDataInput input) throws IOException {
-        RequestT payload = reader.apply(input);
+    public T decode(ObjectDataInput input) throws IOException {
+        T payload = reader.apply(input);
         if (input.skipBytes(1) != 0) {
             throw new IOException("Trailing bytes in IPC request " + type);
         }
         return payload;
     }
 
-    void encode(RequestT payload, ObjectDataOutput output) throws IOException {
+    void encode(T payload, ObjectDataOutput output) throws IOException {
         writer.write(payload, output);
     }
 
-    IpcPromise<ResponseT> newPromise() {
+    IpcPromise<R> newPromise() {
         return new IpcPromise<>(responseType);
     }
 }

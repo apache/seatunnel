@@ -54,12 +54,12 @@ public final class IpcChannelHandlerContext {
      * Continues at the next inbound handler, skipping outbound-only steps.
      *
      * @param message current or transformed message
-     * @param <MessageT> incoming message type
+     * @param <T> incoming message type
      * @return result of the first handler that consumes the message
      * @throws IOException if the request reaches the tail without a handler
      * @throws Exception if a downstream handler rejects the message
      */
-    public <MessageT> IpcReply<?> fireChannelRead(MessageT message) throws Exception {
+    public <T> IpcReply<?> fireChannelRead(T message) throws Exception {
         for (IpcChannelHandlerContext link = next; link != null; link = link.next) {
             if (link.handler instanceof IpcInboundHandler<?>) {
                 IpcInboundHandler<?> receiver = (IpcInboundHandler<?>) link.handler;
@@ -76,17 +76,17 @@ public final class IpcChannelHandlerContext {
      * therefore bypass task admission and cannot recursively invoke the request handler.
      *
      * @param message outbound request, reply or encoded frame
-     * @param <MessageT> outgoing message type
+     * @param <T> outgoing message type
      * @throws Exception if the message cannot be written
      */
-    public <MessageT> void write(MessageT message) throws Exception {
+    public <T> void write(T message) throws Exception {
         if (previous == null) {
             throw new IOException("No previous IPC handler");
         }
         previous.writeFromHere(message);
     }
 
-    <MessageT> void writeFromHere(MessageT message) throws Exception {
+    <T> void writeFromHere(T message) throws Exception {
         for (IpcChannelHandlerContext link = this; link != null; link = link.previous) {
             if (link.handler instanceof IpcOutboundHandler<?>) {
                 IpcOutboundHandler<?> sender = (IpcOutboundHandler<?>) link.handler;
@@ -99,13 +99,11 @@ public final class IpcChannelHandlerContext {
         throw new IOException("No IPC transport for outbound message");
     }
 
-    private <InboundT, MessageT> IpcReply<?> read(
-            IpcInboundHandler<InboundT> receiver, MessageT message) throws Exception {
+    private <IN, T> IpcReply<?> read(IpcInboundHandler<IN> receiver, T message) throws Exception {
         return receiver.channelRead(this, receiver.inboundType().cast(message));
     }
 
-    private <OutboundT, MessageT> void write(IpcOutboundHandler<OutboundT> sender, MessageT message)
-            throws Exception {
+    private <OUT, T> void write(IpcOutboundHandler<OUT> sender, T message) throws Exception {
         sender.write(this, sender.outboundType().cast(message));
     }
 

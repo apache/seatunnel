@@ -33,13 +33,12 @@ public final class MemberTaskOperationGateway implements TaskOperationGateway {
     }
 
     @Override
-    public <ResponseT> InvocationFuture<ResponseT> sendToMaster(TracingOperation operation) {
+    public <R> InvocationFuture<R> sendToMaster(TracingOperation operation) {
         return NodeEngineUtil.sendOperationToMasterNode(node, operation);
     }
 
     @Override
-    public <ResponseT> InvocationFuture<ResponseT> sendToMember(
-            TracingOperation operation, Address member) {
+    public <R> InvocationFuture<R> sendToMember(TracingOperation operation, Address member) {
         return NodeEngineUtil.sendOperationToMemberNode(node, operation, member);
     }
 }

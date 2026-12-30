@@ -24,10 +24,10 @@ import java.io.IOException;
 /**
  * Encodes the fields of one typed payload without embedding its Java class in the wire format.
  *
- * @param <PayloadT> request payload accepted by the command
+ * @param <T> request payload accepted by the command
  */
 @FunctionalInterface
-public interface IpcPayloadWriter<PayloadT> {
+public interface IpcPayloadWriter<T> {
     /**
      * Writes fields in the order consumed by the command's reader.
      *
@@ -35,5 +35,5 @@ public interface IpcPayloadWriter<PayloadT> {
      * @param output current frame payload, owned by the encoder
      * @throws IOException if serialization fails
      */
-    void write(PayloadT payload, ObjectDataOutput output) throws IOException;
+    void write(T payload, ObjectDataOutput output) throws IOException;
 }
