@@ -47,7 +47,8 @@ public final class CalciteValueConverter {
             return null;
         }
         if (value instanceof LocalDate) {
-            return Date.valueOf((LocalDate) value);
+            // Calcite's generated code reads a DATE as an int: the days since 1970-01-01.
+            return (int) ((LocalDate) value).toEpochDay();
         }
         if (value instanceof LocalTime) {
             return (int) (((LocalTime) value).toNanoOfDay() / 1_000_000L);

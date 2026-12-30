@@ -44,6 +44,12 @@ public class TestCalciteIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testCalciteDate(TestContainer container) throws IOException, InterruptedException {
+        Container.ExecResult result = container.executeJob("/calcite_transform/calcite_date.conf");
+        Assertions.assertEquals(0, result.getExitCode());
+    }
+
+    @TestTemplate
     public void testCalciteJson(TestContainer container) throws IOException, InterruptedException {
         Container.ExecResult result = container.executeJob("/calcite_transform/calcite_json.conf");
         Assertions.assertEquals(0, result.getExitCode());
