@@ -73,6 +73,8 @@ Use the original binary archive with its connectors and drivers. A path without 
 
 To reuse a release across submissions, point `yarn.distribution` at a named snapshot on the same HDFS filesystem as `yarn.staging-dir`, for example `hdfs://nameservice1/releases/.snapshot/v1/seatunnel.tgz`. The client inspects the snapshot in place and records its qualified path, size and modification time. NodeManagers use that snapshot for both the AM and workers. Keep the snapshot at that path and readable until all applications using it have finished.
 
+Use a new snapshot name for each release. Deleting and recreating the same name can change what a later worker reads. SeaTunnel checks the archive layout and records localization metadata. It does not verify a content digest or manage a shared cache. Verify the release before publishing the snapshot and restrict who can rename or delete it. Application cleanup leaves the snapshot intact.
+
 | Distribution source | What the NodeManagers localize | Who retains the source |
 | --- | --- | --- |
 | Submitter-local file | Private archive under the application staging directory | Submitter |
@@ -107,7 +109,7 @@ The submitter requests delegation tokens only for the staging filesystem. The AM
 
 The keytab stays on the submission host. The ResourceManager can renew the HDFS token until `dfs.namenode.delegation.token.max-lifetime` (seven days by default in Hadoop 3.1.4). After expiry, a running job that relies on this token loses HDFS access, including checkpoint writes. Plan checkpoint recovery and resubmission with fresh credentials before expiry for longer streaming jobs. Use an authorized Hadoop identity for status and cancellation.
 
-Integration tests cover both submitter login methods and renewal and forwarding of credentials against secure HDFS. The end-to-end YARN application tests run with simple authentication. Validate the full job lifecycle on your Kerberos-enabled YARN cluster before production use.
+With both login methods, the secure HDFS test checks that the AM and workers reference the same named snapshot, the designated renewer can renew the HDFS token, and a worker can read the archive with only the forwarded HDFS credentials. The end-to-end YARN application tests run with simple authentication. Validate the full job lifecycle on your Kerberos-enabled YARN cluster before production use.
 
 ## Scheduling
 

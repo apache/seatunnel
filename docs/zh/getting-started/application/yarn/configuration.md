@@ -73,6 +73,8 @@ title: 配置参考
 
 要让多个应用复用同一发行包，可将 `yarn.distribution` 指向与 `yarn.staging-dir` 位于同一 HDFS 文件系统的具名快照，例如 `hdfs://nameservice1/releases/.snapshot/v1/seatunnel.tgz`。提交端直接校验快照中的归档，记录完整路径、大小和修改时间。NodeManager 使用这份快照启动 AM 和 worker。使用该快照的所有应用结束前，请保留快照名称、路径和读取权限。
 
+每个版本请使用新的快照名称。删除并重建同名快照可能导致后续启动的 worker 读到其他内容。SeaTunnel 检查归档布局并记录本地化所需的元数据，不校验内容摘要，也不管理共享缓存。请在发布快照前校验发行包，并限制重命名或删除快照的权限。应用清理会保留快照。
+
 | 发行包来源 | NodeManager 本地化的文件 | 源文件由谁保留 |
 | --- | --- | --- |
 | 提交机本地文件 | 应用暂存目录中的私有归档 | 提交者 |
@@ -107,7 +109,7 @@ yarn.kerberos.keytab = "/etc/security/keytabs/seatunnel.keytab"
 
 keytab 仅保存在提交机上。ResourceManager 可在 `dfs.namenode.delegation.token.max-lifetime` 指定的期限内为 HDFS token 续期（Hadoop 3.1.4 默认为七天）。达到期限后，依赖此 token 的运行中作业将失去 HDFS 访问权限，后续 checkpoint 写入也会失败。对于运行时间更长的流作业，应在到期前安排使用新凭据从 checkpoint 恢复提交。查询和取消作业时使用有权限的 Hadoop 身份。
 
-集成测试已覆盖两种提交端登录方式，以及安全 HDFS 上的凭据续期和转交。完整的 YARN 应用测试使用 simple 认证。在启用 Kerberos 的 YARN 集群上投入生产前，请验证作业的完整生命周期。
+安全 HDFS 测试覆盖两种登录方式，验证 AM 和 worker 引用同一具名快照、指定身份能为 HDFS token 续期，以及 worker 只凭转交的 HDFS 凭据就能读取归档。完整的 YARN 应用测试使用 simple 认证。在启用 Kerberos 的 YARN 集群上投入生产前，请验证作业的完整生命周期。
 
 ## 调度
 

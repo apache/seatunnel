@@ -42,6 +42,10 @@ To build the standard SeaTunnel distribution with both providers:
 
 The standard archive is `seatunnel-dist/target/apache-seatunnel-${version}-bin.tar.gz`. Provider bundles are placed in `resource-managers/yarn` and `resource-managers/kubernetes` inside the distribution, and the launcher loads only the selected platform.
 
+Persistent checkpoints use the existing Engine storage configuration, including HDFS and object stores. A new application can restore a previous job's checkpoint using its native job ID. This recovery path does not require Hazelcast backup replicas; automatic master failover is not provided.
+
+## Provider integration tests
+
 The unified E2E module uses Maven dependencies to prepare its test runtime, following the existing connector E2E staging mechanism:
 
 ```shell
@@ -52,6 +56,14 @@ The unified E2E module uses Maven dependencies to prepare its test runtime, foll
 
 At `process-test-resources`, `maven-dependency-plugin:copy` stages both platform providers and their runtime artifacts under `target/test-classes/e2e-dependencies`. Tests resolve these files through the shared `DependencyJar` utility and prepare a temporary SeaTunnel directory with the repository configuration and scripts. Kubernetes builds its image from this directory; YARN compresses the directory for container localization. No prebuilt distribution or additional assembly descriptor is required. Each suite reads its scenarios from the E2E module's `src/test/resources/kubernetes/` or `src/test/resources/yarn/` directory. Scenario directories contain deployment files and job fixtures. For example, the YARN local-resources scenario localizes `yarn/batch/job.conf`.
 
-`YarnApplicationIT` runs applications on a simple-authentication MiniYARNCluster. `YarnKerberosIT` uses a MiniKdc and secure MiniDFSCluster to check submitter login, token renewal and worker HDFS access with forwarded credentials. A complete job lifecycle on a Kerberos-enabled YARN cluster remains outside this test coverage.
+### YARN deployment and test coverage
 
-Persistent checkpoints use the existing Engine storage configuration, including HDFS and object stores. A new application can restore a previous job's checkpoint using its native job ID. This recovery path does not require Hazelcast backup replicas; automatic master failover is not provided.
+[STIP-41](https://github.com/apache/seatunnel/issues/12457) defines the shared application lifecycle. The [YARN provider proposal](https://github.com/apache/seatunnel/issues/13328) extends its initial scope in two areas. Both are confined to the YARN provider.
+
+| Deployment | Behavior | Test coverage |
+| --- | --- | --- |
+| Simple authentication | The effective Hadoop user submits the application. Local files and ordinary HDFS archives are copied into private staging. | `YarnApplicationIT` launches real AM and worker JVMs on MiniYARNCluster with MiniDFSCluster. |
+| Named HDFS snapshot | A snapshot on the staging filesystem can be localized in place. The release owner retains it across submissions. Cleanup removes only application staging. | `YarnApplicationIT` checks both roles' archive metadata and that cancellation preserves the snapshot. |
+| Kerberos | The submitting client uses a ticket cache or local keytab. Workers receive HDFS tokens, while the AM keeps its ResourceManager token. | `YarnKerberosIT` uses MiniKdc and secure MiniDFSCluster to test both login methods, snapshot registration, token renewal and worker access. |
+
+The secure test builds the AM and worker launch contexts. It does not start a Kerberos-enabled ResourceManager or NodeManager. Before a production rollout, verify submission, worker startup, status, cancellation and cleanup on the target secure YARN cluster. See the [deployment guide](../docs/en/getting-started/application/yarn/configuration.md#kerberos) for token lifetime and filesystem permissions.

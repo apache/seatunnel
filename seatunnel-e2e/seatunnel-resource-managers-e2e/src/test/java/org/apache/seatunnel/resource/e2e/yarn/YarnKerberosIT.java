@@ -21,21 +21,21 @@ import org.apache.seatunnel.shade.com.google.common.io.Closer;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
+import org.apache.seatunnel.resource.yarn.config.YarnApplicationConfiguration;
 import org.apache.seatunnel.resource.yarn.config.YarnOptions;
 import org.apache.seatunnel.resource.yarn.config.YarnSecurityContext;
+import org.apache.seatunnel.resource.yarn.launch.YarnApplicationFileUploader;
 import org.apache.seatunnel.resource.yarn.launch.YarnConstants;
-import org.apache.seatunnel.resource.yarn.launch.YarnLocalResources;
 import org.apache.seatunnel.resource.yarn.launch.factory.ApplicationMasterContainerFactory;
 import org.apache.seatunnel.resource.yarn.launch.factory.WorkerContainerFactory;
 import org.apache.seatunnel.resource.yarn.launch.resources.YarnResourceRequirements;
 
 import org.apache.hadoop.conf.Configuration;
-import org.apache.hadoop.fs.FSDataInputStream;
-import org.apache.hadoop.fs.FSDataOutputStream;
-import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.hdfs.DistributedFileSystem;
 import org.apache.hadoop.hdfs.HdfsConfiguration;
 import org.apache.hadoop.hdfs.MiniDFSCluster;
 import org.apache.hadoop.hdfs.protocol.datatransfer.sasl.SaslDataTransferTestCase;
@@ -46,9 +46,11 @@ import org.apache.hadoop.minikdc.MiniKdc;
 import org.apache.hadoop.security.Credentials;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.apache.hadoop.security.token.Token;
+import org.apache.hadoop.yarn.api.records.ApplicationId;
 import org.apache.hadoop.yarn.api.records.ContainerLaunchContext;
 import org.apache.hadoop.yarn.conf.YarnConfiguration;
 import org.apache.hadoop.yarn.security.AMRMTokenIdentifier;
+import org.apache.hadoop.yarn.util.ConverterUtils;
 import org.apache.kerby.kerberos.kerb.client.KrbClient;
 
 import org.junit.jupiter.api.Test;
@@ -62,14 +64,16 @@ import java.security.PrivilegedExceptionAction;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Properties;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Exercises the two submitter login paths and token-only HDFS access from a worker. */
+/** Exercises both login paths and token-only access to the same named HDFS snapshot. */
 @DisabledOnOs(
         value = OS.WINDOWS,
         disabledReason = "The YARN tests use a Unix container environment")
@@ -78,7 +82,7 @@ public class YarnKerberosIT extends TestSuiteBase {
     @TempDir File temporary;
 
     @Test
-    void ticketCacheAndKeytabCanLocalizeFromSecureHdfs() throws Exception {
+    void ticketCacheAndKeytabCanLocalizeSnapshotFromSecureHdfs() throws Exception {
         SaslDataTransferTestCase.initKdc();
         try {
             HdfsConfiguration conf = new SecureHdfs().configuration();
@@ -88,26 +92,15 @@ public class YarnKerberosIT extends TestSuiteBase {
             MiniDFSCluster cluster = new MiniDFSCluster.Builder(conf).numDataNodes(1).build();
             try {
                 cluster.waitActive();
-                FileSystem fs = cluster.getFileSystem();
-                Path staging = fs.makeQualified(new Path("/app"));
-                Path source = new Path(staging, "distribution.zip");
-                try (FSDataOutputStream output = fs.create(source)) {
-                    output.write(42);
-                }
-                FileStatus archive = fs.getFileStatus(source);
-                Properties manifest = new Properties();
-                manifest.setProperty("archive", source.toString());
-                manifest.setProperty("archive.size", Long.toString(archive.getLen()));
-                manifest.setProperty(
-                        "archive.timestamp", Long.toString(archive.getModificationTime()));
-                manifest.setProperty("root", "");
-                try (FSDataOutputStream output =
-                        fs.create(new Path(staging, YarnConstants.DISTRIBUTION_MANIFEST))) {
-                    manifest.store(output, null);
-                }
-                fs.create(new Path(staging, YarnConstants.LOCALIZED_SPECIFICATION_NAME)).close();
-                fs.create(new Path(staging, YarnConstants.LOCALIZED_HADOOP_CONFIG_NAME)).close();
+                DistributedFileSystem fs = cluster.getFileSystem();
+                Path snapshot = createReleaseSnapshot(fs);
                 String principal = SaslDataTransferTestCase.getUserPrincipal();
+                Path stagingRoot = fs.makeQualified(new Path("/staging"));
+                fs.mkdirs(stagingRoot);
+                fs.setOwner(
+                        stagingRoot,
+                        UserGroupInformation.createRemoteUser(principal).getShortUserName(),
+                        null);
                 File keytab = new File(SaslDataTransferTestCase.getUserKeyTab());
                 Map<String, Object> options = new HashMap<>();
                 options.put(YarnOptions.KERBEROS_PRINCIPAL.key(), principal);
@@ -115,7 +108,9 @@ public class YarnKerberosIT extends TestSuiteBase {
                 assertContainerAccess(
                         new YarnSecurityContext(conf, ReadonlyConfig.fromMap(options)),
                         conf,
-                        source);
+                        stagingRoot,
+                        snapshot,
+                        ApplicationId.newInstance(1, 1));
 
                 File cache = new File(temporary, "ticket-cache");
                 File krb5 = new File(System.getProperty(MiniKdc.JAVA_SECURITY_KRB5_CONF));
@@ -132,7 +127,9 @@ public class YarnKerberosIT extends TestSuiteBase {
                                                     conf,
                                                     ReadonlyConfig.fromMap(Collections.emptyMap())),
                                             conf,
-                                            source);
+                                            stagingRoot,
+                                            snapshot,
+                                            ApplicationId.newInstance(1, 2));
                                     return null;
                                 });
             } finally {
@@ -144,8 +141,30 @@ public class YarnKerberosIT extends TestSuiteBase {
         }
     }
 
+    private static Path createReleaseSnapshot(DistributedFileSystem fs) throws Exception {
+        Path releases = fs.makeQualified(new Path("/releases"));
+        Path release = new Path(releases, "distribution.zip");
+        try (ZipOutputStream output = new ZipOutputStream(fs.create(release))) {
+            output.putNextEntry(new ZipEntry("starter/seatunnel-starter.jar"));
+            output.write(42);
+            output.closeEntry();
+        }
+        fs.allowSnapshot(releases);
+        Path snapshot =
+                fs.makeQualified(new Path(fs.createSnapshot(releases, "v1"), release.getName()));
+        // Only the snapshot may supply the archive to the AM and workers.
+        assertTrue(fs.delete(release, false));
+        return snapshot;
+    }
+
     private void assertContainerAccess(
-            YarnSecurityContext security, Configuration conf, Path source) throws Exception {
+            YarnSecurityContext security,
+            Configuration conf,
+            Path stagingRoot,
+            Path source,
+            ApplicationId id)
+            throws Exception {
+        Path staging = new Path(stagingRoot, id.toString());
         Credentials issued =
                 security.run(
                         () -> {
@@ -153,18 +172,12 @@ public class YarnKerberosIT extends TestSuiteBase {
                                     SaslDataTransferTestCase.getUserPrincipal(),
                                     UserGroupInformation.getCurrentUser().getUserName());
                             ContainerLaunchContext master =
-                                    ApplicationMasterContainerFactory.create(
-                                                    conf,
-                                                    source.getParent(),
-                                                    new YarnResourceRequirements(512, 1),
-                                                    YarnLocalResources.resolve(
-                                                            conf, source.getParent(), true),
-                                                    "simple-user")
-                                            .getInternalResource();
+                                    createMaster(conf, stagingRoot, source, id);
                             assertTrue(
                                     master.getLocalResources()
                                             .containsKey(
                                                     YarnConstants.LOCALIZED_SPECIFICATION_NAME));
+                            assertEquals(source, distribution(master));
                             return credentials(master);
                         });
         Token<?> stagingToken =
@@ -199,7 +212,7 @@ public class YarnKerberosIT extends TestSuiteBase {
                         (PrivilegedExceptionAction<Credentials>)
                                 () -> {
                                     ContainerLaunchContext worker =
-                                            new WorkerContainerFactory(conf, source.getParent())
+                                            new WorkerContainerFactory(conf, staging)
                                                     .create(
                                                             "app",
                                                             "am:5801",
@@ -212,9 +225,11 @@ public class YarnKerberosIT extends TestSuiteBase {
                                                     .containsKey(
                                                             YarnConstants
                                                                     .LOCALIZED_SPECIFICATION_NAME));
+                                    assertEquals(source, distribution(worker));
                                     return credentials(worker);
                                 });
         assertNull(forwarded.getToken(rmService));
+        assertEquals(stagingToken, forwarded.getToken(stagingToken.getService()));
         UserGroupInformation worker = UserGroupInformation.createRemoteUser("worker");
         worker.addCredentials(forwarded);
         worker.doAs(
@@ -225,7 +240,11 @@ public class YarnKerberosIT extends TestSuiteBase {
                                 FileSystem fs =
                                         closer.register(
                                                 FileSystem.newInstance(source.toUri(), conf));
-                                FSDataInputStream input = closer.register(fs.open(source));
+                                ZipInputStream input =
+                                        closer.register(new ZipInputStream(fs.open(source)));
+                                assertEquals(
+                                        "starter/seatunnel-starter.jar",
+                                        input.getNextEntry().getName());
                                 assertEquals(42, input.read());
                             } catch (Throwable failure) {
                                 throw closer.rethrow(failure, Exception.class);
@@ -234,6 +253,41 @@ public class YarnKerberosIT extends TestSuiteBase {
                             }
                             return null;
                         });
+    }
+
+    private static ContainerLaunchContext createMaster(
+            Configuration conf, Path stagingRoot, Path source, ApplicationId id) throws Exception {
+        Map<String, String> options =
+                Map.of(
+                        YarnOptions.DISTRIBUTION.key(),
+                        source.toString(),
+                        YarnOptions.STAGING_DIRECTORY.key(),
+                        stagingRoot.toString(),
+                        "application.name",
+                        "secure-snapshot",
+                        "application.worker.memory-mb",
+                        "512");
+        YarnApplicationConfiguration deployment =
+                YarnApplicationConfiguration.forSubmission(
+                        SeatunnelApplicationConfig.parse("env {}", options),
+                        ReadonlyConfig.fromMap(new HashMap<>(options)));
+        try (YarnApplicationFileUploader uploader =
+                new YarnApplicationFileUploader(conf, deployment, id, false)) {
+            return ApplicationMasterContainerFactory.create(
+                            conf,
+                            uploader.getApplicationDir(),
+                            new YarnResourceRequirements(512, 1),
+                            uploader.upload(),
+                            deployment.getHadoopUserName())
+                    .getInternalResource();
+        }
+    }
+
+    private static Path distribution(ContainerLaunchContext context) throws Exception {
+        return ConverterUtils.getPathFromYarnURL(
+                context.getLocalResources()
+                        .get(YarnConstants.LOCALIZED_DISTRIBUTION_NAME)
+                        .getResource());
     }
 
     private static Credentials credentials(ContainerLaunchContext context) throws Exception {
