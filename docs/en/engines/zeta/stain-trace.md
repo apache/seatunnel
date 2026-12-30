@@ -128,6 +128,8 @@ open report.html
 | stain-trace-file-max-size-mb | int | 10 | Max file size in MB |
 | stain-trace-file-flush-interval-seconds | int | 10 | Flush interval in seconds |
 
+If a worker's clock moves back to an earlier second, the worker skips trace samples until the clock reaches the last second it sampled. Sampling can then use any quota left in that second. If the worker has already used the entire quota, sampling resumes in the next second. Rows continue to flow during the gap.
+
 > **Note — Path Consistency with Checkpoint Storage**: It is recommended to configure `stain-trace-file-base-path` under the same storage root as `checkpoint.storage.plugin-config.namespace`. For example, if the checkpoint uses `/data/seatunnel/checkpoint_snapshot/`, set the trace path to `/data/seatunnel/traces`. For production HDFS deployments, both should point to the same HDFS path prefix to ensure storage consistency.
 >
 > ```yaml

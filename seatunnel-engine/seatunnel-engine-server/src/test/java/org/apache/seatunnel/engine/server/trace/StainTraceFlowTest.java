@@ -65,6 +65,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 /** Covers end-to-end stain trace behavior across source, queue, transform, and sink stages. */
 @ResourceLock("StainTraceSampler.WORKER_BUDGET")
@@ -297,32 +299,8 @@ public class StainTraceFlowTest {
         setField(transformFlow, "stainTraceEntriesTruncatedTotal", new ThreadSafeCounter("c"));
 
         IntermediateQueueFlowLifeCycle<?> queueFlow = createQueueFlow();
-
-        EngineConfig engineConfig = new EngineConfig();
-        engineConfig.setStainTraceEnabled(true);
-        engineConfig.setStainTraceSampleRate(1);
-        engineConfig.setStainTraceMaxTracesPerSecondPerWorker(1);
-        engineConfig.setStainTraceMaxEntriesPerTrace(32);
-
-        SeaTunnelTask sourceTask = Mockito.mock(SeaTunnelTask.class);
-        Mockito.when(sourceTask.getTaskLocation())
-                .thenReturn(new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0));
-
-        SeaTunnelRowType rowType =
-                new SeaTunnelRowType(
-                        new String[] {"f1"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
         SeaTunnelSourceCollector<SeaTunnelRow> sourceCollector =
-                new SeaTunnelSourceCollector<>(
-                        new Object(),
-                        Collections.singletonList(queueFlow),
-                        metricsContext,
-                        org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy.builder()
-                                .build(),
-                        rowType,
-                        Collections.singletonList(TablePath.DEFAULT),
-                        sourceTask,
-                        engineConfig,
-                        () -> nowMs);
+                createBudgetedSource(queueFlow, metricsContext, 1, () -> nowMs);
 
         for (int i = 0; i < 10; i++) {
             SeaTunnelRow row = new SeaTunnelRow(new Object[] {i});
@@ -334,6 +312,60 @@ public class StainTraceFlowTest {
         Assertions.assertEquals(1, reported.size());
         Assertions.assertTrue(reported.get(0) instanceof StainTraceEvent);
         assertStageOrder((StainTraceEvent) reported.get(0));
+    }
+
+    @Test
+    void testWorkerClockRollbackPreservesRemainingQuota() throws Exception {
+        long windowStart = StainTraceSamplerTest.nextWorkerWindowMillis();
+        AtomicLong clock = new AtomicLong();
+        SeaTunnelSourceCollector<SeaTunnelRow> source =
+                createBudgetedSource(createQueueFlow(), new TestMetricsContext(), 2, clock::get);
+
+        // A rollback closes sampling until the clock returns to the same second, even
+        // if that second still has a spare slot. Only the next second resets the quota.
+        List<Long> sampled = new ArrayList<>();
+        for (int offset : new int[] {500, -5_000, -1, 0, 999, 1_000}) {
+            clock.set(windowStart + offset);
+            SeaTunnelRow row = new SeaTunnelRow(new Object[] {offset});
+            row.setTableId(TablePath.DEFAULT.getFullName());
+            source.collect(row);
+            byte[] payload = StainTraceUtils.getPayloadOrNull(row);
+            if (payload != null) {
+                sampled.add(StainTracePayload.readStartTsMs(payload));
+            }
+        }
+        Assertions.assertEquals(
+                Arrays.asList(windowStart + 500, windowStart, windowStart + 1_000), sampled);
+    }
+
+    private static SeaTunnelSourceCollector<SeaTunnelRow> createBudgetedSource(
+            IntermediateQueueFlowLifeCycle<?> queueFlow,
+            MetricsContext metricsContext,
+            int maxPerSecond,
+            LongSupplier clock) {
+        EngineConfig engineConfig = new EngineConfig();
+        engineConfig.setStainTraceEnabled(true);
+        engineConfig.setStainTraceSampleRate(1);
+        engineConfig.setStainTraceMaxTracesPerSecondPerWorker(maxPerSecond);
+        engineConfig.setStainTraceMaxEntriesPerTrace(32);
+
+        SeaTunnelTask sourceTask = Mockito.mock(SeaTunnelTask.class);
+        Mockito.when(sourceTask.getTaskLocation())
+                .thenReturn(new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0));
+
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"f1"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
+        return new SeaTunnelSourceCollector<>(
+                new Object(),
+                Collections.singletonList(queueFlow),
+                metricsContext,
+                org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy.builder().build(),
+                rowType,
+                Collections.singletonList(TablePath.DEFAULT),
+                sourceTask,
+                engineConfig,
+                clock);
     }
 
     private static void assertStageOrder(StainTraceEvent event) {

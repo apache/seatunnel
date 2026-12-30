@@ -126,6 +126,8 @@ open report.html
 | stain-trace-file-max-size-mb | int | 10 | 文件最大大小（MB） |
 | stain-trace-file-flush-interval-seconds | int | 10 | 刷盘间隔（秒） |
 
+如果 Worker 的系统时钟回拨到更早的自然秒，Worker 会暂停追踪采样，直到时钟追上上次采样所在的秒。此时可以继续使用该秒的剩余配额。如果配额已用完，则要等到下一秒才能恢复采样。采样暂停期间，数据行仍会正常传递。
+
 > **注意 - 文件路径与 Checkpoint 的一致性**：建议将 `stain-trace-file-base-path` 与 `checkpoint.storage.plugin-config.namespace` 配置在同一存储根路径下。例如，若 Checkpoint 使用 `/data/seatunnel/checkpoint_snapshot/`，则建议将 Trace 路径配置为 `/data/seatunnel/traces`。在生产环境使用 HDFS 时，两者均应指向同一 HDFS 路径前缀，以保证存储一致性。
 >
 > ```yaml
