@@ -827,7 +827,7 @@ DAY_OF_MONTH(CREATED)
 
 ```DAY_OF_WEEK(dateAndTime) -> INT```
 
-返回星期几的数值（1-7）（星期一至星期日），根据本地化设置。
+返回星期几的数值（1-7）（星期一至星期日）。结果始终基于 ISO 定义（星期一为 1，星期日为 7），不受系统区域设置影响。
 
 示例:
 
@@ -845,9 +845,9 @@ DAY_OF_YEAR(CREATED)
 
 ### EXTRACT
 
-```EXTRACT ( datetimeField FROM dateAndTime) -> INT | NUMERIC```
+```EXTRACT ( datetimeField FROM dateAndTime) -> INT```
 
-从日期/时间值中返回特定时间单位的值。该方法对于 EPOCH 字段返回一个数值，对于其他字段返回一个整数。
+从日期/时间值中返回特定时间单位的值。所有字段（包括 EPOCH）均返回 `INT`。注意 EPOCH 秒数会被截断为 32 位整数，2038-01-19（UTC）之后的时间戳会发生溢出。
 
 EXTRACT函数支持以下字段名：
 
@@ -860,14 +860,14 @@ EXTRACT函数支持以下字段名：
 - `HOUR`：小时字段（0-23）
 - `ISODOW`：星期几，从周一（1）到周日（7），符合ISO 8601标准
 - `ISOYEAR`：ISO 8601周编号年份
-- `MICROSECONDS`：秒字段（包括小数部分）乘以1,000,000
+- `MICROSECONDS`：当前秒内的微秒字段（0-999999），不包含整秒部分
 - `MILLENNIUM`：千年；对于interval值，年份字段除以1000
-- `MILLISECONDS`：秒字段（包括小数部分）乘以1,000
+- `MILLISECOND`：当前秒内的毫秒字段（0-999），不包含整秒部分
 - `MINUTE`：分钟字段（0-59）
 - `MONTH`：年份中的月份（1-12）；对于interval值，月份对12取模（0-11）
 - `QUARTER`：日期所在的季度（1-4）
 - `SECOND`：秒字段，包括任何小数秒
-- `WEEK`：ISO 8601周编号年份中的周数（1-53）
+- `WEEK`：基于 ISO 周定义的一年中的周数（每周从周一开始，新年中至少含 4 天的第一周为第 1 周，因此第 1 周可能从上一年的 12 月开始）；1 月上旬属于上一年最后一个 ISO 周的日期返回 0（0-53）
 - `YEAR`：年份字段
 
 EXTRACT函数支持以下四种DateTime字面量类型：
@@ -908,6 +908,10 @@ EXTRACT(DOW FROM eventTime)
 ```FORMATDATETIME (dateAndTime, formatString) -> STRING```
 
 将日期、时间或时间戳格式化为字符串。最重要的格式字符包括：y（年）、M（月）、d（日）、H（时）、m（分）、s（秒）。有关格式的详细信息，请参阅 java.time.format.DateTimeFormatter。
+
+月份、星期、纪元、季度和上午/下午的名称始终以英文输出，因此结果不依赖于运行该转换的工作节点的默认语言环境。所以 `FORMATDATETIME(dt, 'EEEE')` 与 `DAYNAME(dt)` 一致，`FORMATDATETIME(dt, 'MMMM')` 与 `MONTHNAME(dt)` 一致。
+
+该固定语言环境同时决定周规则，因此本地化字段 `Y`（基于周的年份）、`w`、`W` 以及数字形式的星期 `e` 和 `c`，在所有节点上都按“一周从星期日开始、第一周只需包含 1 天”解析。如果某个值完全不应依赖周规则，请使用 `y`、`M`、`d` 以及一年中的第几天 `D`。
 
 
 
@@ -1081,9 +1085,9 @@ SECOND(CREATED)
 
 ```WEEK(dateAndTime) -> INT```
 
-返回日期/时间值中的周数（1-53）。
+返回日期/时间值中一年内的周数（0-53）。
 
-该函数使用当前系统的区域设置。
+计算采用 ISO 周定义（每周从周一开始，新年中至少含 4 天的第一周为第 1 周，因此第 1 周可能从上一年的 12 月开始），因此 1 月上旬属于上一年最后一个 ISO 周的日期返回 0。例如 2020-01-01 返回 1，因为该周在 2020 年已含 4 天；而 2021-01-01 返回 0，因为该周属于 2020 年。结果不受系统区域设置影响。
 
 示例:
 
@@ -1110,6 +1114,8 @@ YEAR(CREATED)
 文本 pattern 字母（如 `MMM`、`EEE`）按英语解释，不受 worker JVM locale 影响。
 
 `timeZone` 是可选的，默认值为系统的时区。`timezone` 的值可以是一个 `UTC+ 时区偏移`，例如，`UTC+8` 表示亚洲/上海时区，请参阅 https://en.wikipedia.org/wiki/List_of_tz_database_time_zones 。
+
+与 `FORMATDATETIME` 一样，本地化周字段 `Y`、`w`、`W`、`e` 和 `c` 遵循固定的英文周规则。
 
 示例:
 
@@ -1334,6 +1340,18 @@ IFNULL(A, B)
 示例:
 
 NULLIF(A, B)
+
+### IF
+
+```IF(condition, trueValue, falseValue) -> type(of values)```
+
+条件为真时返回 `trueValue`，否则返回 `falseValue`。null 条件视为假（即返回 `falseValue`）。非布尔条件会报错。只计算被选中的分支。
+
+两个值分支可以类型不同：结果类型取两者的公共类型。任一分支为字符串时结果为字符串，另一分支的值按 CAST 语义转换；否则取更宽的数值类型。NULL 分支保持另一分支的类型。
+
+示例:
+
+IF(A > 1, 'A', 'B')
 
 ### MULTI_IF
 

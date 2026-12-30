@@ -179,7 +179,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
                     expected(
                             resource,
                             history ? seq : null,
-                            identity(resource, "9007199254740993"),
+                            expectedIdentity(resource, "9007199254740993"),
                             record));
         }
         program(s.name, steps);
@@ -612,8 +612,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
         Settings s = new Settings("cancel");
         program(s.name, List.of(page("members", null, 1).put("mode", "trickle")));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -667,7 +666,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
                 List.of(
                         page("inventories", null, 1, parent),
                         page("inventory_histories", "7", 1, a)));
-        success(engine.restoreJob(pending.file(), id, pending.variables()));
+        success(pending.runJob(engine, id, true));
         consumed(pending.name, 2);
         assertRows(pending.name, List.of(expected("inventory_histories", "7", null, a)));
         Settings committed = new Settings("save-parent-committed");
@@ -680,7 +679,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
                                 page("inventory_histories", "7", 1, a).put("mode", "partial")));
         assertRows(committed.name, List.of());
         program(committed.name, List.of(page("inventory_histories", "7", 1, a)));
-        success(engine.restoreJob(committed.file(), id, committed.variables()));
+        success(committed.runJob(engine, id, true));
         consumed(committed.name, 1);
         assertRows(committed.name, List.of(expected("inventory_histories", "7", null, a)));
         Settings switching = new Settings("save-parent-switch");
@@ -694,7 +693,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
                                 page("inventory_histories", "8", 1, b).put("mode", "partial")));
         assertRows(switching.name, List.of(expected("inventory_histories", "7", null, a)));
         program(switching.name, List.of(page("inventory_histories", "8", 1, b)));
-        success(engine.restoreJob(switching.file(), id, switching.variables()));
+        success(switching.runJob(engine, id, true));
         consumed(switching.name, 1);
         assertRows(
                 switching.name,
@@ -721,7 +720,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
                                 page("members", null, 2, last).put("mode", "partial")));
         assertRows(s.name, wanted);
         program(s.name, List.of(page("members", null, 2, last)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.runJob(engine, id, true));
         consumed(s.name, 1);
         wanted.add(expected("members", null, "26", last));
         assertRows(s.name, wanted);
@@ -734,8 +733,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
         ObjectNode row = record("members", "1", null);
         program(s.name, List.of(page("members", null, 1, row)));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
@@ -755,8 +753,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
         consumed(s.name, 1);
         assertRows(s.name, List.of(expected("members", null, "1", row)));
         program(s.name, List.of());
-        Future<Container.ExecResult> restored =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> restored = tasks.submit(() -> s.runJob(engine, id, true));
         try {
             long baseline = engine.completedAcrossPipelines(id);
             Awaitility.await()
@@ -832,7 +829,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
         }
     }
 
-    private static String identity(String family, String value) {
+    private static String expectedIdentity(String family, String value) {
         return family.endsWith("histories") || family.equals("bundles") || family.equals("carts")
                 ? null
                 : value;
@@ -975,8 +972,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -1049,7 +1045,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return settings.runJob(engine, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1120,8 +1116,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
     /**
      * Supplies tenant/resource/history settings and finite native page/parent budgets.
      *
-     * <p>Synthetic API keys stay in argv JSON values and are never interpolated into a shell
-     * command.
+     * <p>Synthetic API keys are passed as individual command arguments.
      */
     private static final class Settings {
         final String name;
@@ -1148,17 +1143,37 @@ class EZOfficeInventoryIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
+        private Container.ExecResult runJob(Engine engine, String id, boolean restore)
+                throws Exception {
+            // The container discovers plugins before the CLI applies job variables.
+            Path template = ContainerUtil.getResourcesFile(config).toPath();
+            String document = Files.readString(template);
+            String marker = "EZOfficeInventory {}";
+            if (!document.contains(marker)) {
+                throw new IOException("Missing EZOfficeInventory source in " + config);
+            }
+            Path job =
+                    Files.createTempFile(template.getParent(), "ezofficeinventory-job-", ".conf");
+            try {
+                Files.writeString(job, document.replace(marker, "EZOfficeInventory " + source()));
+                String resource = "/" + job.getFileName();
+                String[] variables = {
+                    "api.output=" + name, "api.api_key=" + EZOfficeInventoryPeer.SECRET
+                };
+                return restore
+                        ? engine.restoreJob(resource, id, variables)
+                        : engine.executeJob(resource, id, variables);
+            } finally {
+                Files.deleteIfExists(job);
+            }
         }
 
-        String[] variables() {
+        private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "EZOfficeInventory")
                             .put("parallelism", 1)
                             .put("plugin_output", "ezofficeinventory_rows")
-                            .put("api_key", EZOfficeInventoryPeer.SECRET)
+                            .put("api_key", "${api.api_key}")
                             .put("subdomain", tenant)
                             .put("start_date", start)
                             .put("history_timezone", zone)
@@ -1181,7 +1196,7 @@ class EZOfficeInventoryIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1282,8 +1297,9 @@ class EZOfficeInventoryIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/ezofficeinventory.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),

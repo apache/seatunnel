@@ -127,7 +127,7 @@ import ChangeLog from '../changelog/connector-file-oss.md';
 | csv_string_quote_mode                 | enum    | 否  | MINIMAL                                    | 仅在file_format为csv时使用。                                                                                                                                |
 | xml_root_tag                          | string  | 否  | RECORDS                                    | 仅在file_format为xml时使用。                                                                                                                                |
 | xml_row_tag                           | string  | 否  | RECORD                                     | 仅在file_format为xml时使用。                                                                                                                                |
-| xml_use_attr_format                   | boolean | 否  | -                                          | 仅在file_format为xml时使用。                                                                                                                                |
+| xml_use_attr_format                   | boolean | 条件必填  | -                                          | 写入 `xml` 文件时必填。指定是否使用标记属性格式处理数据。                                                                                                |
 | single_file_mode                      | boolean | 否  | false                                      | 每个并行处理只会输出一个文件。启用此参数后，batch_size将不会生效。输出文件名没有文件块后缀。                                                                                                       |
 | create_empty_file_when_no_data        | boolean | 否  | false                                      | 当上游没有数据同步时，仍然会生成相应的数据文件。                                                                                                                              |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否  | false                                      | 仅在file_format为parquet时使用。                                                                                                                          |
@@ -141,6 +141,7 @@ import ChangeLog from '../changelog/connector-file-oss.md';
 | date_format                           | string  | 否    | yyyy-MM-dd                                 | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）：`yyyy-MM-dd`、`yyyy.MM.dd`、`yyyy/MM/dd`。 |
 | datetime_format                       | string  | 否    | yyyy-MM-dd HH:mm:ss                        | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式：`yyyy-MM-dd HH:mm:ss`、`yyyy.MM.dd HH:mm:ss`、`yyyy/MM/dd HH:mm:ss`、`yyyyMMddHHmmss`。 |
 | time_format                           | string  | 否    | HH:mm:ss                                   | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）：`HH:mm:ss`、`HH:mm:ss.SSS`。 |
+| multi_table_sink_replica              | int     | 否    | 1                                          | 多表 sink 作业中每张表使用的 sink writer 副本数量，最小为 1。                                                                                              |
 
 ### path [string]
 
@@ -282,6 +283,8 @@ Sink插件常用参数，请参考[Sink common Options](../common-options/sink-c
 
 当文件格式为CSV时，CSV的字符串引用模式。
 
+ARRAY、MAP 和 ROW 列的值包含字段分隔符、引号或换行符时，在 `ALL` 和 `MINIMAL` 模式下会加引号。
+
 - ALL: 所有字符串字段都将被引用。
 - MINIMAL: 引号字段包含特殊字符，如字段分隔符、引号字符或行分隔符字符串中的任何字符。
 - NONE: 从不引用字段。当分隔符出现在数据中时，打印机会用转义符作为前缀。如果未设置转义符，格式验证将抛出异常。
@@ -296,7 +299,7 @@ Sink插件常用参数，请参考[Sink common Options](../common-options/sink-c
 
 ### xml_use_attr_format [boolean]
 
-指定是否使用标记属性格式处理数据。
+写入 `xml` 文件时必填。指定是否使用标记属性格式处理数据。
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 
