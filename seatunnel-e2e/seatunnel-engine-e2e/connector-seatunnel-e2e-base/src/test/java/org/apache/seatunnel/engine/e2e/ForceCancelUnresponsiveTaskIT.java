@@ -20,7 +20,6 @@ package org.apache.seatunnel.engine.e2e;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
-import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
@@ -37,13 +36,17 @@ import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.cluster.Address;
@@ -52,6 +55,8 @@ import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -140,6 +145,185 @@ public class ForceCancelUnresponsiveTaskIT {
      */
     private static final long CLIENT_WAIT_ATTACH_SECONDS = 2;
 
+    private static SeaTunnelConfig fixedSlotConfig(String clusterName) {
+        SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
+        config.getHazelcastConfig().setClusterName(clusterName);
+        config.getEngineConfig().getHttpConfig().setEnabled(false);
+        config.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+        config.getEngineConfig().getSlotServiceConfig().setSlotNum(SLOT_NUM);
+        // Queue the capacity probe while the first job owns the pool.
+        config.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
+        config.getEngineConfig().setHistoryJobExpireMinutes(HISTORY_EXPIRE_MINUTES);
+        return config;
+    }
+
+    private static SeaTunnelClient createClient(String clusterName) {
+        Common.setDeployMode(DeployMode.CLIENT);
+        ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+        clientConfig.setClusterName(clusterName);
+        return new SeaTunnelClient(clientConfig);
+    }
+
+    private enum CloseMode {
+        SLOW,
+        INTERRUPTIBLE,
+        THROWING
+    }
+
+    /** A normal cancellation or failure must keep the sink's allocation until close exits. */
+    @ParameterizedTest
+    @EnumSource(CloseMode.class)
+    void testSlotReuseAfterWriterClose(CloseMode mode) throws Exception {
+        String clusterName = "ForceCancelUnresponsiveTaskIT_close_" + mode;
+        SeaTunnelConfig config = fixedSlotConfig(clusterName);
+        HazelcastInstanceImpl node = SeaTunnelServerStarter.createHazelcastInstance(config);
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<Void> allocationChecked = new CompletableFuture<>();
+        try (SeaTunnelClient client = createClient(clusterName)) {
+            ForceCancelBlockingSink.reset();
+            SeaTunnelServer server = node.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            ClientJobProxy job = submit(client, config, BLOCKING_JOB_CONF, "closing_writer");
+            Awaitility.await()
+                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    job.getJobStatus() == JobStatus.RUNNING
+                                            && ForceCancelBlockingSink.receivedRows() > 0);
+
+            JobMaster master = server.getCoordinatorService().getJobMaster(job.getJobId());
+            PhysicalVertex vertex =
+                    master.getPhysicalPlan()
+                            .getPipelineList()
+                            .get(0)
+                            .getPhysicalVertexList()
+                            .get(0);
+            TaskGroupLocation group = vertex.getTaskGroupLocation();
+            SlotProfile original = master.getOwnedSlotProfiles(group);
+            int slotId = original.getSlotID();
+            String sequence = original.getSequence();
+            PassiveCompletableFuture<JobResult> result = master.getJobMasterCompleteFuture();
+            CompletableFuture<Long> reported = result.thenApply(ignored -> System.nanoTime());
+            ClientJobProxy probe = submit(client, config, CAPACITY_PROBE_CONF, "capacity_probe");
+            Awaitility.await()
+                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> probe.getJobStatus() == JobStatus.PENDING);
+
+            CompletableFuture<Long> entered = new CompletableFuture<>();
+            CompletableFuture<Long> interrupted = new CompletableFuture<>();
+            CompletableFuture<Long> exited = new CompletableFuture<>();
+            boolean failWrite = mode == CloseMode.THROWING;
+            long start = System.nanoTime();
+            ForceCancelBlockingSink.armClose(
+                    () -> {
+                        entered.complete(System.nanoTime());
+                        try {
+                            while (release.getCount() != 0) {
+                                try {
+                                    release.await();
+                                } catch (InterruptedException e) {
+                                    interrupted.complete(System.nanoTime());
+                                    if (mode == CloseMode.INTERRUPTIBLE) {
+                                        // A slow cancel RPC may still be returning to the test.
+                                        allocationChecked.join();
+                                        return;
+                                    }
+                                }
+                            }
+                            if (mode == CloseMode.THROWING) {
+                                throw new IOException("Injected writer close failure");
+                            }
+                        } finally {
+                            exited.complete(System.nanoTime());
+                        }
+                    },
+                    failWrite);
+            if (!failWrite) {
+                job.cancelJob();
+            }
+            long closeStart = entered.get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            Runnable assertClosing =
+                    () -> {
+                        Assertions.assertFalse(exited.isDone());
+                        Assertions.assertFalse(result.isDone());
+                        Assertions.assertFalse(job.getJobStatus().isEndState());
+                        Assertions.assertFalse(vertex.getExecutionState().isEndState());
+                        Assertions.assertNotNull(
+                                server.getTaskExecutionService().getActiveExecutionContext(group));
+                        SlotProfile held = assignedSlot(server, slotId);
+                        Assertions.assertEquals(job.getJobId(), held.getOwnerJobID());
+                        Assertions.assertEquals(sequence, held.getSequence());
+                        Assertions.assertEquals(JobStatus.PENDING, probe.getJobStatus());
+                    };
+            assertClosing.run();
+            allocationChecked.complete(null);
+            if (!failWrite) {
+                interrupted.get(15, TimeUnit.SECONDS);
+            }
+            if (mode == CloseMode.SLOW) {
+                // Keep cleaning after the interrupt, long enough to catch a premature callback.
+                Awaitility.await()
+                        .during(500, TimeUnit.MILLISECONDS)
+                        .atMost(5, TimeUnit.SECONDS)
+                        .untilAsserted(assertClosing::run);
+            }
+            release.countDown();
+            JobResult terminal = result.get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            long reportTime = reported.get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            Assertions.assertTrue(exited.isDone() && exited.join() <= reportTime);
+            Assertions.assertEquals(
+                    failWrite ? JobStatus.FAILED : JobStatus.CANCELED, terminal.getStatus());
+            Assertions.assertEquals(
+                    failWrite ? ExecutionState.FAILED : ExecutionState.CANCELED,
+                    vertex.getExecutionState());
+            if (failWrite) {
+                Assertions.assertTrue(
+                        terminal.getError().contains(ForceCancelBlockingSink.WRITE_FAILURE),
+                        terminal.getError());
+            }
+            Awaitility.await()
+                    .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> probe.getJobStatus() == JobStatus.RUNNING);
+            SlotProfile reused = assignedSlot(server, slotId);
+            Assertions.assertEquals(probe.getJobId(), reused.getOwnerJobID());
+            Assertions.assertNotEquals(sequence, reused.getSequence());
+            log.info(
+                    "Writer close {} status={} slot={} elapsed ms from trigger: enter={}, interrupt={}, exit={}, job result={}, probe running={}",
+                    mode,
+                    terminal.getStatus(),
+                    slotId,
+                    TimeUnit.NANOSECONDS.toMillis(closeStart - start),
+                    interrupted.isDone()
+                            ? TimeUnit.NANOSECONDS.toMillis(interrupted.join() - start)
+                            : "none",
+                    TimeUnit.NANOSECONDS.toMillis(exited.join() - start),
+                    TimeUnit.NANOSECONDS.toMillis(reportTime - start),
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+            probe.cancelJob();
+            probe.doWaitForJobComplete().get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            allocationChecked.complete(null);
+            release.countDown();
+            node.shutdown();
+            ForceCancelBlockingSink.reset();
+        }
+    }
+
+    private static SlotProfile assignedSlot(SeaTunnelServer server, int slotId) {
+        return Arrays.stream(server.getSlotService().getWorkerProfile().getAssignedSlots())
+                .filter(slot -> slot.getSlotID() == slotId)
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Slot " + slotId + " is unassigned"));
+    }
+
+    private static ClientJobProxy submit(
+            SeaTunnelClient client, SeaTunnelConfig config, String path, String name)
+            throws Exception {
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setName(name);
+        return client.createExecutionContext(TestUtils.getResource(path), jobConfig, config)
+                .execute();
+    }
+
     @Test
     public void testForceCancelStopsJobWhoseTaskIgnoresCooperativeCancel() throws Exception {
         String testCaseName = "testForceCancelStopsJobWhoseTaskIgnoresCooperativeCancel";
@@ -149,34 +333,14 @@ public class ForceCancelUnresponsiveTaskIT {
         SeaTunnelClient engineClient = null;
 
         try {
-            SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
-            seaTunnelConfig.getHazelcastConfig().setClusterName(testClusterName);
-            seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
-            seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
-            seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(SLOT_NUM);
-            // The capacity probe is asserted to stay PENDING while the fixed slots are not
-            // returned. With the module default (REJECT) an unschedulable job is failed before it
-            // enters the pending queue instead, so WAIT is what makes that diagnostic meaningful.
-            seaTunnelConfig.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
-            // Keep the finished-job record of the force-cancelled job readable for the whole
-            // post-cancel phase instead of inheriting the module's one-minute retention.
-            seaTunnelConfig.getEngineConfig().setHistoryJobExpireMinutes(HISTORY_EXPIRE_MINUTES);
-
+            SeaTunnelConfig seaTunnelConfig = fixedSlotConfig(testClusterName);
             node = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
-
-            Common.setDeployMode(DeployMode.CLIENT);
-            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
-            clientConfig.setClusterName(testClusterName);
-            engineClient = new SeaTunnelClient(clientConfig);
+            engineClient = createClient(testClusterName);
             SeaTunnelClient finalEngineClient = engineClient;
 
             ForceCancelBlockingSink.reset();
-            JobConfig jobConfig = new JobConfig();
-            jobConfig.setName(testCaseName);
-            ClientJobExecutionEnvironment jobExecutionEnv =
-                    engineClient.createExecutionContext(
-                            TestUtils.getResource(BLOCKING_JOB_CONF), jobConfig, seaTunnelConfig);
-            ClientJobProxy jobProxy = jobExecutionEnv.execute();
+            ClientJobProxy jobProxy =
+                    submit(engineClient, seaTunnelConfig, BLOCKING_JOB_CONF, testCaseName);
             long jobId = jobProxy.getJobId();
 
             Awaitility.await()
@@ -368,15 +532,12 @@ public class ForceCancelUnresponsiveTaskIT {
                                             "The force-cancelled job must own no pipeline slots "
                                                     + "after it reaches CANCELED"));
 
-            JobConfig probeJobConfig = new JobConfig();
-            probeJobConfig.setName(testCaseName + "_capacity_probe");
             ClientJobProxy probeJobProxy =
-                    engineClient
-                            .createExecutionContext(
-                                    TestUtils.getResource(CAPACITY_PROBE_CONF),
-                                    probeJobConfig,
-                                    seaTunnelConfig)
-                            .execute();
+                    submit(
+                            engineClient,
+                            seaTunnelConfig,
+                            CAPACITY_PROBE_CONF,
+                            testCaseName + "_capacity_probe");
             long probeJobId = probeJobProxy.getJobId();
             Awaitility.await()
                     .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)

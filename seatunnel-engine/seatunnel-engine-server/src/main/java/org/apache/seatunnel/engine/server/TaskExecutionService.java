@@ -89,12 +89,10 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
@@ -145,6 +143,9 @@ import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_ID;
  * execution state and handles completion/cancellation.
  */
 public class TaskExecutionService implements DynamicMetricsProvider {
+
+    /** Grace period for cleanup I/O before requesting that a slow close stop blocking. */
+    private static final long CLOSE_INTERRUPT_DELAY_SECONDS = 5;
 
     /** The name of the Hazelcast instance this service runs on. */
     private final String hzInstanceName;
@@ -235,8 +236,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     private final AtomicLong reportMetricsOperationLastInvocationLatencyMs = new AtomicLong();
     private final AtomicLong reportMetricsOperationMaxInvocationLatencyMs = new AtomicLong();
 
-    /** Scheduled executor for periodic tasks like metrics backup. */
-    private final ScheduledExecutorService scheduledExecutorService;
+    /** Keep close interrupts runnable while the periodic metrics RPC waits for the master. */
+    private final ScheduledThreadPoolExecutor scheduledExecutorService;
 
     /** Client for managing connector packages on the server. */
     private final ScheduledThreadPoolExecutor timerFlushWorker;
@@ -271,7 +272,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         .withTag(MetricTags.SERVICE, this.getClass().getSimpleName());
         registry.registerStaticMetrics(descriptor, this);
 
-        scheduledExecutorService = Executors.newSingleThreadScheduledExecutor();
+        scheduledExecutorService = new ScheduledThreadPoolExecutor(2);
+        scheduledExecutorService.setRemoveOnCancelPolicy(true);
+        // Start both threads here so neither inherits the first closing task's class loader.
+        scheduledExecutorService.prestartAllCoreThreads();
         scheduledExecutorService.scheduleAtFixedRate(
                 this::updateMetricsContextInImap,
                 0,
@@ -1258,6 +1262,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         private final TaskTracker tracker;
         private final CountDownLatch startedLatch;
+        private boolean closeFinished;
 
         private BlockingWorker(TaskTracker tracker, CountDownLatch startedLatch) {
             this.tracker = tracker;
@@ -1318,17 +1323,57 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     if (result == null || !result.isDone()) {
                         taskGroupExecutionTracker.cancelSiblingsIfFailed(t);
                         taskGroupExecutionTracker.beginTaskClose(t.getTaskID());
-                        try {
-                            tracker.task.close();
-                        } catch (Throwable e) {
-                            logger.severe("Close task error", e);
-                        }
+                        closeTask(t);
                     }
                 } finally {
                     taskGroupExecutionTracker.taskDone(t);
                 }
             }
             Thread.currentThread().setContextClassLoader(oldClassLoader);
+        }
+
+        /**
+         * Cancellation may already have cancelled the worker future. Interrupt the thread directly
+         * once, but keep ownership of the allocation until close returns or throws.
+         */
+        private void closeTask(Task task) {
+            Thread worker = Thread.currentThread();
+            ScheduledFuture<?> timeout = null;
+            try {
+                timeout =
+                        scheduledExecutorService.schedule(
+                                () -> interruptClose(worker),
+                                CLOSE_INTERRUPT_DELAY_SECONDS,
+                                TimeUnit.SECONDS);
+            } catch (RejectedExecutionException e) {
+                logger.warning("Scheduler shut down before closing task " + task.getTaskID(), e);
+            }
+            try {
+                task.close();
+            } catch (Throwable e) {
+                logger.severe("Error closing task " + task.getTaskID(), e);
+            } finally {
+                // A callback may already be running when the timer is cancelled.
+                synchronized (this) {
+                    closeFinished = true;
+                }
+                if (timeout != null) {
+                    timeout.cancel(false);
+                }
+                Thread.interrupted();
+            }
+        }
+
+        private synchronized void interruptClose(Thread worker) {
+            if (!closeFinished) {
+                worker.interrupt();
+                logger.warning(
+                        String.format(
+                                "Interrupted close of task %s in %s after %d seconds",
+                                tracker.task.getTaskID(),
+                                tracker.taskGroupExecutionTracker.taskGroup.getTaskGroupLocation(),
+                                CLOSE_INTERRUPT_DELAY_SECONDS));
+            }
         }
     }
 

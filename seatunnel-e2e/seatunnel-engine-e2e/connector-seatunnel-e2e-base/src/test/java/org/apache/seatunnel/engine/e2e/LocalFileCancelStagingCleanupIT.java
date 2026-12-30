@@ -88,6 +88,7 @@ public class LocalFileCancelStagingCleanupIT {
             NodeEngineImpl nodeEngine = node.node.nodeEngine;
             Address workerAddress = node.node.address;
             SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            Awaitility.await().atMost(60, TimeUnit.SECONDS).until(server::isCoordinatorActive);
             CoordinatorService coordinatorService = server.getCoordinatorService();
             ResourceManager resourceManager = coordinatorService.getResourceManager();
 
@@ -269,6 +270,7 @@ public class LocalFileCancelStagingCleanupIT {
             NodeEngineImpl nodeEngine = node.node.nodeEngine;
             Address workerAddress = node.node.address;
             SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            Awaitility.await().atMost(60, TimeUnit.SECONDS).until(server::isCoordinatorActive);
             CoordinatorService coordinatorService = server.getCoordinatorService();
             ResourceManager resourceManager = coordinatorService.getResourceManager();
 
