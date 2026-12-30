@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.e2e.TestUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -46,9 +47,11 @@ import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.cluster.Address;
+import com.hazelcast.config.MemberAttributeConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import lombok.NonNull;
@@ -57,15 +60,20 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
@@ -151,7 +159,7 @@ public class SlotRatioAllocateStrategyIT {
                                         "Node2 has not registered yet");
                             });
 
-            assertPlacementAfterOtherJobAllocates(resourceManager, node1, node2);
+            assertPlacementAfterOtherJobTakesAndReleasesSlots(resourceManager, node1, node2);
 
             Common.setDeployMode(DeployMode.CLIENT);
             JobConfig jobConfig = new JobConfig();
@@ -245,7 +253,7 @@ public class SlotRatioAllocateStrategyIT {
     }
 
     /** Keep both workers eligible while a second job changes the balance mid-round. */
-    private static void assertPlacementAfterOtherJobAllocates(
+    private static void assertPlacementAfterOtherJobTakesAndReleasesSlots(
             ResourceManager manager, HazelcastInstanceImpl node1, HazelcastInstanceImpl node2)
             throws Exception {
         long jobId = 11L;
@@ -266,9 +274,153 @@ public class SlotRatioAllocateStrategyIT {
         for (SlotProfile slot : held) {
             manager.releaseResource(otherJobId, slot).get(10, TimeUnit.SECONDS);
         }
+        manager.heartbeat(slots.getWorkerProfile());
+        SlotProfile afterRelease =
+                manager.applyResource(jobId, request, null).get(10, TimeUnit.SECONDS);
+        Assertions.assertEquals(other.node.address, afterRelease.getWorker());
+
         manager.releaseResource(jobId, first).get(10, TimeUnit.SECONDS);
         manager.releaseResource(jobId, next).get(10, TimeUnit.SECONDS);
+        manager.releaseResource(jobId, afterRelease).get(10, TimeUnit.SECONDS);
         manager.resetSlotAllocationState(jobId);
+    }
+
+    @Test
+    void testWorkerLossDuringSlotRequest(@TempDir Path tempDir) throws Exception {
+        String cluster = TestUtils.getClusterName("slotRatioWorkerLoss");
+        Path output = tempDir.resolve("output");
+        Path resume = tempDir.resolve("resume");
+        Path jobFile = tempDir.resolve("sequence.conf");
+        TestUtils.createTestConfigFileFromTemplate(
+                "stream_checkpointable_sequence_two_parallel_restore_template.conf",
+                Map.of("dynamic_sink_path", output.toString(), "resume_file", resume.toString()),
+                jobFile.toString());
+
+        Common.setDeployMode(DeployMode.CLIENT);
+        SeaTunnelConfig config = workerConfig(cluster, "survivor");
+        HazelcastInstanceImpl survivor = SeaTunnelServerStarter.createHazelcastInstance(config);
+        HazelcastInstanceImpl victim = null;
+        try {
+            victim =
+                    SeaTunnelServerStarter.createHazelcastInstance(workerConfig(cluster, "victim"));
+            SeaTunnelServer server =
+                    survivor.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            ResourceManager manager = server.getCoordinatorService().getResourceManager();
+            Address survivorAddress = survivor.node.address;
+            Address victimAddress = victim.node.address;
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .until(() -> manager.getRegisterWorker().size() == 2);
+
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(cluster);
+            clientConfig
+                    .getNetworkConfig()
+                    .setAddresses(
+                            List.of(survivorAddress.getHost() + ":" + survivorAddress.getPort()));
+            try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+                JobConfig jobConfig = new JobConfig();
+                jobConfig.setName(cluster);
+                ClientJobProxy job =
+                        client.createExecutionContext(jobFile.toString(), jobConfig, config)
+                                .execute();
+
+                // Both readers park after committing the first half of their split.
+                Awaitility.await()
+                        .atMost(90, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () -> {
+                                    Assertions.assertEquals(
+                                            2, assignedSlots(manager, survivorAddress));
+                                    Assertions.assertEquals(
+                                            2, assignedSlots(manager, victimAddress));
+                                    Assertions.assertEquals(2000, committedOffsets(output).size());
+                                });
+                loseWorkerWithPendingRequest(manager, victim, job.getJobId());
+
+                // The restored pipeline needs all four slots, including the two it previously held.
+                Awaitility.await()
+                        .atMost(120, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () -> {
+                                    Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
+                                    Assertions.assertEquals(
+                                            4, assignedSlots(manager, survivorAddress));
+                                    for (SlotProfile slot : manager.getAssignedSlots(null)) {
+                                        Assertions.assertEquals(
+                                                job.getJobId(), slot.getOwnerJobID());
+                                    }
+                                });
+                Files.createFile(resume);
+                Awaitility.await()
+                        .atMost(120, TimeUnit.SECONDS)
+                        .until(() -> job.getJobStatus() == JobStatus.FINISHED);
+                List<Long> offsets = committedOffsets(output);
+                Assertions.assertEquals(4000, offsets.size());
+                for (int i = 0; i < offsets.size(); i++) {
+                    Assertions.assertEquals((long) i, offsets.get(i).longValue());
+                }
+                Awaitility.await()
+                        .atMost(30, TimeUnit.SECONDS)
+                        .until(() -> manager.getUnassignedSlots(null).size() == 4);
+            }
+        } finally {
+            if (victim != null && victim.getLifecycleService().isRunning()) {
+                victim.shutdown();
+            }
+            survivor.shutdown();
+        }
+    }
+
+    private static SeaTunnelConfig workerConfig(String cluster, String worker) {
+        SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
+        config.getHazelcastConfig().setClusterName(cluster);
+        config.getHazelcastConfig().getNetworkConfig().setPort(5815);
+        MemberAttributeConfig attributes = new MemberAttributeConfig();
+        attributes.setAttribute("worker", worker);
+        config.getHazelcastConfig().setMemberAttributeConfig(attributes);
+        config.getEngineConfig().getHttpConfig().setEnabled(false);
+        SlotServiceConfig slots = config.getEngineConfig().getSlotServiceConfig();
+        slots.setSlotNum(4);
+        slots.setDynamicSlot(false);
+        slots.setAllocateStrategy(AllocateStrategy.SLOT_RATIO);
+        return config;
+    }
+
+    private static void loseWorkerWithPendingRequest(
+            ResourceManager manager, HazelcastInstanceImpl victim, long jobId) throws Exception {
+        SeaTunnelServer server = victim.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+        Address address = victim.node.address;
+        CompletableFuture<SlotProfile> pending;
+        CompletableFuture<Void> shutdown;
+        // requestSlot synchronizes on the service. Keep the RPC outstanding until the member
+        // leaves.
+        synchronized (server.getSlotService()) {
+            pending =
+                    manager.applyResource(jobId, new ResourceProfile(), Map.of("worker", "victim"));
+            Assertions.assertFalse(pending.isDone());
+            shutdown = CompletableFuture.runAsync(victim.getLifecycleService()::terminate);
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .until(() -> !manager.getRegisterWorker().containsKey(address));
+        }
+        shutdown.get(30, TimeUnit.SECONDS);
+        Assertions.assertThrows(ExecutionException.class, () -> pending.get(30, TimeUnit.SECONDS));
+    }
+
+    private static List<Long> committedOffsets(Path output) throws IOException {
+        List<Long> offsets = new ArrayList<>();
+        if (Files.exists(output)) {
+            try (Stream<Path> paths = Files.walk(output)) {
+                for (Path file : paths.filter(Files::isRegularFile).collect(Collectors.toList())) {
+                    for (String line : Files.readAllLines(file)) {
+                        offsets.add(Long.parseLong(line));
+                    }
+                }
+            }
+        }
+        offsets.sort(Long::compareTo);
+        return offsets;
     }
 
     /** Template with two independent FakeSource -> Console pipelines inside one job. */
