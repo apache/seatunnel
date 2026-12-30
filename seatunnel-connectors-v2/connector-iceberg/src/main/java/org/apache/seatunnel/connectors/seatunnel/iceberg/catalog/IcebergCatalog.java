@@ -252,7 +252,12 @@ public class IcebergCatalog implements Catalog {
         Table table = catalog.loadTable(icebergTableIdentifier);
         Expression expression;
         try {
-            expression = ExpressionUtils.convert(delete.getWhere(), table.schema(), caseSensitive);
+            expression =
+                    ExpressionUtils.convert(
+                            delete.getWhere(),
+                            table.schema(),
+                            caseSensitive,
+                            delete.getTable().getFullyQualifiedName());
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(
                     "Failed to resolve delete predicate for table "
