@@ -594,8 +594,7 @@ class EventzillaIT extends TestSuiteBase {
         Settings s = new Settings("cancel");
         program(s.name, List.of(array("categories", null).put("mode", "trickle")));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -643,7 +642,7 @@ class EventzillaIT extends TestSuiteBase {
                                 page("events", null, 0, 100, 100, 1, numeric("1", "")),
                                 array("attendees", "1", raw).put("mode", "partial")));
         program("discovery-restored", List.of(array("attendees", "1", raw)));
-        success(engine.restoreJob(s.file(), id, s.variables()));
+        success(s.runJob(engine, id, true));
         consumed("discovery-restored", 1);
         assertRows(s.name, List.of(expected("attendees", "1", "2", raw)));
     }
@@ -669,7 +668,7 @@ class EventzillaIT extends TestSuiteBase {
                                 array("tickets", "10", a),
                                 array("tickets", "20", b).put("mode", "partial")));
         program("parent-restored", List.of(array("tickets", "20", b)));
-        success(engine.restoreJob(parent.file(), parentId, parent.variables()));
+        success(parent.runJob(engine, parentId, true));
         consumed("parent-restored", 1);
         assertRows(
                 parent.name,
@@ -683,7 +682,7 @@ class EventzillaIT extends TestSuiteBase {
                                 page("users", null, 0, 100, 1, 2, a),
                                 page("users", null, 1, 100, 1, 2, b).put("mode", "partial")));
         program("offset-restored", List.of(page("users", null, 1, 100, 1, 2, b)));
-        success(engine.restoreJob(offset.file(), offsetId, offset.variables()));
+        success(offset.runJob(engine, offsetId, true));
         consumed("offset-restored", 1);
         assertRows(
                 offset.name,
@@ -697,8 +696,7 @@ class EventzillaIT extends TestSuiteBase {
         String raw = category("Business", EXTRA);
         program(s.name, List.of(array("categories", null, raw)));
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
@@ -715,8 +713,7 @@ class EventzillaIT extends TestSuiteBase {
             }
         }
         program("terminal-restored", List.of());
-        Future<Container.ExecResult> restored =
-                tasks.submit(() -> engine.restoreJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> restored = tasks.submit(() -> s.runJob(engine, id, true));
         try {
             Awaitility.await()
                     .atMost(45, TimeUnit.SECONDS)
@@ -880,8 +877,7 @@ class EventzillaIT extends TestSuiteBase {
     private String saveBlocked(Settings s, List<ObjectNode> steps) throws Exception {
         program(s.name, steps);
         String id = jobId();
-        Future<Container.ExecResult> running =
-                tasks.submit(() -> engine.executeJob(s.file(), id, s.variables()));
+        Future<Container.ExecResult> running = tasks.submit(() -> s.runJob(engine, id, false));
         try {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
@@ -954,7 +950,7 @@ class EventzillaIT extends TestSuiteBase {
     }
 
     private Container.ExecResult run(Settings settings) throws Exception {
-        return engine.executeJob(settings.file(), jobId(), settings.variables());
+        return settings.runJob(engine, jobId(), false);
     }
 
     private void fails(Settings settings, List<ObjectNode> steps, String reason) throws Exception {
@@ -1025,8 +1021,7 @@ class EventzillaIT extends TestSuiteBase {
     /**
      * Supplies native resource selections and finite event/offset budgets.
      *
-     * <p>Synthetic API keys stay in argv JSON values and are never interpolated into a shell
-     * command.
+     * <p>Synthetic API keys are passed as individual command arguments.
      */
     private static final class Settings {
         final String name;
@@ -1050,17 +1045,34 @@ class EventzillaIT extends TestSuiteBase {
             this.name = name;
         }
 
-        String file() {
-            return config;
+        private Container.ExecResult runJob(Engine engine, String id, boolean restore)
+                throws Exception {
+            // The container discovers plugins before the CLI applies job variables.
+            Path template = ContainerUtil.getResourcesFile(config).toPath();
+            String document = Files.readString(template);
+            String marker = "Eventzilla {}";
+            if (!document.contains(marker)) {
+                throw new IOException("Missing Eventzilla source in " + config);
+            }
+            Path job = Files.createTempFile(template.getParent(), "eventzilla-job-", ".conf");
+            try {
+                Files.writeString(job, document.replace(marker, "Eventzilla " + source()));
+                String resource = "/" + job.getFileName();
+                String[] variables = {"api.output=" + name, "api.api_key=" + EventzillaPeer.SECRET};
+                return restore
+                        ? engine.restoreJob(resource, id, variables)
+                        : engine.executeJob(resource, id, variables);
+            } finally {
+                Files.deleteIfExists(job);
+            }
         }
 
-        String[] variables() {
+        private ObjectNode source() {
             ObjectNode source =
                     JSON.createObjectNode()
-                            .put("plugin_name", "Eventzilla")
                             .put("parallelism", 1)
                             .put("plugin_output", "eventzilla_rows")
-                            .put("api_key", EventzillaPeer.SECRET)
+                            .put("api_key", "${api.api_key}")
                             .put("tls_trust_certificate", trust)
                             .put("page_size", page)
                             .put("max_pages_per_resource", pages)
@@ -1080,7 +1092,7 @@ class EventzillaIT extends TestSuiteBase {
                 if (overrideValue instanceof Integer) source.put(override, (Integer) overrideValue);
                 else source.put(override, (String) overrideValue);
             }
-            return new String[] {"api.output=" + name, "api.source=" + source};
+            return source;
         }
     }
     /**
@@ -1181,8 +1193,9 @@ class EventzillaIT extends TestSuiteBase {
         }
 
         private Container.ExecResult probe(String mode) throws Exception {
-            ContainerUtil.copyAllConnectorJarToContainer(
+            ContainerUtil.copyConnectorJarToContainer(
                     server,
+                    "/eventzilla.conf",
                     getConnectorModulePath(),
                     getConnectorNamePrefix(),
                     getConnectorType(),

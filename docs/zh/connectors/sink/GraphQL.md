@@ -61,6 +61,7 @@ mutation 一起发送。
 - 上游字段名应和 mutation 里使用的变量名保持一致。
 - 如果 `variables` 已有某个 key，并且设置 `valueCover = true`，会保留配置里的变量值。
 - 如果 `valueCover = false`，同名输入行字段会覆盖配置里的变量值。
+- 行字段为 `null` 时，发送的变量值为 JSON `null`，即使 mutation 为该变量定义了默认值。设置 `valueCover = true` 时，仍优先使用配置中的同名变量值。
 - Sink 会为每一行输入数据发送一次 mutation 请求。如果上游包含多张表，需要确认同一条 mutation 和变量名可以处理所有写入到该 Sink 的表。
 - `multi_table_sink_replica` 只影响多表 sink 运行时的副本数，不会按不同表自动选择不同的 GraphQL mutation。
 

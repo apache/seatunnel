@@ -35,10 +35,12 @@ Metadata 转换插件用于将数据行中的元数据信息提取为普通字�
 
 ## 连接器声明的元数据字段
 
-连接器可以通过 `CatalogTable.MetadataSchema` 暴露各自的元数据，而不必把每个 Key 都注册到全局元数据表中。`Metadata` 转换会接受满足以下任一条件的逻辑 Key：
+连接器可以通过 `CatalogTable.MetadataSchema` 暴露各自的元数据，而不必把每个 Key 都注册到全局元数据表中。`Metadata` 转换在配置校验阶段会接受满足以下任一条件的逻辑 Key：
 
 1. 本文档表格中已列出的全局元数据 Key
 2. 输入表 `MetadataSchema` 中显式声明的 Key
+
+但配置校验通过并不代表运行时可用。运行时只有 `Database`、`Table` 和 `RowKind` 由转换自身计算，其余 Key 都从 row 的元数据 options 读取，而这些值只有在上游把 Key 声明进 `CatalogTable.MetadataSchema` 并写入 `SeaTunnelRow.options` 时才存在。如果投影的其他全局 Key（例如 `EventTime` 或 `Gtid`）没有被输入表的 `MetadataSchema` 声明，作业会在构建输出 schema 时失败。实践中 CDC 和 Kafka source 会为各自的表声明这些 Key，这也是本文档示例在这些连接器上可以正常运行的原因。
 
 对于连接器声明的 Key，输出物理列会保留声明的数据类型、可空性、长度、默认值和注释。运行时的值从 `SeaTunnelRow.options` 读取。
 
@@ -80,7 +82,7 @@ Knowledge Sync 流程可以使用下面的逻辑元数据 Key 携带文档和 ch
 ### 重要说明
 
 1. **元数据字段区分大小写**：配置时必须严格按照上表中的 Key 名称（如 `Database`、`Table`、`RowKind`），或输入表 `MetadataSchema` 中声明的精确名称。
-2. **时间相关字段**：`Delay` 和 `SourceTimestamp` 仅在 CDC 连接器有效。`EventTime` 也会在 Kafka 源中使用 `ConsumerRecord.timestamp`（毫秒，非负时）写入。
+2. **时间相关字段**：`Delay` 和 `SourceTimestamp` 仅在 CDC 连接器有效。`EventTime` 也会在 Kafka 源中使用 `ConsumerRecord.timestamp`（毫秒，非负时）写入。这些 Key 必须被输入表的 `MetadataSchema` 声明，CDC 与 Kafka source 会为各自的表完成声明。
 3. **Kafka 事件时间**：Kafka 源会在 `ConsumerRecord.timestamp` 非负时写入 `EventTime`，可通过 Metadata 转换将其暴露为普通字段。
 4. **Binlog/GTID 字段**：`BinlogFile`、`BinlogPos`、`BinlogRow`、`Gtid` 仅适用于 MySQL-CDC。使用 `startup.mode = initial` 时，快照行的这四个字段均为 `null`。
 5. **Knowledge Sync 投影需要显式配置**：Knowledge Sync 元数据字段只有在 `metadata_fields` 中配置、输入表 metadata schema 中声明了对应 Key，并且行 options 中存在对应值时才会被投影。该转换读取的是逻辑行元数据，不会读取同名的已有物理列。
@@ -165,7 +167,7 @@ metadata_fields {
 ```
 
 **注意事项：**
-- 左侧必须是全局支持的元数据 Key（见上表），或输入表 `MetadataSchema` 中声明的 Key，且严格区分大小写
+- 左侧必须是全局支持的元数据 Key（见上表），或输入表 `MetadataSchema` 中声明的 Key，且严格区分大小写。除 `Database`、`Table`、`RowKind` 外，Key 还必须被输入表的 `MetadataSchema` 声明，否则作业会在构建输出 schema 时失败
 - 右侧是自定义的输出字段名，不能与原有字段重名
 - 可以只选择需要的元数据字段，不必全部配置
 
