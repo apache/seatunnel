@@ -75,6 +75,7 @@ public class ReplaceTransform extends AbstractCatalogSupportMapTransform {
                                     }
                                     return index;
                                 })
+                        .distinct()
                         .toArray();
     }
 

@@ -54,6 +54,7 @@ import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
 import org.bson.BsonDocument;
+import org.bson.BsonDouble;
 import org.bson.BsonTimestamp;
 import org.bson.Document;
 import org.junit.jupiter.api.Assertions;
@@ -678,6 +679,27 @@ public class MongodbIT extends AbstractMongodbIT {
             throws IOException, InterruptedException {
         runTransactionSinkFlow(MONGODB_TRANSACTION_SINK_TABLE, false);
         runTransactionSinkFlow(MONGODB_TRANSACTION_UPSERT_TABLE, true);
+    }
+
+    @Test
+    public void testRejectNaNInIntField() {
+        MongoCollection<BsonDocument> collection =
+                client.getDatabase(MONGODB_DATABASE)
+                        .getCollection("invalid_int", BsonDocument.class);
+        try {
+            collection.insertOne(new BsonDocument("quantity", new BsonDouble(Double.NaN)));
+            BsonDocument document = collection.find().first();
+            Assertions.assertNotNull(document);
+            String[] fields = {"quantity"};
+            SeaTunnelRowType rowType =
+                    new SeaTunnelRowType(fields, new SeaTunnelDataType<?>[] {BasicType.INT_TYPE});
+            DocumentRowDataDeserializer reader =
+                    new DocumentRowDataDeserializer(fields, rowType, false);
+            Assertions.assertThrows(
+                    MongodbConnectorException.class, () -> reader.deserialize(document));
+        } finally {
+            collection.drop();
+        }
     }
 
     @TestTemplate
