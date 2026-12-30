@@ -120,7 +120,10 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
 
     @Override
     public void close() throws IOException {
-        super.close();
+        if (!beginClose()) {
+            return;
+        }
+        releaseRestoreFuture();
         if (enumerator != null) {
             enumerator.close();
             enumeratorContext.getEventListener().onEvent(new EnumeratorCloseEvent());
