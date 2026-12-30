@@ -53,7 +53,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | password                              | string  | 否    | -                                          | 未配置 `keyfile` 时需要配置。                                      |
 | keyfile                               | string  | 否    | -                                          | 用于 SFTP 公钥认证的私钥文件路径。                                    |
 | path                                  | string  | 是    | -                                          |                                                           |
-| tmp_path                              | string  | 否    | /tmp/seatunnel                             | 结果文件将首先写入临时路径，然后使用`mv`将临时目录剪切到目标目录。需要一个FTP目录。             |
+| tmp_path                              | string  | 否    | /tmp/seatunnel                             | 结果文件将首先写入临时路径，然后使用`mv`将临时目录剪切到目标目录。需要一个SFTP目录。             |
 | custom_filename                       | boolean | 否    | false                                      | 是否需要自定义文件名                                                |
 | file_name_expression                  | string  | 否    | "${transactionId}"                         | 仅在custom_filename为true时使用                                 |
 | filename_time_format                  | string  | 否    | "yyyy.MM.dd"                               | 仅在custom_filename为true时使用                                 |
@@ -76,7 +76,7 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
 | csv_string_quote_mode                 | enum    | 否    | MINIMAL                                    | 仅当file_format_type为csv时使用。                                |
 | xml_root_tag                          | string  | 否    | RECORDS                                    | 仅当file_format_type为xml时使用                                 |
 | xml_row_tag                           | string  | 否    | RECORD                                     | 仅当file_format_type为xml时使用                                 |
-| xml_use_attr_format                   | boolean | 否    | -                                          | 仅当file_format_type为xml时使用                                 |
+| xml_use_attr_format | boolean | 条件必填 | - | 仅当file_format_type为xml时使用。写入 `xml` 文件时必填。 |
 | single_file_mode                      | boolean | 否    | false                                      | 每个并行处理只会输出一个文件。启用此参数后，batch_size将不会生效。输出文件名没有文件块后缀。       |
 | create_empty_file_when_no_data        | boolean | 否    | false                                      | 当上游没有数据同步时，仍然会生成相应的数据文件。                                  |
 | parquet_avro_write_timestamp_as_int96 | boolean | 否    | false                                      | 仅当file_format_type为parquet时使用                             |
@@ -234,6 +234,8 @@ Sink插件常用参数，请参考[Sink common Options](../common-options/sink-c
 
 当文件格式为CSV时，CSV的字符串引用模式。
 
+ARRAY、MAP 和 ROW 列的值包含字段分隔符、引号或换行符时，在 `ALL` 和 `MINIMAL` 模式下会加引号。
+
 - ALL：所有字符串字段都将被引用。
 - MINIMAL：包含特殊字符的引号字段，如字段分隔符、引号字符或行分隔符字符串中的任何字符。
 - NONE：从不引用字段。当分隔符出现在数据中时，打印机会用转义符作为前缀。如果未设置转义符，格式验证将抛出异常。
@@ -248,7 +250,7 @@ Sink插件常用参数，请参考[Sink common Options](../common-options/sink-c
 
 ### xml_use_attr_format [boolean]
 
-指定是否使用标记属性格式处理数据。
+指定是否使用标记属性格式处理数据。写入 `xml` 文件时必填。
 
 ### parquet_avro_write_timestamp_as_int96 [boolean]
 
