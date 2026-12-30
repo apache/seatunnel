@@ -128,28 +128,57 @@ public class ExpressionUtils {
             net.sf.jsqlparser.expression.Expression condition,
             org.apache.iceberg.Schema schema,
             boolean caseSensitive) {
+        return convert(condition, schema, caseSensitive, null);
+    }
+
+    /**
+     * @param deleteTarget fully qualified name of the DELETE target table (for example {@code
+     *     test.object_id}), or {@code null} when unknown. A predicate reference that starts with
+     *     this exact prefix has it stripped before the remaining field path is resolved, so a
+     *     table whose name matches a column (table {@code test.object_id}, column {@code
+     *     OBJECT_ID}) is not misread as a nested field path.
+     */
+    public static Expression convert(
+            net.sf.jsqlparser.expression.Expression condition,
+            org.apache.iceberg.Schema schema,
+            boolean caseSensitive,
+            String deleteTarget) {
         if (condition == null) {
             return Expressions.alwaysTrue();
         }
 
         if (condition instanceof AndExpression) {
             return Expressions.and(
-                    convert(((AndExpression) condition).getLeftExpression(), schema, caseSensitive),
+                    convert(
+                            ((AndExpression) condition).getLeftExpression(),
+                            schema,
+                            caseSensitive,
+                            deleteTarget),
                     convert(
                             ((AndExpression) condition).getRightExpression(),
                             schema,
-                            caseSensitive));
+                            caseSensitive,
+                            deleteTarget));
         }
         if (condition instanceof OrExpression) {
             return Expressions.or(
-                    convert(((OrExpression) condition).getLeftExpression(), schema, caseSensitive),
+                    convert(
+                            ((OrExpression) condition).getLeftExpression(),
+                            schema,
+                            caseSensitive,
+                            deleteTarget),
                     convert(
                             ((OrExpression) condition).getRightExpression(),
                             schema,
-                            caseSensitive));
+                            caseSensitive,
+                            deleteTarget));
         }
         if (condition instanceof Parenthesis) {
-            return convert(((Parenthesis) condition).getExpression(), schema, caseSensitive);
+            return convert(
+                    ((Parenthesis) condition).getExpression(),
+                    schema,
+                    caseSensitive,
+                    deleteTarget);
         }
 
         if (condition instanceof EqualsTo) {
@@ -160,8 +189,13 @@ public class ExpressionUtils {
                             ? convertValueExpression(equalsTo.getRightExpression())
                             : convertValueExpression(
                                     equalsTo.getRightExpression(),
-                                    resolveField(schema, qualifiedName(column), caseSensitive));
-            return Expressions.equal(resolveColumnName(schema, column, caseSensitive), value);
+                                    resolveField(
+                                            schema,
+                                            qualifiedName(column),
+                                            caseSensitive,
+                                            deleteTarget));
+            return Expressions.equal(
+                    resolveColumnName(schema, column, caseSensitive, deleteTarget), value);
         }
         if (condition instanceof NotEqualsTo) {
             NotEqualsTo notEqualsTo = (NotEqualsTo) condition;
@@ -171,12 +205,18 @@ public class ExpressionUtils {
                             ? convertValueExpression(notEqualsTo.getRightExpression())
                             : convertValueExpression(
                                     notEqualsTo.getRightExpression(),
-                                    resolveField(schema, qualifiedName(column), caseSensitive));
-            return Expressions.notEqual(resolveColumnName(schema, column, caseSensitive), value);
+                                    resolveField(
+                                            schema,
+                                            qualifiedName(column),
+                                            caseSensitive,
+                                            deleteTarget));
+            return Expressions.notEqual(
+                    resolveColumnName(schema, column, caseSensitive, deleteTarget), value);
         }
         if (condition instanceof NotExpression) {
             NotExpression expr = (NotExpression) condition;
-            return Expressions.not(convert(expr.getExpression(), schema, caseSensitive));
+            return Expressions.not(
+                    convert(expr.getExpression(), schema, caseSensitive, deleteTarget));
         }
         if (condition instanceof GreaterThan) {
             GreaterThan greaterThan = (GreaterThan) condition;
@@ -186,8 +226,13 @@ public class ExpressionUtils {
                             ? convertValueExpression(greaterThan.getRightExpression())
                             : convertValueExpression(
                                     greaterThan.getRightExpression(),
-                                    resolveField(schema, qualifiedName(column), caseSensitive));
-            return Expressions.greaterThan(resolveColumnName(schema, column, caseSensitive), value);
+                                    resolveField(
+                                            schema,
+                                            qualifiedName(column),
+                                            caseSensitive,
+                                            deleteTarget));
+            return Expressions.greaterThan(
+                    resolveColumnName(schema, column, caseSensitive, deleteTarget), value);
         }
         if (condition instanceof GreaterThanEquals) {
             GreaterThanEquals greaterThanEquals = (GreaterThanEquals) condition;
@@ -197,9 +242,13 @@ public class ExpressionUtils {
                             ? convertValueExpression(greaterThanEquals.getRightExpression())
                             : convertValueExpression(
                                     greaterThanEquals.getRightExpression(),
-                                    resolveField(schema, qualifiedName(column), caseSensitive));
+                                    resolveField(
+                                            schema,
+                                            qualifiedName(column),
+                                            caseSensitive,
+                                            deleteTarget));
             return Expressions.greaterThanOrEqual(
-                    resolveColumnName(schema, column, caseSensitive), value);
+                    resolveColumnName(schema, column, caseSensitive, deleteTarget), value);
         }
         if (condition instanceof MinorThan) {
             MinorThan minorThan = (MinorThan) condition;
@@ -209,8 +258,13 @@ public class ExpressionUtils {
                             ? convertValueExpression(minorThan.getRightExpression())
                             : convertValueExpression(
                                     minorThan.getRightExpression(),
-                                    resolveField(schema, qualifiedName(column), caseSensitive));
-            return Expressions.lessThan(resolveColumnName(schema, column, caseSensitive), value);
+                                    resolveField(
+                                            schema,
+                                            qualifiedName(column),
+                                            caseSensitive,
+                                            deleteTarget));
+            return Expressions.lessThan(
+                    resolveColumnName(schema, column, caseSensitive, deleteTarget), value);
         }
         if (condition instanceof MinorThanEquals) {
             MinorThanEquals minorThanEquals = (MinorThanEquals) condition;
@@ -220,17 +274,23 @@ public class ExpressionUtils {
                             ? convertValueExpression(minorThanEquals.getRightExpression())
                             : convertValueExpression(
                                     minorThanEquals.getRightExpression(),
-                                    resolveField(schema, qualifiedName(column), caseSensitive));
+                                    resolveField(
+                                            schema,
+                                            qualifiedName(column),
+                                            caseSensitive,
+                                            deleteTarget));
             return Expressions.lessThanOrEqual(
-                    resolveColumnName(schema, column, caseSensitive), value);
+                    resolveColumnName(schema, column, caseSensitive, deleteTarget), value);
         }
         if (condition instanceof IsNullExpression) {
             IsNullExpression isNullExpression = (IsNullExpression) condition;
             Column column = (Column) isNullExpression.getLeftExpression();
             if (isNullExpression.isNot()) {
-                return Expressions.notNull(resolveColumnName(schema, column, caseSensitive));
+                return Expressions.notNull(
+                        resolveColumnName(schema, column, caseSensitive, deleteTarget));
             }
-            return Expressions.isNull(resolveColumnName(schema, column, caseSensitive));
+            return Expressions.isNull(
+                        resolveColumnName(schema, column, caseSensitive, deleteTarget));
         }
         if (condition instanceof InExpression) {
             InExpression inExpression = (InExpression) condition;
@@ -248,28 +308,36 @@ public class ExpressionUtils {
                                                             resolveField(
                                                                     schema,
                                                                     qualifiedName(column),
-                                                                    caseSensitive)))
+                                                                    caseSensitive,
+                                                                    deleteTarget)))
                             .collect(Collectors.toList());
             if (inExpression.isNot()) {
-                return Expressions.notIn(resolveColumnName(schema, column, caseSensitive), values);
+                return Expressions.notIn(
+                        resolveColumnName(schema, column, caseSensitive, deleteTarget), values);
             }
-            return Expressions.in(resolveColumnName(schema, column, caseSensitive), values);
+            return Expressions.in(
+                        resolveColumnName(schema, column, caseSensitive, deleteTarget), values);
         }
         if (condition instanceof IsBooleanExpression) {
             IsBooleanExpression booleanExpression = (IsBooleanExpression) condition;
             Column column = (Column) booleanExpression.getLeftExpression();
             if (booleanExpression.isNot()) {
                 return Expressions.notEqual(
-                        resolveColumnName(schema, column, caseSensitive),
+                        resolveColumnName(schema, column, caseSensitive, deleteTarget),
                         booleanExpression.isTrue());
             }
             return Expressions.equal(
-                    resolveColumnName(schema, column, caseSensitive), booleanExpression.isTrue());
+                    resolveColumnName(schema, column, caseSensitive, deleteTarget),
+                    booleanExpression.isTrue());
         }
         if (condition instanceof LikeExpression) {
             LikeExpression expr = (LikeExpression) condition;
             String columnName =
-                    resolveColumnName(schema, (Column) expr.getLeftExpression(), caseSensitive);
+                    resolveColumnName(
+                            schema,
+                            (Column) expr.getLeftExpression(),
+                            caseSensitive,
+                            deleteTarget);
             String value = ((StringValue) expr.getRightExpression()).getValue();
             LikeExpression.KeyWord keyWord = expr.getLikeKeyWord();
             if (keyWord == LikeExpression.KeyWord.LIKE) {
@@ -299,9 +367,23 @@ public class ExpressionUtils {
      * name, leaving those for Iceberg's binder to reject.
      */
     private static Types.NestedField resolveField(
-            org.apache.iceberg.Schema schema, String columnName, boolean caseSensitive) {
+            org.apache.iceberg.Schema schema,
+            String columnName,
+            boolean caseSensitive,
+            String deleteTarget) {
         if (schema == null || columnName == null) {
             return null;
+        }
+        // Match the known DELETE target first: when the table name itself
+        // matches a column (table test.object_id, column OBJECT_ID), the
+        // reference test.object_id.TRADEDATE would otherwise be read as a
+        // nested path under that column and never resolve.
+        String stripped = stripDeleteTarget(columnName, deleteTarget, caseSensitive);
+        if (stripped != null) {
+            Types.NestedField field = resolveField(schema, stripped, caseSensitive, null);
+            if (field != null) {
+                return field;
+            }
         }
         Types.NestedField field = schema.findField(columnName);
         if (field != null) {
@@ -385,9 +467,41 @@ public class ExpressionUtils {
         return false;
     }
 
+    // Returns the reference with the DELETE target prefix removed, or null
+    // when the reference does not start with that exact prefix. Segment
+    // comparison follows the case-sensitivity mode, and at least one field
+    // segment must remain.
+    private static String stripDeleteTarget(
+            String columnName, String deleteTarget, boolean caseSensitive) {
+        if (deleteTarget == null || deleteTarget.isEmpty()) {
+            return null;
+        }
+        String[] targetSegments = deleteTarget.split("\\.");
+        String[] segments = columnName.split("\\.");
+        if (segments.length <= targetSegments.length) {
+            return null;
+        }
+        for (int i = 0; i < targetSegments.length; i++) {
+            boolean matches =
+                    caseSensitive
+                            ? segments[i].equals(targetSegments[i])
+                            : segments[i].equalsIgnoreCase(targetSegments[i]);
+            if (!matches) {
+                return null;
+            }
+        }
+        return String.join(
+                ".",
+                java.util.Arrays.copyOfRange(segments, targetSegments.length, segments.length));
+    }
+
     private static String resolveColumnName(
-            org.apache.iceberg.Schema schema, Column column, boolean caseSensitive) {
-        Types.NestedField field = resolveField(schema, qualifiedName(column), caseSensitive);
+            org.apache.iceberg.Schema schema,
+            Column column,
+            boolean caseSensitive,
+            String deleteTarget) {
+        Types.NestedField field =
+                resolveField(schema, qualifiedName(column), caseSensitive, deleteTarget);
         if (field == null) {
             String qualifiedName = qualifiedName(column);
             if (schema != null && isNestedSchemaReference(schema, qualifiedName)) {
