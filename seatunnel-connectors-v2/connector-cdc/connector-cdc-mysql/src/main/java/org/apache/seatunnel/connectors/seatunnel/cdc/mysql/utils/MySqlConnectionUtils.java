@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.cdc.mysql.utils;
 
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.CustomMySqlConnectionConfiguration;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlSourceConfigFactory;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
 
 import com.github.shyiko.mysql.binlog.BinaryLogClient;
@@ -79,12 +80,19 @@ public class MySqlConnectionUtils {
                 isTableIdCaseSensitive);
     }
 
+    private static String listBinlogsSql(JdbcConnection jdbc) {
+        MySqlConnection connection = (MySqlConnection) jdbc;
+        Configuration config = connection.connectionConfig().originalConfig();
+        if (config.getBoolean(MySqlSourceConfigFactory.USE_BINARY_LOGS, false)
+                || MySqlConnection.BINARY_LOG_STATUS_STATEMENT.equals(
+                        connection.binaryLogStatusStatement())) {
+            return "SHOW BINARY LOGS";
+        }
+        return "SHOW MASTER LOGS";
+    }
+
     /** Fetch earliest binlog offsets in MySql Server. */
     public static BinlogOffset earliestBinlogOffset(JdbcConnection jdbc) {
-        final String showMasterStmt =
-                ((MySqlConnection) jdbc).binaryLogStatusStatement().startsWith("SHOW BINARY")
-                        ? "SHOW BINARY LOGS"
-                        : "SHOW MASTER LOGS";
         JdbcConnection.ResultSetMapper<BinlogOffset> getCurrentBinlogOffset =
                 rs -> {
                     final String binlogFilename = rs.getString(1);
@@ -92,7 +100,7 @@ public class MySqlConnectionUtils {
                     final long binlogPosition = 4L;
                     return new BinlogOffset(binlogFilename, binlogPosition, 0L, 0, 0, null, null);
                 };
-        return getBinlogOffset(jdbc, showMasterStmt, getCurrentBinlogOffset);
+        return getBinlogOffset(jdbc, listBinlogsSql(jdbc), getCurrentBinlogOffset);
     }
 
     /** Fetch current binlog offsets in MySql Server. */
@@ -199,10 +207,6 @@ public class MySqlConnectionUtils {
 
     public static BinlogOffset findBinlogOffsetBytimestamp(
             JdbcConnection jdbc, BinaryLogClient client, long timestamp) {
-        final String showBinaryLogStmt =
-                ((MySqlConnection) jdbc).binaryLogStatusStatement().startsWith("SHOW BINARY")
-                        ? "SHOW BINARY LOGS"
-                        : "SHOW MASTER LOGS";
         List<String> binlogFiles = new ArrayList<>();
         JdbcConnection.ResultSetConsumer rsc =
                 rs -> {
@@ -215,7 +219,7 @@ public class MySqlConnectionUtils {
                     }
                 };
         try {
-            jdbc.query(showBinaryLogStmt, rsc);
+            jdbc.query(listBinlogsSql(jdbc), rsc);
             if (binlogFiles.isEmpty()) {
                 return BinlogOffset.INITIAL_OFFSET;
             }

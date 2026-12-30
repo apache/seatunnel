@@ -24,6 +24,8 @@ Replace substitutes matching text in selected fields. Set `is_regex = false` (th
 
 The non-empty list of field names whose values should be changed, for example `replace_fields = ["name", "title"]`. Each field must exist in the input schema. Values are converted to strings before replacement; null values remain null.
 
+Replace processes each field once per row, in the order it first appears in `replace_fields`. For example, `["name", "name"]` has the same effect as `["name"]`.
+
 For backward compatibility, the legacy option `replace_field = "name"` is accepted as a fallback. Prefer `replace_fields` in new configurations.
 
 When the input schema is refreshed, Replace resolves the configured names again. Reordering other columns does not change which fields are selected. If a configured field is missing after a schema refresh, the refresh fails before subsequent rows are processed; update `replace_fields` before restarting the job.
