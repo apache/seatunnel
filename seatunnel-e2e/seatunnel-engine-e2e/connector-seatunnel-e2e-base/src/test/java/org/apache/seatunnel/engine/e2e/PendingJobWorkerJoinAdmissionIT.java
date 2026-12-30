@@ -213,7 +213,7 @@ public class PendingJobWorkerJoinAdmissionIT {
             workerNode =
                     SeaTunnelServerStarter.createWorkerHazelcastInstance(
                             getSeaTunnelConfig(testClusterName));
-            awaitClusterSize(masterNode, 2);
+            awaitClusterSize(activeMaster, 3);
             awaitWorkerCount(activeMaster, 1);
 
             awaitJobStatus(clientCalls, queuedProxy, JobStatus.RUNNING);
