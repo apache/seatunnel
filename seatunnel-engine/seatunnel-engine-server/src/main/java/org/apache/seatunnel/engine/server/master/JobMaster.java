@@ -43,6 +43,7 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.exception.JobFailedException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -84,7 +85,6 @@ import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
-import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -111,14 +111,11 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -367,12 +364,7 @@ public class JobMaster {
                         seaTunnelServer.getEngineContext(),
                         seaTunnelServer.getCheckpointMonitorService());
         if (restart) {
-            for (SubPlan pipeline : physicalPlan.getPipelineList()) {
-                checkpointManager
-                        .getCheckpointCoordinator(pipeline.getPipelineId())
-                        .getFinalCheckpoint()
-                        .prepare(pipeline);
-            }
+            checkpointManager.prepareForMasterFailover(physicalPlan.getPipelineList());
         }
     }
 
@@ -528,19 +520,17 @@ public class JobMaster {
                         }));
     }
 
-    /**
-     * Apply for all resources
-     *
-     * @return true if apply resources successfully, otherwise false
-     */
+    /** Prepare every pipeline before the scheduler can start the job. */
     public boolean preApplyResources() {
         return preApplyResources(null);
     }
 
     /**
-     * Apply for resources
+     * Publish an allocation only after the whole round is ready for deployment.
      *
-     * @return true if apply resources successfully, otherwise false
+     * @param subPlan the pipeline being retried, or null for a job-wide allocation
+     * @return false if the workers could not grant all requested slots
+     * @throws JobFailedException if deployment preparation failed after obtaining the slots
      */
     public boolean preApplyResources(SubPlan subPlan) {
         AbstractResourceManager abstractResourceManager = (AbstractResourceManager) resourceManager;
@@ -576,160 +566,79 @@ public class JobMaster {
         // object instance surviving unchanged.
         Set<SlotProfile> reusedSlotProfiles = new HashSet<>();
 
-        boolean isSubPlan = Objects.nonNull(subPlan);
-
-        if (isSubPlan) {
+        if (subPlan == null) {
+            preApplyResourcesForAll(preApplyResourceFutures, reusedSlotProfiles);
+        } else {
             preApplyResourcesForSubPlan(
                     subPlan, preApplyResourceFutures, reusedSlotProfiles, false);
-        } else {
-            preApplyResourcesForAll(preApplyResourceFutures, reusedSlotProfiles);
         }
 
-        AtomicLong successCount = new AtomicLong(0);
-        AtomicLong failedCount = new AtomicLong(0);
+        Map<TaskGroupLocation, SlotProfile> grants =
+                ResourceUtils.collectAssignedSlots(preApplyResourceFutures);
+        if (grants.size() != preApplyResourceFutures.size()) {
+            releaseNewSlots(grants.values(), reusedSlotProfiles);
+            return false;
+        }
 
-        boolean enoughResource =
-                preApplyResourceFutures.values().stream()
-                                .filter(
-                                        value -> {
-                                            try {
-                                                if (value != null && value.join() != null) {
-                                                    successCount.incrementAndGet();
-                                                    return true;
-                                                }
-                                                failedCount.incrementAndGet();
-                                                return false;
-                                            } catch (CompletionException e) {
-                                                long failed = failedCount.incrementAndGet();
-                                                LOGGER.warning(
-                                                        String.format(
-                                                                "Pre resource application failed for job: %s, success: %d, failed: %d/%d, error: %s",
-                                                                jobImmutableInformation.getJobId(),
-                                                                successCount.get(),
-                                                                failed,
-                                                                preApplyResourceFutures.size(),
-                                                                e.getCause() != null
-                                                                        ? e.getCause().getMessage()
-                                                                        : e.getMessage()));
-                                                return false;
-                                            }
-                                        })
-                                .count()
-                        == preApplyResourceFutures.size();
+        try {
+            checkpointManager.prepareForDeployment(
+                    subPlan == null
+                            ? physicalPlan.getPipelineList()
+                            : Collections.singletonList(subPlan),
+                    ResourceUtils.resolvePipelineExecutionModes(resourceManager, grants),
+                    initializationTimestamp);
+        } catch (RuntimeException failure) {
+            releaseNewSlots(grants.values(), reusedSlotProfiles);
+            throw new JobFailedException(
+                    "Cannot prepare checkpoints for job " + jobImmutableInformation.getJobId(),
+                    failure);
+        }
 
-        if (enoughResource) {
+        for (SlotProfile slot : grants.values()) {
             try {
-                configureCheckpointHandover(preApplyResourceFutures);
+                Address worker = slot.getWorker();
+                historyExecutionAddress.add(
+                        new ExecutionAddress(worker.getHost(), worker.getPort()));
             } catch (RuntimeException failure) {
-                LOGGER.warning(
-                        "Cannot establish checkpoint ownership for job "
-                                + jobImmutableInformation.getJobId(),
-                        failure);
-                enoughResource = false;
+                LOGGER.warning("Failed to record worker in job history", failure);
             }
         }
-        if (enoughResource) {
-            for (Map.Entry<TaskGroupLocation, CompletableFuture<SlotProfile>> entry :
-                    preApplyResourceFutures.entrySet()) {
-                try {
-                    Address worker = entry.getValue().get().getWorker();
-                    historyExecutionAddress.add(
-                            new ExecutionAddress(worker.getHost(), worker.getPort()));
-
-                } catch (Exception e) {
-                    LOGGER.warning("history execution plan add worker failed", e);
-                }
-            }
-            if (isSubPlan) {
-                // SubPlan applies for resources separately and needs to be merged into the entire
-                // job's resources
-                physicalPlan.getPreApplyResourceFutures().putAll(preApplyResourceFutures);
-            } else {
-                // Adequate resources, pass on resources to the plan
-                physicalPlan.setPreApplyResourceFutures(preApplyResourceFutures);
-            }
-            // Retained slots are valid only for the first successful allocation after failover.
-            // A later pipeline retry must obtain a fresh allocation instead of reusing them.
-            masterFailoverRestore = false;
+        if (subPlan == null) {
+            physicalPlan.setPreApplyResourceFutures(preApplyResourceFutures);
         } else {
-            // Release the resource that has been applied
-            try {
-                RetryUtils.retryWithException(
-                        () -> {
-                            resourceManager
-                                    .releaseResources(
-                                            jobImmutableInformation.getJobId(),
-                                            preApplyResourceFutures.values().stream()
-                                                    .filter(
-                                                            value -> {
-                                                                try {
-                                                                    return value != null
-                                                                            && value.join() != null;
-                                                                } catch (CompletionException e) {
-                                                                    LOGGER.warning(
-                                                                            String.format(
-                                                                                    "Filtering failed resource for job %s during release: %s",
-                                                                                    jobImmutableInformation
-                                                                                            .getJobId(),
-                                                                                    e.getCause()
-                                                                                                    != null
-                                                                                            ? e.getCause()
-                                                                                                    .getMessage()
-                                                                                            : e
-                                                                                                    .getMessage()));
-                                                                    return false;
-                                                                }
-                                                            })
-                                                    .map(CompletableFuture::join)
-                                                    .filter(
-                                                            slotProfile ->
-                                                                    !reusedSlotProfiles.contains(
-                                                                            slotProfile))
-                                                    .collect(Collectors.toList()))
-                                    .join();
-                            return null;
-                        },
-                        new RetryUtils.RetryMaterial(
-                                Constant.OPERATION_RETRY_TIME,
-                                true,
-                                ExceptionUtil::isOperationNeedRetryException,
-                                Constant.OPERATION_RETRY_SLEEP));
-            } catch (Exception e) {
-                LOGGER.warning(
-                        String.format(
-                                "Pre resource application failed %s",
-                                ExceptionUtils.getMessage(e)));
-            }
+            physicalPlan.getPreApplyResourceFutures().putAll(preApplyResourceFutures);
         }
-        return enoughResource;
+        // Only the first successful allocation after failover can reuse retained slots.
+        masterFailoverRestore = false;
+        return true;
     }
 
-    /**
-     * Bind the checkpoint policy to the workers that actually granted slots. A master can be
-     * thread-only while one of its pipelines spans process workers. Publish ownership before any
-     * deployment and let the normal allocation rollback release new grants on failure.
-     */
-    private void configureCheckpointHandover(
-            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> grants) {
-        Map<Address, WorkerProfile> workers = resourceManager.getRegisterWorker();
-        Set<Integer> isolated = new HashSet<>();
-        grants.forEach(
-                (group, grant) -> {
-                    WorkerProfile worker = workers.get(grant.join().getWorker());
-                    if (worker != null && worker.isProcessWorker()) {
-                        isolated.add(group.getPipelineId());
-                    }
-                });
-        if (isolated.isEmpty()) {
+    /** Roll back only this round's grants. Retained slots may still be running on the worker. */
+    private void releaseNewSlots(
+            Collection<SlotProfile> grants, Set<SlotProfile> reusedSlotProfiles) {
+        List<SlotProfile> newSlots =
+                grants.stream()
+                        .filter(slot -> !reusedSlotProfiles.contains(slot))
+                        .collect(Collectors.toList());
+        if (newSlots.isEmpty()) {
             return;
         }
-        for (SubPlan pipeline : physicalPlan.getPipelineList()) {
-            if (isolated.contains(pipeline.getPipelineId())) {
-                checkpointManager
-                        .getCheckpointCoordinator(pipeline.getPipelineId())
-                        .getFinalCheckpoint()
-                        .enable(pipeline, initializationTimestamp);
-            }
+        try {
+            RetryUtils.retryWithException(
+                    () ->
+                            resourceManager
+                                    .releaseResources(jobImmutableInformation.getJobId(), newSlots)
+                                    .join(),
+                    new RetryUtils.RetryMaterial(
+                            Constant.OPERATION_RETRY_TIME,
+                            true,
+                            ExceptionUtil::isOperationNeedRetryException,
+                            Constant.OPERATION_RETRY_SLEEP));
+        } catch (Exception e) {
+            LOGGER.warning(
+                    "Failed to roll back slot allocations for job "
+                            + jobImmutableInformation.getJobId(),
+                    e);
         }
     }
 

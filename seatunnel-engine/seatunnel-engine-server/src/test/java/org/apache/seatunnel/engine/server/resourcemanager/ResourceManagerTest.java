@@ -245,12 +245,30 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
         }
     }
 
+    @Test
+    void workerWithoutTrackingIdentityAssignsItsOwnSequence() throws Exception {
+        WorkerProfile worker = new WorkerProfile(new Address("localhost", 5801));
+        SlotRequestTracker tracker = new SlotRequestTracker();
+        SlotProfile slot =
+                new SlotProfile(worker.getAddress(), 0, new ResourceProfile(), "worker-assigned");
+        SlotAndWorkerProfile reply =
+                tracker.request(
+                                worker,
+                                sequence -> {
+                                    Assertions.assertNull(sequence);
+                                    return CompletableFuture.completedFuture(
+                                            new SlotAndWorkerProfile(worker, slot));
+                                })
+                        .join();
+        Assertions.assertEquals(slot, reply.getSlotProfile());
+    }
+
     /** A failed request can reach the worker after its caller has already abandoned it. */
     @Test
     void reclaimOnlyTheLostGrantAndRetryAfterReleaseFailure() throws Exception {
         Address address = new Address("localhost", 5801);
         WorkerProfile worker = processProfile(address, UUID.randomUUID(), 1, 0);
-        ProcessSlotRequests requests = new ProcessSlotRequests();
+        SlotRequestTracker requests = new SlotRequestTracker();
         SlotProfile[] slots = new SlotProfile[2];
         for (int i = 0; i < slots.length; i++) {
             int id = i;
@@ -276,11 +294,11 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
 
         worker.setAssignedSlots(slots);
         // Neither a wrong job nor a wrong slot with a copied sequence can revoke a sibling.
-        requests.release(92L, slots[0]);
+        requests.onReleaseComplete(92L, slots[0]);
         SlotProfile wrong =
                 new SlotProfile(address, 1, new ResourceProfile(), slots[0].getSequence());
         wrong.assign(91L);
-        requests.release(91L, wrong);
+        requests.onReleaseComplete(91L, wrong);
         CompletableFuture<Void> pending = new CompletableFuture<>();
         List<SlotProfile> released = new ArrayList<>();
         Function<SlotProfile, CompletableFuture<Void>> release =
@@ -289,13 +307,13 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
                     return pending;
                 };
         // Another master reconciles inherited assignments against the published pipeline map.
-        new ProcessSlotRequests().reclaim(worker, release);
+        new SlotRequestTracker().onHeartbeat(worker, release);
         Assertions.assertTrue(released.isEmpty());
-        requests.reclaim(worker, release);
-        requests.reclaim(worker, release);
+        requests.onHeartbeat(worker, release);
+        requests.onHeartbeat(worker, release);
         Assertions.assertEquals(List.of(slots[1]), released);
         pending.completeExceptionally(new IOException("Release failed"));
-        requests.reclaim(
+        requests.onHeartbeat(
                 worker,
                 slot -> {
                     released.add(slot);

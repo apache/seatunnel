@@ -76,7 +76,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
 
     private final FixedSlotReservations fixedSlotReservations = new FixedSlotReservations();
-    private final ProcessSlotRequests processSlotRequests = new ProcessSlotRequests();
+    private final SlotRequestTracker slotRequestTracker = new SlotRequestTracker();
 
     /**
      * Refresh round opened by the caller for one resource pre-apply round. Handlers created on the
@@ -263,7 +263,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + event.getMember().getAddress());
         Address workerAddress = event.getMember().getAddress();
         registerWorker.remove(workerAddress);
-        processSlotRequests.removeWorker(event.getMember().getUuid());
+        slotRequestTracker.onWorkerRemoved(event.getMember().getUuid());
         releaseFixedSlotReservationsForWorker(workerAddress);
     }
 
@@ -328,13 +328,10 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, address));
     }
 
-    /** Correlate a process reservation with its request before the worker can publish it. */
+    /** Dispatch through the tracker before the worker can publish the grant in a heartbeat. */
     CompletableFuture<SlotAndWorkerProfile> requestSlot(
             long jobId, ResourceProfile resources, WorkerProfile worker) {
-        if (worker.processWorkerId() == null) {
-            return sendToMember(new RequestSlotOperation(jobId, resources), worker.getAddress());
-        }
-        return processSlotRequests.request(
+        return slotRequestTracker.request(
                 worker,
                 sequence ->
                         sendToMember(
@@ -398,7 +395,9 @@ public abstract class AbstractResourceManager implements ResourceManager {
             CompletableFuture<WorkerProfile> future =
                     sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
             return future.thenAccept(this::heartbeat)
-                    .whenComplete((ignored, error) -> processSlotRequests.release(jobId, profile));
+                    .whenComplete(
+                            (ignored, error) ->
+                                    slotRequestTracker.onReleaseComplete(jobId, profile));
         } else {
             return CompletableFuture.completedFuture(null);
         }
@@ -440,7 +439,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
         }
         updateWorkerProfile(workerProfile);
         if (isRunning && registerWorker.get(address) == workerProfile) {
-            processSlotRequests.reclaim(
+            slotRequestTracker.onHeartbeat(
                     workerProfile, slot -> releaseResource(slot.getOwnerJobID(), slot));
         }
     }

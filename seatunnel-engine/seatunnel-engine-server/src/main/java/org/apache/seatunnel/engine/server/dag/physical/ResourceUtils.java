@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
@@ -25,7 +26,9 @@ import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceExcept
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import lombok.NonNull;
@@ -43,13 +46,28 @@ public class ResourceUtils {
             @NonNull JobMaster jobMaster, @NonNull SubPlan subPlan) {
 
         Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures = new HashMap<>();
-        Map<TaskGroupLocation, SlotProfile> slotProfiles = new HashMap<>();
         Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyResourceFutures =
                 jobMaster.getPhysicalPlan().getPreApplyResourceFutures();
 
         // TODO If there is no enough resources for tasks, we need add some wait profile
         allocateResources(subPlan, futures, preApplyResourceFutures);
+        Map<TaskGroupLocation, SlotProfile> slotProfiles = collectAssignedSlots(futures);
 
+        // Publish partial grants before failing so pipeline cleanup can release them.
+        subPlan.getJobMaster().setOwnedSlotProfiles(subPlan.getPipelineLocation(), slotProfiles);
+        if (futures.size() != slotProfiles.size()) {
+            throw new NoEnoughResourceException();
+        }
+        return slotProfiles;
+    }
+
+    /**
+     * Wait for every request, including those that complete after a sibling fails. The caller needs
+     * all successful assignments to roll back an incomplete allocation.
+     */
+    public static Map<TaskGroupLocation, SlotProfile> collectAssignedSlots(
+            Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures) {
+        Map<TaskGroupLocation, SlotProfile> slotProfiles = new HashMap<>();
         futures.forEach(
                 (key, value) -> {
                     try {
@@ -62,14 +80,28 @@ public class ResourceUtils {
                     }
                 });
 
-        // set it first, avoid can't get it when get resource not enough exception and need release
-        // applied resource
-        subPlan.getJobMaster().setOwnedSlotProfiles(subPlan.getPipelineLocation(), slotProfiles);
-
-        if (futures.size() != slotProfiles.size()) {
-            throw new NoEnoughResourceException();
-        }
         return slotProfiles;
+    }
+
+    /**
+     * Resolve placement from the workers that granted slots. A standalone master can schedule
+     * process workers regardless of its own configuration. One process grant is sufficient to
+     * identify a pipeline that uses a child JVM.
+     */
+    public static Map<Integer, WorkerExecutionMode> resolvePipelineExecutionModes(
+            ResourceManager resourceManager, Map<TaskGroupLocation, SlotProfile> grants) {
+        Map<Address, WorkerProfile> workers = resourceManager.getRegisterWorker();
+        Map<Integer, WorkerExecutionMode> modes = new HashMap<>();
+        grants.forEach(
+                (group, slot) -> {
+                    WorkerProfile worker = workers.get(slot.getWorker());
+                    if (worker != null && worker.isProcessWorker()) {
+                        modes.put(group.getPipelineId(), WorkerExecutionMode.PROCESS);
+                    } else {
+                        modes.putIfAbsent(group.getPipelineId(), WorkerExecutionMode.STANDALONE);
+                    }
+                });
+        return modes;
     }
 
     private static void allocateResources(

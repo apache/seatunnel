@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import com.hazelcast.map.IMap;
@@ -685,9 +686,12 @@ public class SubPlan {
         }
     }
 
-    /** restore the pipeline when pipeline failed or canceled by error. */
+    /** Acquire the retry's slots before resuming the pipeline state machine. */
     public void restorePipeline() {
         try {
+            if (!jobMaster.preApplyResources(this)) {
+                throw new NoEnoughResourceException();
+            }
             if (jobMaster.getCheckpointManager().isCompletedPipeline(pipelineId)) {
                 forcePipelineFinish();
             }
@@ -967,7 +971,6 @@ public class SubPlan {
             case CANCELED:
                 if (checkNeedRestore(state) && prepareRestorePipeline()) {
                     jobMaster.releasePipelineResource(this);
-                    jobMaster.preApplyResources(this);
                     restorePipeline();
                     return;
                 }

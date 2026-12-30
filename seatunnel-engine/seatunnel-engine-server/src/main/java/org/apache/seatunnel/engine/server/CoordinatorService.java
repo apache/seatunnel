@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.JobException;
+import org.apache.seatunnel.engine.common.exception.JobFailedException;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
 import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
@@ -477,17 +478,24 @@ public class CoordinatorService {
                 String.format(
                         "Start calculating whether pending task resources are enough: %s", jobId));
 
-        boolean preApplyResources;
-        schedulingJobMasters.add(jobMaster);
         try {
-            preApplyResources = jobMaster.preApplyResources();
-        } catch (Throwable e) {
-            releasePendingJobInfo(pendingJobInfo);
-            throw e;
-        } finally {
-            schedulingJobMasters.remove(jobMaster);
-        }
-        try {
+            boolean preApplyResources;
+            schedulingJobMasters.add(jobMaster);
+            try {
+                preApplyResources = jobMaster.preApplyResources();
+            } catch (JobFailedException failure) {
+                // A restore may still own running tasks. Leave it to the scheduler's recovery
+                // path instead of completing it as a never-started submission.
+                if (pendingJobInfo.getPendingSourceState() == PendingSourceState.RESTORE
+                        || !isPendingJobSchedulerCurrent(scheduleEpoch)) {
+                    throw failure;
+                }
+                completeFailJob(jobMaster, failure);
+                pendingJobQueue.remove(pendingJobInfo);
+                return;
+            } finally {
+                schedulingJobMasters.remove(jobMaster);
+            }
             if (!isPendingJobSchedulerCurrent(scheduleEpoch)) {
                 jobMaster.interrupt();
                 // Drop the poisoned PendingJobInfo from the queue: its JobMaster has been
@@ -522,7 +530,7 @@ public class CoordinatorService {
                     }
                     return;
                 } else {
-                    completeFailJob(jobMaster);
+                    completeFailJob(jobMaster, new NoEnoughResourceException());
                     pendingJobQueue.remove(pendingJobInfo);
                     return;
                 }
@@ -571,28 +579,13 @@ public class CoordinatorService {
                 });
     }
 
-    /**
-     * Completes a pending job as failed before it ever enters the running phase.
-     *
-     * <p>This path is used when the scheduling strategy does not permit waiting for resources. At
-     * this point no task has been deployed to workers, so the coordinator only needs to mark the
-     * physical plan failed and complete the job future rather than execute full runtime teardown.
-     */
-    private void completeFailJob(JobMaster jobMaster) {
-        // If the pending queue is not enabled and resources are insufficient, stop the task from
-        // running
-        JobResult jobResult =
-                new JobResult(
-                        JobStatus.FAILED,
-                        ExceptionUtils.getMessage(new NoEnoughResourceException()));
+    /** Complete a pending job with the original scheduling failure before deployment. */
+    private void completeFailJob(JobMaster jobMaster, Throwable failure) {
+        JobResult jobResult = new JobResult(JobStatus.FAILED, ExceptionUtils.getMessage(failure));
         jobMaster.getPhysicalPlan().updateJobState(JobStatus.FAILED);
         jobMaster.getPhysicalPlan().completeJobEndFuture(jobResult);
-        // wait job complete
         jobMaster.getJobMasterCompleteFuture().join();
-        logger.info(
-                String.format(
-                        "The job %s is not running because the resources is not enough insufficient",
-                        jobMaster.getJobId()));
+        logger.warning("Failed to schedule job " + jobMaster.getJobId(), failure);
     }
 
     private boolean jobMasterCompletedSuccessfully(JobMaster jobMaster, PendingSourceState state) {

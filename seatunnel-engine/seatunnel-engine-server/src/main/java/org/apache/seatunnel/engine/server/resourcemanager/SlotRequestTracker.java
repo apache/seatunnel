@@ -31,9 +31,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 /**
- * Tracks slot requests issued by one resource manager to process workers. A worker reserves JVM
- * capacity before replying. If the reply is lost, no deployment will ever extend or expire that
- * reservation.
+ * Tracks slot requests for workers that accept a caller-supplied allocation sequence. A worker may
+ * reserve capacity before replying, even if the master never receives the grant.
  *
  * <p>Register the sequence before dispatch and retain it until failure or release. A heartbeat can
  * then identify an abandoned grant even when it overtakes the reply or the request reaches the
@@ -41,18 +40,27 @@ import java.util.function.Function;
  * direct worker allocations and grants inherited from a previous master.
  */
 @Slf4j
-final class ProcessSlotRequests {
+final class SlotRequestTracker {
     private final String namespace = UUID.randomUUID() + "/";
     private final AtomicLong next = new AtomicLong();
     private final ConcurrentMap<String, Request> active = new ConcurrentHashMap<>();
 
     /**
-     * Publish before sending. A synchronous send failure and a lost reply have the same outcome.
+     * Register the request before dispatch so a heartbeat cannot reclaim an in-flight grant.
+     * Workers without a tracking identity retain their original request and reply path.
+     *
+     * @param worker selected worker snapshot
+     * @param send sends the request with the supplied sequence, or null for a worker-assigned one
+     * @return the worker's reply after validating the grant against the original request
      */
     CompletableFuture<SlotAndWorkerProfile> request(
             WorkerProfile worker, Function<String, CompletableFuture<SlotAndWorkerProfile>> send) {
+        String member = worker.slotRequestMemberId();
+        if (member == null) {
+            return send.apply(null);
+        }
         String sequence = namespace + next.incrementAndGet();
-        Request request = new Request(worker.processWorkerId());
+        Request request = new Request(member);
         active.put(sequence, request);
         try {
             return send.apply(sequence)
@@ -64,7 +72,7 @@ final class ProcessSlotRequests {
                                 } else if (active.get(sequence) != request
                                         || !sequence.equals(grant.getSequence())
                                         || !request.member.equals(
-                                                reply.getWorkerProfile().processWorkerId())) {
+                                                reply.getWorkerProfile().slotRequestMemberId())) {
                                     active.remove(sequence, request);
                                     throw new IllegalStateException(
                                             "Unexpected slot assignment from "
@@ -79,8 +87,11 @@ final class ProcessSlotRequests {
         }
     }
 
-    /** A rejected release must not make another slot eligible for heartbeat cleanup. */
-    void release(long jobId, SlotProfile slot) {
+    /**
+     * Stop tracking the original grant even if its release reply was lost. A later heartbeat can
+     * retry the release only if the worker still owns that exact assignment.
+     */
+    void onReleaseComplete(long jobId, SlotProfile slot) {
         String sequence = slot.getSequence();
         Request request = sequence == null ? null : active.get(sequence);
         SlotProfile grant = request == null ? null : request.grant;
@@ -89,7 +100,8 @@ final class ProcessSlotRequests {
         }
     }
 
-    void removeWorker(UUID member) {
+    /** Discard requests for the departed member without affecting a new worker at its address. */
+    void onWorkerRemoved(UUID member) {
         if (member != null) {
             String id = member.toString();
             active.values().removeIf(request -> id.equals(request.member));
@@ -101,8 +113,8 @@ final class ProcessSlotRequests {
      * outstanding so overlapping heartbeats cannot start another release. A later snapshot retries
      * only grants still present on the worker.
      */
-    void reclaim(WorkerProfile worker, Function<SlotProfile, CompletableFuture<Void>> release) {
-        String member = worker.processWorkerId();
+    void onHeartbeat(WorkerProfile worker, Function<SlotProfile, CompletableFuture<Void>> release) {
+        String member = worker.slotRequestMemberId();
         if (member == null || worker.getAssignedSlots() == null) {
             return;
         }

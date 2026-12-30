@@ -106,9 +106,19 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         return admission != null;
     }
 
-    /** Member identity used to retire requests when a process worker leaves its address. */
+    /** Member identity advertised by a worker that reserves process capacity. */
     public String processWorkerId() {
         return admission == null ? null : admission.get(INSTANCE);
+    }
+
+    /**
+     * Identifies the worker instance that accepts master-tracked slot requests. A new member at the
+     * same address must advertise a different identity.
+     *
+     * @return the member ID, or null when the worker assigns its own allocation sequences
+     */
+    public String slotRequestMemberId() {
+        return processWorkerId();
     }
 
     /** Records capacity without a global refusal reason. */

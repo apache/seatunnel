@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
+import org.apache.seatunnel.engine.common.exception.JobFailedException;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
@@ -933,6 +934,35 @@ public class CoordinatorServiceTest {
             Mockito.verify(createdPipeline, Mockito.never()).restorePipelineState();
         } finally {
             shutdownCoordinatorIfRunning(coordinator);
+        }
+    }
+
+    @Test
+    void checkpointPreparationFailureDoesNotWaitForResources() throws Exception {
+        EngineConfig config = new EngineConfig();
+        config.setScheduleStrategy(ScheduleStrategy.WAIT);
+        CoordinatorService coordinator =
+                newMockCoordinatorService(Mockito.mock(SeaTunnelServer.class), config);
+        try {
+            JobMaster job = enqueueMockPendingJob(coordinator, 50002L, new CountDownLatch(1));
+            Mockito.when(job.preApplyResources())
+                    .thenThrow(new JobFailedException("Checkpoint store unavailable"));
+            ReflectionUtils.setField(coordinator, "isActive", true);
+
+            invokePendingJobSchedule(coordinator, getPendingJobScheduleEpoch(coordinator).get());
+
+            Assertions.assertFalse(coordinator.getPendingJobQueue().contains(job.getJobId()));
+            Mockito.verify(job, Mockito.never()).run();
+            Mockito.verify(job.getPhysicalPlan())
+                    .completeJobEndFuture(
+                            Mockito.argThat(
+                                    result ->
+                                            result.getStatus() == JobStatus.FAILED
+                                                    && result.getError()
+                                                            .contains(
+                                                                    "Checkpoint store unavailable")));
+        } finally {
+            coordinator.shutdown();
         }
     }
 

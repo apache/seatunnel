@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -269,6 +270,40 @@ public class CheckpointManager {
         return MDCTracer.tracing(coordinatorMap.values().parallelStream())
                 .map(CheckpointCoordinator::startSavepointAndWaitComplete)
                 .toArray(PassiveCompletableFuture[]::new);
+    }
+
+    /**
+     * Prepare each coordinator for a master switch before any task can report completion. A
+     * surviving checkpoint may belong to a worker that is no longer registered.
+     */
+    public void prepareForMasterFailover(List<SubPlan> pipelines) {
+        for (SubPlan pipeline : pipelines) {
+            getCheckpointCoordinator(pipeline.getPipelineId())
+                    .getFinalCheckpoint()
+                    .prepare(pipeline);
+        }
+    }
+
+    /**
+     * Establish final checkpoint ownership before any task in this allocation round is deployed. A
+     * pipeline retry prepares only its own coordinator.
+     *
+     * @param pipelines pipelines being scheduled together
+     * @param executionModes execution modes of the workers that granted slots in this round
+     * @param initializationTimestamp identifies the original job across master switches
+     */
+    public void prepareForDeployment(
+            List<SubPlan> pipelines,
+            Map<Integer, WorkerExecutionMode> executionModes,
+            long initializationTimestamp) {
+        for (SubPlan pipeline : pipelines) {
+            int pipelineId = pipeline.getPipelineId();
+            if (executionModes.get(pipelineId) == WorkerExecutionMode.PROCESS) {
+                getCheckpointCoordinator(pipelineId)
+                        .getFinalCheckpoint()
+                        .enable(pipeline, initializationTimestamp);
+            }
+        }
     }
 
     /** Resolve the control store only when a pipeline needs final checkpoint ownership. */
