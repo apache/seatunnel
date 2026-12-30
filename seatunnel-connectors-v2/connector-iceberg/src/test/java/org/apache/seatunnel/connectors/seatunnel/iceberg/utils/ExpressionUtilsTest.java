@@ -274,6 +274,47 @@ public class ExpressionUtilsTest {
     }
 
     @Test
+    void testDeleteTargetMatchingColumnNameIsStrippedFirst() throws Exception {
+        // Table test.object_id with columns OBJECT_ID/TRADEDATE: the fully
+        // qualified reference must not be read as a nested path under the
+        // OBJECT_ID column.
+        Schema schema =
+                new Schema(
+                        Types.NestedField.optional(1, "OBJECT_ID", Types.StringType.get()),
+                        Types.NestedField.optional(2, "TRADEDATE", Types.IntegerType.get()));
+        for (String predicate :
+                new String[] {
+                    "test.object_id.TRADEDATE >= 20170101",
+                    "test.object_id.tradedate >= 20170101"
+                }) {
+            Delete delete =
+                    (Delete) CCJSqlParserUtil.parse("DELETE FROM test.object_id WHERE " + predicate);
+            assertEquals(
+                    Expressions.greaterThanOrEqual("TRADEDATE", 20170101L).toString(),
+                    ExpressionUtils.convert(
+                                    delete.getWhere(),
+                                    schema,
+                                    false,
+                                    delete.getTable().getFullyQualifiedName())
+                            .toString(),
+                    predicate);
+        }
+        Delete exactDelete =
+                (Delete)
+                        CCJSqlParserUtil.parse(
+                                "DELETE FROM test.object_id WHERE test.object_id.TRADEDATE"
+                                        + " >= 20170101");
+        assertEquals(
+                Expressions.greaterThanOrEqual("TRADEDATE", 20170101L).toString(),
+                ExpressionUtils.convert(
+                                exactDelete.getWhere(),
+                                schema,
+                                true,
+                                exactDelete.getTable().getFullyQualifiedName())
+                        .toString());
+    }
+
+    @Test
     void testUnresolvedReferencesEmitLeafName() throws Exception {
         // Source query pushdown converts with a null schema: a table-qualified
         // column must keep emitting its leaf name, as before, so Iceberg binds
