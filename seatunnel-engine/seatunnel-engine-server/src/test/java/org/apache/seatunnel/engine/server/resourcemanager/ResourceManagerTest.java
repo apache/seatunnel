@@ -46,6 +46,7 @@ import com.hazelcast.spi.impl.NodeEngine;
 import java.io.IOException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -449,46 +450,50 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
     @Test
     public void testApplyResourceWithRetryWhenSameNodeNoSlotSuited()
             throws ExecutionException, InterruptedException {
-        // test retry request slot times 1
-        FakeResourceManagerForRequestSlotRetryTest resourceManager =
+        List<ResourceProfile> profiles =
+                Arrays.asList(new ResourceProfile(), new ResourceProfile());
+        FakeResourceManagerForRequestSlotRetryTest succeedsAfterRetry =
                 new FakeResourceManagerForRequestSlotRetryTest(nodeEngine, 2, 1);
-        List<ResourceProfile> resourceProfiles = new ArrayList<>();
-        resourceProfiles.add(new ResourceProfile());
-        resourceProfiles.add(new ResourceProfile());
-        List<SlotProfile> slotProfiles =
-                resourceManager.applyResources(1L, resourceProfiles, null).get();
-        Assertions.assertEquals(slotProfiles.size(), 2);
+        try {
+            List<SlotProfile> slots = succeedsAfterRetry.applyResources(1L, profiles, null).get();
+            Assertions.assertEquals(2, slots.size());
+        } finally {
+            succeedsAfterRetry.close();
+        }
 
-        // test retry request slot time 2 but no enough slot with worker
-        resourceManager = new FakeResourceManagerForRequestSlotRetryTest(nodeEngine, 2, 2);
-        FakeResourceManagerForRequestSlotRetryTest finalResourceManager = resourceManager;
-        List<ResourceProfile> finalResourceProfiles = resourceProfiles;
-        ExecutionException exception =
-                Assertions.assertThrows(
-                        ExecutionException.class,
-                        () ->
-                                finalResourceManager
-                                        .applyResources(1L, finalResourceProfiles, null)
-                                        .get());
-        Assertions.assertInstanceOf(NoEnoughResourceException.class, exception.getCause());
+        FakeResourceManagerForRequestSlotRetryTest noAvailableSlots =
+                new FakeResourceManagerForRequestSlotRetryTest(nodeEngine, 2, 2);
+        try {
+            ExecutionException exception =
+                    Assertions.assertThrows(
+                            ExecutionException.class,
+                            () -> noAvailableSlots.applyResources(1L, profiles, null).get());
+            Assertions.assertInstanceOf(NoEnoughResourceException.class, exception.getCause());
+        } finally {
+            noAvailableSlots.close();
+        }
 
-        // test retry request slot time 4 so that more than max retry times
-        resourceProfiles = new ArrayList<>();
-        resourceProfiles.add(new ResourceProfile());
-        resourceManager = new FakeResourceManagerForRequestSlotRetryTest(nodeEngine, 5, 4);
-        List<ResourceProfile> finalResourceProfiles2 = resourceProfiles;
-        FakeResourceManagerForRequestSlotRetryTest finalResourceManager2 = resourceManager;
-        ExecutionException exception2 =
-                Assertions.assertThrows(
-                        ExecutionException.class,
-                        () ->
-                                finalResourceManager2
-                                        .applyResources(1L, finalResourceProfiles2, null)
-                                        .get());
-        Assertions.assertInstanceOf(NoEnoughResourceException.class, exception2.getCause());
-        Assertions.assertEquals(
-                "can't apply resource request with retry times: 3",
-                exception2.getCause().getMessage());
+        FakeResourceManagerForRequestSlotRetryTest exceedsRetryLimit =
+                new FakeResourceManagerForRequestSlotRetryTest(nodeEngine, 5, 4);
+        try {
+            ExecutionException exception =
+                    Assertions.assertThrows(
+                            ExecutionException.class,
+                            () ->
+                                    exceedsRetryLimit
+                                            .applyResources(
+                                                    1L,
+                                                    Collections.singletonList(
+                                                            new ResourceProfile()),
+                                                    null)
+                                            .get());
+            Assertions.assertInstanceOf(NoEnoughResourceException.class, exception.getCause());
+            Assertions.assertEquals(
+                    "can't apply resource request with retry times: 3",
+                    exception.getCause().getMessage());
+        } finally {
+            exceedsRetryLimit.close();
+        }
     }
 
     @Test
@@ -496,17 +501,21 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
             throws ExecutionException, InterruptedException {
         FakeResourceManagerForRequestSlotRetryTest resourceManager =
                 new FakeResourceManagerForRequestSlotRetryTest(nodeEngine, 2, 1);
+        try {
+            List<SlotProfile> slotProfiles =
+                    resourceManager
+                            .applyResources(
+                                    1L, Collections.singletonList(new ResourceProfile()), null)
+                            .get();
 
-        List<SlotProfile> slotProfiles =
-                resourceManager
-                        .applyResources(1L, Collections.singletonList(new ResourceProfile()), null)
-                        .get();
-
-        Assertions.assertEquals(1, slotProfiles.size());
-        RequestSlotOperationStats stats = resourceManager.getRequestSlotOperationStats();
-        Assertions.assertEquals(1, stats.getSuccessCount());
-        Assertions.assertEquals(1, stats.getNoSlotCount());
-        Assertions.assertEquals(0, stats.getFailureCount());
+            Assertions.assertEquals(1, slotProfiles.size());
+            RequestSlotOperationStats stats = resourceManager.getRequestSlotOperationStats();
+            Assertions.assertEquals(1, stats.getSuccessCount());
+            Assertions.assertEquals(1, stats.getNoSlotCount());
+            Assertions.assertEquals(0, stats.getFailureCount());
+        } finally {
+            resourceManager.close();
+        }
     }
 
     @Test
