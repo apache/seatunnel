@@ -176,6 +176,37 @@ public class MongoDBConnectorDeserializationSchemaTest {
     }
 
     @Test
+    public void testDoubleToIntegerBounds() {
+        MongoDBConnectorDeserializationSchema schema =
+                new MongoDBConnectorDeserializationSchema(Collections.singletonList(catalogTable));
+
+        Assertions.assertEquals(
+                -12, schema.convertToObject(BasicType.INT_TYPE, new BsonDouble(-12.75)));
+        Assertions.assertEquals(
+                12L, schema.convertToObject(BasicType.LONG_TYPE, new BsonDouble(12.75)));
+        Assertions.assertEquals(
+                Long.MIN_VALUE,
+                schema.convertToObject(BasicType.LONG_TYPE, new BsonDouble(-0x1p63)));
+        Assertions.assertEquals(
+                Long.MAX_VALUE - 1023,
+                schema.convertToObject(BasicType.LONG_TYPE, new BsonDouble(Math.nextDown(0x1p63))));
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () -> schema.convertToObject(BasicType.INT_TYPE, new BsonDouble(Double.NaN)));
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () -> schema.convertToObject(BasicType.LONG_TYPE, new BsonDouble(Double.NaN)));
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () -> schema.convertToObject(BasicType.LONG_TYPE, new BsonDouble(0x1p63)));
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () ->
+                        schema.convertToObject(
+                                BasicType.LONG_TYPE, new BsonDouble(Math.nextDown(-0x1p63))));
+    }
+
+    @Test
     public void deserializeSnapshotRecordWithoutOperationType() throws Exception {
         MongoDBConnectorDeserializationSchema schema =
                 new MongoDBConnectorDeserializationSchema(Collections.singletonList(catalogTable));
