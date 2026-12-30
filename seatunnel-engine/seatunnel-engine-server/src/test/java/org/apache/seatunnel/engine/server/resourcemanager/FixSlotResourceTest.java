@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
@@ -31,6 +32,8 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -61,6 +64,65 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
         return seaTunnelConfig;
     }
 
+    private TaskGroupImmutableInformation deployment(TaskGroupLocation group) {
+        return new TaskGroupImmutableInformation(
+                group.getJobId(),
+                1L,
+                TaskGroupType.DEFAULT,
+                group,
+                "late-deploy",
+                Collections.singletonList(
+                        nodeEngine
+                                .getSerializationService()
+                                .toData(new TestTask(new AtomicBoolean(true), 0, false))),
+                Collections.singletonList(Collections.emptySet()),
+                Collections.singletonList(Collections.emptySet()));
+    }
+
+    @Test
+    void cancelBeforeDeployClosesTheOriginalAllocation() throws Exception {
+        controlBeforeDeployment(true);
+    }
+
+    @Test
+    void cleanupBeforeDeployClosesTheOriginalAllocation() throws Exception {
+        controlBeforeDeployment(false);
+    }
+
+    private void controlBeforeDeployment(boolean cancel) throws Exception {
+        SlotService slots = server.getSlotService();
+        long jobId = cancel ? 871L : 872L;
+        SlotProfile slot = slots.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
+        try {
+            TaskGroupLocation group = new TaskGroupLocation(jobId, 1, 1);
+            TaskExecutionService tasks = slots.getSlotContext(slot).getTaskExecutionService();
+            String sequence = slot.getSequence();
+            TaskGroupImmutableInformation deployment = deployment(group);
+
+            // Hold the original deployment after slot lookup until its control RPC returns.
+            for (int delivery = 0; delivery < 2; delivery++) {
+                nodeEngine
+                        .getOperationService()
+                        .createInvocationBuilder(
+                                SeaTunnelServer.SERVICE_NAME,
+                                cancel
+                                        ? new CancelTaskOperation(group, 1L, sequence)
+                                        : new CleanTaskGroupContextOperation(group, 1L, sequence),
+                                nodeEngine.getThisAddress())
+                        .invoke()
+                        .get(10, TimeUnit.SECONDS);
+            }
+            TaskDeployState late = tasks.deployAllocated(deployment, sequence);
+            Assertions.assertFalse(
+                    late.isSuccess(), "Accepted late deployment after control acknowledgement");
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> tasks.getActiveExecutionContext(group));
+        } finally {
+            slots.releaseSlot(jobId, slot);
+        }
+    }
+
     @Test
     public void testFixedSlotRejectsPreviousAllocationOfSameJob() {
         SlotService slots = server.getSlotService();
@@ -78,21 +140,7 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
             Assertions.assertThrows(
                     WrongTargetSlotException.class, () -> slots.getSlotContext(first));
             TaskGroupLocation group = new TaskGroupLocation(jobId, 1, 1);
-            TaskGroupImmutableInformation deployment =
-                    new TaskGroupImmutableInformation(
-                            jobId,
-                            1L,
-                            TaskGroupType.DEFAULT,
-                            group,
-                            "late-deploy",
-                            Collections.singletonList(
-                                    nodeEngine
-                                            .getSerializationService()
-                                            .toData(
-                                                    new TestTask(
-                                                            new AtomicBoolean(true), 0, false))),
-                            Collections.singletonList(Collections.emptySet()),
-                            Collections.singletonList(Collections.emptySet()));
+            TaskGroupImmutableInformation deployment = deployment(group);
             TaskDeployState result = execution.deployAllocated(deployment, sequence);
             Assertions.assertFalse(result.isSuccess());
             Assertions.assertTrue(result.getThrowableMsg().contains(sequence));

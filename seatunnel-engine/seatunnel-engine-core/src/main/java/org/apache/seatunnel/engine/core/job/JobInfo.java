@@ -23,19 +23,54 @@ import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-import lombok.AllArgsConstructor;
 import lombok.Data;
 
 import java.io.IOException;
+import java.util.UUID;
 
-@AllArgsConstructor
 @Data
 public class JobInfo implements IdentifiedDataSerializable {
     private Long initializationTimestamp;
 
     private com.hazelcast.internal.serialization.Data jobImmutableInformation;
 
+    private UUID runId;
+
+    // A reservation has never initialized or deployed work. Only its creator can publish it.
+    private UUID reservingMaster;
+
     public JobInfo() {}
+
+    /** Original constructor for records without a persisted run identity. */
+    public JobInfo(Long initializationTimestamp, com.hazelcast.internal.serialization.Data data) {
+        this(initializationTimestamp, data, null);
+    }
+
+    public JobInfo(Long timestamp, com.hazelcast.internal.serialization.Data data, UUID runId) {
+        this.initializationTimestamp = timestamp;
+        this.jobImmutableInformation = data;
+        this.runId = runId;
+    }
+
+    /** The pending value and the published value have the same immutable run identity. */
+    public JobInfo reserveFor(UUID masterActivation) {
+        JobInfo reservation =
+                new JobInfo(
+                        initializationTimestamp,
+                        jobImmutableInformation,
+                        java.util.Objects.requireNonNull(runId));
+        reservation.reservingMaster = java.util.Objects.requireNonNull(masterActivation);
+        return reservation;
+    }
+
+    /** Fresh submissions, including savepoint starts, never inherit another run's authority. */
+    public static JobInfo newRun(long timestamp, com.hazelcast.internal.serialization.Data data) {
+        return new JobInfo(timestamp, data, UUID.randomUUID());
+    }
+
+    public JobRunIdentity identity() {
+        return new JobRunIdentity(initializationTimestamp, runId);
+    }
 
     @Override
     public int getFactoryId() {
@@ -49,13 +84,19 @@ public class JobInfo implements IdentifiedDataSerializable {
 
     @Override
     public void writeData(ObjectDataOutput out) throws IOException {
-        out.writeLong(initializationTimestamp);
+        identity().write(out);
+        if (runId != null) {
+            out.writeObject(reservingMaster);
+        }
         IOUtil.writeData(out, jobImmutableInformation);
     }
 
     @Override
     public void readData(ObjectDataInput in) throws IOException {
-        initializationTimestamp = in.readLong();
+        JobRunIdentity identity = JobRunIdentity.read(in);
+        initializationTimestamp = identity.getInitializationTimestamp();
+        runId = identity.getRunId();
+        reservingMaster = runId == null ? null : in.readObject();
         jobImmutableInformation = IOUtil.readData(in);
     }
 }

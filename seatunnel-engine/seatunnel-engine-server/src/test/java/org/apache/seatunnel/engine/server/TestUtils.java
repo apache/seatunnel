@@ -34,6 +34,7 @@ import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.connectors.seatunnel.console.sink.ConsoleSink;
 import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSource;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -47,6 +48,7 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalEdge;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 import org.apache.seatunnel.engine.server.process.JobProcessReplies;
+import org.apache.seatunnel.engine.server.process.ProcessBackend;
 
 import java.io.File;
 import java.io.IOException;
@@ -62,6 +64,24 @@ import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class TestUtils {
+    /**
+     * Temporarily bind an isolated backend to the same cluster member used by a thread-mode test.
+     */
+    public static AutoCloseable useProcessBackend(
+            TaskExecutionService service, ProcessBackend backend) {
+        Object previous =
+                ReflectionUtils.getField(service, TaskExecutionService.class, "execution")
+                        .orElseThrow();
+        ReflectionUtils.setField(
+                service,
+                TaskExecutionService.class,
+                "execution",
+                WorkerExecution.isolated(backend));
+        return () ->
+                ReflectionUtils.setField(
+                        service, TaskExecutionService.class, "execution", previous);
+    }
+
     // ServerSocket(0) selects from the OS ephemeral port range. Reusing that port as the base of a
     // Hazelcast range creates a race with outbound connections, especially on Windows CI.
     private static final int MIN_TEST_PORT = 10000;

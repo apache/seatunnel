@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
@@ -40,6 +41,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Verifies ownership of many task groups in a single master RPC. Groups are looked up per pipeline
@@ -71,6 +73,14 @@ public class CheckTaskGroupOwnershipOperation extends Operation
     public static class OwnershipClaim {
         TaskGroupLocation location;
         String sequence;
+        long executionId;
+        JobRunIdentity run;
+        UUID member;
+        boolean retained;
+
+        public OwnershipClaim forCallback() {
+            return new OwnershipClaim(location, sequence, executionId, run, member, true);
+        }
     }
 
     private List<OwnershipClaim> taskGroups;
@@ -91,7 +101,8 @@ public class CheckTaskGroupOwnershipOperation extends Operation
             Address caller = getCallerAddress();
             if (caller != null) {
                 CoordinatorService coordinator = server.getCoordinatorService();
-                if (coordinator == null) {
+                UUID owner = coordinator == null ? null : coordinator.currentMasterActivation();
+                if (owner == null) {
                     Arrays.fill(statuses, RETRYABLE);
                     response = statuses;
                     return;
@@ -121,7 +132,9 @@ public class CheckTaskGroupOwnershipOperation extends Operation
                         JobMaster master =
                                 masters.computeIfAbsent(jobId, coordinator::getJobMaster);
                         if (master == null) {
-                            if (restoring || coordinator.isJobRestoreInProgress()) {
+                            if (restoring
+                                    || coordinator.isJobRestoreInProgress()
+                                    || coordinator.isRecoveryUnresolved(jobId)) {
                                 markAll(statuses, indices, RETRYABLE);
                             }
                             continue;
@@ -130,13 +143,11 @@ public class CheckTaskGroupOwnershipOperation extends Operation
                         for (int idx : indices) {
                             pipelineGroups.add(taskGroups.get(idx));
                         }
-                        Set<OwnershipClaim> pipelineOwned =
-                                master.filterOwnedTaskGroups(
+                        Map<OwnershipClaim, Byte> decisions =
+                                master.checkTaskGroupOwnership(
                                         pipeline.getPipelineId(), pipelineGroups, caller);
                         for (int idx : indices) {
-                            if (pipelineOwned.contains(taskGroups.get(idx))) {
-                                statuses[idx] = OWNED;
-                            }
+                            statuses[idx] = decisions.getOrDefault(taskGroups.get(idx), REVOKED);
                         }
                     } catch (RuntimeException e) {
                         // Isolate transient lookup errors to this job only as RETRYABLE so healthy
@@ -150,6 +161,11 @@ public class CheckTaskGroupOwnershipOperation extends Operation
                                 pipeline.getPipelineId(),
                                 e);
                     }
+                }
+                // A miss on the retiring master cannot distinguish a deleted job from a
+                // coordinator whose maps have already been cleared. Discard positive replies too.
+                if (!owner.equals(coordinator.currentMasterActivation())) {
+                    Arrays.fill(statuses, RETRYABLE);
                 }
             }
         }
@@ -184,6 +200,10 @@ public class CheckTaskGroupOwnershipOperation extends Operation
             out.writeInt(group.getPipelineId());
             out.writeLong(group.getTaskGroupId());
             out.writeString(claim.getSequence());
+            out.writeLong(claim.getExecutionId());
+            claim.getRun().write(out);
+            out.writeObject(claim.getMember());
+            out.writeBoolean(claim.isRetained());
         }
     }
 
@@ -199,7 +219,11 @@ public class CheckTaskGroupOwnershipOperation extends Operation
             groups.add(
                     new OwnershipClaim(
                             new TaskGroupLocation(in.readLong(), in.readInt(), in.readLong()),
-                            in.readString()));
+                            in.readString(),
+                            in.readLong(),
+                            JobRunIdentity.read(in),
+                            in.readObject(),
+                            in.readBoolean()));
         }
         this.taskGroups = groups;
     }

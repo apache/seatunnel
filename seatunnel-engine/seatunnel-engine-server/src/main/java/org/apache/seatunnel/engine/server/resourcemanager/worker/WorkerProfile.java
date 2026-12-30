@@ -56,7 +56,7 @@ public class WorkerProfile implements IdentifiedDataSerializable {
 
     @Getter(AccessLevel.NONE)
     @Setter(AccessLevel.NONE)
-    private Map<String, String> admission;
+    private Map<String, String> metadata;
 
     private Address address;
 
@@ -101,18 +101,18 @@ public class WorkerProfile implements IdentifiedDataSerializable {
     }
 
     public boolean supportsProcessAdmission() {
-        return admission != null;
+        return metadata != null && metadata.containsKey(AVAILABLE);
     }
 
     /** Advertise both cold-start capacity and per-job exceptions for reuse or draining. */
     public void setProcessCapacity(int free, Set<Long> jobs, Set<Long> reusable, String reason) {
-        admission = new HashMap<>();
-        admission.put(AVAILABLE, Integer.toString(free));
+        metadata = new HashMap<>();
+        metadata.put(AVAILABLE, Integer.toString(free));
         if (reason != null) {
-            admission.put(REASON, reason);
+            metadata.put(REASON, reason);
         }
         for (long job : jobs) {
-            admission.put(PROCESS + job, Boolean.toString(reusable.contains(job)));
+            metadata.put(PROCESS + job, Boolean.toString(reusable.contains(job)));
         }
     }
 
@@ -121,44 +121,55 @@ public class WorkerProfile implements IdentifiedDataSerializable {
      * through the existing slot selection logic.
      */
     public boolean accepts(long jobId) {
-        if (admission == null) {
+        if (!supportsProcessAdmission()) {
             return true;
         }
-        String local = admission.get(PROCESS + jobId);
-        return local != null ? Boolean.parseBoolean(local) : !"0".equals(admission.get(AVAILABLE));
+        String local = metadata.get(PROCESS + jobId);
+        return local != null ? Boolean.parseBoolean(local) : !"0".equals(metadata.get(AVAILABLE));
     }
 
     public void recordProcessUsage(
             int reserved, long rejected, String member, long sequence, long age) {
-        admission.put(INSTANCE, member);
-        admission.put(SEQUENCE, Long.toString(sequence));
+        recordSnapshot(member, sequence);
         if (age >= 0) {
-            admission.put(SAMPLE_AGE, Long.toString(age));
+            metadata.put(SAMPLE_AGE, Long.toString(age));
         }
-        admission.put(RESERVED, Integer.toString(reserved));
-        admission.put(REJECTED, Long.toString(rejected));
+        metadata.put(RESERVED, Integer.toString(reserved));
+        metadata.put(REJECTED, Long.toString(rejected));
     }
 
-    /** A process-capacity snapshot is valid only for the member that produced it. */
-    public boolean isProcessSnapshotOf(UUID memberId) {
-        return admission != null
+    /** All slot mutations and periodic heartbeats share one sequence per Worker incarnation. */
+    public void recordSnapshot(String member, long sequence) {
+        if (metadata == null) {
+            metadata = new HashMap<>();
+        }
+        metadata.put(INSTANCE, member);
+        metadata.put(SEQUENCE, Long.toString(sequence));
+    }
+
+    public boolean hasSnapshotIdentity() {
+        return metadata != null && metadata.containsKey(INSTANCE);
+    }
+
+    public boolean isSnapshotOf(UUID memberId) {
+        return metadata != null
                 && memberId != null
-                && memberId.toString().equals(admission.get(INSTANCE));
+                && memberId.toString().equals(metadata.get(INSTANCE));
     }
 
     /** Sequence numbers are comparable only within the same worker incarnation. */
-    public boolean isNewerProcessSnapshotThan(WorkerProfile other) {
-        return admission != null
-                && other.admission != null
-                && admission.containsKey(INSTANCE)
-                && admission.get(INSTANCE).equals(other.admission.get(INSTANCE))
-                && Long.parseLong(admission.get(SEQUENCE))
-                        > Long.parseLong(other.admission.get(SEQUENCE));
+    public boolean isNewerSnapshotThan(WorkerProfile other) {
+        return metadata != null
+                && other.metadata != null
+                && metadata.containsKey(INSTANCE)
+                && metadata.get(INSTANCE).equals(other.metadata.get(INSTANCE))
+                && Long.parseLong(metadata.get(SEQUENCE))
+                        > Long.parseLong(other.metadata.get(SEQUENCE));
     }
 
     /** Export only worker totals. The per-job reuse set stays private to resource selection. */
     public Map<String, String> processSummary() {
-        if (admission == null) {
+        if (!supportsProcessAdmission()) {
             return null;
         }
         Map<String, String> result = new HashMap<>();
@@ -166,17 +177,17 @@ public class WorkerProfile implements IdentifiedDataSerializable {
                 new String[] {
                     AVAILABLE, RESERVED, REJECTED, REASON, INSTANCE, SEQUENCE, SAMPLE_AGE
                 }) {
-            if (admission.containsKey(key)) {
-                result.put(key.substring(PROCESS.length()), admission.get(key));
+            if (metadata.containsKey(key)) {
+                result.put(key.substring(PROCESS.length()), metadata.get(key));
             }
         }
         return result;
     }
 
     public String processRejection() {
-        return admission == null
+        return !supportsProcessAdmission()
                 ? null
-                : admission.getOrDefault(REASON, "local process cannot accept more slots");
+                : metadata.getOrDefault(REASON, "local process cannot accept more slots");
     }
 
     @Override
@@ -203,14 +214,14 @@ public class WorkerProfile implements IdentifiedDataSerializable {
             out.writeObject(unassignedSlot);
         }
         out.writeBoolean(dynamicSlot);
-        if (admission == null) {
+        if (metadata == null) {
             out.writeObject(attributes);
         } else {
             Map<String, String> wire = new HashMap<>();
             if (attributes != null) {
                 wire.putAll(attributes);
             }
-            wire.putAll(admission);
+            wire.putAll(metadata);
             out.writeObject(wire);
         }
         out.writeObject(systemLoadInfo);
@@ -233,16 +244,23 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         }
         dynamicSlot = in.readBoolean();
         attributes = in.readObject();
-        admission = null;
-        if (attributes != null && attributes.containsKey(AVAILABLE)) {
-            admission = new HashMap<>();
+        metadata = null;
+        if (attributes != null
+                && (attributes.containsKey(AVAILABLE)
+                        || (attributes.containsKey(INSTANCE)
+                                && attributes.containsKey(SEQUENCE)))) {
+            boolean process = attributes.containsKey(AVAILABLE);
+            metadata = new HashMap<>();
             attributes = new HashMap<>(attributes);
             attributes
                     .entrySet()
                     .removeIf(
                             entry -> {
-                                if (entry.getKey().startsWith(PROCESS)) {
-                                    admission.put(entry.getKey(), entry.getValue());
+                                String key = entry.getKey();
+                                if (INSTANCE.equals(key)
+                                        || SEQUENCE.equals(key)
+                                        || (process && key.startsWith(PROCESS))) {
+                                    metadata.put(entry.getKey(), entry.getValue());
                                     return true;
                                 }
                                 return false;

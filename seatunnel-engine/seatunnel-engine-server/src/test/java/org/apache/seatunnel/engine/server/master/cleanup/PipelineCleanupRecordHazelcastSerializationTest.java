@@ -39,6 +39,7 @@ import java.net.ServerSocket;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
@@ -107,6 +108,38 @@ class PipelineCleanupRecordHazelcastSerializationTest {
             Assertions.assertTrue(map2.replace(pipelineLocation, read, updated));
             Assertions.assertEquals(updated, map1.get(pipelineLocation));
             Assertions.assertTrue(map1.remove(pipelineLocation, map2.get(pipelineLocation)));
+
+            // The two attempts use the same worker and location. Losing A's first reply must
+            // neither suppress delivery to B nor let A's acknowledgement discharge B.
+            PipelineCleanupRecord.Target first =
+                    new PipelineCleanupRecord.Target(
+                            taskGroupLocation, 101L, workerAddress, "grant-a");
+            PipelineCleanupRecord.Target next =
+                    new PipelineCleanupRecord.Target(
+                            taskGroupLocation, 102L, workerAddress, "grant-b");
+            PipelineCleanupRecord a = record.withPendingExecutions(Set.of(first));
+            PipelineCleanupRecord b = record.withPendingExecutions(Set.of(next));
+            a.setSavepointEnd(true);
+            a.setMetricsImapCleaned(true);
+            b.setSavepointEnd(false);
+            b.setMetricsImapCleaned(false);
+            b.setAwaitingArchive(Set.of(next));
+            map1.put(pipelineLocation, a);
+            PipelineCleanupRecord original = map2.get(pipelineLocation);
+            Assertions.assertTrue(map2.replace(pipelineLocation, original, original.mergeFrom(b)));
+            Assertions.assertFalse(map1.remove(pipelineLocation, a));
+            PipelineCleanupRecord both = map1.get(pipelineLocation);
+            Assertions.assertEquals(Set.of(first, next), both.getPendingExecutions());
+            Assertions.assertEquals(Set.of(next), both.getAwaitingArchive());
+            Assertions.assertFalse(both.isSavepointEnd());
+            Assertions.assertFalse(both.isMetricsImapCleaned());
+            Assertions.assertEquals(both, both.afterArchive(Set.of(first)));
+            Assertions.assertFalse(both.isCleaned());
+            Assertions.assertTrue(
+                    map1.replace(pipelineLocation, both, both.withPendingExecutions(Set.of(next))));
+            Assertions.assertEquals(
+                    Set.of(next), map2.get(pipelineLocation).getPendingExecutions());
+            Assertions.assertTrue(map2.remove(pipelineLocation, b));
         } finally {
             instance1.shutdown();
             instance2.shutdown();

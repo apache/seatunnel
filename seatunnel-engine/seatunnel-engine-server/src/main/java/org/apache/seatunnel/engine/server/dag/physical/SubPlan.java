@@ -389,9 +389,7 @@ public class SubPlan {
         try {
             RetryUtils.retryWithException(
                     () -> {
-                        jobMaster.enqueuePipelineCleanupIfNeeded(
-                                getPipelineLocation(), pipelineStatus);
-                        jobMaster.savePipelineMetricsToHistory(getPipelineLocation());
+                        jobMaster.finishPipelineMetrics(getPipelineLocation(), pipelineStatus);
                         try {
                             jobMaster.removeMetricsContext(getPipelineLocation(), pipelineStatus);
                         } catch (Throwable e) {
@@ -424,7 +422,7 @@ public class SubPlan {
         vertices.addAll(getCoordinatorVertexList());
         for (PhysicalVertex vertex : vertices) {
             long group = vertex.getTaskGroupLocation().getTaskGroupId();
-            Long execution = vertex.executionForCheckpoint();
+            Long execution = vertex.currentDeploymentId();
             if (execution == null
                     || execution < 0
                     || executions.put(group, group + ":" + execution) != null) {
@@ -525,10 +523,49 @@ public class SubPlan {
         this.cancelRequested = true;
     }
 
-    /** Reattach terminal callbacks without replaying DEPLOYING on the new master. */
-    synchronized void resumeCancellation() {
-        cancelPipeline();
-        startSubPlanStateProcess();
+    /** Never drive a stale CREATED or DEPLOYING state while recovering a durable cancellation. */
+    void resumeCancellation() {
+        markCancelRequested();
+        cancelCheckpointCoordinator();
+        do {
+            synchronized (this) {
+                try {
+                    if (!jobMaster.isActive() || !prepareCancellation()) {
+                        return;
+                    }
+                } catch (RuntimeException unavailable) {
+                    if (!ExceptionUtil.isOperationNeedRetryException(unavailable)) {
+                        throw unavailable;
+                    }
+                    log.warn("Retrying cancellation of {}", pipelineFullName, unavailable);
+                    continue;
+                }
+                startSubPlanStateProcess();
+                return;
+            }
+        } while (jobMaster.awaitStartupRetry());
+    }
+
+    /** Retry just the state change, never the vertex callbacks. A lost reply is safe to re-read. */
+    private boolean prepareCancellation() {
+        while (true) {
+            PipelineStatus current = (PipelineStatus) runningJobStateIMap.get(pipelineLocation);
+            if (current == null) {
+                jobMaster.interrupt();
+                return false;
+            }
+            if (current.isEndState()
+                    || current == PipelineStatus.FAILING
+                    || current == PipelineStatus.CANCELING) {
+                currPipelineStatus = current;
+                return true;
+            }
+            updateStateTimestamps(PipelineStatus.CANCELING);
+            if (runningJobStateIMap.replace(pipelineLocation, current, PipelineStatus.CANCELING)) {
+                currPipelineStatus = PipelineStatus.CANCELING;
+                return true;
+            }
+        }
     }
 
     public synchronized void cancelPipeline() {
@@ -683,6 +720,17 @@ public class SubPlan {
                 return true;
             }
         }
+    }
+
+    /** A restart owns the entire transition, including reset, backoff and deployment. */
+    private boolean restartAfterFailure() {
+        if (!jobMaster.isNeedRestore() || !prepareRestorePipeline()) {
+            return false;
+        }
+        jobMaster.releasePipelineResource(this);
+        jobMaster.preApplyResources(this);
+        restorePipeline();
+        return true;
     }
 
     /** restore the pipeline when pipeline failed or canceled by error. */
@@ -896,15 +944,22 @@ public class SubPlan {
                                 });
                     }
 
-                    updatePipelineState(PipelineStatus.DEPLOYING);
+                    // The ownership write can outlive leadership. Leave transferred slots
+                    // for the new master without issuing a deployment from this runner.
+                    if (jobMaster.isActive()) {
+                        updatePipelineState(PipelineStatus.DEPLOYING);
+                    }
                 } catch (Exception e) {
-                    makePipelineFailing(e);
+                    if (jobMaster.isActive()) {
+                        makePipelineFailing(e);
+                    }
                 }
                 break;
             case DEPLOYING:
                 coordinatorVertexList.forEach(
                         task -> {
-                            if (task.getExecutionState().equals(ExecutionState.CREATED)) {
+                            if (jobMaster.isActive()
+                                    && task.getExecutionState().equals(ExecutionState.CREATED)) {
                                 task.startPhysicalVertex();
                                 task.makeTaskGroupDeploy();
                             }
@@ -912,7 +967,8 @@ public class SubPlan {
 
                 physicalVertexList.forEach(
                         task -> {
-                            if (task.getExecutionState().equals(ExecutionState.CREATED)) {
+                            if (jobMaster.isActive()
+                                    && task.getExecutionState().equals(ExecutionState.CREATED)) {
                                 task.startPhysicalVertex();
                                 task.makeTaskGroupDeploy();
                             }
@@ -939,10 +995,10 @@ public class SubPlan {
                 break;
             case FAILED:
             case CANCELED:
-                if (checkNeedRestore(state) && prepareRestorePipeline()) {
-                    jobMaster.releasePipelineResource(this);
-                    jobMaster.preApplyResources(this);
-                    restorePipeline();
+                if (checkNeedRestore(state)
+                        && jobMaster
+                                .getPhysicalPlan()
+                                .tryRestartPipeline(this::restartAfterFailure)) {
                     return;
                 }
                 subPlanDone(state);

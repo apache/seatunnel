@@ -773,11 +773,12 @@ use a separate bounded queue with up to 16 concurrent handlers per child.
 An unconfirmed cleanup keeps the local reservation. Blocking tasks complete fallback `close()`
 before reporting terminal status, so a non-last group cannot leave an old sink `close()` racing
 with a replacement while a sibling keeps the JVM alive.
-The worker allows a group 30 seconds to finish cleanup, starting at the first task failure
-notification or cancellation acknowledgement for that execution. A later message cannot extend
-the deadline. If the group is still active at the next lease check after the deadline, the
-worker revokes the child lease. A failure notification alone does not release the slot.
-This stops all groups of that job on the worker. Other jobs keep running.
+The child JVM gives each execution 30 seconds to finish local cleanup after the first failure
+or cancellation. Repeated cancellation does not restart the clock. Once cleanup completes, time
+spent delivering the result and metrics does not count against this limit. A failed task does
+not release its slot until the worker can account for the execution. If cleanup is still stuck
+at the next lease check after the deadline, the child stops all groups of that job on this
+worker. Other jobs keep running.
 Normally finished task groups (such as an
 idle-closed unbounded reader) stay retained for late checkpoint callbacks until explicit
 `CleanTaskGroupContextOperation` cleanup retires the last retained group, and the worker retains
@@ -827,20 +828,34 @@ destination that rejects stale writers when duplicate effects are unacceptable.
 
 Use this mode only for testing. Each direction of the local control channel allows up to
 256 pending requests (`184` ordinary, `64` reserved for checkpoint callbacks and master
-acknowledgements, and `8` reserved for lease and control commands) with independent outbound
-byte budgets (`32 MiB` for ordinary requests, `64 MiB` for checkpoint payloads up to the
-`64 MiB` maximum single-frame size, and `64 MiB` for lease, control, and reply frames) and
-a `60`-second request timeout. Each request counts against its byte budget until the peer
-replies. Nested requests in the same direction share that budget.
+acknowledgements, and `8` reserved for lease and control commands). Failure notices and terminal
+results each have a dedicated slot. The child sends the result and final metrics together. The
+worker acknowledges them locally before reporting to the master. If the encoded message exceeds
+the negotiated frame limit (at most 64 MiB) including its header, the child reports the actual task state without the oversized
+sample. The last available sample may be incomplete.
+
+The worker reserves channel capacity once per local job, starting with its first slot.
+At startup the two JVMs agree on a frame limit F of 4 to 64 MiB. Each direction allows
+F/2 for ordinary requests, F for checkpoint messages, another F shared by large replies and
+terminal overflow, and 1 MiB for control traffic and small replies. Both directions together
+plus headroom for decoding and queued work cost 7F + 2 MiB per channel. This is a reservation,
+not an upfront allocation. The worker divides half its heap across its process capacity.
+If a channel would fall below the minimum, fewer jobs can start. A child allows up to three
+quarters of its heap for this calculation. For example, a 192 MiB child supports at most
+20 MiB per checkpoint message, including the header. The worker can lower that limit further.
+A large message gives independent small messages a chance to pass at 64 KiB boundaries.
+Only complete messages are delivered. Each request retains its byte allowance until the peer
+releases the message. Nested requests in the same direction share that budget.
 Returning restored source splits to the enumerator and assigning splits to readers use
-the same 64 MiB budget as checkpoint messages. These requests can wait up to five seconds for
+the negotiated checkpoint budget. These requests can wait up to five seconds for
 available bytes. Allow room for serialization overhead and concurrent messages.
-For a capacity of N job JVMs, allow for up to N × 320 MiB
+For a capacity of N job JVMs, allow for up to N × 322 MiB
 of worst-case queued IPC payloads across both directions and N × 256 pending parent requests,
 excluding serialization overhead, handler memory and thread stacks. Exceeding an individual
 request's byte limit or class byte budget fails only that request while keeping the channel
-open; timing out or losing the pipe closes the channel and stops that job process. Validate
-your plugins, state sizes and restore behavior before rollout.
+open. A request times out after 60 seconds. A timeout alone does not prove that the peer
+rejected the request. Loss of the pipe or persistent failure to drain it stops the job JVM.
+Validate your plugins, state sizes and restore behavior before rollout.
 To revert, drain workers, remove the cgroup, admission and load protection settings, set `job-process-limit` to `0` and restart.
 
 For MySQL CDC into JDBC, check the sink's transaction mode before testing recovery.

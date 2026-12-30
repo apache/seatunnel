@@ -32,7 +32,9 @@ import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SinkWriter.Context;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSinkWriter;
 import org.apache.seatunnel.api.sink.event.WriterCloseEvent;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableCommitInfo;
 import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSinkCommitter;
 import org.apache.seatunnel.api.sink.multitablesink.MultiTableSinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -46,9 +48,9 @@ import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.event.JobEventListener;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.ConnectorMetricsCalcContext;
-import org.apache.seatunnel.engine.server.process.JobProcessLease;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.context.SinkWriterContext;
 import org.apache.seatunnel.engine.server.task.error.DefaultErrorSinkWriter;
@@ -114,6 +116,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     private SinkWriter<T, CommitInfoT, StateT> writer;
     private Context writerContext;
     private boolean processWriterCloseStarted;
+    private final TaskExecutionLease lease;
 
     private transient Optional<Serializer<CommitInfoT>> commitInfoSerializer;
     private transient Optional<Serializer<StateT>> writerStateSerializer;
@@ -177,6 +180,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             CompletableFuture<Void> completableFuture,
             MetricsContext metricsContext) {
         super(sinkAction, runningTask, completableFuture);
+        this.lease = TaskExecutionLease.forTask(runningTask);
         this.sinkAction = sinkAction;
         this.indexID = indexID;
         this.taskLocation = taskLocation;
@@ -288,7 +292,6 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             }
             processWriterCloseStarted = true;
         }
-        JobProcessLease.check();
         writer.close();
         drainCollectedTerminalWriteOutcomes();
         flushDeferredTerminalWriteOutcomes();
@@ -370,9 +373,19 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             boolean measure = runningTask != null && runningTask.isObservabilityEnabled();
             long start = measure ? System.nanoTime() : 0L;
             try {
-                JobProcessLease.check();
+                TaskExecutionLease permission = lease.checkpoint(checkpointId, commit);
+                permission.awaitPermission();
                 if (commit) {
-                    committer.get().commit(Collections.singletonList(info));
+                    SinkCommitter<?> target = committer.get();
+                    if (target instanceof MultiTableSinkCommitter
+                            && permission != TaskExecutionLease.UNRESTRICTED) {
+                        ((MultiTableSinkCommitter) target)
+                                .commit(
+                                        Collections.singletonList((MultiTableCommitInfo) info),
+                                        permission::awaitPermission);
+                    } else {
+                        committer.get().commit(Collections.singletonList(info));
+                    }
                 } else {
                     committer.get().abort(Collections.singletonList(info));
                 }
@@ -450,11 +463,14 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                         eventListener,
                         stageRowErrorCollector);
         if (states.isEmpty()) {
-            JobProcessLease.check();
+            lease.awaitPermission();
             this.writer = sinkAction.getSink().createWriter(writerContext);
         } else {
-            JobProcessLease.check();
+            lease.awaitPermission();
             this.writer = sinkAction.getSink().restoreWriter(writerContext, states);
+        }
+        if (writer instanceof MultiTableSinkWriter && lease != TaskExecutionLease.UNRESTRICTED) {
+            ((MultiTableSinkWriter) writer).setWriterAccessCheck(lease::awaitPermission);
         }
         this.deferTerminalWriteOutcomes = writerContext.isDeferredTerminalWriteOutcomesEnabled();
         wrapWriterIfNeed();
@@ -603,8 +619,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                         seaTunnelTask.getExecutionContext().getClassLoaderService(),
                         metricsContext,
                         eventListener);
-        JobProcessLease.check();
-        writer.open();
+        writer.open(lease);
         return (ErrorSinkRowWriter<T>) new SynchronizedErrorSinkRowWriter<>(writer);
     }
 
@@ -613,7 +628,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         long writeStartNs = metricsEnabled ? System.nanoTime() : 0L;
         boolean asyncMultiTableWriter = isAsyncMultiTableWriter();
         ErrorHandlingSinkWriter.WriteOutcome writeOutcome;
-        JobProcessLease.check();
+        lease.awaitPermission();
         if (writer instanceof ErrorHandlingSinkWriter) {
             writeOutcome =
                     ((ErrorHandlingSinkWriter<T, CommitInfoT, StateT>) writer)
@@ -825,7 +840,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     private void processSignal(Signal signal) throws Exception {
         if (signal instanceof FlushSignal && writerContext.getFlushAction() != null) {
             try {
-                JobProcessLease.check();
+                lease.awaitPermission();
                 writerContext.getFlushAction().run();
                 drainCollectedTerminalWriteOutcomes();
                 flushDeferredTerminalWriteOutcomes();
@@ -865,7 +880,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         if (barrier.snapshot()) {
             try {
                 long prepareStartNs = metricsEnabled ? System.nanoTime() : 0L;
-                JobProcessLease.check();
+                lease.awaitPermission();
                 Optional<CommitInfoT> info = writer.prepareCommit(barrier.getId());
                 drainCollectedTerminalWriteOutcomes();
                 flushDeferredTerminalWriteOutcomes();
@@ -874,7 +889,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                     sinkPrepareCommitNs.inc(System.nanoTime() - prepareStartNs);
                 }
 
-                JobProcessLease.check();
+                lease.awaitPermission();
                 List<StateT> states = writer.snapshotState(barrier.getId());
                 if (!writerStateSerializer.isPresent()) {
                     runningTask.addState(
@@ -932,7 +947,6 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
 
     private void abortPreparedWriter(Exception originalException) {
         try {
-            JobProcessLease.check();
             writer.abortPrepare();
         } catch (RuntimeException abortException) {
             originalException.addSuppressed(abortException);
@@ -940,7 +954,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     }
 
     private void processSchemaChangeEvent(SchemaChangeEvent event) throws IOException {
-        JobProcessLease.check();
+        lease.awaitPermission();
         if (writer instanceof SupportSchemaEvolutionSinkWriter) {
             ((SupportSchemaEvolutionSinkWriter) writer).applySchemaChange(event);
         } else {

@@ -21,21 +21,30 @@ import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 
+import lombok.extern.slf4j.Slf4j;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
-/** One startup attempt, confined to its launching thread until handed to the manager. */
-final class JobProcessLauncher {
+/** Owns startup and termination of one local JVM. It never decides which tasks may run. */
+@Slf4j
+final class ProcessDriver {
     private final long jobId;
-    Path leaf;
-    Process process;
+    private final String session;
+    private Path leaf;
+    private Process process;
+    private volatile boolean stopping;
     // No OS resources have been allocated yet. Once forked, this also waits for OS exit.
-    CompletionStage<Boolean> cleanup = CompletableFuture.completedFuture(true);
+    private CompletionStage<Boolean> cleanup = CompletableFuture.completedFuture(true);
 
-    JobProcessLauncher(long jobId) {
+    ProcessDriver(long jobId, String session) {
+        this.session = session;
         this.jobId = jobId;
     }
 
@@ -61,46 +70,87 @@ final class JobProcessLauncher {
             check.verify();
             process = JobProcessReplies.start(builder, leaf);
         } catch (IOException | RuntimeException | Error error) {
-            cleanup = CompletableFuture.completedFuture(remove(leaf));
+            cleanup =
+                    CompletableFuture.completedFuture(
+                            leaf == null || JobProcessCgroup.remove(leaf));
             throw error;
         }
-        // Install the exit observer before any fallible bootstrap. Never drain the cgroup
-        // on the JDK process reaper thread, other jobs must still observe their own exits.
-        final Path group = leaf;
+        // If neither observer can be installed, retain the charge until OS death is verified.
+        cleanup = CompletableFuture.completedFuture(false);
         try {
-            cleanup =
-                    process.onExit()
-                            .thenApplyAsync(ignored -> remove(group), CompletableFuture.EXECUTOR);
-        } catch (RuntimeException | Error error) {
-            // Do not release a charge on a signal alone. If installing the normal observer
-            // failed, keep tracking this process through its handle until it actually exits.
-            cleanup = CompletableFuture.completedFuture(false);
+            cleanup = ProcessWatch.observe(process, leaf);
+        } catch (RuntimeException | Error failure) {
             try {
-                cleanup =
-                        process.toHandle()
-                                .onExit()
-                                .thenApplyAsync(
-                                        ignored -> remove(group), CompletableFuture.EXECUTOR);
+                cleanup = ProcessWatch.observeHandle(process, leaf);
             } catch (RuntimeException | Error fallbackFailure) {
-                error.addSuppressed(fallbackFailure);
+                failure.addSuppressed(fallbackFailure);
             }
-            // The manager aborts the launch and tracks OS liveness if both observers failed.
-            throw error;
+            throw failure;
         }
         SupplierWithException<InputStream, IOException> replies = JobProcessReplies.worker(process);
-        JobProcessRunner.writeSettings(config, group, process.getOutputStream());
+        JobProcessRunner.writeSettings(config, leaf, session, process.getOutputStream());
         return replies;
     }
 
-    /** Called by the manager on any failure before a Child takes ownership of the process. */
-    void abort() {
-        if (process != null && process.isAlive()) {
-            process.destroyForcibly();
+    Path leaf() {
+        return leaf;
+    }
+
+    Process process() {
+        return process;
+    }
+
+    CompletionStage<Boolean> cleanup() {
+        return cleanup;
+    }
+
+    void disconnected(Throwable failure) {
+        if (!stopping && process.isAlive()) {
+            log.warn("Closing job {} JVM {} after channel loss", jobId, process.pid(), failure);
+            abort();
         }
     }
 
-    private static boolean remove(Path group) {
-        return group == null || JobProcessCgroup.remove(group);
+    /** Before a channel exists there is no graceful shutdown protocol. */
+    void abort() {
+        if (process != null && process.isAlive()) {
+            process.toHandle().destroyForcibly();
+        }
+    }
+
+    /** Graceful shutdown must keep stdin open. EOF is interpreted as loss of the parent. */
+    boolean release(JobProcessChannel channel, boolean published) {
+        stopping = true;
+        try {
+            if (published && process.isAlive()) {
+                try {
+                    channel.request("shutdown");
+                } catch (RuntimeException failure) {
+                    log.warn("Cannot request shutdown of job JVM {}", jobId, failure);
+                    abort();
+                }
+            }
+            if (!published || !process.waitFor(3, TimeUnit.SECONDS)) {
+                abort();
+                process.waitFor(3, TimeUnit.SECONDS);
+            }
+        } catch (InterruptedException interrupted) {
+            abort();
+            Thread.currentThread().interrupt();
+        } finally {
+            channel.close();
+        }
+        if (process.isAlive()) {
+            return false;
+        }
+        try {
+            return Boolean.TRUE.equals(cleanup.toCompletableFuture().get(3, TimeUnit.SECONDS));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException failure) {
+            log.warn("Exit observer still owns cleanup for job {}", jobId, failure);
+        }
+        return false;
     }
 
     private ProcessBuilder command(int heapMb, int port, long haltMillis) {

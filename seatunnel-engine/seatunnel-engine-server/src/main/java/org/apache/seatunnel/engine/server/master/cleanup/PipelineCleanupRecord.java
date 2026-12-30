@@ -29,10 +29,9 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import lombok.Value;
 
 import java.io.IOException;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -43,17 +42,80 @@ import java.util.Set;
 @AllArgsConstructor
 public class PipelineCleanupRecord implements IdentifiedDataSerializable {
 
+    // Negative counts were never valid except -1 (null). Keep the legacy byte order untouched
+    // until a scoped target is actually added, including after deserialization for IMap CAS.
+    private static final int EXECUTION_TARGETS = -2;
+
+    @Value
+    public static class Target {
+        TaskGroupLocation location;
+        long executionId;
+        Address worker;
+        String sequence;
+    }
+
     private PipelineLocation pipelineLocation;
     private PipelineStatus finalStatus;
     private boolean savepointEnd;
 
-    private Map<TaskGroupLocation, Address> taskGroups = new HashMap<>();
-    private Set<TaskGroupLocation> cleanedTaskGroups = new HashSet<>();
+    private Map<TaskGroupLocation, Address> taskGroups = new LinkedHashMap<>();
+    private Set<TaskGroupLocation> cleanedTaskGroups = new LinkedHashSet<>();
     private boolean metricsImapCleaned;
 
     private long createTimeMillis;
     private long lastAttemptTimeMillis;
     private int attemptCount;
+    private Set<Target> pendingExecutions = new LinkedHashSet<>();
+    private Set<Target> awaitingArchive = new LinkedHashSet<>();
+
+    public PipelineCleanupRecord(
+            PipelineLocation location,
+            PipelineStatus status,
+            boolean savepoint,
+            Map<TaskGroupLocation, Address> destinations,
+            Set<TaskGroupLocation> cleaned,
+            boolean metricsCleaned,
+            long created,
+            long attempted,
+            int attempts) {
+        this(
+                location,
+                status,
+                savepoint,
+                destinations,
+                cleaned,
+                metricsCleaned,
+                created,
+                attempted,
+                attempts,
+                new LinkedHashSet<>(),
+                new LinkedHashSet<>());
+    }
+
+    /** Preserve attempts at the same location independently until each one is acknowledged. */
+    public PipelineCleanupRecord withPendingExecutions(Set<Target> pending) {
+        Set<Target> blocked = new LinkedHashSet<>(awaitingArchive);
+        blocked.retainAll(pending);
+        return new PipelineCleanupRecord(
+                pipelineLocation,
+                finalStatus,
+                savepointEnd,
+                taskGroups,
+                cleanedTaskGroups,
+                metricsImapCleaned,
+                createTimeMillis,
+                lastAttemptTimeMillis,
+                attemptCount,
+                new LinkedHashSet<>(pending),
+                blocked);
+    }
+
+    /** Release only this attempt's samples after the history write has succeeded. */
+    public PipelineCleanupRecord afterArchive(Set<Target> archived) {
+        PipelineCleanupRecord result = withPendingExecutions(pendingExecutions);
+        result.awaitingArchive.removeAll(archived);
+        return result;
+    }
 
     @Override
     public int getFactoryId() {
@@ -71,6 +133,17 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
         out.writeString(finalStatus == null ? null : finalStatus.name());
         out.writeBoolean(savepointEnd);
 
+        if (!pendingExecutions.isEmpty()) {
+            out.writeInt(EXECUTION_TARGETS);
+            out.writeInt(pendingExecutions.size());
+            for (Target target : pendingExecutions) {
+                out.writeObject(target.location);
+                out.writeLong(target.executionId);
+                out.writeObject(target.worker);
+                out.writeString(target.sequence);
+                out.writeBoolean(awaitingArchive.contains(target));
+            }
+        }
         if (taskGroups == null) {
             out.writeInt(-1);
         } else {
@@ -106,6 +179,32 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
         // Hazelcast compares serialized values for conditional replace and remove. Preserve
         // both wire orders so a record read from the map still matches its stored bytes.
         int taskGroupsSize = in.readInt();
+        pendingExecutions = new LinkedHashSet<>();
+        awaitingArchive = new LinkedHashSet<>();
+        if (taskGroupsSize == EXECUTION_TARGETS) {
+            int count = in.readInt();
+            if (count <= 0) {
+                throw new IOException("Invalid execution cleanup target count " + count);
+            }
+            for (int i = 0; i < count; i++) {
+                Target target =
+                        new Target(
+                                in.readObject(), in.readLong(), in.readObject(), in.readString());
+                if (target.location == null
+                        || !pipelineLocation.equals(target.location.getPipelineLocation())
+                        || target.worker == null
+                        || !pendingExecutions.add(target)) {
+                    throw new IOException("Invalid cleanup target for " + pipelineLocation);
+                }
+                if (in.readBoolean()) {
+                    awaitingArchive.add(target);
+                }
+            }
+            taskGroupsSize = in.readInt();
+        }
+        if (taskGroupsSize < -1) {
+            throw new IOException("Unknown pipeline cleanup format " + taskGroupsSize);
+        }
         if (taskGroupsSize >= 0) {
             taskGroups = new LinkedHashMap<>(taskGroupsSize);
             for (int i = 0; i < taskGroupsSize; i++) {
@@ -134,7 +233,8 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
     }
 
     public boolean isCleaned() {
-        return metricsImapCleaned
+        return pendingExecutions.isEmpty()
+                && metricsImapCleaned
                 && taskGroups != null
                 && cleanedTaskGroups != null
                 && cleanedTaskGroups.containsAll(taskGroups.keySet());
@@ -154,7 +254,7 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
         if (other == null) {
             return this;
         }
-        Map<TaskGroupLocation, Address> mergedTaskGroups = new HashMap<>();
+        Map<TaskGroupLocation, Address> mergedTaskGroups = new LinkedHashMap<>();
         if (this.taskGroups != null) {
             mergedTaskGroups.putAll(this.taskGroups);
         }
@@ -162,7 +262,7 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
             mergedTaskGroups.putAll(other.taskGroups);
         }
 
-        Set<TaskGroupLocation> mergedCleaned = new HashSet<>();
+        Set<TaskGroupLocation> mergedCleaned = new LinkedHashSet<>();
         if (this.cleanedTaskGroups != null) {
             mergedCleaned.addAll(this.cleanedTaskGroups);
         }
@@ -176,13 +276,25 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
                                 ? this.pipelineLocation
                                 : other.pipelineLocation,
                         other.finalStatus != null ? other.finalStatus : this.finalStatus,
-                        this.savepointEnd || other.savepointEnd,
+                        other.savepointEnd,
                         mergedTaskGroups,
                         mergedCleaned,
                         this.metricsImapCleaned || other.metricsImapCleaned,
                         this.createTimeMillis != 0 ? this.createTimeMillis : other.createTimeMillis,
                         Math.max(this.lastAttemptTimeMillis, other.lastAttemptTimeMillis),
                         Math.max(this.attemptCount, other.attemptCount));
+        merged.pendingExecutions.addAll(pendingExecutions);
+        merged.pendingExecutions.addAll(other.pendingExecutions);
+        merged.awaitingArchive.addAll(awaitingArchive);
+        for (Target target : other.awaitingArchive) {
+            // Redelivery must not re-close the gate for an already archived target.
+            if (!pendingExecutions.contains(target)) {
+                merged.awaitingArchive.add(target);
+            }
+        }
+        if (!pendingExecutions.containsAll(other.pendingExecutions)) {
+            merged.metricsImapCleaned = other.metricsImapCleaned;
+        }
         return merged;
     }
 }

@@ -76,6 +76,223 @@ import static org.awaitility.Awaitility.await;
 
 public class MultiTableSinkWriterTest {
 
+    private static void assertRevokedClose(MultiTableSinkWriter writer) {
+        IOException failure = Assertions.assertThrows(IOException.class, writer::close);
+        Assertions.assertTrue(MultiTableSinkWriter.WriterAccessException.causedByDenial(failure));
+    }
+
+    @Test
+    void waitingQueueCannotResumeAfterAnotherQueueRevokesTheWriter() throws Exception {
+        SinkIdentifier first = SinkIdentifier.of("test.shared", 0);
+        SinkIdentifier second = SinkIdentifier.of("test.shared", 1);
+        RecordingSinkWriter left = new RecordingSinkWriter(false);
+        RecordingSinkWriter right = new RecordingSinkWriter(false);
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(first, left, second, right),
+                        2,
+                        Map.of(
+                                first,
+                                new TestSinkWriterContext(),
+                                second,
+                                new TestSinkWriterContext()));
+        CompletableFuture<Void> resume = new CompletableFuture<>();
+        CompletableFuture<Void> revoke = new CompletableFuture<>();
+        CountDownLatch checking = new CountDownLatch(1);
+        AtomicBoolean firstCheck = new AtomicBoolean(true);
+        IllegalStateException revoked = new IllegalStateException("second queue lost permission");
+        writer.setWriterAccessCheck(
+                () -> {
+                    if (firstCheck.getAndSet(false)) {
+                        checking.countDown();
+                        resume.join();
+                    } else {
+                        revoke.join();
+                        throw revoked;
+                    }
+                });
+        try {
+            writer.write(buildRow("test.shared", 0));
+            Assertions.assertTrue(checking.await(5, TimeUnit.SECONDS));
+            writer.write(buildRow("test.shared", 1));
+            revoke.complete(null);
+            await().atMost(5, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                IOException failure =
+                                        Assertions.assertThrows(
+                                                IOException.class,
+                                                () -> writer.write(buildRow("test.shared", 0)));
+                                Assertions.assertSame(revoked, failure.getCause().getCause());
+                            });
+        } finally {
+            revoke.complete(null);
+            resume.complete(null);
+            assertRevokedClose(writer);
+        }
+        Assertions.assertEquals(0, left.getWriteCount());
+        Assertions.assertEquals(0, right.getWriteCount());
+    }
+
+    @Test
+    void queuedRowCannotWriteAfterRevocation() throws Exception {
+        SinkIdentifier id = SinkIdentifier.of("test.queued", 0);
+        BlockingSuccessSinkWriter child = new BlockingSuccessSinkWriter();
+        AtomicBoolean allowed = new AtomicBoolean(true);
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(id, child), 1, Map.of(id, new TestSinkWriterContext()));
+        IllegalStateException revoked = new IllegalStateException("revoked");
+        writer.setWriterAccessCheck(
+                () -> {
+                    if (!allowed.get()) {
+                        throw revoked;
+                    }
+                });
+        try {
+            writer.write(buildRow("test.queued", 1));
+            Assertions.assertTrue(child.awaitWriteStarted());
+            writer.write(buildRow("test.queued", 2));
+            allowed.set(false);
+            child.releaseWrite();
+            IOException failure =
+                    Assertions.assertThrows(IOException.class, () -> writer.prepareCommit(1L));
+            Assertions.assertSame(revoked, failure.getCause().getCause());
+            Assertions.assertEquals(1, child.getWriteCount(), "write count after revocation");
+        } finally {
+            child.releaseWrite();
+            assertRevokedClose(writer);
+        }
+    }
+
+    @Test
+    void revocationIsFatalEvenWhenTablesCanBeIsolated() throws Exception {
+        SinkIdentifier id = SinkIdentifier.of("test.retry", 0);
+        RetryableWriteSinkWriter target = new RetryableWriteSinkWriter(1);
+        IllegalStateException revoked = new IllegalStateException("ownership lost");
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(id, target),
+                        1,
+                        Map.of(id, new TestSinkWriterContext()),
+                        MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
+                        JobMode.BATCH,
+                        2,
+                        0);
+        try {
+            writer.setWriterAccessCheck(
+                    () -> {
+                        if (target.getWriteCount() == 1) {
+                            throw revoked;
+                        }
+                    });
+            IOException failure =
+                    Assertions.assertThrows(
+                            IOException.class,
+                            () -> {
+                                writer.write(buildRow("test.retry", 1));
+                                writer.prepareCommit(1L);
+                            });
+            Assertions.assertSame(revoked, failure.getCause().getCause());
+            Assertions.assertEquals(1, target.getWriteCount());
+        } finally {
+            assertRevokedClose(writer);
+        }
+    }
+
+    @Test
+    void revocationInterruptsRetryAndDiscardsQueuedRowsBeforeCleanup() throws Exception {
+        SinkIdentifier id = SinkIdentifier.of("test.backoff", 0);
+        AtomicBoolean allowed = new AtomicBoolean(true);
+        AtomicInteger aborts = new AtomicInteger();
+        AtomicInteger closes = new AtomicInteger();
+        CompletableFuture<Thread> started = new CompletableFuture<>();
+        RecordingSinkWriter child =
+                new RecordingSinkWriter(true) {
+                    @Override
+                    public void write(SeaTunnelRow row) {
+                        started.complete(Thread.currentThread());
+                        super.write(row);
+                    }
+
+                    @Override
+                    public void abortPrepare() {
+                        aborts.incrementAndGet();
+                    }
+
+                    @Override
+                    public void close() {
+                        closes.incrementAndGet();
+                    }
+                };
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(id, child),
+                        1,
+                        Map.of(id, new TestSinkWriterContext()),
+                        MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
+                        JobMode.BATCH,
+                        2,
+                        30);
+        writer.setWriterAccessCheck(
+                () -> {
+                    if (!allowed.get()) {
+                        throw new IllegalStateException("ownership lost");
+                    }
+                });
+        try {
+            writer.write(buildRow("test.backoff", 1));
+            Thread consumer = started.get(5, TimeUnit.SECONDS);
+            writer.write(buildRow("test.backoff", 2));
+            await().atMost(5, TimeUnit.SECONDS)
+                    .until(() -> consumer.getState() == Thread.State.TIMED_WAITING);
+            allowed.set(false);
+            RuntimeException failure =
+                    Assertions.assertTimeoutPreemptively(
+                            Duration.ofSeconds(3),
+                            () ->
+                                    Assertions.assertThrows(
+                                            RuntimeException.class, writer::abortPrepare));
+            Assertions.assertTrue(
+                    MultiTableSinkWriter.WriterAccessException.causedByDenial(failure));
+            Assertions.assertEquals(1, aborts.get());
+        } finally {
+            assertRevokedClose(writer);
+        }
+        Assertions.assertEquals(1, closes.get());
+        Assertions.assertEquals(1, child.getWriteCount());
+    }
+
+    @Test
+    void timerCannotFlushRevokedWriter() throws Exception {
+        SinkIdentifier id = SinkIdentifier.of("test.timer", 0);
+        SinkContextProxy proxy = new SinkContextProxy(0, 1, new TestSinkWriterContext());
+        AtomicBoolean flushed = new AtomicBoolean();
+        proxy.registerFlushAction(() -> flushed.set(true));
+        IllegalStateException revoked = new IllegalStateException("ownership lost");
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(id, new TestSinkWriter()),
+                        1,
+                        Map.of(id, proxy),
+                        MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
+                        JobMode.BATCH);
+        try {
+            writer.setWriterAccessCheck(
+                    () -> {
+                        throw revoked;
+                    });
+            Exception failure =
+                    Assertions.assertThrows(
+                            MultiTableSinkWriter.WriterAccessException.class,
+                            () -> writer.aggregatedFlush(Map.of(id, proxy)));
+            Assertions.assertSame(revoked, failure.getCause());
+            Assertions.assertFalse(flushed.get());
+        } finally {
+            assertRevokedClose(writer);
+        }
+    }
+
     @Test
     public void testPrepareCommitState() throws IOException {
         int threads = 50;
@@ -1076,6 +1293,160 @@ public class MultiTableSinkWriterTest {
         onlyWriter.releaseWrite();
         Assertions.assertTrue(successReported.await(1, TimeUnit.SECONDS));
         Assertions.assertSame(row, reportedRow.get());
+    }
+
+    @Test
+    void schemaBarrierChecksPermissionBeforeLegacyCallback() throws IOException {
+        SchemaChangeEvent change = createAddColumnEvent();
+        SinkIdentifier id = SinkIdentifier.of(change.tablePath().getFullName(), 0);
+        LegacySchemaEvolutionSinkWriter child = new LegacySchemaEvolutionSinkWriter();
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(id, child),
+                        1,
+                        Map.of(id, new TestSinkWriterContext()),
+                        MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
+                        JobMode.BATCH,
+                        2,
+                        0);
+        writer.setWriterAccessCheck(
+                () -> {
+                    throw new IllegalStateException("revoked");
+                });
+        try {
+            Exception failed =
+                    Assertions.assertThrows(
+                            Exception.class, () -> writer.applySchemaChange(change));
+            Assertions.assertTrue(
+                    MultiTableSinkWriter.WriterAccessException.causedByDenial(failed));
+            Assertions.assertEquals(0, child.appliedCount.get());
+        } finally {
+            assertRevokedClose(writer);
+        }
+    }
+
+    @Test
+    void revocationStopsParallelPrepareRetryAndSubsequentSnapshot() throws IOException {
+        SinkIdentifier first = SinkIdentifier.of("db.a", 0);
+        SinkIdentifier second = SinkIdentifier.of("db.b", 1);
+        SnapshotRetrySinkWriter snapshot = new SnapshotRetrySinkWriter(1);
+        PrepareCommitRetrySinkWriter prepare = new PrepareCommitRetrySinkWriter(1);
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(first, snapshot, second, prepare),
+                        2,
+                        Map.of(
+                                first,
+                                new TestSinkWriterContext(),
+                                second,
+                                new TestSinkWriterContext()),
+                        MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
+                        JobMode.BATCH,
+                        2,
+                        30);
+        writer.setWriterAccessCheck(
+                () -> {
+                    if (prepare.getPrepareCommitCount() > 0) {
+                        throw new IllegalStateException("revoked");
+                    }
+                });
+        try {
+            RuntimeException failed =
+                    Assertions.assertTimeoutPreemptively(
+                            Duration.ofSeconds(3),
+                            () ->
+                                    Assertions.assertThrows(
+                                            RuntimeException.class,
+                                            () -> writer.prepareCommit(1L)));
+            Assertions.assertTrue(
+                    MultiTableSinkWriter.WriterAccessException.causedByDenial(failed));
+            Assertions.assertEquals(1, prepare.getPrepareCommitCount());
+            IOException rejected =
+                    Assertions.assertThrows(IOException.class, () -> writer.snapshotState(1L));
+            Assertions.assertTrue(
+                    MultiTableSinkWriter.WriterAccessException.causedByDenial(rejected));
+            Assertions.assertEquals(0, snapshot.getSnapshotAttemptCount());
+        } finally {
+            assertRevokedClose(writer);
+        }
+    }
+
+    @Test
+    void revokedSnapshotDoesNotWaitForTheRetryInterval() throws IOException {
+        SnapshotRetrySinkWriter child = new SnapshotRetrySinkWriter(1);
+        SinkIdentifier id = SinkIdentifier.of("test.snapshot", 0);
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(id, child),
+                        1,
+                        Map.of(id, new TestSinkWriterContext()),
+                        MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
+                        JobMode.BATCH,
+                        2,
+                        30);
+        writer.setWriterAccessCheck(
+                () -> {
+                    if (child.getSnapshotAttemptCount() > 0) {
+                        throw new IllegalStateException("revoked");
+                    }
+                });
+        try {
+            Exception failure =
+                    Assertions.assertTimeoutPreemptively(
+                            Duration.ofSeconds(3),
+                            () ->
+                                    Assertions.assertThrows(
+                                            Exception.class, () -> writer.snapshotState(1L)));
+            Assertions.assertTrue(
+                    MultiTableSinkWriter.WriterAccessException.causedByDenial(failure));
+            Assertions.assertEquals(1, child.getSnapshotAttemptCount());
+        } finally {
+            assertRevokedClose(writer);
+        }
+    }
+
+    @Test
+    void revokedSchemaChangeWakesAnOtherwiseEmptyBarrier() throws IOException {
+        SchemaChangeEvent change = createAddColumnEvent();
+        SinkIdentifier id = SinkIdentifier.of(change.tablePath().getFullName(), 0);
+        AtomicInteger attempts = new AtomicInteger();
+        TestSinkWriter child =
+                new TestSinkWriter() {
+                    @Override
+                    public void applySchemaChange(SchemaChangeEvent event) {
+                        attempts.incrementAndGet();
+                        throw new IllegalStateException("retryable schema change");
+                    }
+                };
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(id, child),
+                        1,
+                        Map.of(id, new TestSinkWriterContext()),
+                        MultiTableFailurePolicy.CONTINUE_OTHER_TABLES,
+                        JobMode.BATCH,
+                        2,
+                        30);
+        writer.setWriterAccessCheck(
+                () -> {
+                    if (attempts.get() > 0) {
+                        throw new IllegalStateException("revoked");
+                    }
+                });
+        try {
+            Exception failure =
+                    Assertions.assertTimeoutPreemptively(
+                            Duration.ofSeconds(3),
+                            () ->
+                                    Assertions.assertThrows(
+                                            Exception.class,
+                                            () -> writer.applySchemaChange(change)));
+            Assertions.assertTrue(
+                    MultiTableSinkWriter.WriterAccessException.causedByDenial(failure));
+            Assertions.assertEquals(1, attempts.get());
+        } finally {
+            assertRevokedClose(writer);
+        }
     }
 
     @Test

@@ -559,10 +559,9 @@ public class JobCheckpointIsolationIT {
                                         groups.stream()
                                                 .allMatch(
                                                         group ->
-                                                                tasks.getProcesses()
-                                                                                .pendingTerminalExecution(
-                                                                                        group)
-                                                                        == null));
+                                                                Boolean.FALSE.equals(
+                                                                        tasks.probeExecution(
+                                                                                group))));
             }
         } finally {
             cancelQuietly(job);
@@ -977,7 +976,7 @@ public class JobCheckpointIsolationIT {
                     workerNode.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             Assertions.assertEquals(
                     processLimit > 0,
-                    workerServer.getTaskExecutionService().getProcesses() != null);
+                    workerServer.getTaskExecutionService().getSlotAdmission() != null);
             awaitClusterSize(masterNode, processLimit > 0 ? 3 : 2);
 
             if (processLimit > 0) {

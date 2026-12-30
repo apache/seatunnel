@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
@@ -70,6 +71,7 @@ public class ResourceRequestHandler {
     private static final int MAX_RETRY_TIMES = 3;
 
     private final long jobId;
+    private final JobRunIdentity run;
     // A handler is scoped to one pre-application attempt. Each index is a distinct allocation.
     private final String requestPrefix = UUID.randomUUID().toString();
 
@@ -112,6 +114,25 @@ public class ResourceRequestHandler {
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy,
             Supplier<Collection<WorkerProfile>> candidateWorkers) {
+        this(
+                jobId,
+                resourceProfile,
+                registerWorker,
+                resourceManager,
+                slotAllocationStrategy,
+                candidateWorkers,
+                null);
+    }
+
+    ResourceRequestHandler(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            ConcurrentMap<Address, WorkerProfile> registerWorker,
+            AbstractResourceManager resourceManager,
+            SlotAllocationStrategy slotAllocationStrategy,
+            Supplier<Collection<WorkerProfile>> candidateWorkers,
+            JobRunIdentity run) {
+        this.run = run;
         this.candidateWorkers = candidateWorkers;
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
@@ -269,7 +290,7 @@ public class ResourceRequestHandler {
             // Only callers supplying their own registry need a separate update.
             if (registerWorker != resourceManager.getRegisterWorker()
                     && fresh != null
-                    && resourceManager.acceptsProcessSnapshot(fresh)) {
+                    && resourceManager.acceptsSnapshot(fresh)) {
                 registerWorker.put(address, fresh);
             }
         }
@@ -351,7 +372,8 @@ public class ResourceRequestHandler {
                                     r,
                                     !workerProfile.supportsProcessAdmission()
                                             ? null
-                                            : requestPrefix + ":" + i),
+                                            : requestPrefix + ":" + i,
+                                    run),
                             workerProfile.getAddress());
         } catch (Throwable sendError) {
             releaseReservation.run();
@@ -377,7 +399,7 @@ public class ResourceRequestHandler {
                                                 slotAndWorkerProfile.getSlotProfile());
                                         // A reply from the old process cannot satisfy this request,
                                         // even if its address now belongs to a live replacement.
-                                        if (!resourceManager.acceptsProcessSnapshot(
+                                        if (!resourceManager.acceptsSnapshot(
                                                 slotAndWorkerProfile.getWorkerProfile())) {
                                             resourceManager.recordRequestSlotOperationNoSlot(
                                                     elapsedMillis);
@@ -465,8 +487,9 @@ public class ResourceRequestHandler {
         List<ResourceProfile> needApplyResource =
                 needApplyIndex.stream().map(resourceProfile::get).collect(Collectors.toList());
         resourceManager.findNewWorker(needApplyResource, tags);
-        resourceManager
-                .applyResources(jobId, needApplyResource, tags)
+        (run == null
+                        ? resourceManager.applyResources(jobId, needApplyResource, tags)
+                        : resourceManager.applyResources(jobId, needApplyResource, tags, run))
                 .whenComplete(
                         withTryCatch(
                                 LOGGER,

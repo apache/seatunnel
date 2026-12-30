@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.server.task;
 
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableAggregatedCommitInfo;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSinkAggregatedCommitter;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
@@ -29,8 +31,8 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
-import org.apache.seatunnel.engine.server.process.JobProcessLease;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
@@ -91,6 +93,11 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
     private CompletableFuture<Void> completableFuture;
 
     private volatile boolean receivedSinkWriter;
+
+    // Notifications are serialized per committer. Once the connector has been called, an
+    // exception cannot distinguish a lost reply from a failed commit. Never submit it again.
+    private transient Long unresolvedCommit;
+    private transient Long completedThrough;
 
     public SinkAggregatedCommitterTask(
             long jobID,
@@ -273,9 +280,8 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                                                         aggregatedCommitInfoSerializer.deserialize(
                                                                 bytes)))
                         .collect(Collectors.toList());
-        JobProcessLease.check();
-        List<AggregatedCommitInfoT> commit =
-                aggregatedCommitter.restoreCommit(aggregatedCommitInfos);
+        TaskExecutionLease permission = TaskExecutionLease.forTask(this);
+        List<?> commit = commit(aggregatedCommitInfos, true, permission);
         if (CollectionUtils.isNotEmpty(commit)) {
             log.error("aggregated committer error: {}", commit.size());
             throw new CheckpointException(CheckpointCloseReason.AGGREGATE_COMMIT_ERROR);
@@ -304,31 +310,82 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
     }
 
     @Override
-    public void notifyCheckpointComplete(long checkpointId) throws Exception {
-        List<AggregatedCommitInfoT> aggregatedCommitInfo = new ArrayList<>();
-        checkpointBarrierCounter.keySet().removeIf(key -> key <= checkpointId);
+    public synchronized void notifyCheckpointComplete(long checkpointId) throws Exception {
+        if (completedThrough != null && checkpointId <= completedThrough) {
+            return;
+        }
+        requireKnownCommitOutcome();
+        TaskExecutionLease permission =
+                TaskExecutionLease.forTask(this).checkpoint(checkpointId, true);
+        // A rejected notification must not consume the pending transaction.
+        permission.awaitPermission();
+        List<AggregatedCommitInfoT> pending = new ArrayList<>();
         checkpointCommitInfoMap.forEach(
-                (key, value) -> {
-                    if (key > checkpointId) {
-                        return;
+                (id, infos) -> {
+                    if (id <= checkpointId) {
+                        pending.addAll(infos);
                     }
-                    aggregatedCommitInfo.addAll(value);
-                    checkpointCommitInfoMap.remove(key);
-                    commitInfoCache.remove(key);
                 });
-        JobProcessLease.check();
-        List<AggregatedCommitInfoT> commit = aggregatedCommitter.commit(aggregatedCommitInfo);
-        tryClose(checkpointId);
-        if (!CollectionUtils.isEmpty(commit)) {
-            log.error("aggregated committer error: {}", commit.size());
+        TaskExecutionLease beforeCommit =
+                () -> {
+                    permission.awaitPermission();
+                    unresolvedCommit = checkpointId;
+                };
+        List<?> rejected = commit(pending, false, beforeCommit);
+        if (CollectionUtils.isNotEmpty(rejected)) {
+            log.error("aggregated committer error: {}", rejected.size());
             throw new CheckpointException(CheckpointCloseReason.AGGREGATE_COMMIT_ERROR);
+        }
+        completedThrough = checkpointId;
+        unresolvedCommit = null;
+        checkpointBarrierCounter.keySet().removeIf(id -> id <= checkpointId);
+        checkpointCommitInfoMap.keySet().removeIf(id -> id <= checkpointId);
+        commitInfoCache.keySet().removeIf(id -> id <= checkpointId);
+        tryClose(checkpointId);
+    }
+
+    private void requireKnownCommitOutcome() {
+        if (unresolvedCommit != null) {
+            throw new IllegalStateException(
+                    "Unresolved aggregate commit for checkpoint "
+                            + unresolvedCommit
+                            + " on task "
+                            + taskLocation);
         }
     }
 
+    /**
+     * Each notification has its own permission. Recovery must call restoreCommit on every table.
+     */
+    @SuppressWarnings("unchecked")
+    private List<?> commit(
+            List<AggregatedCommitInfoT> infos, boolean restore, TaskExecutionLease lease)
+            throws IOException {
+        if (aggregatedCommitter instanceof MultiTableSinkAggregatedCommitter
+                && lease != TaskExecutionLease.UNRESTRICTED) {
+            MultiTableSinkAggregatedCommitter tables =
+                    (MultiTableSinkAggregatedCommitter) aggregatedCommitter;
+            List<MultiTableAggregatedCommitInfo> commits =
+                    (List<MultiTableAggregatedCommitInfo>) (List<?>) infos;
+            return restore
+                    ? tables.restoreCommit(commits, lease::awaitPermission)
+                    : tables.commit(commits, lease::awaitPermission);
+        }
+        lease.awaitPermission();
+        return restore
+                ? aggregatedCommitter.restoreCommit(infos)
+                : aggregatedCommitter.commit(infos);
+    }
+
     @Override
-    public void notifyCheckpointAborted(long checkpointId) throws Exception {
-        JobProcessLease.check();
-        aggregatedCommitter.abort(checkpointCommitInfoMap.get(checkpointId));
+    public synchronized void notifyCheckpointAborted(long checkpointId) throws Exception {
+        if (completedThrough != null && checkpointId <= completedThrough) {
+            return;
+        }
+        requireKnownCommitOutcome();
+        List<AggregatedCommitInfoT> pending = checkpointCommitInfoMap.get(checkpointId);
+        TaskExecutionLease.forTask(this).checkpoint(checkpointId, false).awaitPermission();
+        aggregatedCommitter.abort(pending);
         checkpointCommitInfoMap.remove(checkpointId);
         commitInfoCache.remove(checkpointId);
         checkpointBarrierCounter.remove(checkpointId);

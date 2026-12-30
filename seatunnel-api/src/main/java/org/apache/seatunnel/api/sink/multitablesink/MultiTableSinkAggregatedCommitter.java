@@ -72,7 +72,14 @@ public class MultiTableSinkAggregatedCommitter
     @Override
     public List<MultiTableAggregatedCommitInfo> commit(
             List<MultiTableAggregatedCommitInfo> aggregatedCommitInfo) throws IOException {
-        return commitPerTable(aggregatedCommitInfo, false);
+        return commit(aggregatedCommitInfo, () -> {});
+    }
+
+    /** Scope permission to this notification, including every underlying table. */
+    public List<MultiTableAggregatedCommitInfo> commit(
+            List<MultiTableAggregatedCommitInfo> aggregatedCommitInfo, Runnable checkAccess)
+            throws IOException {
+        return commitPerTable(aggregatedCommitInfo, false, checkAccess);
     }
 
     // Restore must reach each table's restoreCommit, which may treat already-resolved commits
@@ -80,11 +87,20 @@ public class MultiTableSinkAggregatedCommitter
     @Override
     public List<MultiTableAggregatedCommitInfo> restoreCommit(
             List<MultiTableAggregatedCommitInfo> aggregatedCommitInfo) throws IOException {
-        return commitPerTable(aggregatedCommitInfo, true);
+        return restoreCommit(aggregatedCommitInfo, () -> {});
+    }
+
+    /** Scope permission to this notification, including every underlying table. */
+    public List<MultiTableAggregatedCommitInfo> restoreCommit(
+            List<MultiTableAggregatedCommitInfo> aggregatedCommitInfo, Runnable checkAccess)
+            throws IOException {
+        return commitPerTable(aggregatedCommitInfo, true, checkAccess);
     }
 
     private List<MultiTableAggregatedCommitInfo> commitPerTable(
-            List<MultiTableAggregatedCommitInfo> aggregatedCommitInfo, boolean restore)
+            List<MultiTableAggregatedCommitInfo> aggregatedCommitInfo,
+            boolean restore,
+            Runnable checkAccess)
             throws IOException {
         List<MultiTableAggregatedCommitInfo> errorList = new ArrayList<>();
         for (String sinkIdentifier : aggCommitters.keySet()) {
@@ -99,6 +115,7 @@ public class MultiTableSinkAggregatedCommitter
                                                         .get(sinkIdentifier))
                                 .filter(Objects::nonNull)
                                 .collect(Collectors.toList());
+                checkAccess.run();
                 List errCommitList =
                         restore
                                 ? sinkCommitter.restoreCommit(commitInfo)

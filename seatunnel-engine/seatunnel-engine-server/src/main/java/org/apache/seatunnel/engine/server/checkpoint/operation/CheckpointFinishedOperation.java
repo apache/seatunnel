@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 
@@ -37,6 +38,9 @@ public class CheckpointFinishedOperation extends CheckpointNotificationOperation
 
     @Override
     void notifyTask(Task task) throws Exception {
+        TaskExecutionLease.forTask(task)
+                .checkpoint(getCheckpointId(), isSuccessful())
+                .awaitPermission();
         if (isSuccessful()) {
             task.notifyCheckpointComplete(getCheckpointId());
         } else {

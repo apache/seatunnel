@@ -36,6 +36,12 @@ public class MultiTableSinkCommitter implements SinkCommitter<MultiTableCommitIn
     @Override
     public List<MultiTableCommitInfo> commit(List<MultiTableCommitInfo> commitInfos)
             throws IOException {
+        return commit(commitInfos, () -> {});
+    }
+
+    /** The execution permit belongs to this notification only. Recheck it for every table. */
+    public List<MultiTableCommitInfo> commit(
+            List<MultiTableCommitInfo> commitInfos, Runnable checkAccess) throws IOException {
         for (String sinkIdentifier : sinkCommitters.keySet()) {
             SinkCommitter<?> sinkCommitter = sinkCommitters.get(sinkIdentifier);
             if (sinkCommitter != null) {
@@ -53,6 +59,7 @@ public class MultiTableSinkCommitter implements SinkCommitter<MultiTableCommitIn
                                                                                         sinkIdentifier)))
                                 .map(Map.Entry::getValue)
                                 .collect(Collectors.toList());
+                checkAccess.run();
                 sinkCommitter.commit(commitInfo);
             }
         }

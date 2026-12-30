@@ -27,19 +27,20 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-/**
- * This operation is only to notice the {@link
- * org.apache.seatunnel.engine.server.TaskExecutionService} to cancel the task. After the final task
- * is cancelled, the {@link org.apache.seatunnel.engine.server.TaskExecutionService} will notified
- * JobMaster
- */
+/** Close the original allocation before deciding whether the master must wait for a terminal. */
 public class CancelTaskOperation extends TracingOperation implements IdentifiedDataSerializable {
     private TaskGroupLocation taskGroupLocation;
+    private long expectedExecutionId;
+    private String sequence;
+    private transient boolean active;
 
     public CancelTaskOperation() {}
 
-    public CancelTaskOperation(TaskGroupLocation taskGroupLocation) {
+    public CancelTaskOperation(
+            TaskGroupLocation taskGroupLocation, long expectedExecutionId, String sequence) {
+        this.sequence = sequence;
         this.taskGroupLocation = taskGroupLocation;
+        this.expectedExecutionId = expectedExecutionId;
     }
 
     @Override
@@ -55,7 +56,17 @@ public class CancelTaskOperation extends TracingOperation implements IdentifiedD
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        server.getTaskExecutionService().cancelTaskGroup(taskGroupLocation);
+        var tasks = server.getTaskExecutionService();
+        tasks.closeAllocation(sequence, taskGroupLocation, expectedExecutionId);
+        active = Boolean.TRUE.equals(tasks.probeExecution(taskGroupLocation, expectedExecutionId));
+        if (active) {
+            tasks.cancelTaskGroup(taskGroupLocation, expectedExecutionId);
+        }
+    }
+
+    @Override
+    public Object getResponse() {
+        return active;
     }
 
     @Override
@@ -67,11 +78,15 @@ public class CancelTaskOperation extends TracingOperation implements IdentifiedD
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
         out.writeObject(taskGroupLocation);
+        out.writeLong(expectedExecutionId);
+        out.writeString(sequence);
     }
 
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
         taskGroupLocation = in.readObject();
+        expectedExecutionId = in.readLong();
+        sequence = in.readString();
     }
 }

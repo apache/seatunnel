@@ -18,8 +18,12 @@
 package org.apache.seatunnel.engine.server.task;
 
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableAggregatedCommitInfo;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableCommitInfo;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSinkAggregatedCommitter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
@@ -28,11 +32,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class SinkAggregatedCommitterTaskTest {
 
@@ -56,7 +63,10 @@ public class SinkAggregatedCommitterTaskTest {
         task =
                 new SinkAggregatedCommitterTask<>(
                         1L, taskLocation, mockSinkAction, mockAggregatedCommitter);
+        initializeCaches(task);
+    }
 
+    private static void initializeCaches(SinkAggregatedCommitterTask<?, ?> task) throws Exception {
         // Initialize internal maps via reflection since init() requires more setup
         Field commitInfoCacheField =
                 SinkAggregatedCommitterTask.class.getDeclaredField("commitInfoCache");
@@ -72,6 +82,109 @@ public class SinkAggregatedCommitterTaskTest {
                 SinkAggregatedCommitterTask.class.getDeclaredField("checkpointCommitInfoMap");
         checkpointCommitInfoMapField.setAccessible(true);
         checkpointCommitInfoMapField.set(task, new java.util.concurrent.ConcurrentHashMap<>());
+    }
+
+    @Test
+    void permissionLostAtCommitRetainsTheWholeTransaction() throws Exception {
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        task.setTaskExecutionContext(context);
+        var checks = new AtomicInteger();
+        Mockito.when(context.getExecutionLease())
+                .thenReturn(
+                        () -> {
+                            if (checks.incrementAndGet() == 2) {
+                                throw new IllegalStateException("revoked just before commit");
+                            }
+                        });
+        task.receivedWriterCommitInfo(12L, "writer");
+        getCheckpointBarrierCounter().put(12L, 1);
+        getCheckpointCommitInfoMap().put(12L, Collections.singletonList("transaction"));
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> task.notifyCheckpointComplete(12L));
+        Mockito.verify(mockAggregatedCommitter, Mockito.never()).commit(Mockito.anyList());
+        Assertions.assertTrue(getCheckpointCommitInfoMap().containsKey(12L));
+        Assertions.assertTrue(getCommitInfoCache().containsKey(12L));
+        Assertions.assertTrue(getCheckpointBarrierCounter().containsKey(12L));
+        task.notifyCheckpointComplete(12L);
+        Mockito.verify(mockAggregatedCommitter).commit(Collections.singletonList("transaction"));
+    }
+
+    @Test
+    void unknownCommitCannotBeAcknowledgedByAnEmptyReplay() throws Exception {
+        getCheckpointCommitInfoMap().put(12L, Collections.singletonList("transaction"));
+        Mockito.when(mockAggregatedCommitter.commit(Collections.singletonList("transaction")))
+                .thenThrow(new IOException("lost commit reply"));
+        Assertions.assertThrows(IOException.class, () -> task.notifyCheckpointComplete(12L));
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> task.notifyCheckpointComplete(12L));
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> task.notifyCheckpointAborted(12L));
+        Mockito.verify(mockAggregatedCommitter, Mockito.never()).abort(Mockito.any());
+        Mockito.verify(mockAggregatedCommitter).commit(Mockito.anyList());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void revokedBeforeFirstTableAllowsSafeRetryButPartialCommitCannotReplay() throws Exception {
+        SinkAggregatedCommitter<String, String> first = Mockito.mock(SinkAggregatedCommitter.class);
+        SinkAggregatedCommitter<String, String> second =
+                Mockito.mock(SinkAggregatedCommitter.class);
+        Map<String, SinkAggregatedCommitter<?, ?>> tables = new LinkedHashMap<>();
+        tables.put("a", first);
+        tables.put("b", second);
+        SinkAction<SeaTunnelRow, ?, MultiTableCommitInfo, MultiTableAggregatedCommitInfo> action =
+                Mockito.mock(SinkAction.class);
+        var location = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 1);
+        var multi =
+                new SinkAggregatedCommitterTask<>(
+                        1L, location, action, new MultiTableSinkAggregatedCommitter(tables));
+        initializeCaches(multi);
+        pendingCommits(multi)
+                .put(
+                        13L,
+                        List.of(
+                                new MultiTableAggregatedCommitInfo(
+                                        Map.of("a", "first", "b", "second"))));
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        multi.setTaskExecutionContext(context);
+        AtomicInteger remaining = new AtomicInteger(1);
+        Mockito.when(context.getExecutionLease())
+                .thenReturn(
+                        () -> {
+                            if (remaining.getAndDecrement() <= 0) {
+                                throw new IllegalStateException("revoked at table");
+                            }
+                        });
+        // First grant covers only notification admission. No connector has started.
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> multi.notifyCheckpointComplete(13L));
+        Mockito.verifyNoInteractions(first, second);
+        // A fresh grant covers admission and table A. Losing B now forbids a replay.
+        remaining.set(2);
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> multi.notifyCheckpointComplete(13L));
+        Mockito.verify(first).commit(List.of("first"));
+        remaining.set(10);
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> multi.notifyCheckpointComplete(13L));
+        Mockito.verifyNoMoreInteractions(first, second);
+    }
+
+    @Test
+    void deniedCheckpointCannotDiscardPendingCommit() throws Exception {
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        task.setTaskExecutionContext(context);
+        Mockito.when(context.getExecutionLease())
+                .thenReturn(
+                        () -> {
+                            throw new IllegalStateException("expired");
+                        });
+        List<String> pending = Collections.singletonList("transaction");
+        getCheckpointCommitInfoMap().put(11L, pending);
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> task.notifyCheckpointComplete(11L));
+        Mockito.verify(mockAggregatedCommitter, Mockito.never()).commit(Mockito.anyList());
+        Assertions.assertEquals(pending, getCheckpointCommitInfoMap().get(11L));
     }
 
     @Test
@@ -249,10 +362,15 @@ public class SinkAggregatedCommitterTaskTest {
         return (Map<Long, Integer>) field.get(task);
     }
 
-    @SuppressWarnings("unchecked")
     private ConcurrentMap<Long, List<String>> getCheckpointCommitInfoMap() throws Exception {
+        return pendingCommits(task);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> ConcurrentMap<Long, List<T>> pendingCommits(
+            SinkAggregatedCommitterTask<?, T> task) throws Exception {
         Field field = SinkAggregatedCommitterTask.class.getDeclaredField("checkpointCommitInfoMap");
         field.setAccessible(true);
-        return (ConcurrentMap<Long, List<String>>) field.get(task);
+        return (ConcurrentMap<Long, List<T>>) field.get(task);
     }
 }

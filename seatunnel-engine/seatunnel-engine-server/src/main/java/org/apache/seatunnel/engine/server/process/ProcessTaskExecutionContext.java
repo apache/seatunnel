@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
@@ -37,12 +38,22 @@ import java.util.concurrent.CompletionStage;
  * restoration, and error counters through the owning worker's {@link JobProcessChannel}.
  */
 public final class ProcessTaskExecutionContext extends TaskExecutionContext {
-    private final JobProcessChannel channel;
+    private final TaskIpc commands;
+    private final TaskExecutionLease lease;
 
     ProcessTaskExecutionContext(
-            Task task, TaskExecutionService taskExecutionService, JobProcessChannel channel) {
+            Task task,
+            TaskExecutionService taskExecutionService,
+            TaskIpc commands,
+            TaskExecutionLease lease) {
         super(task, null, null, taskExecutionService);
-        this.channel = channel;
+        this.commands = commands;
+        this.lease = java.util.Objects.requireNonNull(lease);
+    }
+
+    @Override
+    public TaskExecutionLease getExecutionLease() {
+        return lease;
     }
 
     @Override
@@ -57,12 +68,12 @@ public final class ProcessTaskExecutionContext extends TaskExecutionContext {
 
     @Override
     public <E> CompletionStage<E> sendToMaster(Operation operation) {
-        return channel.sendToMaster(operation);
+        return commands.sendToMaster(operation);
     }
 
     @Override
     public <E> CompletionStage<E> sendToMember(Operation operation, Address memberID) {
-        return channel.sendToMember(operation, memberID);
+        return commands.sendToMember(operation, memberID);
     }
 
     @Override

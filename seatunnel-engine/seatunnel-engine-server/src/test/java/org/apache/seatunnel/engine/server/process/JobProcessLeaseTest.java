@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.process;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -37,12 +38,73 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation.OWNED;
+import static org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation.RETRYABLE;
+import static org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation.REVOKED;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JobProcessLeaseTest {
+    @Test
+    void lateGrantsCannotRenewAReplacedExecutionOrReopenAWriter() {
+        long duration = TimeUnit.SECONDS.toNanos(10);
+        ExecutionLeases leases = new ExecutionLeases(duration, 3 * duration);
+        var a = new TaskGroupLocation(19L, 1, 1L);
+        var b = new TaskGroupLocation(19L, 2, 1L);
+        var old = leases.begin(a, 11);
+        var sibling = leases.begin(b, 21);
+        long sent = System.nanoTime();
+        old.apply(false, OWNED, sent, sent);
+        sibling.apply(false, OWNED, sent, sent);
+        old.awaitPermission();
+        var activeCheckpoint = old.checkpoint(5, true);
+        leases.finish(a, 11, true);
+        old.apply(false, OWNED, sent, System.nanoTime());
+        assertThrows(CancellationException.class, old::awaitPermission);
+        assertThrows(CancellationException.class, activeCheckpoint::awaitPermission);
+        long retained = System.nanoTime();
+        old.apply(true, OWNED, retained, retained);
+        var callback = old.checkpoint(5, true);
+        callback.awaitPermission();
+        assertThrows(CancellationException.class, old::awaitPermission);
+
+        var replacement = leases.begin(a, 12);
+        long next = System.nanoTime();
+        replacement.apply(false, OWNED, next, next);
+        leases.finish(a, 11, false);
+        old.apply(true, OWNED, retained, System.nanoTime());
+        assertThrows(CancellationException.class, callback::awaitPermission);
+        replacement.awaitPermission();
+        sibling.awaitPermission();
+        leases.finish(a, 12, true);
+        long revoked = System.nanoTime();
+        replacement.apply(true, REVOKED, revoked, revoked);
+        replacement.apply(true, OWNED, revoked, revoked);
+        assertThrows(
+                CancellationException.class, replacement.checkpoint(7, false)::awaitPermission);
+        sibling.awaitPermission();
+    }
+
+    @Test
+    void cleanupDeadlineFollowsTheDeploymentAndStopsBeforeDelivery() {
+        JobProcessLease lease = new JobProcessLease(100, 0, () -> {});
+        var first =
+                new org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture<Void>();
+        var second =
+                new org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture<Void>();
+        long secondNanos = TimeUnit.SECONDS.toNanos(1);
+        lease.watchCleanup(first, 0);
+        lease.watchCleanup(second, secondNanos);
+        first.complete(null);
+        lease.watchCleanup(second, 29 * secondNanos);
+        assertFalse(lease.cleanupExpired(30 * secondNanos));
+        assertTrue(lease.cleanupExpired(31 * secondNanos));
+        second.completeExceptionally(new CancellationException());
+        assertFalse(lease.cleanupExpired(60 * secondNanos));
+    }
+
     @Test
     void queuedRepliesCannotResurrectAnExpiredWriter() {
         JobProcessLease lease = new JobProcessLease(100, 0, () -> {});
@@ -241,5 +303,27 @@ class JobProcessLeaseTest {
         stuckLease.watch(stuckChannel);
         assertTrue(stuckTerminated.get());
         assertTrue(stuckLease.remaining(System.nanoTime()) <= 0);
+    }
+
+    @Test
+    void delayedFirstCallbackGrantDoesNotReviveExpiredOrRevokedGrants() {
+        long duration = TimeUnit.SECONDS.toNanos(5);
+        long limit = 3 * duration;
+        var leases = new ExecutionLeases(duration, limit);
+        var group = new TaskGroupLocation(21L, 1, 1L);
+        var permission = leases.begin(group, 11);
+        long start = System.nanoTime();
+        permission.apply(false, OWNED, start, start);
+        leases.finish(group, 11, true);
+        var callback = permission.checkpoint(42, true);
+        long afterDelay = System.nanoTime() + limit;
+        permission.apply(true, RETRYABLE, afterDelay, afterDelay);
+        assertThrows(CancellationException.class, permission::awaitPermission);
+        permission.apply(true, OWNED, afterDelay, afterDelay);
+        callback.awaitPermission();
+        long expired = afterDelay + limit;
+        permission.apply(true, RETRYABLE, expired, expired);
+        permission.apply(true, OWNED, expired, expired);
+        assertThrows(CancellationException.class, callback::awaitPermission);
     }
 }

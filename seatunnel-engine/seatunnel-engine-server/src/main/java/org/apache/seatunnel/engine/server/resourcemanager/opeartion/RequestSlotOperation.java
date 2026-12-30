@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
@@ -35,6 +36,7 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     private long jobID;
     // Only peers advertising process admission use the extended operation type.
     private String requestId;
+    private JobRunIdentity run;
     private SlotAndWorkerProfile result;
 
     public RequestSlotOperation() {}
@@ -49,13 +51,20 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         this.requestId = requestId;
     }
 
+    public RequestSlotOperation(
+            long jobID, ResourceProfile resourceProfile, String requestId, JobRunIdentity run) {
+        this(jobID, resourceProfile, requestId);
+        this.run = run;
+    }
+
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
         result =
                 requestId == null
                         ? server.getSlotService().requestSlot(jobID, resourceProfile)
-                        : server.getSlotService().requestSlot(jobID, resourceProfile, requestId);
+                        : server.getSlotService()
+                                .requestSlot(jobID, resourceProfile, requestId, run);
     }
 
     @Override
@@ -65,6 +74,10 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         out.writeLong(jobID);
         if (requestId != null) {
             out.writeString(requestId);
+            out.writeBoolean(run != null);
+            if (run != null) {
+                run.write(out);
+            }
         }
     }
 
@@ -80,6 +93,7 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         jobID = in.readLong();
         if (requestId != null) {
             requestId = in.readString();
+            run = in.readBoolean() ? JobRunIdentity.read(in) : null;
         }
     }
 

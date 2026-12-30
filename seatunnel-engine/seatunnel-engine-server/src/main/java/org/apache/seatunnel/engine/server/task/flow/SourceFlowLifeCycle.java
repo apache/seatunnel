@@ -35,6 +35,7 @@ import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.event.JobEventListener;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.SeaTunnelSourceCollector;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
@@ -615,6 +616,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      */
     @Override
     public void notifyCheckpointComplete(long checkpointId) throws Exception {
+        TaskExecutionLease.forTask(runningTask).checkpoint(checkpointId, true).awaitPermission();
         reader.notifyCheckpointComplete(checkpointId);
     }
 
@@ -632,6 +634,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      */
     @Override
     public void notifyCheckpointAborted(long checkpointId) throws Exception {
+        TaskExecutionLease.forTask(runningTask).checkpoint(checkpointId, false).awaitPermission();
         reader.notifyCheckpointAborted(checkpointId);
         if (schemaChangePhase.get() != null
                 && schemaChangePhase.get().getCheckpointId() == checkpointId) {

@@ -17,50 +17,27 @@
 
 package org.apache.seatunnel.engine.server.process;
 
+import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
-import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
-import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
-import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.exception.JobProcessBusyException;
-import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
-import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
-import org.apache.seatunnel.engine.server.task.operation.sink.SinkRegisterOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.LastCheckpointNotifyOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.RequestSplitOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.RestoredSplitOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.SourceNoMoreElementOperation;
-import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
+import org.apache.seatunnel.engine.server.process.PendingRequests.Request;
+import org.apache.seatunnel.engine.server.process.PendingRequests.TrafficClass;
 
-import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.ObjectDataOutputStream;
 import com.hazelcast.nio.ObjectDataInput;
-import com.hazelcast.spi.impl.operationservice.Operation;
 
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
-import java.util.concurrent.SynchronousQueue;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
-import java.util.function.IntPredicate;
 
 /**
  * Bidirectional RPC with independent request IDs in each direction. Only the owning worker holds
@@ -70,11 +47,12 @@ public final class JobProcessChannel implements AutoCloseable {
     static final int MAX_FRAME = 64 * 1024 * 1024;
     static final int MAX_ORDINARY_BYTES = 32 * 1024 * 1024;
     static final int MAX_CHECKPOINT_BYTES = MAX_FRAME;
-    static final int MAX_PRIORITY_BYTES = MAX_FRAME;
-    private static final int MAX_INBOUND_BYTES =
-            MAX_ORDINARY_BYTES + MAX_CHECKPOINT_BYTES + MAX_PRIORITY_BYTES;
+    private static final int MAX_PRIORITY_BYTES = 256 * 1024;
+    private static final String CREDIT_RETURN = "credit-return";
+    private final ReplyWindow replies = new ReplyWindow();
+    private volatile IpcBudget budget = IpcBudget.FULL;
+    private boolean negotiated;
     private static final long CHECKPOINT_BYTE_WAIT_MILLIS = 5_000L;
-    // Full terminal snapshots use ordinary capacity without waiting for lifecycle permits.
     static final String TERMINAL = "terminal";
     static final String CHECKPOINT_CALLBACK = "checkpoint-callback";
     static final String FINAL_BARRIER = "final-barrier";
@@ -88,35 +66,11 @@ public final class JobProcessChannel implements AutoCloseable {
     private static final String FAILURE = "failure";
     private static final String BUSY = "busy";
 
-    // Each end of the pipe bounds its own fan-out. Even when all three windows are full,
-    // four of the 32 handlers remain available for nested assignments and reader callbacks.
-    private final Semaphore splitRequests = new Semaphore(8, true);
-    private final Semaphore barriers = new Semaphore(16, true);
-    // Bound concurrent reader closes, but leave the nested CloseIdleReaderOperation free
-    // to reach the master while the outer SourceNoMoreElementOperation holds a permit.
-    // Readiness must not wait for a split permit held until the enumerator opens.
-    private final Semaphore lifecycle = new Semaphore(4, true);
-
-    private enum TrafficClass {
-        ORDINARY,
-        CHECKPOINT,
-        CONTROL
-    }
-
-    private static final class PendingRequest {
-        private final CompletableFuture<Object> future;
-        private final TrafficClass trafficClass;
-
-        PendingRequest(CompletableFuture<Object> future, TrafficClass trafficClass) {
-            this.future = future;
-            this.trafficClass = trafficClass;
-        }
-    }
-
     private final InternalSerializationService serializer;
     private final SupplierWithException<InputStream, IOException> openInput;
-    private final DataOutputStream output;
+    private final IpcWriter writer;
     private final Consumer<Throwable> disconnected;
+    private final long timeoutMillis;
     private final AtomicBoolean closed = new AtomicBoolean();
     // Separate outbound byte pools prevent saturated ordinary traffic from starving multi-MiB
     // checkpoint acknowledgements, control commands, leases, or peer replies.
@@ -124,72 +78,11 @@ public final class JobProcessChannel implements AutoCloseable {
     // Only checkpoints wait for bytes. Two partial frames waiting on one another cannot drain.
     private final Semaphore checkpointEncoder = new Semaphore(1, true);
     private final Semaphore checkpointOutboundBytes = new Semaphore(MAX_CHECKPOINT_BYTES);
+    private final Semaphore leaseOutboundBytes = new Semaphore(MAX_PRIORITY_BYTES);
     private final Semaphore priorityOutboundBytes = new Semaphore(MAX_PRIORITY_BYTES);
-    private final Semaphore inboundBytes = new Semaphore(MAX_INBOUND_BYTES);
-    private final AtomicLong sequence = new AtomicLong();
-    private final Map<Long, PendingRequest> pending = new ConcurrentHashMap<>();
-    private int ordinaryPending;
-    private int checkpointPending;
-
-    // Task callbacks can synchronously invoke the peer. Keep both the reader and writer
-    // independent of handlers so a nested checkpoint or split callback can make progress.
-    private final ThreadPoolExecutor handlers =
-            new ThreadPoolExecutor(
-                    0,
-                    32,
-                    30,
-                    TimeUnit.SECONDS,
-                    new SynchronousQueue<>(),
-                    r -> daemon(r, "job-ipc-handler"));
-    // Checkpoint completion fans out to every task. Queue the burst separately so callbacks
-    // can still make nested task RPCs and never have to replay a potentially committed write.
-    private final ThreadPoolExecutor checkpoints =
-            new ThreadPoolExecutor(
-                    16,
-                    16,
-                    30,
-                    TimeUnit.SECONDS,
-                    new ArrayBlockingQueue<>(MAX_PENDING),
-                    r -> daemon(r, "job-ipc-checkpoint"));
-    // Local receipts never call into a task or wait for the Master. Keep their bursts off the
-    // ordinary handlers needed by nested reader callbacks, and off the reserved control pool.
-    private final ThreadPoolExecutor terminals =
-            new ThreadPoolExecutor(
-                    0,
-                    1,
-                    30,
-                    TimeUnit.SECONDS,
-                    new ArrayBlockingQueue<>(MAX_ORDINARY_PENDING),
-                    r -> daemon(r, "job-ipc-terminal"));
-    // Cancellation and status reports must still make progress during a burst of task RPCs.
-    private final ThreadPoolExecutor control =
-            new ThreadPoolExecutor(
-                    1,
-                    1,
-                    0,
-                    TimeUnit.SECONDS,
-                    new ArrayBlockingQueue<>(MAX_PENDING),
-                    r -> daemon(r, "job-ipc-control"));
-    // Keep lease renewals isolated from both blocking task RPCs and slow control commands so
-    // saturating either pool cannot falsely expire a healthy job JVM.
-    private final ThreadPoolExecutor lease =
-            new ThreadPoolExecutor(
-                    1,
-                    1,
-                    0,
-                    TimeUnit.SECONDS,
-                    new ArrayBlockingQueue<>(4),
-                    r -> daemon(r, "job-ipc-lease"));
-    private final ThreadPoolExecutor writer =
-            new ThreadPoolExecutor(
-                    1,
-                    1,
-                    0,
-                    TimeUnit.SECONDS,
-                    // Each endpoint can have MAX_PENDING requests in flight. This writer
-                    // carries both our requests and one reply per peer request.
-                    new ArrayBlockingQueue<>(2 * MAX_PENDING),
-                    r -> daemon(r, "job-ipc-writer"));
+    private final Semaphore inboundBytes = new Semaphore(IpcBudget.FULL.inbound);
+    private final PendingRequests pending = new PendingRequests();
+    private final IpcDispatcher dispatcher = new IpcDispatcher();
 
     public JobProcessChannel(
             InternalSerializationService serializer,
@@ -204,11 +97,40 @@ public final class JobProcessChannel implements AutoCloseable {
             SupplierWithException<InputStream, IOException> openInput,
             OutputStream output,
             Consumer<Throwable> disconnected) {
-        checkpoints.allowCoreThreadTimeOut(true);
+        this(serializer, openInput, output, disconnected, TimeUnit.SECONDS.toMillis(60));
+    }
+
+    JobProcessChannel(
+            InternalSerializationService serializer,
+            SupplierWithException<InputStream, IOException> openInput,
+            OutputStream output,
+            Consumer<Throwable> disconnected,
+            long timeoutMillis) {
+        this.timeoutMillis = timeoutMillis;
         this.serializer = serializer;
         this.openInput = openInput;
-        this.output = new DataOutputStream(output);
+        this.writer = new IpcWriter(output, this::fail);
         this.disconnected = disconnected;
+    }
+
+    /**
+     * Only READY and the watchdog may be in flight. Shrink the initial counters in place so an
+     * outstanding credit is returned to the same pool even if it arrives after publication.
+     */
+    synchronized void negotiate(int offered) throws IOException {
+        IpcBudget agreed = budget.narrow(offered);
+        if (negotiated
+                || !ordinaryOutboundBytes.tryAcquire(budget.ordinary - agreed.ordinary)
+                || !checkpointOutboundBytes.tryAcquire(budget.frame - agreed.frame)
+                || !inboundBytes.tryAcquire(budget.inbound - agreed.inbound)) {
+            throw new IOException("Invalid or repeated job IPC negotiation");
+        }
+        budget = agreed;
+        negotiated = true;
+    }
+
+    int maxFrameBytes() {
+        return budget.frame;
     }
 
     /** A handler returns a single response or throws to fail the corresponding invocation. */
@@ -220,195 +142,43 @@ public final class JobProcessChannel implements AutoCloseable {
         daemon(() -> readLoop(handler), "job-ipc-reader").start();
     }
 
-    public <E> CompletableFuture<E> sendToMaster(Operation op) {
-        if (op instanceof TaskAcknowledgeOperation
-                || op instanceof CheckpointErrorReportOperation) {
-            return request(CHECKPOINT_MASTER, op);
-        }
-        if (!(op instanceof LastCheckpointNotifyOperation)) {
-            return request("master", op);
-        }
-        // A child must confirm delivery before entering PREPARE_CLOSE. Only a BUSY reply
-        // guarantees the handler never started. Timeouts and application errors cannot be retried.
-        for (int attempt = 0; ; attempt++) {
-            CompletableFuture<E> reply = request("master", op);
-            try {
-                reply.join();
-                return reply;
-            } catch (CompletionException failure) {
-                if (!(failure.getCause() instanceof JobProcessBusyException) || attempt >= 3) {
-                    throw failure;
-                }
-                try {
-                    Thread.sleep(50L * (attempt + 1));
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new CompletionException(interrupted);
-                }
-            }
-        }
-    }
-
-    public <E> CompletableFuture<E> sendToMember(Operation op, Address address) {
-        return request("member", op, address);
-    }
-
-    // The worker also forwards operations from remote members, including thread-mode senders.
-    <E> CompletableFuture<E> invoke(Operation op, Address caller) {
-        return request("invoke", op, caller);
-    }
-
-    public <E> CompletableFuture<E> request(String command, Object... args) {
-        Object op = args.length == 0 ? null : args[0];
-        boolean notification = "event".equals(command) || "report".equals(command);
-        Semaphore window;
-        if (op instanceof RequestSplitOperation || op instanceof RestoredSplitOperation) {
-            window = splitRequests;
-        } else if (op != null && op.getClass() == BarrierFlowOperation.class) {
-            // SinkPrepareCommitOperation extends BarrierFlowOperation but is a nested callback.
-            window = barriers;
-        } else if (op instanceof SourceRegisterOperation
-                || op instanceof SourceNoMoreElementOperation
-                || op instanceof SinkRegisterOperation
-                || op instanceof GetTaskGroupAddressOperation
-                || op instanceof TaskReportStatusOperation
-                || notification) {
-            window = lifecycle;
-        } else {
-            return requestInternal(command, args);
-        }
-        try {
-            if (notification) {
-                // Cancellation interrupts task threads before close. Match the caller's join()
-                // and preserve the interrupt flag while delivering close events and metrics.
-                window.acquireUninterruptibly();
-            } else {
-                window.acquire();
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new CompletionException(e);
-        }
-        try {
-            CompletableFuture<E> reply = requestInternal(command, args);
-            reply.whenComplete((result, error) -> window.release());
-            return reply;
-        } catch (RuntimeException | Error failure) {
-            window.release();
-            throw failure;
-        }
-    }
-
-    private ThreadPoolExecutor handlersFor(String command) {
-        if (TERMINAL.equals(command)) {
-            return terminals;
-        }
-        if (isCheckpoint(command)) {
-            return checkpoints;
-        }
-        return isLease(command) ? lease : (isControl(command) ? control : handlers);
-    }
-
-    private static boolean isCheckpoint(String command) {
+    static boolean isCheckpoint(String command) {
         return CHECKPOINT_CALLBACK.equals(command)
                 || CHECKPOINT_MASTER.equals(command)
                 || FINAL_BARRIER.equals(command);
     }
 
-    private static boolean isControl(String command) {
-        return "cancel".equals(command) || "status".equals(command) || "shutdown".equals(command);
+    static boolean isControl(String command) {
+        return TERMINAL.equals(command)
+                || "cancel".equals(command)
+                || "status".equals(command)
+                || "shutdown".equals(command);
     }
 
-    private static boolean isLease(String command) {
+    static boolean isLease(String command) {
         return "lease".equals(command);
     }
 
-    // A restored split can be as large as its checkpoint. Charge both hops to the
-    // same bounded state budget without moving nested member calls to the callback pool.
-    private static TrafficClass trafficClassFor(String command, Object[] args) {
-        if (isControl(command) || isLease(command)) {
-            return TrafficClass.CONTROL;
-        }
-        if (isCheckpoint(command)
-                || (("member".equals(command) || "invoke".equals(command))
-                        && args.length > 0
-                        && (args[0] instanceof RestoredSplitOperation
-                                || args[0] instanceof AssignSplitOperation))) {
-            return TrafficClass.CHECKPOINT;
-        }
-        return TrafficClass.ORDINARY;
+    public <T> CompletableFuture<T> request(String command, Object... args) {
+        return exchange(TaskIpc.trafficClassFor(command, args), command, args);
     }
 
-    private boolean canAdmitLocked(TrafficClass trafficClass) {
-        int total = pending.size();
-        if (total >= MAX_PENDING) {
-            return false;
-        }
-        switch (trafficClass) {
-            case CONTROL:
-                return true;
-            case CHECKPOINT:
-                // Guarantee RESERVED_CHECKPOINT_PENDING slots even when ordinary and control
-                // budgets are full, while allowing checkpoint bursts up to
-                // MAX_PENDING - RESERVED_CONTROL_PENDING when ordinary traffic is idle.
-                return checkpointPending < RESERVED_CHECKPOINT_PENDING
-                        || total < MAX_PENDING - RESERVED_CONTROL_PENDING;
-            default:
-                return ordinaryPending < MAX_ORDINARY_PENDING
-                        && total < MAX_PENDING - RESERVED_CONTROL_PENDING;
-        }
+    <T> CompletableFuture<T> exchange(TrafficClass trafficClass, String command, Object[] args) {
+        return exchange(pending.admit(command, trafficClass), command, args);
     }
 
-    private void releasePending(long id) {
-        synchronized (pending) {
-            PendingRequest removed = pending.remove(id);
-            if (removed == null) {
-                return;
-            }
-            if (removed.trafficClass == TrafficClass.ORDINARY) {
-                ordinaryPending--;
-            } else if (removed.trafficClass == TrafficClass.CHECKPOINT) {
-                checkpointPending--;
-            }
+    private <T> CompletableFuture<T> exchange(Request request, String command, Object[] args) {
+        if (request == null) {
+            CompletableFuture<T> rejected = new CompletableFuture<>();
+            rejected.completeExceptionally(
+                    closed.get()
+                            ? new IOException("Job channel closed: " + command)
+                            : new JobProcessBusyException("Job channel overloaded: " + command));
+            return rejected;
         }
-    }
-
-    /** An ambiguous timeout fences the whole job process to prevent a late, untracked deploy. */
-    private <T> CompletableFuture<T> requestInternal(String command, Object[] args) {
-        long id = sequence.incrementAndGet();
-        CompletableFuture<Object> future = new CompletableFuture<>();
-        TrafficClass trafficClass = trafficClassFor(command, args);
-        // The process cap bounds the worker-wide number of channels. Enforce per-class
-        // admission before installing the timeout so saturated ordinary traffic cannot consume
-        // reserved checkpoint or control/lease capacity or create unbounded timeout tasks.
-        synchronized (pending) {
-            if (closed.get() || !canAdmitLocked(trafficClass)) {
-                future.completeExceptionally(
-                        new IOException("Job channel closed or overloaded: " + command));
-                return (CompletableFuture<T>) (CompletableFuture<?>) future;
-            }
-            pending.put(id, new PendingRequest(future, trafficClass));
-            if (trafficClass == TrafficClass.ORDINARY) {
-                ordinaryPending++;
-            } else if (trafficClass == TrafficClass.CHECKPOINT) {
-                checkpointPending++;
-            }
-        }
-        future.orTimeout(60, TimeUnit.SECONDS)
-                .whenComplete(
-                        (result, error) -> {
-                            releasePending(id);
-                            if (error instanceof TimeoutException) {
-                                fail(error);
-                            }
-                        });
-        if (closed.get()) {
-            future.completeExceptionally(
-                    new IOException("Job channel closed or overloaded: " + command));
-        } else {
-            future = sendRequest(id, command, trafficClass, future, args);
-        }
-        return (CompletableFuture<T>) (CompletableFuture<?>) future;
+        request.expireAfter(timeoutMillis, dispatcher.replies(command), this::fail);
+        sendRequest(request, args);
+        return (CompletableFuture<T>) (CompletableFuture<?>) request.result;
     }
 
     /**
@@ -416,75 +186,32 @@ public final class JobProcessChannel implements AutoCloseable {
      * only affects new slot grants, never a message already in progress.
      */
     boolean underPressure() {
-        int total;
-        int ordinary;
-        synchronized (pending) {
-            total = pending.size();
-            ordinary = ordinaryPending;
-        }
-        return total >= MAX_PENDING * 3 / 4
-                || ordinary >= MAX_ORDINARY_PENDING * 3 / 4
-                || ordinaryOutboundBytes.availablePermits() < MAX_ORDINARY_BYTES / 4
-                || checkpointOutboundBytes.availablePermits() < MAX_CHECKPOINT_BYTES / 4
+        return pending.underPressure()
+                || ordinaryOutboundBytes.availablePermits() < budget.ordinary / 4
+                || checkpointOutboundBytes.availablePermits() < budget.frame / 4
                 || priorityOutboundBytes.availablePermits() < MAX_PRIORITY_BYTES / 4
-                || inboundBytes.availablePermits() < MAX_FRAME / 4;
+                || inboundBytes.availablePermits() < budget.frame / 4;
     }
 
     @Override
     public void close() {
-        fail(new IOException("Job channel closed"));
+        disconnect(new IOException("Job channel closed"), true);
     }
 
-    private static Thread daemon(Runnable action, String name) {
+    static Thread daemon(Runnable action, String name) {
         Thread thread = new Thread(action, name);
         thread.setDaemon(true);
         return thread;
-    }
-
-    /** Enforce the byte budget before growing a frame, including a single large checkpoint. */
-    public static final class Frame extends ByteArrayOutputStream {
-        private final int limit;
-
-        private final IntPredicate acquire;
-        private int charged;
-
-        public Frame(int limit) {
-            this(limit, bytes -> true);
-        }
-
-        Frame(int limit, IntPredicate acquire) {
-            this.limit = limit;
-            this.acquire = acquire;
-        }
-
-        @Override
-        public synchronized void write(int value) {
-            reserve(1);
-            super.write(value);
-        }
-
-        @Override
-        public synchronized void write(byte[] bytes, int offset, int length) {
-            reserve(length);
-            super.write(bytes, offset, length);
-        }
-
-        private void reserve(int additional) {
-            if (additional > limit - count) {
-                throw new IllegalStateException("Job IPC outbound byte limit exceeded");
-            }
-            // Reserve before ByteArrayOutputStream grows, including concurrent encoders.
-            if (!acquire.test(additional)) {
-                throw new RejectedExecutionException("Job IPC outbound byte budget saturated");
-            }
-            charged += additional;
-        }
     }
 
     private Semaphore outboundBudgetFor(TrafficClass trafficClass) {
         switch (trafficClass) {
             case CHECKPOINT:
                 return checkpointOutboundBytes;
+            case LEASE:
+                return leaseOutboundBytes;
+            case TERMINAL:
+            case STATUS:
             case CONTROL:
                 return priorityOutboundBytes;
             default:
@@ -492,29 +219,36 @@ public final class JobProcessChannel implements AutoCloseable {
         }
     }
 
-    private static int maxFrameBytesFor(TrafficClass trafficClass) {
+    private int maxFrameBytesFor(TrafficClass trafficClass) {
         switch (trafficClass) {
+            case TERMINAL:
             case CHECKPOINT:
-                return MAX_CHECKPOINT_BYTES;
+                return budget.frame;
+            case LEASE:
+            case STATUS:
             case CONTROL:
-                return MAX_PRIORITY_BYTES;
+                return MAX_PRIORITY_BYTES / 4;
             default:
-                return MAX_ORDINARY_BYTES;
+                return budget.ordinary;
         }
     }
 
-    private Frame serializeFrame(long id, String command, TrafficClass trafficClass, Object... args)
-            throws IOException {
+    private IpcFrame serializeFrame(
+            long id, String command, TrafficClass trafficClass, Object... args) throws IOException {
         Semaphore budget = outboundBudgetFor(trafficClass);
         boolean checkpoint = trafficClass == TrafficClass.CHECKPOINT;
+        boolean terminal = trafficClass == TrafficClass.TERMINAL;
         long deadline =
                 System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CHECKPOINT_BYTE_WAIT_MILLIS);
-        Frame frame =
-                new Frame(
-                        maxFrameBytesFor(trafficClass),
-                        checkpoint
-                                ? bytes -> acquireCheckpointBytes(bytes, deadline)
-                                : budget::tryAcquire);
+        IpcFrame frame =
+                terminal
+                        ? new IpcFrame(
+                                maxFrameBytes(), bytes -> true, IpcFrame.PAGE, replies::reserve)
+                        : new IpcFrame(
+                                maxFrameBytesFor(trafficClass),
+                                checkpoint
+                                        ? bytes -> acquireCheckpointBytes(bytes, deadline)
+                                        : budget::tryAcquire);
         if (checkpoint) {
             try {
                 if (!checkpointEncoder.tryAcquire(
@@ -540,11 +274,22 @@ public final class JobProcessChannel implements AutoCloseable {
         } finally {
             // The writer owns only complete frames. Return every partial charge on failure.
             if (!complete) {
-                budget.release(frame.charged);
+                releaseRequest(trafficClass, frame.capacity());
             }
             if (checkpoint) {
                 checkpointEncoder.release();
             }
+        }
+    }
+
+    /** The terminal slot includes its first page. Only an overflow owns the shared window. */
+    private void releaseRequest(TrafficClass traffic, int capacity) {
+        if (traffic == TrafficClass.TERMINAL) {
+            if (capacity > IpcFrame.PAGE) {
+                replies.releaseTerminal();
+            }
+        } else {
+            outboundBudgetFor(traffic).release(capacity);
         }
     }
 
@@ -576,92 +321,114 @@ public final class JobProcessChannel implements AutoCloseable {
      * traffic. Exceeding a class's byte budget fails only that request while keeping the channel
      * open.
      */
-    private CompletableFuture<Object> sendRequest(
-            long id,
-            String command,
-            TrafficClass trafficClass,
-            CompletableFuture<Object> future,
-            Object... args) {
-        Semaphore budget = outboundBudgetFor(trafficClass);
-        int maxBytes = maxFrameBytesFor(trafficClass);
-        Frame frame;
+    private void sendRequest(Request request, Object... args) {
+        String command = request.command;
+        TrafficClass trafficClass = request.trafficClass;
+        IpcFrame frame;
+        Object key;
         try {
-            frame = serializeFrame(id, command, trafficClass, args);
-        } catch (RejectedExecutionException saturated) {
-            future.completeExceptionally(
-                    new IOException(
-                            "Job channel outbound byte budget saturated: " + command, saturated));
-            return future;
-        } catch (IllegalStateException oversized) {
-            future.completeExceptionally(
-                    new IOException(
-                            "Job IPC frame exceeds " + maxBytes + "-byte limit: " + command,
-                            oversized));
-            return future;
-        } catch (Exception e) {
-            future.completeExceptionally(
-                    new IOException("Failed to serialize job IPC request: " + command, e));
-            return future;
+            key = TaskIpc.orderingKey(trafficClass, args);
+            frame = serializeFrame(request.id, command, trafficClass, args);
+        } catch (Throwable failure) {
+            // Hazelcast wraps exceptions thrown by the destination stream. Only the stream
+            // can distinguish temporary pressure from an intrinsically oversized frame.
+            Throwable cause = ExceptionUtils.getRootException(failure);
+            if (cause instanceof IpcFrame.OutOfCredit) {
+                pending.reject(
+                        request,
+                        new JobProcessBusyException(
+                                "Job channel outbound byte budget saturated: " + command));
+            } else if (cause instanceof IpcFrame.LimitExceeded) {
+                pending.reject(
+                        request,
+                        new IOException(
+                                "Job IPC frame exceeds "
+                                        + maxFrameBytesFor(trafficClass)
+                                        + "-byte limit: "
+                                        + command,
+                                cause));
+            } else {
+                pending.reject(
+                        request,
+                        new IOException(
+                                "Failed to serialize job IPC request: " + command, failure));
+            }
+            if (failure instanceof Error) {
+                throw (Error) failure;
+            }
+            return;
         }
+        int size = frame.capacity();
+        if (!pending.commit(request, frame.size(), () -> releaseRequest(trafficClass, size))) {
+            releaseRequest(trafficClass, size);
+            pending.reject(
+                    request, new IOException("Job channel closed or request expired: " + command));
+            return;
+        }
+        enqueueFrame(frame, trafficClass, key);
+    }
+
+    private void sendReply(long id, String command, Object value, boolean priority) {
         if (closed.get()) {
-            budget.release(frame.size());
-            future.completeExceptionally(new IOException("Job channel closed: " + command));
-            return future;
-        }
-        // Flushing the pipe does not free the peer's handler buffer. Keep the charge until
-        // the peer replies, even if the caller cancels its view of the request. Capture only
-        // the size here so the writer can discard the serialized frame immediately.
-        int size = frame.size();
-        CompletableFuture<Object> result =
-                future.whenComplete((value, error) -> budget.release(size));
-        enqueueFrame(frame, future);
-        return result;
-    }
-
-    /** Enqueue a peer reply on the dedicated priority byte pool so requests never starve it. */
-    private void sendReply(long id, String command, Object... args) {
-        Frame frame;
-        try {
-            frame = serializeFrame(id, command, TrafficClass.CONTROL, args);
-        } catch (IllegalStateException oversized) {
-            if (!FAILURE.equals(command)) {
-                sendReply(id, FAILURE, "Job IPC reply exceeds byte limit");
-            } else {
-                fail(oversized);
-            }
-            return;
-        } catch (Exception e) {
-            fail(e);
             return;
         }
-        enqueueFrame(frame, null);
+        // Lease and control replies have their own reserved bytes, including failures.
+        // Ordinary errors must still fit the small reply pool without waiting for credit.
+        int limit =
+                priority
+                        ? MAX_PRIORITY_BYTES / RESERVED_CONTROL_PENDING
+                        : (RESPONSE.equals(command) ? budget.frame : IpcFrame.SMALL_REPLY);
+        try {
+            IpcFrame frame = replies.encode(serializer, id, command, value, limit, priority);
+            enqueueFrame(
+                    frame,
+                    priority
+                            ? TrafficClass.CONTROL
+                            : frame.size() <= IpcFrame.SMALL_REPLY
+                                    ? TrafficClass.NOTICE
+                                    : TrafficClass.ORDINARY,
+                    null);
+        } catch (Throwable failure) {
+            // Hazelcast wraps errors thrown by the frame stream during serialization.
+            if (!(ExceptionUtils.getRootException(failure) instanceof IpcFrame.LimitExceeded)) {
+                fail(failure);
+                return;
+            }
+            String message =
+                    FAILURE.equals(command)
+                            ? "Job IPC error detail truncated"
+                            : "Job IPC reply exceeds byte limit";
+            if (message.equals(value)) {
+                fail(failure);
+            } else {
+                sendReply(id, FAILURE, message, priority);
+            }
+        }
     }
 
-    private void enqueueFrame(Frame frame, CompletableFuture<Object> requestFuture) {
-        int size = frame.size();
-        try {
-            writer.execute(
-                    () -> {
-                        try {
-                            output.writeInt(size);
-                            frame.writeTo(output);
-                            output.flush();
-                        } catch (IOException e) {
-                            fail(e);
-                        } finally {
-                            // Replies have no acknowledgement of their own.
-                            if (requestFuture == null) {
-                                priorityOutboundBytes.release(size);
-                            }
-                        }
-                    });
-        } catch (RejectedExecutionException closedWriter) {
-            if (requestFuture == null) {
-                priorityOutboundBytes.release(size);
-            } else {
-                requestFuture.completeExceptionally(
-                        new IOException("Job channel closed", closedWriter));
-            }
+    /** Only header fields. Credits use reserved writer positions, without recursive ACKs. */
+    private void returnCredit(long id, boolean reply, String kind, int length) {
+        inboundBytes.release(length);
+        if (closed.get() || (reply && length <= IpcFrame.SMALL_REPLY)) {
+            return;
+        }
+        IpcFrame credit = new IpcFrame(128, bytes -> true);
+        try (ObjectDataOutputStream data = new ObjectDataOutputStream(credit, serializer)) {
+            data.writeLong(id);
+            data.writeString(CREDIT_RETURN);
+            data.writeBoolean(reply);
+            data.writeInt(length);
+            data.writeString(kind);
+        } catch (Exception failure) {
+            fail(failure);
+            return;
+        }
+        enqueueFrame(credit, TrafficClass.NOTICE, null);
+    }
+
+    private void enqueueFrame(IpcFrame frame, TrafficClass traffic, Object key) {
+        if (!writer.offer(frame, traffic, key)) {
+            fail(new IOException("Job IPC writer closed or overloaded"));
         }
     }
 
@@ -670,92 +437,175 @@ public final class JobProcessChannel implements AutoCloseable {
         try (DataInputStream input = new DataInputStream(openInput.get())) {
             while (!closed.get()) {
                 int length = input.readInt();
-                checkSize(length);
-                if (!inboundBytes.tryAcquire(length)) {
-                    throw new IOException("Job IPC inbound byte limit exceeded");
-                }
-                byte[] frame = new byte[length];
-                input.readFully(frame);
-                ObjectDataInput data = serializer.createObjectDataInput(frame);
-                long id = data.readLong();
-                String command = data.readString();
-                if (RESPONSE.equals(command) || FAILURE.equals(command) || BUSY.equals(command)) {
-                    inboundBytes.release(length);
-                    PendingRequest req = pending.get(id);
-                    CompletableFuture<Object> future = req == null ? null : req.future;
-                    if (future != null) {
-                        Object result = data.readObject();
-                        if (BUSY.equals(command)) {
-                            future.completeExceptionally(
-                                    new JobProcessBusyException(String.valueOf(result)));
-                        } else if (FAILURE.equals(command)) {
-                            future.completeExceptionally(new IOException(String.valueOf(result)));
-                        } else {
-                            future.complete(result);
-                        }
-                    }
-                } else {
-                    ThreadPoolExecutor pool = handlersFor(command);
-                    try {
-                        pool.execute(
-                                () -> {
-                                    try {
-                                        Object result;
-                                        try {
-                                            result = handler.handle(command, data);
-                                        } finally {
-                                            // A reply allows the sender to reuse these bytes.
-                                            inboundBytes.release(length);
-                                        }
-                                        sendReply(id, RESPONSE, result);
-                                    } catch (Exception e) {
-                                        sendReply(id, FAILURE, e.toString());
-                                    }
-                                });
-                    } catch (RejectedExecutionException busy) {
-                        inboundBytes.release(length);
-                        sendReply(id, BUSY, "Job process busy handling " + command);
-                    }
-                }
+                readFrame(input, length, handler);
             }
         } catch (Throwable error) {
             fail(error);
         }
     }
 
-    private static void checkSize(int size) throws IOException {
-        if (size <= 0 || size > MAX_FRAME) {
+    /** The reader owns the reservation until handoff, including malformed or truncated input. */
+    private void readFrame(DataInputStream input, int length, Handler handler) throws IOException {
+        checkSize(length);
+        if (!inboundBytes.tryAcquire(length)) {
+            throw new IOException("Job IPC inbound byte limit exceeded");
+        }
+        boolean transferred = false;
+        try {
+            byte[] frame = new byte[length];
+            int offset = 0;
+            while (length - offset > IpcFrame.PAGE) {
+                input.readFully(frame, offset, IpcFrame.PAGE);
+                offset += IpcFrame.PAGE;
+                int inserted = 0;
+                int small;
+                while ((small = input.readInt()) != 0) {
+                    if (small < 0 || small > IpcFrame.PAGE || ++inserted > 2) {
+                        throw new IOException("Invalid interleaved IPC message length " + small);
+                    }
+                    readFrame(input, small, handler);
+                }
+            }
+            input.readFully(frame, offset, length - offset);
+            ObjectDataInput data = serializer.createObjectDataInput(frame);
+            long id = data.readLong();
+            String command = data.readString();
+            if (CREDIT_RETURN.equals(command)) {
+                boolean reply = data.readBoolean();
+                int bytes = data.readInt();
+                String kind = data.readString();
+                if (reply) {
+                    if (!RESPONSE.equals(kind)) {
+                        throw new IOException("Unexpected reply credit type");
+                    }
+                    replies.acknowledge(id, bytes);
+                } else {
+                    pending.returnCredit(id, kind, bytes);
+                }
+                return;
+            }
+            if (RESPONSE.equals(command) || FAILURE.equals(command) || BUSY.equals(command)) {
+                Request request = pending.claim(id);
+                if (request == null) {
+                    throw new IOException("Unexpected IPC reply " + id);
+                }
+                dispatcher
+                        .replies(request.command)
+                        .execute(() -> deliver(request, command, data, length));
+            } else {
+                boolean priority = isControl(command) || isLease(command);
+                try {
+                    dispatcher.dispatch(
+                            command,
+                            () -> handle(handler, id, command, data, length, priority),
+                            () -> inboundBytes.release(length));
+                } catch (RejectedExecutionException busy) {
+                    transferred = true;
+                    returnCredit(id, false, command, length);
+                    sendReply(id, BUSY, "Job process busy handling " + command, priority);
+                    return;
+                }
+            }
+            transferred = true;
+        } finally {
+            if (!transferred) {
+                inboundBytes.release(length);
+            }
+        }
+    }
+
+    private void handle(
+            Handler handler,
+            long id,
+            String command,
+            ObjectDataInput data,
+            int length,
+            boolean priority) {
+        try {
+            Object result;
+            try {
+                if (closed.get()) {
+                    return;
+                }
+                result = handler.handle(command, data);
+            } finally {
+                returnCredit(id, false, command, length);
+            }
+            sendReply(id, RESPONSE, result, priority);
+        } catch (Exception failure) {
+            sendReply(id, FAILURE, failure.toString(), priority);
+        } catch (Error fatal) {
+            fail(fatal);
+            throw fatal;
+        }
+    }
+
+    private void deliver(Request request, String command, ObjectDataInput data, int length) {
+        Object result;
+        try {
+            if (closed.get()) {
+                return;
+            }
+            result = request.result.isDone() ? null : data.readObject();
+        } catch (Throwable malformed) {
+            fail(malformed);
+            return;
+        } finally {
+            if (isControl(request.command) || isLease(request.command)) {
+                inboundBytes.release(length);
+            } else {
+                returnCredit(request.id, true, command, length);
+            }
+        }
+
+        // No continuation retains the encoded frame or holds up the reader.
+        try {
+            dispatcher.replies(request.command).execute(() -> complete(request, command, result));
+        } catch (RejectedExecutionException stopped) {
+            fail(stopped);
+        }
+    }
+
+    private void complete(Request request, String command, Object result) {
+        pending.delivered(request);
+        if (BUSY.equals(command)) {
+            request.result.completeExceptionally(
+                    new JobProcessBusyException(String.valueOf(result)));
+        } else if (FAILURE.equals(command)) {
+            request.result.completeExceptionally(new IOException(String.valueOf(result)));
+        } else {
+            request.result.complete(result);
+        }
+    }
+
+    private void checkSize(int size) throws IOException {
+        if (size <= 0 || size > budget.frame) {
             throw new IOException("Invalid job frame length: " + size);
         }
     }
 
     private void fail(Throwable error) {
-        if (closed.compareAndSet(false, true)) {
-            writer.shutdownNow();
-            handlers.shutdownNow();
-            terminals.shutdownNow();
-            checkpoints.shutdownNow();
-            control.shutdownNow();
-            lease.shutdownNow();
-            try {
-                disconnected.accept(error);
-            } finally {
-                failPending(error);
-            }
-        }
+        disconnect(error, false);
     }
 
-    private void failPending(Throwable error) {
-        List<CompletableFuture<Object>> futures;
-        synchronized (pending) {
-            futures = new ArrayList<>(pending.size());
-            for (PendingRequest req : pending.values()) {
-                futures.add(req.future);
-            }
-            pending.clear();
-            ordinaryPending = 0;
-            checkpointPending = 0;
+    private void disconnect(Throwable error, boolean explicitClose) {
+        if (!closed.compareAndSet(false, true)) {
+            return;
         }
-        futures.forEach(f -> f.completeExceptionally(error));
+        var outstanding = pending.close();
+        replies.close();
+        writer.close();
+        dispatcher.disconnect(explicitClose ? List.of() : outstanding, error);
+        try {
+            disconnected.accept(error);
+        } finally {
+            // Explicit close has a synchronous completion contract. An IO failure must
+            // instead deliver continuations off the reader and the pipe writer.
+            if (explicitClose) {
+                for (Request request : outstanding) {
+                    request.result.completeExceptionally(error);
+                }
+            }
+        }
     }
 }

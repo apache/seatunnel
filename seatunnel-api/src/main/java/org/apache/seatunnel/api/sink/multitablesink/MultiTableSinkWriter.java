@@ -110,6 +110,7 @@ public class MultiTableSinkWriter
             new ConcurrentHashMap<>();
     private MultiTableResourceManager resourceManager;
     private volatile MultiTableRowErrorHandler rowErrorHandler;
+    private WriterAccess writerAccess = WriterAccess.UNRESTRICTED;
     private volatile boolean submitted = false;
     private volatile Throwable fatalThrowable;
     private volatile String fatalTableId;
@@ -290,6 +291,122 @@ public class MultiTableSinkWriter
         registerInitialFailedTables(initialFailedTables);
     }
 
+    /**
+     * Bind before the first row or timer callback. Permission at enqueue time does not cover
+     * background work, retries or a checkpoint that has waited for the queue to drain.
+     */
+    public void setWriterAccessCheck(Runnable check) {
+        if (submitted) {
+            throw new IllegalStateException("Cannot replace access check on a running writer");
+        }
+        writerAccess =
+                new WriterAccess(
+                        java.util.Objects.requireNonNull(check, "check"), this::discardPending);
+        runnable.forEach(worker -> worker.setWriterAccess(writerAccess));
+    }
+
+    private void discardPending(WriterAccessException failure) {
+        // Do not take writer monitors. A consumer can be in backoff or at a DDL barrier.
+        runnable.forEach(worker -> worker.discardPending(failure));
+        CompletableFuture<Throwable> flush = activeTimerFlush.get();
+        if (flush != null && flush != TIMER_FLUSH_CLOSED) {
+            flush.complete(failure);
+        }
+    }
+
+    /** All queues of one writer lose permission together. No state is shared between tasks. */
+    static final class WriterAccess {
+        static final WriterAccess UNRESTRICTED = new WriterAccess(() -> {}, ignored -> {});
+        private final Runnable check;
+        private final Consumer<WriterAccessException> discard;
+        private volatile WriterAccessException denial;
+
+        private WriterAccess(Runnable check, Consumer<WriterAccessException> discard) {
+            this.check = check;
+            this.discard = discard;
+        }
+
+        void check() {
+            if (this == UNRESTRICTED) {
+                return;
+            }
+            if (denial != null) {
+                throw denial;
+            }
+            try {
+                check.run();
+            } catch (RuntimeException failure) {
+                synchronized (this) {
+                    if (denial != null) {
+                        throw denial;
+                    }
+                    denial = new WriterAccessException(failure);
+                    notifyAll();
+                }
+                discard.accept(denial);
+                throw denial;
+            }
+            // A different queue can revoke this writer while our lease check is waiting.
+            if (denial != null) {
+                throw denial;
+            }
+        }
+
+        /**
+         * A DDL barrier or a snapshot may be the only live caller. Recheck even if no other queue
+         * has observed the revocation, without restarting the configured delay.
+         */
+        void awaitRetry(int seconds) throws InterruptedException {
+            if (seconds <= 0) {
+                return;
+            }
+            try {
+                if (this == UNRESTRICTED) {
+                    TimeUnit.SECONDS.sleep(seconds);
+                    return;
+                }
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
+                while (true) {
+                    check();
+                    synchronized (this) {
+                        if (denial != null) {
+                            throw denial;
+                        }
+                        long remaining = deadline - System.nanoTime();
+                        if (remaining <= 0) {
+                            return;
+                        }
+                        TimeUnit.NANOSECONDS.timedWait(
+                                this, Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(100)));
+                    }
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw interrupted;
+            }
+        }
+    }
+
+    /** Losing execution ownership is fatal even when bad rows or individual tables may fail. */
+    static final class WriterAccessException extends RuntimeException {
+        private WriterAccessException(Throwable cause) {
+            super("Multi-table writer access denied", cause);
+        }
+
+        static boolean causedByDenial(Throwable failure) {
+            for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                if (cause instanceof WriterAccessException) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private boolean canIsolate(Throwable error) {
+        return failurePolicy.continueOtherTables() && !WriterAccessException.causedByDenial(error);
+    }
+
     public void setRowErrorHandler(MultiTableRowErrorHandler rowErrorHandler) {
         this.rowErrorHandler = rowErrorHandler;
         for (MultiTableWriterRunnable writerRunnable : runnable) {
@@ -357,6 +474,10 @@ public class MultiTableSinkWriter
      * entry points keep one consistent failure channel.
      */
     private IOException currentSubSinkFailure() {
+        WriterAccessException denied = writerAccess.denial;
+        if (denied != null) {
+            return new IOException(denied);
+        }
         if (fatalThrowable != null) {
             return buildIOException(buildFailureSummary(), fatalThrowable);
         }
@@ -496,9 +617,13 @@ public class MultiTableSinkWriter
         try {
             for (BlockingQueue<MultiTableWriterRunnable.QueueElement> blockingQueue :
                     blockingQueues) {
-                offerQueueElement(
-                        blockingQueue,
-                        MultiTableWriterRunnable.schemaChangeRequest(schemaChangeBarrier));
+                MultiTableWriterRunnable.QueueElement request =
+                        MultiTableWriterRunnable.schemaChangeRequest(schemaChangeBarrier);
+                offerQueueElement(blockingQueue, request);
+                if (writerAccess.denial != null) {
+                    blockingQueue.remove(request);
+                    throw new IOException(writerAccess.denial);
+                }
             }
             // A worker can fail after applySchemaChange's last error check but before its barrier
             // request is enqueued. In that window the worker has already drained its queue and
@@ -536,7 +661,7 @@ public class MultiTableSinkWriter
                 Thread.currentThread().interrupt();
                 throwAsIOException(error);
             } catch (Throwable error) {
-                if (failurePolicy.continueOtherTables()) {
+                if (canIsolate(error)) {
                     schemaChangeFailures.add(
                             new SchemaChangeFailure(
                                     dispatchTarget.getSinkIdentifier().getTableIdentifier(),
@@ -572,32 +697,37 @@ public class MultiTableSinkWriter
             }
             SchemaChangePolicy.validateSupported(event, supportedTypes, event.getJobId());
         }
+        SinkWriter<SeaTunnelRow, ?, ?> writer = dispatchTarget.getWriter();
+        String table = dispatchTarget.getSinkIdentifier().getTableIdentifier();
+        boolean supportsEvolution = writer instanceof SupportSchemaEvolutionSinkWriter;
+        if (!supportsEvolution) {
+            if (!SchemaChangePolicy.overridesDeprecatedSchemaChangeMethod(writer)) {
+                log.warn(
+                        "Drop schema change event {} for table {} because sink writer {} "
+                                + "inherits the deprecated no-op applySchemaChange method. "
+                                + "This compatibility fallback will be removed in the next "
+                                + "release; implement SupportSchemaEvolutionSinkWriter, disable "
+                                + "schema-changes.enabled, or exclude this event type.",
+                        event.getEventType(),
+                        table,
+                        writer.getClass().getName());
+                return;
+            }
+            log.warn(
+                    "Sink writer {} for table {} still uses the deprecated "
+                            + "SinkWriter.applySchemaChange method. Migrate it to "
+                            + "SupportSchemaEvolutionSinkWriter.",
+                    writer.getClass().getName(),
+                    table);
+        }
         executeWithTableRetry(
-                dispatchTarget.getSinkIdentifier().getTableIdentifier(),
+                table,
                 MultiTableFailurePhase.CHECKPOINT,
                 () -> {
-                    if (dispatchTarget.getWriter() instanceof SupportSchemaEvolutionSinkWriter) {
-                        ((SupportSchemaEvolutionSinkWriter) dispatchTarget.getWriter())
-                                .applySchemaChange(event);
-                    } else if (SchemaChangePolicy.overridesDeprecatedSchemaChangeMethod(
-                            dispatchTarget.getWriter())) {
-                        log.warn(
-                                "Sink writer {} for table {} still uses the deprecated "
-                                        + "SinkWriter.applySchemaChange method. Migrate it to "
-                                        + "SupportSchemaEvolutionSinkWriter.",
-                                dispatchTarget.getWriter().getClass().getName(),
-                                dispatchTarget.getSinkIdentifier().getTableIdentifier());
-                        dispatchTarget.getWriter().applySchemaChange(event);
+                    if (supportsEvolution) {
+                        ((SupportSchemaEvolutionSinkWriter) writer).applySchemaChange(event);
                     } else {
-                        log.warn(
-                                "Drop schema change event {} for table {} because sink writer {} "
-                                        + "inherits the deprecated no-op applySchemaChange method. "
-                                        + "This compatibility fallback will be removed in the next "
-                                        + "release; implement SupportSchemaEvolutionSinkWriter, disable "
-                                        + "schema-changes.enabled, or exclude this event type.",
-                                event.getEventType(),
-                                dispatchTarget.getSinkIdentifier().getTableIdentifier(),
-                                dispatchTarget.getWriter().getClass().getName());
+                        writer.applySchemaChange(event);
                     }
                     return null;
                 });
@@ -736,6 +866,15 @@ public class MultiTableSinkWriter
             writerRunnable.cancelCountedRowRequest(queueElement);
             throw error;
         }
+        // After insertion, the consumer or discardPending may already own the decrement.
+        // Losing that race does not make a rejected write successful.
+        WriterAccessException denied = writerAccess.denial;
+        if (denied != null) {
+            if (blockingQueues.get(index).remove(queueElement)) {
+                writerRunnable.cancelCountedRowRequest(queueElement);
+            }
+            throw new IOException(denied);
+        }
     }
 
     /**
@@ -774,7 +913,7 @@ public class MultiTableSinkWriter
                         Thread.currentThread().interrupt();
                         throwAsIOException(error);
                     } catch (Throwable error) {
-                        if (failurePolicy.continueOtherTables()) {
+                        if (canIsolate(error)) {
                             handleTableFailure(
                                     sinkWriterEntry.getKey().getTableIdentifier(),
                                     MultiTableFailurePhase.CHECKPOINT,
@@ -857,7 +996,7 @@ public class MultiTableSinkWriter
                                             Thread.currentThread().interrupt();
                                             throw new RuntimeException(error);
                                         } catch (Throwable error) {
-                                            if (!failurePolicy.continueOtherTables()) {
+                                            if (!canIsolate(error)) {
                                                 throw new RuntimeException(error);
                                             }
                                             if (containsFatalRowErrorHandlingFailure(error)) {
@@ -961,12 +1100,16 @@ public class MultiTableSinkWriter
         }
         // The variables used in lambda expressions should be final or valid final, so they are
         // modified to arrays
-        final Throwable[] firstE = {null};
+        // A consumer may already have discarded every queued row. An empty queue cannot
+        // turn that failure into successful completion. Always release every sub-writer.
+        final Throwable[] firstE = {writerAccess.denial};
         boolean failedTableReportOnly = false;
-        try {
-            checkQueueRemain();
-        } catch (Exception e) {
-            firstE[0] = e;
+        if (firstE[0] == null) {
+            try {
+                checkQueueRemain();
+            } catch (Exception e) {
+                firstE[0] = e;
+            }
         }
         executorService.shutdownNow();
         if (failurePolicy.continueOtherTables()) {
@@ -983,6 +1126,8 @@ public class MultiTableSinkWriter
                             } catch (Throwable e) {
                                 if (firstE[0] == null) {
                                     firstE[0] = e;
+                                } else if (firstE[0] != e && writerAccess.denial != null) {
+                                    firstE[0].addSuppressed(e);
                                 }
                                 log.error("close error", e);
                             }
@@ -1018,6 +1163,9 @@ public class MultiTableSinkWriter
                 firstE[0].addSuppressed(e);
             }
         }
+        if (firstE[0] == null) {
+            firstE[0] = writerAccess.denial;
+        }
         if (firstE[0] == null
                 && failurePolicy.continueOtherTables()
                 && jobMode == JobMode.BATCH
@@ -1038,6 +1186,9 @@ public class MultiTableSinkWriter
                                 ? buildIsolatedFailureSummary()
                                 : buildFailureSummary(),
                         firstE[0]);
+            }
+            if (WriterAccessException.causedByDenial(firstE[0])) {
+                throw new IOException("Multi-table writer access revoked", firstE[0]);
             }
             throw new RuntimeException(firstE[0]);
         }
@@ -1162,13 +1313,16 @@ public class MultiTableSinkWriter
                     RunnableWithException flushAction =
                             proxy == null ? null : proxy.getFlushAction();
                     if (flushAction != null) {
-                        flushAction.run();
+                        writerAccess.check();
+                        if (!completion.isDone()) {
+                            flushAction.run();
+                        }
                     }
                 }
             } catch (Throwable error) {
                 if (error instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
-                } else if (error instanceof Exception && failurePolicy.continueOtherTables()) {
+                } else if (error instanceof Exception && canIsolate(error)) {
                     // Keep this catch outside the queue monitor: isolation takes every queue lock.
                     // Holding ours while acquiring the writer monitor risks a lock-order cycle.
                     // Hold the writer monitor across the stop check and handleTableFailure(), so
@@ -1206,6 +1360,13 @@ public class MultiTableSinkWriter
     private void checkQueueRemain() throws IOException {
         try {
             while (hasPendingRuntimeWrites()) {
+                // A retry can hold a queue monitor for the whole backoff. Detect revocation here
+                // so abort and close can wake it without acquiring that monitor.
+                try {
+                    writerAccess.check();
+                } catch (WriterAccessException denied) {
+                    throw new IOException(denied);
+                }
                 Thread.sleep(100);
                 subSinkErrorCheck();
             }
@@ -1265,6 +1426,7 @@ public class MultiTableSinkWriter
             throws Throwable {
         int retriedTimes = 0;
         while (true) {
+            writerAccess.check();
             try {
                 return operation.execute();
             } catch (InterruptedException error) {
@@ -1272,7 +1434,7 @@ public class MultiTableSinkWriter
                 throw error;
             } catch (Throwable error) {
                 if (containsFatalRowErrorHandlingFailure(error)
-                        || !failurePolicy.continueOtherTables()
+                        || !canIsolate(error)
                         || retriedTimes >= tableRetryTimes) {
                     throw error;
                 }
@@ -1284,7 +1446,7 @@ public class MultiTableSinkWriter
                         retriedTimes,
                         tableRetryTimes,
                         error);
-                waitBeforeTableRetry();
+                writerAccess.awaitRetry(tableRetryIntervalSeconds);
             }
         }
     }
@@ -1298,18 +1460,6 @@ public class MultiTableSinkWriter
             current = current.getCause();
         }
         return false;
-    }
-
-    private void waitBeforeTableRetry() throws InterruptedException {
-        if (tableRetryIntervalSeconds <= 0) {
-            return;
-        }
-        try {
-            TimeUnit.SECONDS.sleep(tableRetryIntervalSeconds);
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            throw error;
-        }
     }
 
     private void waitRuntimeTableFailuresHandled() {

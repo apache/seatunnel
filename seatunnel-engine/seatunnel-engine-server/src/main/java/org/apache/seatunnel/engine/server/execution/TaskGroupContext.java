@@ -49,6 +49,8 @@ public class TaskGroupContext {
      */
     private final long executionId;
 
+    private final SlotAllocation allocation;
+
     /**
      * Runtime task group created for this deployment.
      *
@@ -81,6 +83,16 @@ public class TaskGroupContext {
             TaskGroup taskGroup,
             ConcurrentHashMap<Long, ClassLoader> classLoaders,
             ConcurrentHashMap<Long, Collection<URL>> jars) {
+        this(executionId, taskGroup, classLoaders, jars, null);
+    }
+
+    public TaskGroupContext(
+            long executionId,
+            TaskGroup taskGroup,
+            ConcurrentHashMap<Long, ClassLoader> classLoaders,
+            ConcurrentHashMap<Long, Collection<URL>> jars,
+            SlotAllocation allocation) {
+        this.allocation = allocation;
         this.executionId = executionId;
         this.taskGroup = taskGroup;
         this.classLoaders = classLoaders;

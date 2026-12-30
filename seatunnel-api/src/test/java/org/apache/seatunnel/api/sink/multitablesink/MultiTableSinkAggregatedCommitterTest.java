@@ -113,5 +113,27 @@ public class MultiTableSinkAggregatedCommitterTest {
 
         Assertions.assertIterableEquals(
                 Arrays.asList("restoreCommit[xid-1]", "commit[xid-1]"), calls);
+
+        aggCommitters.put("table2", aggCommitters.get("table1"));
+        info.put("table2", "xid-2");
+        IllegalStateException revoked = new IllegalStateException("revoked");
+        Runnable check =
+                () -> {
+                    if (!calls.isEmpty()) {
+                        throw revoked;
+                    }
+                };
+        calls.clear();
+        Assertions.assertSame(
+                revoked,
+                Assertions.assertThrows(
+                        IllegalStateException.class, () -> committer.restoreCommit(infos, check)));
+        Assertions.assertEquals(1, calls.size());
+        calls.clear();
+        Assertions.assertSame(
+                revoked,
+                Assertions.assertThrows(
+                        IllegalStateException.class, () -> committer.commit(infos, check)));
+        Assertions.assertEquals(1, calls.size());
     }
 }

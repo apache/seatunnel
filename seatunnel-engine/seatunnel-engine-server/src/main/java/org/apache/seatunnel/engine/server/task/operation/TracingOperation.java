@@ -60,6 +60,12 @@ public abstract class TracingOperation extends Operation {
         return null;
     }
 
+    /** Messages targeting the same reusable location keep their submission order. */
+    public final Object orderingKey() {
+        TaskLocation location = workerTarget();
+        return location == null ? null : location.getTaskGroupLocation();
+    }
+
     /** Restrict process-to-worker requests to operations targeting the owning job. */
     public final boolean targetsJob(long jobId) {
         TaskLocation location = workerTarget();

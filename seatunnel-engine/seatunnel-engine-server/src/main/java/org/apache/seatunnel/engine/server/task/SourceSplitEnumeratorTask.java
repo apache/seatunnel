@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.event.JobEventListener;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.context.SeaTunnelSplitEnumeratorContext;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
@@ -417,7 +418,9 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
 
     @Override
     public void notifyCheckpointComplete(long checkpointId) throws Exception {
-        getEnumerator().notifyCheckpointComplete(checkpointId);
+        SourceSplitEnumerator<SplitT, Serializable> current = getEnumerator();
+        TaskExecutionLease.forTask(this).checkpoint(checkpointId, true).awaitPermission();
+        current.notifyCheckpointComplete(checkpointId);
         if (prepareCloseBarrierId.get() == checkpointId) {
             closeCall();
         }
@@ -425,7 +428,9 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
 
     @Override
     public void notifyCheckpointAborted(long checkpointId) throws Exception {
-        getEnumerator().notifyCheckpointAborted(checkpointId);
+        SourceSplitEnumerator<SplitT, Serializable> current = getEnumerator();
+        TaskExecutionLease.forTask(this).checkpoint(checkpointId, false).awaitPermission();
+        current.notifyCheckpointAborted(checkpointId);
         if (prepareCloseBarrierId.get() == checkpointId) {
             closeCall();
         }

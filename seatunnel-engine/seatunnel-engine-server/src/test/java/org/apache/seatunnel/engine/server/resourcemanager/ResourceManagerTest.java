@@ -90,6 +90,37 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
     }
 
     @Test
+    void delayedReleaseSnapshotCannotReviveAReleasedSlot() throws Exception {
+        var slots = server.getSlotService();
+        var codec = nodeEngine.getSerializationService();
+        var resources = new ResourceProfile(CPU.of(0), Memory.of(100));
+        SlotProfile first = slots.requestSlot(jobId, resources).getSlotProfile();
+        SlotProfile second = slots.requestSlot(jobId, resources).getSlotProfile();
+        StandaloneResourceManager master =
+                new StandaloneResourceManager(nodeEngine, new EngineConfig());
+        try {
+            master.registerWorker.put(nodeEngine.getThisAddress(), slots.getWorkerProfile());
+            slots.releaseSlot(jobId, first);
+            var delayed = codec.toData(slots.getWorkerProfile());
+            var assignedSnapshot = codec.toData(second);
+            slots.releaseSlot(jobId, second);
+            Assertions.assertEquals(
+                    assignedSnapshot,
+                    codec.toData(second),
+                    "Returning a slot must not mutate a previously published local grant");
+            WorkerProfile current = codec.toObject(codec.toData(slots.getWorkerProfile()));
+            master.heartbeat(current);
+            Assertions.assertFalse(master.slotActiveCheck(second));
+            master.heartbeat(codec.toObject(delayed));
+            Assertions.assertFalse(
+                    master.slotActiveCheck(second),
+                    "An older release reply must not undo the later release");
+        } finally {
+            master.close();
+        }
+    }
+
+    @Test
     public void testHaveWorkerWhenUseHybridDeployment() {
         Assertions.assertEquals(1, resourceManager.workerCount(null));
     }

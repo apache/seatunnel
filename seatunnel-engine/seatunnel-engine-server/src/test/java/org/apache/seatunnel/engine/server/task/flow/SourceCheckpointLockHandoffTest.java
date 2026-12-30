@@ -76,6 +76,23 @@ public class SourceCheckpointLockHandoffTest {
     private static final long JOIN_TIMEOUT_MS = 10_000L;
 
     @Test
+    void revokedExecutionCannotAdvanceReaderOffsets() throws Exception {
+        LifecycleFixture fixture = new LifecycleFixture();
+        try {
+            Mockito.when(fixture.execution.getExecutionLease())
+                    .thenReturn(
+                            () -> {
+                                throw new IllegalStateException("expired");
+                            });
+            Assertions.assertThrows(
+                    IllegalStateException.class, () -> fixture.flow.notifyCheckpointComplete(11L));
+            Mockito.verify(fixture.reader, Mockito.never()).notifyCheckpointComplete(11L);
+        } finally {
+            fixture.flow.close();
+        }
+    }
+
+    @Test
     public void awaitReturnsImmediatelyWhenNoInjectorIsPending() throws InterruptedException {
         SourceCheckpointLockHandoff handoff = new SourceCheckpointLockHandoff();
         Assertions.assertFalse(handoff.hasPendingInjector());
@@ -452,6 +469,7 @@ public class SourceCheckpointLockHandoffTest {
         private final AtomicReference<List<byte[]>> savedStates = new AtomicReference<>();
         private final AtomicReference<Runnable> timerTick = new AtomicReference<>();
         private final SeaTunnelMetricsContext metrics = new SeaTunnelMetricsContext();
+        private final TaskExecutionContext execution = Mockito.mock(TaskExecutionContext.class);
         private final SourceReader<SeaTunnelRow, SourceSplit> reader;
         private final SeaTunnelSourceCollector<SeaTunnelRow> collector;
         private final SourceFlowLifeCycle<SeaTunnelRow, SourceSplit> flow;
@@ -462,7 +480,6 @@ public class SourceCheckpointLockHandoffTest {
         private LifecycleFixture() throws Exception {
             TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0);
             SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
-            TaskExecutionContext execution = Mockito.mock(TaskExecutionContext.class);
             TaskExecutionService service = Mockito.mock(TaskExecutionService.class);
             Mockito.when(task.getTaskLocation()).thenReturn(location);
             Mockito.when(task.getTaskID()).thenReturn(location.getTaskID());

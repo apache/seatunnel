@@ -38,9 +38,10 @@ import java.util.function.Function;
  * <p>Contracts:
  *
  * <ul>
- *   <li>At most one physical master RPC is in flight per worker at any time. {@link #inFlight}
- *       stays {@code true} until the underlying transport {@link CompletionStage} actually
- *       completes; per-caller timeouts never release {@link #inFlight} or spawn an overlapping RPC.
+ *   <li>At most one physical master RPC is in flight per child and master generation. {@link
+ *       #inFlight} stays {@code true} until the underlying transport {@link CompletionStage}
+ *       actually completes; per-caller timeouts never release {@link #inFlight} or spawn an
+ *       overlapping RPC.
  *   <li>Callers arriving while a batch is in flight queue in {@link #waiting} for the next fresh
  *       batch so no caller ever receives ownership data fetched before it asked.
  *   <li>Each caller's future expires independently after {@link #batchTimeoutMs} milliseconds, so a

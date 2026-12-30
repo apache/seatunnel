@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.google.common.collect.Maps;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
@@ -225,17 +226,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<SlotProfile> applyResource(
             long jobId, ResourceProfile resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
-        CompletableFuture<SlotProfile> completableFuture = new CompletableFuture<>();
-        applyResources(jobId, Collections.singletonList(resourceProfile), tagFilter)
-                .whenComplete(
-                        (profile, error) -> {
-                            if (error != null) {
-                                completableFuture.completeExceptionally(error);
-                            } else {
-                                completableFuture.complete(profile.get(0));
-                            }
-                        });
-        return completableFuture;
+        return applyResource(jobId, resourceProfile, tagFilter, null);
+    }
+
+    @Override
+    public CompletableFuture<SlotProfile> applyResource(
+            long jobId,
+            ResourceProfile resourceProfile,
+            Map<String, String> tagFilter,
+            JobRunIdentity run)
+            throws NoEnoughResourceException {
+        return applyResources(jobId, Collections.singletonList(resourceProfile), tagFilter, run)
+                .thenApply(grants -> grants.get(0));
     }
 
     private void waitingWorkerRegister() {
@@ -264,8 +266,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 registerWorker.computeIfPresent(
                         workerAddress,
                         (address, current) ->
-                                current.supportsProcessAdmission()
-                                                && !current.isProcessSnapshotOf(
+                                current.hasSnapshotIdentity()
+                                                && !current.isSnapshotOf(
                                                         event.getMember().getUuid())
                                         ? current
                                         : null);
@@ -283,6 +285,15 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        return applyResources(jobId, resourceProfile, tagFilter, null);
+    }
+
+    CompletableFuture<List<SlotProfile>> applyResources(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            JobRunIdentity run)
+            throws NoEnoughResourceException {
         waitingWorkerRegister();
         Map<Address, WorkerProfile> matchedWorker = filterWorkerByTag(tagFilter);
         if (matchedWorker.isEmpty()) {
@@ -295,7 +306,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         registerWorker,
                         this,
                         slotAllocationStrategy,
-                        matchedWorker::values)
+                        matchedWorker::values,
+                        run)
                 .request(tagFilter);
     }
 
@@ -435,17 +447,15 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 registerWorker.computeIfPresent(
                         snapshot.getAddress(),
                         (address, current) -> {
-                            if (!acceptsProcessSnapshot(snapshot)) {
+                            if (!acceptsSnapshot(snapshot)) {
                                 return current;
                             }
-                            if (snapshot.supportsProcessAdmission()) {
+                            if (snapshot.hasSnapshotIdentity()) {
                                 // A retried request can return the same allocation with a newer
                                 // snapshot.
-                                return current.isNewerProcessSnapshotThan(snapshot)
-                                        ? current
-                                        : snapshot;
+                                return current.isNewerSnapshotThan(snapshot) ? current : snapshot;
                             }
-                            // A thread worker mints a unique token for each assignment. A larger
+                            // A legacy worker mints a unique token for each assignment. A larger
                             // snapshot already containing this exact token cannot predate its
                             // grant.
                             return current.getAssignedSlots().length
@@ -464,7 +474,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public void heartbeat(WorkerProfile workerProfile) {
         Address address = workerProfile.getAddress();
         if (!registerWorker.containsKey(address)) {
-            if (!acceptsProcessSnapshot(workerProfile)) {
+            if (!acceptsSnapshot(workerProfile)) {
                 return;
             }
             sendToMember(new ResetResourceOperation(), address).join();
@@ -482,8 +492,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
         registerWorker.compute(
                 snapshot.getAddress(),
                 (address, current) -> {
-                    if (!acceptsProcessSnapshot(snapshot)
-                            || (current != null && current.isNewerProcessSnapshotThan(snapshot))) {
+                    if (!acceptsSnapshot(snapshot)
+                            || (current != null && current.isNewerSnapshotThan(snapshot))) {
                         return current;
                     }
                     // Apply load and capacity from the same accepted member snapshot.
@@ -506,25 +516,23 @@ public abstract class AbstractResourceManager implements ResourceManager {
         log.info("received new worker register: {}", address);
     }
 
-    /**
-     * Fence process capacity by member lifetime. Thread-only clusters retain address-based
-     * admission. A legacy reply cannot replace a live process worker, but a genuine restart into
-     * thread mode must be able to replace the departed process worker.
-     */
-    boolean acceptsProcessSnapshot(WorkerProfile snapshot) {
-        WorkerProfile current = registerWorker.get(snapshot.getAddress());
-        if (nodeEngine == null
-                || (!snapshot.supportsProcessAdmission()
-                        && (current == null || !current.supportsProcessAdmission()))) {
+    /** A replacement Worker at the same address starts its own snapshot sequence. */
+    boolean acceptsSnapshot(WorkerProfile snapshot) {
+        if (nodeEngine == null) {
             return true;
+        }
+        WorkerProfile current = registerWorker.get(snapshot.getAddress());
+        if (!snapshot.hasSnapshotIdentity()
+                && (current == null || !current.hasSnapshotIdentity())) {
+            return !snapshot.supportsProcessAdmission();
         }
         Member live = nodeEngine.getClusterService().getMember(snapshot.getAddress());
         if (live == null) {
             return false;
         }
-        return snapshot.supportsProcessAdmission()
-                ? snapshot.isProcessSnapshotOf(live.getUuid())
-                : !current.isProcessSnapshotOf(live.getUuid());
+        return snapshot.hasSnapshotIdentity()
+                ? snapshot.isSnapshotOf(live.getUuid())
+                : !snapshot.supportsProcessAdmission() && !current.isSnapshotOf(live.getUuid());
     }
 
     /** Update worker load info. */

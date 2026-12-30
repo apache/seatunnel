@@ -22,12 +22,14 @@ import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -66,6 +68,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -362,6 +365,39 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         return metricsStore.containsPipeline(pipelineLocation);
     }
 
+    @Test
+    void savepointAndPipelineRestartExcludeOneAnotherUntilWithdrawal() throws Exception {
+        long id = instance.getFlakeIdGenerator("restart-savepoint").newId();
+        var fixture = createPhysicalPlan(id);
+        var plan = fixture.physicalPlan;
+        var master = mock(JobMaster.class);
+        Mockito.when(master.isActive()).thenReturn(true);
+        Mockito.when(master.getRunIdentity()).thenReturn(new JobRunIdentity(1L, UUID.randomUUID()));
+        Mockito.when(master.getEngineConfig()).thenReturn(new EngineConfig());
+        plan.setJobMaster(master);
+        fixture.runningJobState.set(id, JobStatus.RUNNING);
+
+        Assertions.assertTrue(
+                plan.tryRestartPipeline(
+                        () -> {
+                            Assertions.assertThrows(
+                                    SeaTunnelEngineException.class,
+                                    () -> plan.prepareSavepoint(UUID.randomUUID()));
+                            Assertions.assertEquals(
+                                    JobStatus.RUNNING, fixture.runningJobState.get(id));
+                            return true;
+                        }));
+        UUID request = plan.prepareSavepoint(UUID.randomUUID());
+        Assertions.assertFalse(
+                plan.tryRestartPipeline(() -> Assertions.fail("Restart during preparation")));
+        plan.issueSavepoint(request);
+        Assertions.assertFalse(
+                plan.tryRestartPipeline(() -> Assertions.fail("Restart after dispatch")));
+        plan.resolveSavepoint(request, false, true);
+        Assertions.assertEquals(JobStatus.RUNNING, fixture.runningJobState.get(id));
+        Assertions.assertTrue(plan.tryRestartPipeline(() -> true));
+    }
+
     private PlanWithStateMaps createPhysicalPlan(long jobId) throws MalformedURLException {
         JobContext jobContext = new JobContext(jobId);
         jobContext.setJobMode(JobMode.BATCH);
@@ -610,6 +646,7 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
                                         new CheckpointCoordinatorState(
                                                 CheckpointCoordinatorStatus.FINISHED, null))));
         JobMaster jobMaster = Mockito.mock(JobMaster.class);
+        Mockito.when(jobMaster.isActive()).thenReturn(true);
         Mockito.when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
         Mockito.when(jobMaster.getExecutorService()).thenReturn(Executors.newCachedThreadPool());
         return jobMaster;

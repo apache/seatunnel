@@ -17,15 +17,38 @@
 
 package org.apache.seatunnel.engine.server.service.slot;
 
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.execution.SlotAllocation;
 
 public class SlotContext {
     private final TaskExecutionService taskExecutionService;
     private final int slotID;
 
+    private final JobRunIdentity run;
+    private final SlotAllocation allocation;
+
     public SlotContext(int slotID, TaskExecutionService taskExecutionService) {
+        this(slotID, taskExecutionService, null, null);
+    }
+
+    SlotContext(
+            int slotID,
+            TaskExecutionService taskExecutionService,
+            JobRunIdentity run,
+            SlotAllocation allocation) {
+        this.allocation = allocation;
+        this.run = run;
         this.slotID = slotID;
         this.taskExecutionService = taskExecutionService;
+    }
+
+    SlotAllocation allocation() {
+        return allocation;
+    }
+
+    JobRunIdentity run() {
+        return run;
     }
 
     public int getSlotID() {

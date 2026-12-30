@@ -335,7 +335,7 @@ class CoordinatorServicePipelineCleanupTest extends AbstractSeaTunnelServerTest 
     }
 
     @Test
-    void testCleanupRemovesRecordWhenAllTaskGroupsCleaned() {
+    void testLegacyCleanupRetiresOldClusterContextsEvenWhenAddressDisappeared() throws Exception {
         CoordinatorService coordinatorService = awaitActiveCoordinatorService();
 
         long jobId = System.currentTimeMillis();
@@ -347,10 +347,10 @@ class CoordinatorServicePipelineCleanupTest extends AbstractSeaTunnelServerTest 
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
         runningJobStateIMap.put(pipelineLocation, PipelineStatus.CANCELED);
 
-        Address localAddress = instance.getCluster().getLocalMember().getAddress();
+        Address oldWorker = new Address("127.0.0.1", 31987);
         TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
         Map<TaskGroupLocation, Address> taskGroups = new HashMap<>();
-        taskGroups.put(taskGroupLocation, localAddress);
+        taskGroups.put(taskGroupLocation, oldWorker);
 
         IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);

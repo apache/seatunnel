@@ -63,11 +63,9 @@ public class SourceSplitEnumeratorTaskTest {
         }
     }
 
-    @Test
-    void testOpenShouldBeforeReaderRegister() throws Exception {
-
+    private SourceSplitEnumeratorTask initializedEnumerator(
+            SourceSplitEnumerator enumerator, TaskExecutionContext context) throws Exception {
         SeaTunnelSource source = Mockito.mock(SeaTunnelSource.class);
-        SourceSplitEnumerator enumerator = Mockito.mock(SourceSplitEnumerator.class);
         Mockito.when(source.createEnumerator(Mockito.any())).thenReturn(enumerator);
 
         SourceAction action =
@@ -76,7 +74,6 @@ public class SourceSplitEnumeratorTaskTest {
                 new SourceSplitEnumeratorTask<>(
                         1, new TaskLocation(new TaskGroupLocation(1, 1, 1), 1, 1), action);
 
-        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         InvocationFuture future = Mockito.mock(InvocationFuture.class);
         Mockito.when(future.toCompletableFuture()).thenReturn(future);
         Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
@@ -88,6 +85,31 @@ public class SourceSplitEnumeratorTaskTest {
         enumeratorTask.setTaskExecutionContext(context);
 
         enumeratorTask.init();
+        return enumeratorTask;
+    }
+
+    @Test
+    void revokedExecutionCannotAcknowledgeEnumeratorCheckpoint() throws Exception {
+        SourceSplitEnumerator enumerator = Mockito.mock(SourceSplitEnumerator.class);
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        SourceSplitEnumeratorTask enumeratorTask = initializedEnumerator(enumerator, context);
+        enumeratorTask.restoreState(Collections.emptyList());
+        Mockito.when(context.getExecutionLease())
+                .thenReturn(
+                        () -> {
+                            throw new IllegalStateException("expired");
+                        });
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> enumeratorTask.notifyCheckpointComplete(11L));
+        Mockito.verify(enumerator, Mockito.never()).notifyCheckpointComplete(11L);
+    }
+
+    @Test
+    void testOpenShouldBeforeReaderRegister() throws Exception {
+
+        SourceSplitEnumerator enumerator = Mockito.mock(SourceSplitEnumerator.class);
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        SourceSplitEnumeratorTask enumeratorTask = initializedEnumerator(enumerator, context);
         CountDownLatch registering = new CountDownLatch(1);
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {

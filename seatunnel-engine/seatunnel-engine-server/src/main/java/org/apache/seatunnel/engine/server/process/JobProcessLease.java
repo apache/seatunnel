@@ -19,7 +19,9 @@ package org.apache.seatunnel.engine.server.process;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 
+import java.util.Map;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -29,9 +31,7 @@ import java.util.concurrent.TimeoutException;
  * child JVM, independent of task threads and the parent's clock. Check it at sink boundaries too:
  * after a whole-process suspension a writer can run before the watchdog wakes up.
  */
-public final class JobProcessLease {
-    // Null in a normal worker, including workers using thread mode.
-    private static volatile JobProcessLease current;
+final class JobProcessLease {
 
     /** Lease validity window in nanoseconds (monotonic {@link System#nanoTime()} units). */
     private final long duration;
@@ -44,9 +44,28 @@ public final class JobProcessLease {
     /**
      * Monotonic {@link System#nanoTime()} timestamp at which the last confirmed renewal request was
      * sent (never when its reply arrived). Written only by the single watchdog thread; read by sink
-     * threads via {@link #check()}.
+     * threads via {@link #awaitPermission()}.
      */
     private volatile long grantedAt;
+
+    private static final long CLEANUP_GRACE = TimeUnit.SECONDS.toNanos(30);
+    private final Map<CompletableFuture<?>, Long> closing = new ConcurrentHashMap<>();
+
+    /** Each deployment owns a unique completion. Repeated cancellation never restarts its clock. */
+    void watchCleanup(CompletableFuture<?> completion, long now) {
+        if (closing.putIfAbsent(completion, now) == null) {
+            completion.whenComplete((ignored, error) -> closing.remove(completion));
+        }
+    }
+
+    boolean cleanupExpired(long now) {
+        for (var entry : closing.entrySet()) {
+            if (now - entry.getValue() >= CLEANUP_GRACE && !entry.getKey().isDone()) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     JobProcessLease(long duration, long now, Runnable terminate) {
         this(duration, duration, now, terminate);
@@ -64,25 +83,23 @@ public final class JobProcessLease {
         return Math.min(5000L, haltMillis);
     }
 
-    static void start(JobProcessChannel channel, long haltMillis, Runnable terminate) {
-        JobProcessLease lease =
-                new JobProcessLease(
-                        TimeUnit.MILLISECONDS.toNanos(writeMillis(haltMillis)),
-                        TimeUnit.MILLISECONDS.toNanos(haltMillis),
-                        System.nanoTime(),
-                        terminate);
-        current = lease;
-        Thread watchdog = new Thread(() -> lease.watch(channel), "job-process-lease");
-        watchdog.setDaemon(true);
-        watchdog.start();
+    static JobProcessLease create(long haltMillis, Runnable terminate) {
+        return new JobProcessLease(
+                TimeUnit.MILLISECONDS.toNanos(writeMillis(haltMillis)),
+                TimeUnit.MILLISECONDS.toNanos(haltMillis),
+                System.nanoTime(),
+                terminate);
     }
 
-    /** No IPC or distributed lock on the row path. */
-    public static void check() {
-        JobProcessLease lease = current;
-        if (lease != null) {
-            lease.awaitPermission();
-        }
+    ExecutionLeases executionLeases() {
+        return new ExecutionLeases(duration, haltAfter);
+    }
+
+    void start(JobProcessChannel channel, ExecutionLeases executions) {
+        Thread watchdog =
+                new Thread(() -> watch(() -> executions.poll(channel)), "job-process-lease");
+        watchdog.setDaemon(true);
+        watchdog.start();
     }
 
     // Only the expired path waits. The watchdog handles renewal independently of sink threads.
@@ -156,23 +173,38 @@ public final class JobProcessLease {
      * without extending {@link #grantedAt}. The hard deadline or interruption ends the watch.
      */
     void watch(JobProcessChannel channel) {
+        watch(() -> channel.<Boolean>request("lease").join());
+    }
+
+    private void watch(java.util.function.BooleanSupplier check) {
         try {
             long delay = duration / 5;
             while (!stopped) {
                 TimeUnit.NANOSECONDS.sleep(Math.min(delay, untilHalt(System.nanoTime())));
                 long sent = System.nanoTime();
                 long budget = untilHalt(sent);
-                if (budget <= 0) {
+                if (budget <= 0 || cleanupExpired(sent)) {
                     return;
                 }
                 delay = duration / 5;
                 try {
-                    // Serialization shares a lock with task RPCs. Do not block the watchdog
-                    // itself waiting to enqueue a request.
-                    if (!CompletableFuture.supplyAsync(() -> channel.<Boolean>request("lease"))
-                            .thenCompose(reply -> reply)
-                            .get(budget, TimeUnit.NANOSECONDS)) {
-                        return;
+                    var renewal = CompletableFuture.supplyAsync(check::getAsBoolean);
+                    // A slow ownership RPC must not suspend local cleanup supervision.
+                    while (true) {
+                        try {
+                            if (!renewal.get(
+                                    Math.min(budget, TimeUnit.SECONDS.toNanos(1)),
+                                    TimeUnit.NANOSECONDS)) {
+                                return;
+                            }
+                            break;
+                        } catch (TimeoutException waiting) {
+                            long now = System.nanoTime();
+                            budget = untilHalt(now);
+                            if (budget <= 0 || cleanupExpired(now)) {
+                                return;
+                            }
+                        }
                     }
                     if (!renew(sent, System.nanoTime())) {
                         // Discard a stale response and recheck immediately within the same budget.
@@ -182,7 +214,7 @@ public final class JobProcessLease {
                     // A transient RPC failure cannot extend the previous grant.
                 }
             }
-        } catch (InterruptedException | TimeoutException expired) {
+        } catch (InterruptedException expired) {
             // Fail closed on loss of the watcher or its only outstanding request.
         } finally {
             stop();

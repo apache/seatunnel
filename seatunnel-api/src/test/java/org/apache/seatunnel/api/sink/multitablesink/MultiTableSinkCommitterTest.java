@@ -66,6 +66,30 @@ class MultiTableSinkCommitterTest {
         Assertions.assertIterableEquals(Arrays.asList("t2-c0", "t2-c1"), table2Committer.aborted);
     }
 
+    @Test
+    void commitStopsWhenFirstTableLosesPermission() {
+        RecordingSinkCommitter target = new RecordingSinkCommitter();
+        MultiTableSinkCommitter committer =
+                new MultiTableSinkCommitter(Map.of("a", target, "b", target));
+        MultiTableCommitInfo info = new MultiTableCommitInfo(new ConcurrentHashMap<>());
+        info.getCommitInfo().put(SinkIdentifier.of("a", 0), "first");
+        info.getCommitInfo().put(SinkIdentifier.of("b", 0), "second");
+        IllegalStateException revoked = new IllegalStateException("revoked");
+        Assertions.assertSame(
+                revoked,
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () ->
+                                committer.commit(
+                                        List.of(info),
+                                        () -> {
+                                            if (!target.committed.isEmpty()) {
+                                                throw revoked;
+                                            }
+                                        })));
+        Assertions.assertEquals(1, target.committed.size());
+    }
+
     private static class RecordingSinkCommitter implements SinkCommitter<Object> {
 
         private List<Object> committed = Collections.emptyList();

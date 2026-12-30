@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.TaskRuntimeGateway;
 import org.apache.seatunnel.engine.server.execution.TaskServices;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -53,8 +54,14 @@ import java.util.concurrent.Semaphore;
  * Runs one job's task groups without starting a Hazelcast member. Only the parent invokes cluster
  * operations. The child's serialization service discovers the existing serializer hooks.
  */
-public final class JobProcessRunner implements CounterStateStore<String> {
+public final class JobProcessRunner implements CounterStateStore<String>, TaskRuntimeGateway {
+    @Override
+    public CounterStateStore<String> counters() {
+        return this;
+    }
+
     final JobProcessChannel channel;
+    private final TaskIpc commands;
     // Budget for a full frame, decoded state and nested RPCs per reader. Restores and
     // snapshots must progress independently when different pipelines share the child.
     private static final int CONCURRENT_READERS =
@@ -68,19 +75,35 @@ public final class JobProcessRunner implements CounterStateStore<String> {
     private final Semaphore restores = new Semaphore(CONCURRENT_READERS);
     private final Semaphore snapshots = new Semaphore(CONCURRENT_READERS, true);
     private final long jobId;
+    private final String session;
     private final String leaf;
     private final TaskExecutionService tasks;
     private final TaskServices services;
+    private final JobProcessLease lease;
+    private final ExecutionLeases executions;
 
+    @Override
     public TaskExecutionContext createExecutionContext(
-            Task task, TaskExecutionService taskExecutionService) {
-        return new ProcessTaskExecutionContext(task, taskExecutionService, channel);
+            Task task,
+            TaskExecutionService taskExecutionService,
+            TaskGroupLocation group,
+            long executionId) {
+        return new ProcessTaskExecutionContext(
+                task, taskExecutionService, commands, executions.begin(group, executionId));
     }
 
+    @Override
+    public void finishExecution(
+            TaskGroupLocation group, long executionId, boolean retainCallbacks) {
+        executions.finish(group, executionId, retainCallbacks);
+    }
+
+    @Override
     public boolean tryAcquireRestorePermit() {
         return restores.tryAcquire();
     }
 
+    @Override
     public void releaseRestorePermit() {
         restores.release();
     }
@@ -89,6 +112,7 @@ public final class JobProcessRunner implements CounterStateStore<String> {
      * Bound the live reader states before serialization. The outbound frame limit alone cannot
      * bound snapshots already waiting to encode their ACK. Run only on an async task thread.
      */
+    @Override
     public void runReaderSnapshot(Runnable snapshot) {
         try {
             snapshots.acquire();
@@ -103,35 +127,77 @@ public final class JobProcessRunner implements CounterStateStore<String> {
         }
     }
 
+    @Override
     public SeaTunnelMetricsContext loadMetrics(TaskLocation location) {
         return channel.<SeaTunnelMetricsContext>request("metrics", location).join();
     }
 
-    public void reportTaskStatus(TaskExecutionState state) {
-        channel.request("status", state).join();
-    }
-
-    public CompletableFuture<Object> reportTaskStatusAsync(TaskExecutionState state) {
-        return channel.request("status", state);
-    }
-
     /**
-     * A non-null terminal state seals one execution on the Worker. Metrics use the ordinary byte
-     * budget even when terminal, keeping cancellation and lease traffic independent.
+     * Reserve 16 KiB of the control frame for the execution identity, envelope and marker. Java
+     * serialization encodes strings in modified UTF-8, including two bytes for NUL and three per
+     * surrogate. Keep the exception type and the start of the message intact.
      */
+    static TaskExecutionState statusForWire(TaskExecutionState state) {
+        String detail = state.getThrowableMsg();
+        if (detail == null || detail.length() <= 16 * 1024) {
+            return state;
+        }
+        int remaining = 48 * 1024;
+        for (int i = 0; i < detail.length(); i++) {
+            char ch = detail.charAt(i);
+            remaining -= ch > 0 && ch <= 0x7f ? 1 : ch <= 0x7ff ? 2 : 3;
+            if (remaining < 0) {
+                int end =
+                        Character.isLowSurrogate(ch)
+                                        && Character.isHighSurrogate(detail.charAt(i - 1))
+                                ? i - 1
+                                : i;
+                return new TaskExecutionState(
+                        state.getTaskGroupLocation(),
+                        state.getExecutionState(),
+                        detail.substring(0, end) + " [truncated]",
+                        state.getExecutionId());
+            }
+        }
+        return state;
+    }
+
+    @Override
+    public void reportTaskStatus(TaskExecutionState state) {
+        // A rejected oversized snapshot is still a terminal delivery, never a FAILING notice.
+        commands.handOffTerminal(statusForWire(state), false);
+    }
+
+    @Override
+    public CompletableFuture<Object> reportTaskStatusAsync(TaskExecutionState state) {
+        return commands.sendControl("status", statusForWire(state));
+    }
+
+    @Override
+    public void watchCleanup(CompletableFuture<TaskExecutionState> completion) {
+        lease.watchCleanup(completion, System.nanoTime());
+    }
+
+    /** A terminal result and its frozen metrics share one delivery and one receipt. */
+    @Override
     public void reportMetricsSnapshot(
             Map<TaskLocation, SeaTunnelMetricsContext> snapshot,
             Map<TaskLocation, String> names,
             Map<TaskGroupLocation, Long> executions,
             TaskExecutionState terminal) {
-        String command = terminal == null ? "report" : JobProcessChannel.TERMINAL;
-        channel.request(command, snapshot, names, executions, terminal).join();
+        if (terminal == null) {
+            commands.request("report", snapshot, names, executions).join();
+        } else {
+            commands.handOffTerminal(statusForWire(terminal), true, snapshot, names);
+        }
     }
 
+    @Override
     public void reportEvent(Event event) {
-        channel.request("event", event).join();
+        commands.request("event", event).join();
     }
 
+    @Override
     public void closeChannel() {
         channel.close();
     }
@@ -139,10 +205,11 @@ public final class JobProcessRunner implements CounterStateStore<String> {
     /**
      * Send only settings used by task execution. Keep credentials and cluster config out of IPC.
      */
-    static void writeSettings(EngineConfig config, Path leaf, OutputStream stream)
+    static void writeSettings(EngineConfig config, Path leaf, String session, OutputStream stream)
             throws IOException {
         DataOutputStream out = new DataOutputStream(stream);
         out.writeUTF(leaf == null ? "" : leaf.toString());
+        out.writeUTF(session);
         out.writeUTF(config.getTaskExecutionThreadShareMode().name());
         out.writeInt(config.getTimerFlushPoolSize());
         out.writeInt(config.getJobMetricsBackupInterval());
@@ -171,15 +238,22 @@ public final class JobProcessRunner implements CounterStateStore<String> {
     }
 
     private JobProcessRunner(
-            long jobId, InternalSerializationService serializer, OutputStream replies)
+            long jobId,
+            InternalSerializationService serializer,
+            OutputStream replies,
+            long haltMillis)
             throws IOException {
         this.jobId = jobId;
         DataInputStream requests = new DataInputStream(System.in);
         leaf = requests.readUTF();
+        session = requests.readUTF();
         SeaTunnelConfig config = readSettings(requests);
         // A killed worker cannot reap connector helpers. Only the job's own leaf may be killed.
         channel = new JobProcessChannel(serializer, requests, replies, failure -> halt());
+        commands = new TaskIpc(channel);
         System.setIn(InputStream.nullInputStream());
+        lease = JobProcessLease.create(haltMillis, this::halt);
+        executions = lease.executionLeases();
         tasks = new TaskExecutionService(this, config, serializer);
         services =
                 new TaskServices() {
@@ -223,8 +297,9 @@ public final class JobProcessRunner implements CounterStateStore<String> {
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
         OutputStream replies = JobProcessReplies.child();
         JobProcessRunner runtime =
-                new JobProcessRunner(Long.parseLong(args[0]), serializer, replies);
-        JobProcessLease.start(runtime.channel, Long.parseLong(args[1]), runtime::halt);
+                new JobProcessRunner(
+                        Long.parseLong(args[0]), serializer, replies, Long.parseLong(args[1]));
+        runtime.lease.start(runtime.channel, runtime.executions);
         runtime.channel.start(runtime::handle);
         runtime.tasks.start();
         new CountDownLatch(1).await();
@@ -284,13 +359,28 @@ public final class JobProcessRunner implements CounterStateStore<String> {
                 // Only this dedicated JVM exits. Parent loss still halts immediately on EOF.
                 System.exit(0);
                 return null;
+            case "ready":
+                if (!session.equals(input.readObject())) {
+                    throw new IOException("Wrong generation for job " + jobId);
+                }
+                int offer = input.readObject();
+                channel.negotiate(
+                        IpcBudget.child(Runtime.getRuntime().maxMemory()).narrow(offer).frame);
+                return channel.maxFrameBytes();
             case "deploy":
+                if (!session.equals(input.readObject())) {
+                    throw new IOException("Wrong generation for job " + jobId);
+                }
                 TaskGroupImmutableInformation info = input.readObject();
                 if (info.getJobId() != jobId || info.getTaskGroupLocation().getJobId() != jobId) {
                     throw new IOException("Unexpected task group for job " + jobId);
                 }
-                JobProcessLease.check();
-                return tasks.deployTask(info);
+                lease.awaitPermission();
+                var result = tasks.deployTask(info);
+                if (!result.isSuccess()) {
+                    executions.finish(info.getTaskGroupLocation(), info.getExecutionId(), false);
+                }
+                return result;
             case JobProcessChannel.CHECKPOINT_CALLBACK:
             case "invoke":
                 TracingOperation operation = input.readObject();
@@ -305,7 +395,10 @@ public final class JobProcessRunner implements CounterStateStore<String> {
                 tasks.cancelTaskGroup(input.readObject(), input.<Long>readObject());
                 return null;
             case "clean":
-                tasks.notifyCleanTaskGroupContext(input.readObject());
+                TaskGroupLocation target = input.readObject();
+                long executionId = input.<Long>readObject();
+                tasks.notifyCleanTaskGroupContext(target, executionId).toCompletableFuture().join();
+                executions.finish(target, executionId, false);
                 return null;
             default:
                 throw new IOException("Unknown task command " + command);

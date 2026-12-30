@@ -24,15 +24,19 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.dag.physical.flow.PhysicalExecutionFlow;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
 
 import org.junit.jupiter.api.Assertions;
@@ -166,6 +170,39 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
     }
 
     @Test
+    void losingOwnershipBeforeLocalDispatchMustNotStartOrFailTheVertex() throws Exception {
+        NodeEngine node = mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
+        when(node.getThisAddress()).thenReturn(nodeEngine.getThisAddress());
+        var server = mock(SeaTunnelServer.class, Mockito.RETURNS_DEEP_STUBS);
+        when(node.getService(SeaTunnelServer.SERVICE_NAME)).thenReturn(server);
+        var master = mock(JobMaster.class);
+        var active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        when(master.isActive()).thenAnswer(call -> active.get());
+        var vertex = newPhysicalVertex(node, 84L, ExecutionState.DEPLOYING, "retired-owner");
+        var slot = new SlotProfile(nodeEngine.getThisAddress(), 1, null, "original-grant");
+        when(master.getOwnedSlotProfiles(vertex.getTaskGroupLocation())).thenReturn(slot);
+        var context = server.getSlotService().getSlotContext(slot);
+        var tasks = context.getTaskExecutionService();
+        when(context.getTaskExecutionService())
+                .thenAnswer(
+                        call -> {
+                            active.set(false);
+                            return tasks;
+                        });
+        when(tasks.deployAllocated(
+                        Mockito.any(TaskGroupImmutableInformation.class), Mockito.anyString()))
+                .thenReturn(TaskDeployState.success());
+        vertex.setJobMaster(master);
+        vertex.startPhysicalVertex();
+        vertex.stateProcess();
+        Assertions.assertFalse(active.get());
+        Mockito.verify(tasks, Mockito.never())
+                .deployAllocated(
+                        Mockito.any(TaskGroupImmutableInformation.class), Mockito.anyString());
+        Assertions.assertEquals(ExecutionState.DEPLOYING, vertex.getExecutionState());
+    }
+
+    @Test
     void takeoverWaitsOnlyForTheMatchingProcessReceipt() throws Exception {
         NodeEngine master = mock(NodeEngine.class, Mockito.RETURNS_DEEP_STUBS);
         when(master.getClusterService()).thenReturn(nodeEngine.getClusterService());
@@ -182,15 +219,30 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
                 .thenReturn(request);
         when(response.get()).thenReturn(201L, 200L, Boolean.FALSE, Boolean.TRUE);
 
-        for (String scenario : Arrays.asList("pending", "superseded", "missing", "active")) {
+        for (String scenario :
+                Arrays.asList(
+                        "pending",
+                        "superseded",
+                        "missing",
+                        "active",
+                        "previous-member",
+                        "unknown-member")) {
             PhysicalVertex vertex =
                     newPhysicalVertex(master, 201L, ExecutionState.RUNNING, scenario);
             TaskGroupLocation group = vertex.getTaskGroupLocation();
-            SlotProfile slot = new SlotProfile(nodeEngine.getThisAddress(), 1, null, "worker");
+            UUID worker =
+                    scenario.equals("previous-member")
+                            ? UUID.randomUUID()
+                            : nodeEngine.getLocalMember().getUuid();
+            String allocation =
+                    scenario.equals("unknown-member")
+                            ? "worker"
+                            : SlotProfile.newAllocationSequence(worker);
+            SlotProfile slot = new SlotProfile(nodeEngine.getThisAddress(), 1, null, allocation);
             when(slots.get(group.getPipelineLocation())).thenReturn(Map.of(group, slot));
             var completion = vertex.initStateFuture();
             vertex.restoreExecutionState();
-            if (scenario.equals("superseded") || scenario.equals("missing")) {
+            if (!scenario.equals("pending") && !scenario.equals("active")) {
                 Assertions.assertEquals(
                         ExecutionState.FAILED, vertex.getExecutionState(), scenario);
                 continue;
@@ -202,6 +254,8 @@ class PhysicalVertexTest extends AbstractSeaTunnelServerTest<PhysicalVertexTest>
             Assertions.assertTrue(completion.isDone());
             Assertions.assertEquals(ExecutionState.FINISHED, completion.get().getExecutionState());
         }
+        // Neither a previous incarnation nor an unknown member can be probed by address alone.
+        Mockito.verify(request, Mockito.times(4)).invoke();
     }
 
     private PhysicalVertex newPhysicalVertex(

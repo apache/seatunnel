@@ -51,6 +51,11 @@ public class TaskExecutionContext {
         this.taskExecutionService = taskExecutionService;
     }
 
+    /** The thread backend uses the original synchronous writer lifecycle. */
+    public TaskExecutionLease getExecutionLease() {
+        return TaskExecutionLease.UNRESTRICTED;
+    }
+
     public boolean isIsolatedProcess() {
         return false;
     }

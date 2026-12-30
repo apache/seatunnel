@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -182,6 +183,14 @@ public class PhysicalPlanGenerator {
             }
         }
 
+        // The last pipeline can finish just before the savepoint result reaches the job.
+        // Retain its terminal callbacks on takeover, including a second election during drain.
+        if (unclosedPipelines.isEmpty()) {
+            Object status = runningJobStateIMap.get(jobImmutableInformation.getJobId());
+            if (status == JobStatus.DOING_SAVEPOINT || status == JobStatus.FAILING) {
+                unclosedPipelines.addAll(pipelines);
+            }
+        }
         Map<Integer, CheckpointPlan> checkpointPlans = new HashMap<>();
         final int totalPipelineNum = unclosedPipelines.size();
         Stream<SubPlan> subPlanStream =

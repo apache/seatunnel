@@ -275,14 +275,16 @@ final class JobProcessMetrics {
 
         void group(
                 Map<TaskLocation, SeaTunnelMetricsContext> snapshot,
-                Map<TaskLocation, String> names) {
+                Map<TaskLocation, String> names,
+                Map<TaskGroupLocation, Long> executions) {
             snapshot.forEach(
                     (task, value) -> {
                         String name = names.get(task);
                         if (name != null) {
                             Group group =
                                     groups.computeIfAbsent(
-                                            task.getTaskGroupLocation(), key -> new Group());
+                                            task.getTaskGroupLocation(),
+                                            key -> new Group(executions.get(key)));
                             group.metrics.put(task, value);
                             group.names.put(task, name);
                         }
@@ -364,20 +366,21 @@ final class JobProcessMetrics {
     Group seal(
             Live live,
             TaskGroupLocation location,
+            long executionId,
             Report report,
             Predicate<TaskGroupLocation> owned) {
         Group group = report == null ? live.groups.get(location) : report.sample(location);
         if (group == null && report == null) {
             group = retained.get(location);
         }
-        if (group == null) {
+        if (group == null || group.executionId != executionId) {
             remove(location, live);
-        } else {
-            group.sealed = true;
-            live.groups.put(location, group);
-            retain(location, group);
-            trim(owned);
+            return null;
         }
+        group.sealed = true;
+        live.groups.put(location, group);
+        retain(location, group);
+        trim(owned);
         return group;
     }
 
@@ -416,6 +419,17 @@ final class JobProcessMetrics {
         }
     }
 
+    /** A retained sample can outlive its process and the slot that produced it. */
+    void removeExecution(TaskGroupLocation location, long executionId, Live live) {
+        Group sample = live == null ? null : live.groups.get(location);
+        if (sample == null) {
+            sample = retained.get(location);
+        }
+        if (sample != null && sample.executionId == executionId) {
+            remove(location, live);
+        }
+    }
+
     void remove(TaskGroupLocation group, Live live) {
         retained.remove(group);
         if (live != null) {
@@ -436,6 +450,11 @@ final class JobProcessMetrics {
         private final Map<TaskLocation, SeaTunnelMetricsContext> metrics = new HashMap<>();
         private final Map<TaskLocation, String> names = new HashMap<>();
         private boolean sealed;
+        private final long executionId;
+
+        Group(long executionId) {
+            this.executionId = executionId;
+        }
 
         Map<TaskLocation, SeaTunnelMetricsContext> snapshot() {
             return metrics;

@@ -33,24 +33,25 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog.Event;
+import org.apache.seatunnel.engine.server.CoordinatorService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.WorkerTerminalReporter;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
-import org.apache.seatunnel.engine.server.process.JobProcessManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnershipOperation.OwnershipClaim;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.AdditionalAnswers;
 import org.mockito.Mockito;
 
 import com.hazelcast.client.config.ClientConfig;
@@ -67,9 +68,13 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -141,6 +146,15 @@ public class DynamicSlotMasterFailoverIT {
 
     @Test
     public void finalCheckpointSurvivesDelayedProcessReports(@TempDir Path dir) throws Exception {
+        verifyFinalReports(dir, true);
+    }
+
+    @Test
+    public void finalCheckpointSurvivesDelayedThreadReports(@TempDir Path dir) throws Exception {
+        verifyFinalReports(dir, false);
+    }
+
+    private void verifyFinalReports(Path dir, boolean process) throws Exception {
         Path batch = dir.resolve("batch.conf");
         Path probe = dir.resolve("transactions.log");
         List<Integer> ids = IntStream.range(0, 30).boxed().collect(Collectors.toList());
@@ -157,7 +171,7 @@ public class DynamicSlotMasterFailoverIT {
                         .replace(
                                 "log.print.data = false",
                                 "probe_file = \"" + probe.toUri().getPath() + "\""));
-        verifyFailover(true, FailoverPoint.FINAL_REPORTS, batch);
+        verifyFailover(process, FailoverPoint.FINAL_REPORTS, batch);
         List<Event> events = CheckpointIsolationProbeLog.read(probe);
         Assertions.assertEquals(
                 1, events.stream().filter(e -> e.is(CheckpointIsolationProbeLog.WRITER)).count());
@@ -197,6 +211,7 @@ public class DynamicSlotMasterFailoverIT {
 
     private void verifyFailover(boolean process, FailoverPoint point, Path batch) throws Exception {
         CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<Void> oldReply = new CompletableFuture<>();
         Queue<TaskExecutionState> held = new ConcurrentLinkedQueue<>();
         String testClusterName = "DynamicSlotMasterFailoverIT_" + System.currentTimeMillis();
 
@@ -222,7 +237,7 @@ public class DynamicSlotMasterFailoverIT {
             SeaTunnelServer workerServer = getServer(workerNode);
             awaitWorkerRegistered(activeMaster);
             TaskExecutionService tasks = workerServer.getTaskExecutionService();
-            Assertions.assertEquals(process, tasks.getProcesses() != null);
+            Assertions.assertEquals(process, tasks.getSlotAdmission() != null);
             if (point == FailoverPoint.FINAL_REPORTS) {
                 holdTerminalReports(tasks, held, release);
             }
@@ -245,22 +260,23 @@ public class DynamicSlotMasterFailoverIT {
                             .execute();
             long jobId = jobProxy.getJobId();
             if (point == FailoverPoint.FINAL_REPORTS) {
-                awaitFinalHandover(
-                        activeMaster, standbyMaster, jobProxy, tasks.getProcesses(), held, release);
+                awaitFinalHandover(activeMaster, standbyMaster, jobProxy, tasks, held, release);
                 awaitNoAssignedSlots(workerServer);
                 awaitNoOwnershipRecord(workerNode, jobId);
                 awaitJobMasterReleased(standbyMaster, jobId);
-                Awaitility.await()
-                        .atMost(SLOT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                        .untilAsserted(
-                                () ->
-                                        Assertions.assertEquals(
-                                                "0",
-                                                workerServer
-                                                        .getSlotService()
-                                                        .getWorkerProfile()
-                                                        .processSummary()
-                                                        .get("reserved")));
+                if (process) {
+                    Awaitility.await()
+                            .atMost(SLOT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                            .untilAsserted(
+                                    () ->
+                                            Assertions.assertEquals(
+                                                    "0",
+                                                    workerServer
+                                                            .getSlotService()
+                                                            .getWorkerProfile()
+                                                            .processSummary()
+                                                            .get("reserved")));
+                }
                 JobMetrics metrics =
                         getServer(standbyMaster)
                                 .getCoordinatorService()
@@ -298,14 +314,39 @@ public class DynamicSlotMasterFailoverIT {
                 awaitNoAssignedSlots(workerServer);
                 awaitNoOwnershipRecord(workerNode, jobId);
                 awaitJobMasterReleased(standbyMaster, jobId);
+                verifyClientRetriesDuringTakeover(
+                        getServer(standbyMaster).getCoordinatorService(), jobProxy);
                 return;
             }
 
+            Map<TaskGroupLocation, String> original = allocationTokens(workerNode, jobId);
+            if (process) {
+                delayLeaseReply(tasks, jobId, oldReply);
+            }
             // Kill the active master while the worker keeps the job's tasks and slots running.
             activeMaster.shutdown();
             awaitCoordinatorActive(standbyMaster, 60);
 
             awaitJobStatus(jobProxy, JobStatus.RUNNING);
+            if (process) {
+                // Keep the old reply in flight past the maximum child hard deadline. Retrying
+                // against the old transport cannot keep the original executions alive.
+                HazelcastInstanceImpl worker = workerNode;
+                Awaitility.await()
+                        .during(16, TimeUnit.SECONDS)
+                        .atMost(25, TimeUnit.SECONDS)
+                        .untilAsserted(
+                                () -> {
+                                    Assertions.assertEquals(
+                                            original, allocationTokens(worker, jobId));
+                                    original.keySet()
+                                            .forEach(
+                                                    group ->
+                                                            Assertions.assertTrue(
+                                                                    tasks.isGroupActive(group)));
+                                });
+                oldReply.complete(null);
+            }
             long checkpointAfterFailover =
                     awaitCheckpointAbove(standbyMaster, jobId, checkpointBeforeFailover);
             log.warn(
@@ -316,6 +357,7 @@ public class DynamicSlotMasterFailoverIT {
             // The contract under test: adoption, not re-allocation. A fresh dynamic slot has a new
             // id, so comparing the exact id set catches both a duplicate assignment and a silent
             // re-allocation that happens to keep the count at two.
+            Assertions.assertEquals(original, allocationTokens(workerNode, jobId));
             Set<Integer> slotsAfterFailover = assignedDynamicSlots(workerServer);
             Assertions.assertEquals(
                     slotsBeforeFailover,
@@ -339,6 +381,7 @@ public class DynamicSlotMasterFailoverIT {
             awaitJobMasterReleased(standbyMaster, jobId);
             assertNoFixedSlots(workerServer);
         } finally {
+            oldReply.complete(null);
             release.countDown();
             try {
                 if (engineClient != null) {
@@ -358,12 +401,93 @@ public class DynamicSlotMasterFailoverIT {
         }
     }
 
+    private static Map<TaskGroupLocation, String> allocationTokens(
+            HazelcastInstanceImpl worker, long jobId) {
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> slots =
+                worker.getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        return slots.entrySet().stream()
+                .filter(entry -> entry.getKey().getJobId() == jobId)
+                .flatMap(entry -> entry.getValue().entrySet().stream())
+                .collect(
+                        Collectors.toMap(
+                                Map.Entry::getKey, entry -> entry.getValue().getSequence()));
+    }
+
+    /** Hold the response to one real worker renewal across promotion of the standby. */
+    @SuppressWarnings("unchecked")
+    private static void delayLeaseReply(
+            TaskExecutionService tasks, long jobId, CompletableFuture<Void> release)
+            throws Exception {
+        Object backend = tasks.getSlotAdmission();
+        var lookup = backend.getClass().getDeclaredMethod("liveChild", long.class);
+        lookup.setAccessible(true);
+        Object child;
+        synchronized (backend) {
+            child = lookup.invoke(backend, jobId);
+        }
+        Field field = child.getClass().getDeclaredField("ownershipBatcher");
+        field.setAccessible(true);
+        Object batcher;
+        synchronized (child) {
+            batcher = field.get(child);
+        }
+        Field sender = batcher.getClass().getDeclaredField("sender");
+        sender.setAccessible(true);
+        var original =
+                (Function<List<OwnershipClaim>, CompletionStage<byte[]>>) sender.get(batcher);
+        var held = new CompletableFuture<Void>();
+        Function<List<OwnershipClaim>, CompletionStage<byte[]>> delayed =
+                claims -> {
+                    var reply = original.apply(claims);
+                    return reply.thenCompose(
+                            status -> {
+                                held.complete(null);
+                                return release.thenApply(ignored -> status);
+                            });
+                };
+        sender.set(batcher, delayed);
+        try {
+            held.get(15, TimeUnit.SECONDS);
+        } finally {
+            sender.set(batcher, original);
+        }
+    }
+
+    /**
+     * Deliver one unresolved lookup over the real client protocol before history becomes visible.
+     */
+    @SuppressWarnings("unchecked")
+    private static void verifyClientRetriesDuringTakeover(
+            CoordinatorService coordinator, ClientJobProxy job) throws Exception {
+        Field recoveries = CoordinatorService.class.getDeclaredField("unresolvedRecoveries");
+        Field activation = CoordinatorService.class.getDeclaredField("activation");
+        recoveries.setAccessible(true);
+        activation.setAccessible(true);
+        UUID owner = (UUID) activation.get(coordinator);
+        Map<Long, UUID> original = (Map<Long, UUID>) recoveries.get(coordinator);
+        Map<Long, UUID> delayed = Mockito.spy(original);
+        Mockito.doReturn(owner).doCallRealMethod().when(delayed).get(job.getJobId());
+        try {
+            recoveries.set(coordinator, delayed);
+            Assertions.assertEquals(
+                    JobStatus.CANCELED,
+                    CompletableFuture.supplyAsync(job::waitForJobCompleteV2)
+                            .get(30, TimeUnit.SECONDS)
+                            .getStatus());
+            Mockito.verify(delayed, Mockito.atLeast(2)).get(job.getJobId());
+        } finally {
+            recoveries.set(coordinator, original);
+        }
+    }
+
     /** Delay only the Worker-to-Master call. Real tasks, IPC, checkpoint and probe remain live. */
     private static void holdTerminalReports(
             TaskExecutionService tasks, Queue<TaskExecutionState> held, CountDownLatch release)
             throws Exception {
-        TaskExecutionService relay =
-                Mockito.mock(TaskExecutionService.class, AdditionalAnswers.delegatesTo(tasks));
+        Field field = TaskExecutionService.class.getDeclaredField("terminalReporter");
+        field.setAccessible(true);
+        WorkerTerminalReporter reporter = (WorkerTerminalReporter) field.get(tasks);
+        WorkerTerminalReporter relay = Mockito.mock(WorkerTerminalReporter.class);
         Mockito.doAnswer(
                         call -> {
                             TaskExecutionState state = call.getArgument(1);
@@ -372,21 +496,19 @@ public class DynamicSlotMasterFailoverIT {
                                 Assertions.assertTrue(
                                         release.await(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
                             }
-                            tasks.notifyTaskStatusToMaster(call.getArgument(0), state);
+                            reporter.report(call.getArgument(0), state);
                             return null;
                         })
                 .when(relay)
-                .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
-        Field owner = JobProcessManager.class.getDeclaredField("owner");
-        owner.setAccessible(true);
-        owner.set(tasks.getProcesses(), relay);
+                .report(Mockito.any(), Mockito.any());
+        field.set(tasks, relay);
     }
 
     private static void awaitFinalHandover(
             HazelcastInstanceImpl active,
             HazelcastInstanceImpl standby,
             ClientJobProxy job,
-            JobProcessManager processes,
+            TaskExecutionService tasks,
             Queue<TaskExecutionState> held,
             CountDownLatch release)
             throws Exception {
@@ -423,10 +545,19 @@ public class DynamicSlotMasterFailoverIT {
         Assertions.assertEquals(JobStatus.RUNNING, job.getJobStatus());
         original.forEach(
                 (group, execution) ->
-                        Assertions.assertEquals(execution, processes.probeExecution(group)));
+                        Assertions.assertEquals(execution, tasks.probeExecution(group)));
         release.countDown();
         awaitJobStatus(job, JobStatus.FINISHED);
-        // Retries inside notifyTaskStatusToMaster are legal. A second handoff is not.
+        Awaitility.await()
+                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .until(
+                        () ->
+                                original.keySet().stream()
+                                        .allMatch(
+                                                group ->
+                                                        Boolean.FALSE.equals(
+                                                                tasks.probeExecution(group))));
+        // Retries inside the reporter are legal. A second handoff is not.
         Assertions.assertEquals(EXPECTED_TASK_GROUP_SLOTS, held.size(), held::toString);
     }
 

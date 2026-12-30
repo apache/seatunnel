@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.service.slot;
 
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
+import org.apache.seatunnel.engine.server.execution.SlotAllocation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
@@ -35,7 +37,22 @@ public interface SlotService {
         return requestSlot(jobID, resourceProfile);
     }
 
+    default SlotAndWorkerProfile requestSlot(
+            long jobID, ResourceProfile resourceProfile, String requestId, JobRunIdentity run) {
+        return requestSlot(jobID, resourceProfile, requestId);
+    }
+
     SlotContext getSlotContext(SlotProfile slotProfile);
+
+    /** Return the original local assignment or null after it has been released. */
+    default SlotAllocation allocation(String sequence) {
+        for (SlotProfile slot : getWorkerProfile().getAssignedSlots()) {
+            if (sequence.equals(slot.getSequence())) {
+                return getSlotContext(slot).allocation();
+            }
+        }
+        return null;
+    }
 
     /** Returns whether the worker still owns the allocation identified by this sequence. */
     default boolean isSlotAssigned(String sequence) {

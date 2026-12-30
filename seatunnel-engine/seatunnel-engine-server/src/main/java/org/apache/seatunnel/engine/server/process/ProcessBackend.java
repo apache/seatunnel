@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
@@ -38,10 +39,12 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChan
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeBeforeCheckpointOperation;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.execution.ExecutionBackend;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.SlotAdmission;
+import org.apache.seatunnel.engine.server.execution.SlotAllocation;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
-import org.apache.seatunnel.engine.server.execution.TaskGroupExecutionBackend;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
@@ -83,6 +86,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
@@ -91,6 +95,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 
 /**
  * Manages at most one live child JVM per job on this worker. Only this parent side owns a Hazelcast
@@ -99,22 +104,21 @@ import java.util.concurrent.TimeoutException;
  * <p>Locking and capacity invariants (all guarded by {@code synchronized (this)}):
  *
  * <ul>
- *   <li>Each entry in {@link #jobProcesses} owns the same group registry from launch to exit.
- *       Capacity includes distinct jobs with granted slots, pending launches and processes awaiting
- *       cleanup.
+ *   <li>Each entry in {@link #admission} owns the same group registry from launch to exit. Capacity
+ *       includes distinct jobs with granted slots, pending launches and processes awaiting cleanup.
  *   <li>Blocking launch work (cgroup preparation, OS process start, pipe bootstrap, settings write,
  *       and launch-failure cleanup) always runs outside {@code synchronized (this)} so slow startup
  *       of one job never stalls lease renewals of unrelated jobs.
  *   <li>{@link Child#groups} tracks actively executing or deploying task groups; {@link
  *       Child#retained} tracks {@code FINISHED} task groups kept reachable for late checkpoint
- *       callbacks until {@link #clean(TaskGroupLocation)} arrives or lease ownership is revoked.
+ *       callbacks until {@link #clean(TaskGroupLocation, long)} arrives or lease ownership is
+ *       revoked.
  *   <li>{@link #metrics} retains worker counters across JVM exit independently of checkpoint
  *       ownership. Cleaning or replacing a task group clears both live and final counters.
  * </ul>
  */
 @Slf4j
-public final class JobProcessManager implements TaskGroupExecutionBackend {
-    private static final long CLEANUP_GRACE_NANOS = TimeUnit.SECONDS.toNanos(30);
+public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
 
     // Allow only the exact operations used by the task runtime. Check the destination
     // from the deserialized operation, never from tracing metadata supplied by the child.
@@ -156,19 +160,14 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         default void beforeReaderStart(Process process) {}
     }
 
-    /** Guarded by {@code this}: one generation per local job, including startup. */
-    private final Map<Long, Generation> jobProcesses = new HashMap<>();
+    private final ProcessAdmission admission;
     // A local receipt outlives the child. Recovery must still find it until the Master responds.
     private final Map<TaskGroupLocation, Deployment> pendingTerminals = new HashMap<>();
     // A failed rmdir must keep the reservation, but an empty leaf cannot run a task.
     // Only generations whose OS exit observer failed need a heartbeat fallback.
     private final Set<Generation> unconfirmedExits = new HashSet<>();
-    private final Map<Long, Path> pendingCleanup = new HashMap<>();
     private final JobProcessMetrics metrics = new JobProcessMetrics();
 
-    // A slot can outlive its process or be released before the last checkpoint callback.
-    // Count the union of slot allocations, pending launches and live generations exactly once.
-    private final Map<Long, Set<String>> slotsPerJob = new HashMap<>();
     private final WorkerLoadProtection protection;
     // Job lease replies must remain ahead of their deadline even during a launch burst.
     private volatile long slowLeaseAt;
@@ -181,7 +180,6 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
     private final EngineConfig config;
     private final Executor executor;
     private final JobProcessCgroup limits;
-    private final JobProcessOwnershipBatcher ownershipBatcher;
     // A slow ownership check can block writes but must not consume the entire recovery window.
     private final long leaseMillis;
     // Passed to JobProcessRunner. Even a frozen worker cannot keep a child alive past this
@@ -191,7 +189,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
     /** Guarded by {@code this}: set on {@link #close()} to block new deployments and launches. */
     private boolean stopped;
 
-    public JobProcessManager(
+    public ProcessBackend(
             TaskExecutionService owner,
             EngineConfig config,
             EngineStateStores stores,
@@ -200,7 +198,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         this(owner, config, stores, executor, limits, jobId -> {});
     }
 
-    JobProcessManager(
+    ProcessBackend(
             TaskExecutionService owner,
             EngineConfig config,
             EngineStateStores stores,
@@ -209,6 +207,11 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             LaunchHook launchHook) {
         this.limits = limits;
         this.capacity = WorkerLoadProtection.capacity(config);
+        this.admission =
+                new ProcessAdmission(
+                        Runtime.getRuntime().maxMemory(),
+                        capacity,
+                        (long) config.jobProcessHeapLimitMb() << 20);
         this.protection = new WorkerLoadProtection(config, this);
         this.owner = owner;
         this.node = owner.getNodeEngine();
@@ -222,17 +225,10 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                         node.getProperties().getMillis(ClusterProperty.MAX_NO_HEARTBEAT_SECONDS)
                                 / 2);
         leaseMillis = JobProcessLease.writeMillis(haltMillis);
-        // Pass the underlying Hazelcast InvocationFuture directly (no wrapper orTimeout) so the
-        // batcher keeps inFlight held until the physical transport RPC actually completes.
-        this.ownershipBatcher =
-                new JobProcessOwnershipBatcher(
-                        groups ->
-                                NodeEngineUtil.sendOperationToMasterNode(
-                                        node, new CheckTaskGroupOwnershipOperation(groups)),
-                        Math.max(1000L, leaseMillis));
     }
 
     /** Sample outside the registry monitor. Never perform filesystem IO on the renewal path. */
+    @Override
     public void sampleLoad() {
         retryUnconfirmedExits();
         if (limits != null) {
@@ -246,8 +242,9 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
     }
 
     /** Use the same CPU and memory pressure for scheduling and local admission. */
-    public SystemLoadInfo sampledLoad() {
-        return protection.systemLoad();
+    @Override
+    public SystemLoadInfo heartbeatLoad(Supplier<SystemLoadInfo> localLoad) {
+        return config.isWorkerLoadEnabled() ? protection.systemLoad() : localLoad.get();
     }
 
     private void retryUnconfirmedExits() {
@@ -259,7 +256,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             pending = List.copyOf(unconfirmedExits);
         }
         for (Generation generation : pending) {
-            Process process = generation.launcher.process;
+            Process process = generation.driver.process();
             if (process != null && process.isAlive()) {
                 continue;
             }
@@ -269,14 +266,14 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 }
             }
             // OS death is now certain. A delegated leaf still needs its own cleanup.
-            observeExit(generation, generation.launcher.leaf == null, null);
+            observeExit(generation, generation.driver.leaf() == null, null);
         }
     }
 
     private void retryCleanup() {
         Map<Long, Path> pending;
         synchronized (this) {
-            pending = Map.copyOf(pendingCleanup);
+            pending = admission.pendingCleanup();
         }
         pending.forEach(
                 (jobId, leaf) -> {
@@ -294,7 +291,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                     try {
                         Files.deleteIfExists(leaf);
                         synchronized (this) {
-                            pendingCleanup.remove(jobId, leaf);
+                            admission.cleaned(jobId, leaf);
                         }
                     } catch (IOException busy) {
                         log.debug("Job cgroup is still busy: {}", leaf, busy);
@@ -305,13 +302,12 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
     private Map<Long, Path> liveLeaves() {
         Map<Long, Path> leaves = new HashMap<>();
         synchronized (this) {
-            jobProcesses.forEach(
-                    (id, generation) -> {
-                        Child child = generation.child;
-                        if (child != null && child.leaf != null) {
-                            leaves.put(id, child.leaf);
-                        }
-                    });
+            for (Generation generation : admission.generations()) {
+                Child child = generation.child;
+                if (child != null && child.leaf != null) {
+                    leaves.put(generation.jobId, child.leaf);
+                }
+            }
         }
         return leaves;
     }
@@ -319,34 +315,49 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
     /**
      * Reserve once for all slots of a local job, including parallel requests between heartbeats.
      */
-    public synchronized boolean reserve(long jobId, String sequence) {
-        if (pressure() != null || refusal(jobId) != null) {
+    @Override
+    public synchronized boolean reserve(long jobId, JobRunIdentity run, String sequence) {
+        if (owns(jobId, run, sequence)) {
+            return true;
+        }
+        if (!admission.canJoin(jobId, run) || pressure() != null || refusal(jobId) != null) {
             rejectedSlots++;
             return false;
         }
-        slotsPerJob.computeIfAbsent(jobId, ignored -> new HashSet<>()).add(sequence);
+        admission.reserve(jobId, run, sequence);
         return true;
     }
 
-    /** Release only the matching allocation. Process exit has an independent lifetime. */
-    public synchronized void releaseSlot(long jobId, String sequence) {
-        Set<String> slots = slotsPerJob.get(jobId);
-        if (slots != null && slots.remove(sequence) && slots.isEmpty()) {
-            slotsPerJob.remove(jobId);
-        }
+    @Override
+    public synchronized boolean owns(long jobId, JobRunIdentity run, String sequence) {
+        return !stopped && admission.owns(jobId, run, sequence);
     }
 
-    // Direct deployments have no slot. A released token must never authorize a later attempt.
+    /** Release only the matching allocation. Process exit has an independent lifetime. */
+    @Override
+    public synchronized void releaseSlot(long jobId, JobRunIdentity run, String sequence) {
+        admission.release(jobId, run, sequence);
+    }
+
+    // Cancellation revokes execution immediately. Keep the JVM alive for close() until
+    // the slot is released. Direct deployments have no slot.
     private boolean hasAllocation(long jobId, Deployment deployment) {
-        return deployment.claim.getSequence() == null
-                || slotsPerJob
-                        .getOrDefault(jobId, Set.of())
-                        .contains(deployment.claim.getSequence());
+        return deployment.allocation == null
+                || admission.allocated(jobId, deployment.allocation.sequence());
+    }
+
+    private boolean canExecute(long jobId, Deployment deployment) {
+        return !deployment.cancelRequested
+                && hasAllocation(jobId, deployment)
+                && (deployment.allocation == null
+                        || deployment.allocation.admit(
+                                deployment.claim.getLocation(), deployment.executionId));
     }
 
     /** Advertise global pressure separately from lack of capacity for a new job JVM. */
+    @Override
     public synchronized void describe(WorkerProfile profile) {
-        Set<Long> jobs = chargedJobs();
+        Set<Long> jobs = admission.chargedJobs();
         String busy = pressure();
         Headroom room = new Headroom(jobs.size());
         String reason = busy == null ? room.refusal() : busy;
@@ -375,7 +386,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         if (stopped) {
             return "stopped";
         }
-        if (!pendingCleanup.isEmpty()) {
+        if (admission.hasCleanup()) {
             return "job process cleanup failed";
         }
         if (limits != null && limits.hasPriorGenerations()) {
@@ -386,7 +397,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             if (slow != 0 && System.nanoTime() - slow < TimeUnit.SECONDS.toNanos(15)) {
                 return "slow ownership renewal";
             }
-            for (Generation generation : jobProcesses.values()) {
+            for (Generation generation : admission.generations()) {
                 Child child = generation.child;
                 if (child == null) {
                     continue;
@@ -399,20 +410,13 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         return protection.busy();
     }
 
-    private Set<Long> chargedJobs() {
-        Set<Long> jobs = new HashSet<>(slotsPerJob.keySet());
-        jobs.addAll(jobProcesses.keySet());
-        jobs.addAll(pendingCleanup.keySet());
-        return jobs;
-    }
-
     private String refusal(long jobId) {
         int maximum = config.getJobProcessMaxSlots();
-        Set<String> slots = slotsPerJob.get(jobId);
-        if (maximum > 0 && slots != null && slots.size() >= maximum) {
+        int slots = admission.slotCount(jobId);
+        if (maximum > 0 && slots >= maximum) {
             return "job-process-max-slots";
         }
-        Generation generation = jobProcesses.get(jobId);
+        Generation generation = admission.generation(jobId);
         if (generation != null) {
             Child child = generation.child;
             if (child == null) {
@@ -422,7 +426,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                     ? "process unavailable"
                     : null;
         }
-        return slots != null ? null : new Headroom(chargedJobs().size()).refusal();
+        return slots != 0 ? null : new Headroom(admission.chargedJobs().size()).refusal();
     }
 
     /**
@@ -438,7 +442,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             int pending = charged;
             int unsampled = charged;
             long credit = 0;
-            for (Generation generation : jobProcesses.values()) {
+            for (Generation generation : admission.generations()) {
                 Child child = generation.child;
                 if (child == null) {
                     continue;
@@ -452,7 +456,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 credit += protection.usage(child.leaf);
             }
             int starts = config.getJobProcessMaxConcurrentStarts();
-            processes = capacity - charged;
+            processes = Math.min(capacity - charged, admission.availableChannels());
             launches = starts == 0 ? Integer.MAX_VALUE : starts - pending;
             memory = protection.remaining(charged, unsampled, credit);
         }
@@ -478,11 +482,6 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
      * cgroup preparation run outside {@code synchronized (this)} so unrelated jobs can renew their
      * leases unimpeded.
      */
-    @Override
-    public TaskDeployState deploy(TaskExecutionService host, TaskGroupImmutableInformation info) {
-        return deploy(info);
-    }
-
     public TaskDeployState deploy(TaskGroupImmutableInformation info) {
         return deploy(info, null);
     }
@@ -492,16 +491,11 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
      * slot must still pass the same process limits.
      */
     @Override
-    public TaskDeployState deploy(
-            TaskExecutionService host, TaskGroupImmutableInformation info, String sequence) {
-        return deploy(info, sequence);
-    }
-
-    public TaskDeployState deploy(TaskGroupImmutableInformation info, String sequence) {
+    public TaskDeployState deploy(TaskGroupImmutableInformation info, SlotAllocation allocation) {
+        String sequence = allocation == null ? null : allocation.sequence();
         TaskGroupLocation location = info.getTaskGroupLocation();
         long jobId = info.getJobId();
-        Deployment deployment =
-                new Deployment(info.getExecutionId(), new OwnershipClaim(location, sequence));
+        Deployment deployment;
         Child child;
         Generation pending;
         boolean launcher;
@@ -509,16 +503,18 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
 
         synchronized (this) {
             if (stopped
-                    || pendingCleanup.containsKey(jobId)
+                    || admission.hasCleanup(jobId)
                     || location.getJobId() != jobId
-                    || !hasAllocation(jobId, deployment)) {
+                    || (allocation != null
+                            && (!admission.allocated(jobId, sequence)
+                                    || !allocation.admit(location, info.getExecutionId())))) {
                 return TaskDeployState.failed(
                         new IllegalStateException("Cannot deploy " + location));
             }
             // A new Master can replay DEPLOYING after the child finished and was released.
             Deployment ending = pendingTerminals.get(location);
             if (ending != null
-                    && ending.executionId == deployment.executionId
+                    && ending.executionId == info.getExecutionId()
                     && !active(location)
                     && ending.result.isDone()) {
                 return Objects.equals(ending.claim.getSequence(), sequence)
@@ -526,11 +522,11 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                         : TaskDeployState.failed(
                                 new IllegalStateException("Another grant owns " + location));
             }
-            pending = jobProcesses.get(jobId);
+            pending = admission.generation(jobId);
             launcher = pending == null;
             if (launcher) {
                 // An accepted slot already passed admission. Direct deployments still need it.
-                if (!slotsPerJob.containsKey(jobId)) {
+                if (admission.slotCount(jobId) == 0) {
                     String reason = pressure();
                     if (reason == null) {
                         reason = refusal(jobId);
@@ -541,9 +537,19 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                                         "Worker " + reason + " reached for " + location));
                     }
                 }
-                pending = new Generation(jobId);
-                jobProcesses.put(jobId, pending);
+                pending = admission.beginLaunch(jobId);
             }
+            deployment =
+                    new Deployment(
+                            info.getExecutionId(),
+                            allocation,
+                            new OwnershipClaim(
+                                    location,
+                                    sequence,
+                                    info.getExecutionId(),
+                                    pending.run,
+                                    pending.run == null ? null : node.getLocalMember().getUuid(),
+                                    false));
             child = pending.child;
             if (pending.aborted
                     || (child != null
@@ -596,6 +602,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         try {
             launchHook.beforeLaunch(pending.jobId);
             launched = new Child(pending);
+            launched.start();
             published = publish(pending, launched);
         } catch (IOException | RuntimeException | Error failure) {
             return abortLaunch(pending, launched, failure);
@@ -609,7 +616,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
 
     /** Only a started channel can own deployments. No IPC request is awaited under this lock. */
     private synchronized boolean publish(Generation pending, Child launched) throws IOException {
-        if (stopped || jobProcesses.get(pending.jobId) != pending || pending.aborted) {
+        if (stopped || admission.generation(pending.jobId) != pending || pending.aborted) {
             throw new IOException(
                     "Job process manager stopped during launch for job " + pending.jobId);
         }
@@ -618,7 +625,12 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             pending.aborted = true;
             return false;
         }
-        launched.start();
+        if (!pending.groups.isEmpty()
+                && pending.groups.values().stream().noneMatch(d -> canExecute(pending.jobId, d))) {
+            throw new IOException(
+                    "All slot allocations closed during launch for job " + pending.jobId);
+        }
+        admission.confirm(pending, launched.channel.maxFrameBytes());
         pending.child = launched;
         launched.cleanup.whenCompleteAsync(
                 (clean, error) -> observeExit(pending, clean, error), executor);
@@ -634,7 +646,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         }
         try {
             if (child == null) {
-                pending.launcher.abort();
+                pending.driver.abort();
             } else {
                 child.destroyUnused();
             }
@@ -644,8 +656,9 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             }
             log.error("Failed to stop unpublished job JVM {}", pending.jobId, cleanupFailure);
         } finally {
-            pending.launcher.cleanup.whenComplete(
-                    (clean, error) -> observeExit(pending, clean, error));
+            pending.driver
+                    .cleanup()
+                    .whenComplete((clean, error) -> observeExit(pending, clean, error));
         }
         TaskDeployState result =
                 failure == null ? TaskDeployState.success() : TaskDeployState.failed(failure);
@@ -670,11 +683,13 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
     }
 
     /** Read the submitted job options once per launch, outside the registry lock. */
-    private int jobHeapMb(long jobId) {
+    private int jobHeapMb(Generation launch) {
+        long jobId = launch.jobId;
         JobInfo job =
                 node.getHazelcastInstance()
                         .<Long, JobInfo>getMap(Constant.IMAP_RUNNING_JOB_INFO)
                         .get(jobId);
+        launch.verifyRegistration(job);
         if (job == null) {
             // Direct deployments have no master-side JobInfo.
             return config.getJobProcessHeapMb();
@@ -719,15 +734,15 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             // fit now. Counting reservations that have not yet been approved could block
             // every launch even when there is enough memory for one JVM.
             int committed = 0;
-            for (Generation other : jobProcesses.values()) {
+            for (Generation other : admission.generations()) {
                 if (other.child != null || other.launchApproved) {
                     committed++;
                 }
             }
             if (stopped
                     || pending.aborted
-                    || jobProcesses.get(pending.jobId) != pending
-                    || !pendingCleanup.isEmpty()
+                    || admission.generation(pending.jobId) != pending
+                    || admission.hasCleanup()
                     || new Headroom(committed).memory <= 0) {
                 throw new IOException(
                         "Unsafe worker load or insufficient memory for reserved job "
@@ -744,8 +759,8 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
     private void observeExit(Generation generation, Boolean clean, Throwable failure) {
         Child child = generation.child;
         if (!Boolean.TRUE.equals(clean)) {
-            Path leaf = generation.launcher.leaf;
-            Process process = generation.launcher.process;
+            Path leaf = generation.driver.leaf();
+            Process process = generation.driver.process();
             log.error(
                     "Cleanup not confirmed for job {}. Retaining capacity",
                     generation.jobId,
@@ -758,7 +773,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                     unconfirmedExits.add(generation);
                     return;
                 }
-                pendingCleanup.put(generation.jobId, leaf);
+                admission.retainCleanup(generation, leaf);
             }
             if (child != null && !JobProcessCgroup.isEmpty(leaf)) {
                 return;
@@ -768,7 +783,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             exited(child);
         } else {
             synchronized (this) {
-                jobProcesses.remove(generation.jobId, generation);
+                admission.retired(generation);
             }
         }
     }
@@ -829,7 +844,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         boolean released;
         synchronized (this) {
             if (stopped
-                    || jobProcesses.get(child.jobId) != child.generation
+                    || admission.generation(child.jobId) != child.generation
                     || child.draining
                     || !child.process.isAlive()) {
                 TaskDeployState failed =
@@ -839,8 +854,8 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 deployment.result.complete(failed);
                 return failed;
             }
-            released = !deployment.cancelRequested && !hasAllocation(child.jobId, deployment);
-            deployment.dispatched = !deployment.cancelRequested && !released;
+            deployment.dispatched = canExecute(child.jobId, deployment);
+            released = !deployment.cancelRequested && !deployment.dispatched;
         }
         if (released) {
             TaskDeployState failed =
@@ -869,7 +884,10 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         }
         TaskDeployState result;
         try {
-            result = child.channel.<TaskDeployState>request("deploy", local).join();
+            result =
+                    child.channel
+                            .<TaskDeployState>request("deploy", child.generation.session, local)
+                            .join();
             if (result.isSuccess()) {
                 synchronized (this) {
                     if (child.readyAt == 0) {
@@ -930,19 +948,26 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
      * OS-exit fencing after a non-FINISHED termination. Retained {@code FINISHED} groups return
      * false to match thread-mode {@code getActiveExecutionContext()} semantics.
      */
-    @Override
-    public boolean isGroupActive(TaskExecutionService host, TaskGroupLocation location) {
-        return active(location);
-    }
-
     public boolean isGroupActive(TaskGroupLocation location) {
         return active(location);
     }
 
     /** Read both states under one lock so release and redeployment cannot split the probe. */
-    public synchronized Object probeExecution(TaskGroupLocation location) {
-        if (active(location)) {
-            return true;
+    public Object probeExecution(TaskGroupLocation location) {
+        return probeExecution(location, null);
+    }
+
+    public synchronized Object probeExecution(TaskGroupLocation location, Long expectedId) {
+        Generation generation = admission.generation(location.getJobId());
+        if (generation != null) {
+            Deployment active = generation.groups.get(location);
+            if (active != null) {
+                return expectedId == null || active.executionId == expectedId;
+            }
+            Child child = generation.child;
+            if (child != null && location.equals(child.lastGroup)) {
+                return expectedId == null || expectedId.equals(child.lastExecutionId);
+            }
         }
         Long pending = pendingTerminalExecution(location);
         return pending == null ? Boolean.FALSE : pending;
@@ -955,21 +980,14 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
     }
 
     synchronized boolean active(TaskGroupLocation location) {
-        Generation generation = jobProcesses.get(location.getJobId());
+        Generation generation = admission.generation(location.getJobId());
         return generation != null
                 && (generation.groups.containsKey(location)
                         || (generation.child != null
                                 && location.equals(generation.child.lastGroup)));
     }
 
-    @Override
-    public boolean forward(
-            TaskExecutionService host, TaskLocation target, TracingOperation operation) {
-        invoke(target, operation);
-        return true;
-    }
-
-    void invoke(TaskLocation target, TracingOperation operation) {
+    public void invoke(TaskLocation target, TracingOperation operation) {
         Child child = lookup(target.getTaskGroupLocation());
         if (child == null) {
             throw new IllegalStateException("No process for " + target);
@@ -999,20 +1017,20 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             }
             return;
         }
-        child.channel.invoke(operation, operation.getCallerAddress()).join();
+        child.commands.invoke(operation, operation.getCallerAddress()).join();
+    }
+
+    public void cancel(TaskGroupLocation location) {
+        cancel(location, null);
     }
 
     /** Never send a cancel ahead of a deploy, or redirect it to a replacement child. */
     @Override
-    public void cancel(TaskExecutionService host, TaskGroupLocation location) {
-        cancel(location);
-    }
-
-    public void cancel(TaskGroupLocation location) {
+    public void cancel(TaskGroupLocation location, Long expectedId) {
         Child child;
         Deployment deployment;
         synchronized (this) {
-            Generation generation = jobProcesses.get(location.getJobId());
+            Generation generation = admission.generation(location.getJobId());
             if (generation == null) {
                 return;
             }
@@ -1021,6 +1039,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             if (deployment == null) {
                 if (child != null
                         && location.equals(child.lastGroup)
+                        && (expectedId == null || expectedId.equals(child.lastExecutionId))
                         && child.finalState == null
                         && child.finalReceipt == null) {
                     // Deployment was rejected, but the master saw an active group during cleanup.
@@ -1030,7 +1049,9 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 }
                 return;
             }
-            if (deployment.cancelRequested || deployment.terminal != null) {
+            if ((expectedId != null && deployment.executionId != expectedId)
+                    || deployment.cancelRequested
+                    || deployment.terminal != null) {
                 return;
             }
             deployment.cancelRequested = true;
@@ -1051,19 +1072,14 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                             return;
                         }
                     }
-                    child.channel
-                            .request("cancel", location, deployment.executionId)
+                    child.commands
+                            .sendControl("cancel", location, deployment.executionId)
                             .whenComplete(
                                     (ignored, error) -> {
                                         if (error != null) {
                                             // The master is now waiting for a terminal report.
                                             // Fence this generation if delivery is uncertain.
                                             child.channel.close();
-                                        } else {
-                                            // An acknowledgement confirms delivery, not task exit.
-                                            synchronized (JobProcessManager.this) {
-                                                deployment.beginCleanup();
-                                            }
                                         }
                                     });
                 });
@@ -1073,40 +1089,49 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
      * Releases worker-retained final metrics and any retained {@code FINISHED} task group context.
      * Stops the child JVM once the last retained group is cleaned and no active groups remain.
      */
-    @Override
-    public void clean(TaskExecutionService host, TaskGroupLocation location) {
-        clean(location);
-    }
-
     /** Keep the Hazelcast operation thread free while the last child drains. */
-    public CompletableFuture<Void> cleanAsync(TaskGroupLocation location) {
-        return CompletableFuture.runAsync(() -> clean(location), executor);
+    @Override
+    public CompletableFuture<Void> cleanAsync(TaskGroupLocation location, long executionId) {
+        return CompletableFuture.runAsync(() -> clean(location, executionId), executor);
     }
 
-    public void clean(TaskGroupLocation location) {
+    public void clean(TaskGroupLocation location, long executionId) {
         Child child;
-        boolean stopChild = false;
         synchronized (this) {
+            Generation generation = admission.generation(location.getJobId());
+            Deployment active = generation == null ? null : generation.groups.get(location);
+            if (active != null && active.executionId == executionId) {
+                throw new IllegalStateException("Cleanup before execution stopped: " + executionId);
+            }
             child = lookup(location);
-            // A clean for a finished attempt may arrive after the location has been reused.
-            if (child != null && child.groups.containsKey(location)) {
+            if (child == null) {
+                metrics.removeExecution(location, executionId, null);
                 return;
             }
-            metrics.remove(location, child == null ? null : child.liveMetrics);
-            if (child == null || child.draining) {
+            if (child.draining) {
+                throw new IllegalStateException("Process still draining for " + location);
+            }
+        }
+
+        // The child can still hold a failed, canceled or superseded context even when the
+        // parent no longer permits callbacks. Only the child can acknowledge its removal.
+        child.channel.request("clean", location, executionId).join();
+        synchronized (this) {
+            if (child != lookup(location)) {
+                metrics.removeExecution(location, executionId, null);
                 return;
             }
-            boolean removedRetained = child.retained.remove(location) != null;
-            if (removedRetained && child.groups.isEmpty() && child.retained.isEmpty()) {
-                child.draining = true;
-                stopChild = true;
+            metrics.removeExecution(location, executionId, child.liveMetrics);
+            RetainedExecution target = child.retained.get(location);
+            if (target != null && target.executionId == executionId) {
+                child.retained.remove(location);
             }
+            if (child.draining || !child.groups.isEmpty() || !child.retained.isEmpty()) {
+                return;
+            }
+            child.draining = true;
         }
-        if (stopChild) {
-            child.stop();
-        } else {
-            child.channel.request("clean", location).join();
-        }
+        child.stop();
     }
 
     @Override
@@ -1143,13 +1168,13 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
     }
 
     private Child liveChild(long jobId) {
-        Generation generation = jobProcesses.get(jobId);
+        Generation generation = admission.generation(jobId);
         return generation == null ? null : generation.child;
     }
 
     private List<Child> liveChildren() {
         List<Child> result = new ArrayList<>();
-        for (Generation generation : jobProcesses.values()) {
+        for (Generation generation : admission.generations()) {
             if (generation.child != null) {
                 result.add(generation.child);
             }
@@ -1165,8 +1190,8 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
      * <ul>
      *   <li>A {@code FINISHED} group moves into {@link Child#retained} and keeps the child JVM
      *       reachable for late checkpoint completion/end callbacks (for example, idle-closed CDC
-     *       readers or master-takeover replay) until {@link #clean(TaskGroupLocation)} arrives or
-     *       lease ownership is revoked.
+     *       readers or master-takeover replay) until {@link #clean(TaskGroupLocation, long)}
+     *       arrives or lease ownership is revoked.
      *   <li>A {@code FAILED}, {@code CANCELED}, or rejected deployment stops and fences the child
      *       before notifying the master whenever no active groups or other-pipeline retained groups
      *       remain.
@@ -1182,7 +1207,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         boolean rejected = terminal == null;
         synchronized (this) {
             if (stopped
-                    || jobProcesses.get(child.jobId) != child.generation
+                    || admission.generation(child.jobId) != child.generation
                     || !child.groups.remove(group, deployment)) {
                 return;
             }
@@ -1196,7 +1221,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             boolean retainFinished =
                     terminal != null && terminal.getExecutionState() == ExecutionState.FINISHED;
             if (retainFinished) {
-                child.retained.put(group, deployment.claim);
+                child.retained.put(group, new RetainedExecution(deployment));
             } else if (child.groups.isEmpty()) {
                 boolean otherPipelineRetained =
                         child.retained.keySet().stream()
@@ -1228,16 +1253,16 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
 
     /**
      * Runs after OS exit once the managed group is empty, even if its directory is still busy.
-     * Removes {@code child} from {@link #jobProcesses}, delivers {@link Child#finalState} if
-     * present, and asynchronously reports {@code FAILED} (carrying each group's {@code
-     * executionId}) only for active deployments that did not already return a synchronous deploy
-     * failure. Retained {@code FINISHED} groups are never reported as failed.
+     * Removes {@code child} from {@link #admission}, delivers {@link Child#finalState} if present,
+     * and asynchronously reports {@code FAILED} (carrying each group's {@code executionId}) only
+     * for active deployments that did not already return a synchronous deploy failure. Retained
+     * {@code FINISHED} groups are never reported as failed.
      */
     private void exited(Child child) {
         List<Map.Entry<TaskGroupLocation, Deployment>> lost;
         TaskExecutionState finalState;
         synchronized (this) {
-            if (!jobProcesses.remove(child.jobId, child.generation) || stopped) {
+            if (!admission.retired(child.generation) || stopped) {
                 return;
             }
             lost = new ArrayList<>(child.groups.entrySet());
@@ -1323,14 +1348,6 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                         || group.equals(child.lastGroup));
     }
 
-    @Override
-    public void provideMetrics(
-            TaskExecutionService host,
-            MetricDescriptor descriptor,
-            MetricsCollectionContext context) {
-        provideMetrics(descriptor, context);
-    }
-
     public void provideMetrics(MetricDescriptor descriptor, MetricsCollectionContext context) {
         Collection<JobProcessMetrics.Group> snapshot;
         synchronized (this) {
@@ -1391,11 +1408,13 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
     }
 
     /** One group registry across startup and publication. Only the manager lock mutates it. */
-    private static final class Generation {
-        private final long jobId;
+    static final class Generation {
+        final long jobId;
+        private final JobRunIdentity run;
+        private final String session;
         private final Map<TaskGroupLocation, Deployment> groups = new HashMap<>();
         private final CompletableFuture<Child> ready = new CompletableFuture<>();
-        private final JobProcessLauncher launcher;
+        private final ProcessDriver driver;
         private boolean aborted;
         private boolean launchApproved;
         private Child child;
@@ -1406,9 +1425,31 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             return snapshot;
         }
 
-        Generation(long jobId) {
-            launcher = new JobProcessLauncher(jobId);
+        private final int frameOffer;
+
+        Generation(long jobId, JobRunIdentity run, int frameOffer) {
+            this.frameOffer = frameOffer;
             this.jobId = jobId;
+            this.run = run;
+            String owner =
+                    run == null
+                            ? "direct"
+                            : java.util.Objects.toString(
+                                    run.getRunId(),
+                                    Long.toString(run.getInitializationTimestamp()));
+            this.session = jobId + "/" + owner + "/" + java.util.UUID.randomUUID();
+            this.driver = new ProcessDriver(jobId, session);
+        }
+
+        /** A delayed launch may no longer read the configuration of a replacement run. */
+        void verifyRegistration(JobInfo job) {
+            if (run != null
+                    && (job == null
+                            || job.getReservingMaster() != null
+                            || !run.equals(job.identity()))) {
+                throw new IllegalStateException(
+                        "Job registration changed before launching " + session);
+            }
         }
     }
 
@@ -1417,9 +1458,6 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         private final long executionId;
         private final OwnershipClaim claim;
         private final CompletableFuture<TaskDeployState> result = new CompletableFuture<>();
-        // Guarded by JobProcessManager.this. Neither a later cancel acknowledgement nor a
-        // duplicate failure may extend the cleanup window of this deployment.
-        private long cleanupStartedAt;
         // Only a periodic send containing this execution can delay its final backup.
         private JobProcessMetrics.Backup periodic;
         // Non-null only after the Worker has accepted the exact execution's terminal state.
@@ -1428,33 +1466,45 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         private boolean cancelRequested;
         private boolean dispatched;
 
-        void beginCleanup() {
-            if (terminal == null && cleanupStartedAt == 0) {
-                cleanupStartedAt = System.nanoTime();
-            }
-        }
+        private final SlotAllocation allocation;
 
-        Deployment(long executionId, OwnershipClaim claim) {
+        Deployment(long executionId, SlotAllocation allocation, OwnershipClaim claim) {
+            this.allocation = allocation;
             this.executionId = executionId;
             this.claim = claim;
+        }
+    }
+
+    /** Keep the callback identity without retaining deployment futures or metric buffers. */
+    private static final class RetainedExecution {
+        private final long executionId;
+        private final OwnershipClaim claim;
+
+        private RetainedExecution(Deployment deployment) {
+            executionId = deployment.executionId;
+            claim = deployment.claim.forCallback();
         }
     }
 
     /**
      * A process and its channel form one generation. {@link #groups}, {@link #retained}, {@link
      * #draining}, {@link #lastGroup}, {@link #lastExecutionId}, and {@link #finalState} are all
-     * guarded by {@code JobProcessManager.this}.
+     * guarded by {@code ProcessBackend.this}.
      */
     private final class Child {
         private final long jobId;
         private final boolean localMaster =
                 node.getThisAddress().equals(node.getMasterAddress())
                         && config.getClusterRole() != EngineConfig.ClusterRole.WORKER;
+        // A delayed RPC can only block the same child on the same master. Do not hold
+        // the registry lock across a network call or the wait for an ownership decision.
+        private UUID masterId;
+        private JobProcessOwnershipBatcher ownershipBatcher;
         private final JobProcessMetrics.Live liveMetrics = new JobProcessMetrics.Live();
         private final Generation generation;
         private final Map<TaskGroupLocation, Deployment> groups;
         /** FINISHED task groups kept reachable for late checkpoint callbacks until clean(). */
-        private final Map<TaskGroupLocation, OwnershipClaim> retained = new HashMap<>();
+        private final Map<TaskGroupLocation, RetainedExecution> retained = new HashMap<>();
         /** True once stop() has been committed for this generation; blocks new attachments. */
         private boolean draining;
         // Even a rejected final deployment (no terminal report) must finish cleanup.
@@ -1467,9 +1517,9 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         private long readyAt;
         private final Path leaf;
         private final Process process;
-        private volatile boolean stopping;
         private final CompletionStage<Boolean> cleanup;
         private final JobProcessChannel channel;
+        private final TaskIpc commands;
         // Bound concurrent checkpoint callback fan-out to the channel's reserved checkpoint
         // capacity so bursts wait cleanly instead of failing with channel overload.
         private final Semaphore checkpointCallbacks =
@@ -1479,39 +1529,38 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             this.generation = pending;
             this.groups = pending.groups;
             this.jobId = pending.jobId;
-            JobProcessLauncher launcher = pending.launcher;
+            ProcessDriver driver = pending.driver;
             SupplierWithException<InputStream, IOException> replies =
-                    launcher.launch(
+                    driver.launch(
                             config,
-                            jobHeapMb(jobId),
+                            jobHeapMb(pending),
                             node.getThisAddress().getPort(),
                             haltMillis,
                             limits,
                             () -> checkLaunchMemory(pending));
-            leaf = launcher.leaf;
-            process = launcher.process;
-            cleanup = launcher.cleanup;
+            leaf = driver.leaf();
+            process = driver.process();
+            cleanup = driver.cleanup();
             launchHook.afterLaunch(process);
             channel =
                     new JobProcessChannel(
                             (InternalSerializationService) node.getSerializationService(),
                             replies,
                             process.getOutputStream(),
-                            failure -> {
-                                if (!stopping && process.isAlive()) {
-                                    log.warn(
-                                            "Closing job {} JVM {} after channel loss",
-                                            jobId,
-                                            process.pid(),
-                                            failure);
-                                    process.destroyForcibly();
-                                }
-                            });
+                            driver::disconnected);
+            commands = new TaskIpc(channel);
         }
 
-        void start() {
+        void start() throws IOException {
             launchHook.beforeReaderStart(process);
             channel.start(this::handle);
+            int accepted =
+                    channel.<Integer>request("ready", generation.session, generation.frameOffer)
+                            .join();
+            if (accepted > generation.frameOffer) {
+                throw new IOException("Job " + jobId + " exceeded its IPC reservation");
+            }
+            channel.negotiate(accepted);
             log.info(
                     "Worker {} launched job {} JVM {}",
                     node.getThisAddress(),
@@ -1519,73 +1568,45 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                     process.pid());
         }
 
-        private boolean awaitCleanup() {
-            try {
-                return Boolean.TRUE.equals(cleanup.toCompletableFuture().get(3, TimeUnit.SECONDS));
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            } catch (ExecutionException | TimeoutException failure) {
-                log.warn("Exit observer still owns cleanup for job {}", jobId, failure);
-            }
-            return false;
-        }
-
         void stop() {
-            // Process.destroy() closes stdin, which the child treats as worker loss and
-            // handles with halt(). Request a normal exit while keeping the pipe open instead.
-            stopping = true;
-            try {
-                if (process.isAlive()) {
-                    try {
-                        channel.request("shutdown");
-                    } catch (RuntimeException failure) {
-                        log.warn("Cannot request shutdown of job JVM {}", jobId, failure);
-                        if (process.isAlive()) {
-                            process.toHandle().destroyForcibly();
-                        }
-                    }
-                }
-                if (!process.waitFor(3, TimeUnit.SECONDS)) {
-                    process.toHandle().destroyForcibly();
-                    process.waitFor(3, TimeUnit.SECONDS);
-                }
-            } catch (InterruptedException e) {
-                process.toHandle().destroyForcibly();
-                Thread.currentThread().interrupt();
-            } finally {
-                channel.close();
-            }
-            if (!process.isAlive()) {
-                // During worker shutdown the executor may be stopped as soon as close returns.
-                boolean clean = awaitCleanup();
-                synchronized (JobProcessManager.this) {
-                    if (stopped && clean) {
-                        jobProcesses.remove(jobId, generation);
+            if (generation.driver.release(channel, true)) {
+                // The coordinator executor may stop before the exit notification is delivered.
+                synchronized (ProcessBackend.this) {
+                    if (stopped) {
+                        admission.retired(generation);
                     }
                 }
             }
         }
 
-        /** Discard a JVM that never dispatched a deployment, including a failed reader start. */
         void destroyUnused() {
-            stopping = true;
-            try {
-                process.toHandle().destroyForcibly();
-                process.waitFor(3, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } finally {
-                channel.close();
-            }
-            if (!process.isAlive()) {
-                // Preserve the cancellation acknowledgement ordering on normal cleanup.
-                // The exit observer retains the charge on exceptional completion.
-                awaitCleanup();
-            }
+            generation.driver.release(channel, false);
         }
 
         // A member can retain a stale view of its own slots during a partition. Ask the
         // coordinator via the worker-level batched ownership RPC, never a local slot cache.
+        private synchronized JobProcessOwnershipBatcher currentBatcher() {
+            Address address = node.getMasterAddress();
+            var member = address == null ? null : node.getClusterService().getMember(address);
+            if (member == null) {
+                masterId = null;
+                ownershipBatcher = null;
+                throw new IllegalStateException("No elected master for job " + jobId);
+            }
+            if (!member.getUuid().equals(masterId)) {
+                masterId = member.getUuid();
+                ownershipBatcher =
+                        new JobProcessOwnershipBatcher(
+                                claims ->
+                                        NodeEngineUtil.sendOperationToMemberNode(
+                                                node,
+                                                new CheckTaskGroupOwnershipOperation(claims),
+                                                address),
+                                Math.max(1000L, leaseMillis));
+            }
+            return ownershipBatcher;
+        }
+
         private Map<OwnershipClaim, Byte> verifyOwned(Set<OwnershipClaim> requested) {
             if (!node.isRunning()) {
                 Map<OwnershipClaim, Byte> revoked = new HashMap<>(requested.size());
@@ -1594,7 +1615,9 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 }
                 return revoked;
             }
-            if (localMaster && node.getThisAddress().equals(node.getMasterAddress())) {
+            if (generation.run == null
+                    && localMaster
+                    && node.getThisAddress().equals(node.getMasterAddress())) {
                 Map<OwnershipClaim, Byte> owned = new HashMap<>(requested.size());
                 for (OwnershipClaim group : requested) {
                     owned.put(group, CheckTaskGroupOwnershipOperation.OWNED);
@@ -1604,9 +1627,16 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             if (requested.isEmpty()) {
                 return Map.of();
             }
-            CompletableFuture<Map<OwnershipClaim, Byte>> future = ownershipBatcher.check(requested);
+            JobProcessOwnershipBatcher batcher = currentBatcher();
+            CompletableFuture<Map<OwnershipClaim, Byte>> future = batcher.check(requested);
             try {
-                return future.get(leaseMillis, TimeUnit.MILLISECONDS);
+                Map<OwnershipClaim, Byte> decisions =
+                        future.get(leaseMillis, TimeUnit.MILLISECONDS);
+                if (batcher != currentBatcher()) {
+                    throw new IllegalStateException(
+                            "Master changed during ownership check for job " + jobId);
+                }
+                return decisions;
             } catch (InterruptedException e) {
                 future.cancel(false);
                 Thread.currentThread().interrupt();
@@ -1623,112 +1653,63 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         }
 
         /**
-         * Verifies whether this child may renew its lease.
-         *
-         * <p>Return / exception contract with {@link JobProcessLease#watch}:
-         *
-         * <ul>
-         *   <li>Returns {@code true} only when ownership is confirmed ({@code OWNED}).
-         *   <li>Returns {@code false} on confirmed revocation ({@code REVOKED}), causing the child
-         *       to halt immediately.
-         *   <li>Throws {@link IllegalStateException} on {@code RETRYABLE} (master switch recovery
-         *       or transient per-job lookup fault) so the child does NOT renew its lease but may
-         *       retry within its existing hard deadline.
-         * </ul>
+         * Answer only the executions in this child request. A response to a live sibling is never
+         * proof that a finished group's callback can still run. The first byte controls the carrier
+         * itself. No master query runs under the process registry lock.
          */
-        private boolean renewLease() {
-            if (!node.isRunning()) {
-                return false;
+        private byte[] renewLease(long[] requests) throws IOException {
+            if (requests == null
+                    || requests.length % ExecutionLeases.WIDTH != 0
+                    || requests.length > ExecutionLeases.PAGE * ExecutionLeases.WIDTH) {
+                throw new IOException("Invalid execution lease request for job " + jobId);
             }
-            Map<OwnershipClaim, Deployment> active = new HashMap<>();
-            Set<OwnershipClaim> retainedCopy = Set.of();
-            synchronized (JobProcessManager.this) {
-                // A force stop can release a slot before a blocked task exits. Even a
-                // colocated master must fence this JVM. FINISHED callbacks need no live slot.
-                for (Deployment deployment : groups.values()) {
-                    if (deployment.dispatched) {
-                        if (!hasAllocation(jobId, deployment)) {
-                            return false;
+            int count = requests.length / ExecutionLeases.WIDTH;
+            byte[] result = new byte[count + 1];
+            Map<OwnershipClaim, Integer> claims = new HashMap<>();
+            synchronized (ProcessBackend.this) {
+                if (stopped || !node.isRunning() || admission.generation(jobId) != generation) {
+                    return result;
+                }
+                if (!groups.isEmpty()
+                        && retained.isEmpty()
+                        && groups.values().stream()
+                                .noneMatch(d -> !d.dispatched || hasAllocation(jobId, d))) {
+                    return result;
+                }
+                result[0] = CheckTaskGroupOwnershipOperation.OWNED;
+                for (int i = 0; i < count; i++) {
+                    int offset = i * ExecutionLeases.WIDTH;
+                    TaskGroupLocation location =
+                            new TaskGroupLocation(
+                                    jobId, Math.toIntExact(requests[offset]), requests[offset + 1]);
+                    long id = requests[offset + 2];
+                    Deployment active = groups.get(location);
+                    if (requests[offset + 3] == 0) {
+                        if (active != null
+                                && active.executionId == id
+                                && active.dispatched
+                                && canExecute(jobId, active)) {
+                            claims.put(active.claim, i + 1);
                         }
-                        if (deployment.cleanupStartedAt != 0
-                                && System.nanoTime() - deployment.cleanupStartedAt
-                                        >= CLEANUP_GRACE_NANOS) {
-                            // A stuck close must not keep a live slot and renew forever.
-                            draining = true;
-                            log.warn(
-                                    "Revoking job JVM {} lease after cleanup timeout for {} execution {}",
-                                    process.pid(),
-                                    deployment.claim.getLocation(),
-                                    deployment.executionId);
-                            return false;
-                        }
-                        active.put(deployment.claim, deployment);
-                    }
-                }
-                if (localMaster && node.getThisAddress().equals(node.getMasterAddress())) {
-                    return true;
-                }
-                if (active.isEmpty() && !retained.isEmpty()) {
-                    retainedCopy = new HashSet<>(retained.values());
-                }
-            }
-            if (!active.isEmpty()) {
-                Map<OwnershipClaim, Byte> statuses = verifyOwned(active.keySet());
-                boolean retryable = false;
-                for (Map.Entry<OwnershipClaim, Deployment> entry : active.entrySet()) {
-                    OwnershipClaim group = entry.getKey();
-                    byte status =
-                            statuses.getOrDefault(group, CheckTaskGroupOwnershipOperation.REVOKED);
-                    if (status == CheckTaskGroupOwnershipOperation.OWNED) {
-                        continue;
-                    }
-                    synchronized (JobProcessManager.this) {
-                        if (groups.get(group.getLocation()) != entry.getValue()) {
-                            continue;
+                    } else {
+                        RetainedExecution callback = retained.get(location);
+                        if (callback != null && callback.executionId == id) {
+                            claims.put(callback.claim, i + 1);
+                        } else if (active != null && active.executionId == id) {
+                            // The final sample is still crossing the channel. No positive grant
+                            // yet, but do not revoke the callback before accepting the terminal.
+                            result[i + 1] = CheckTaskGroupOwnershipOperation.RETRYABLE;
                         }
                     }
-                    if (status == CheckTaskGroupOwnershipOperation.REVOKED) {
-                        return false;
-                    }
-                    retryable = true;
                 }
-                if (retryable) {
-                    throw new IllegalStateException(
-                            "Ownership temporarily unresolved during master recovery for job "
-                                    + jobId);
-                }
-                return true;
             }
-            if (!retainedCopy.isEmpty()) {
-                Map<OwnershipClaim, Byte> statuses = verifyOwned(retainedCopy);
-                boolean anyRetryable = false;
-                for (OwnershipClaim group : retainedCopy) {
-                    byte status =
-                            statuses.getOrDefault(group, CheckTaskGroupOwnershipOperation.REVOKED);
-                    if (status == CheckTaskGroupOwnershipOperation.OWNED) {
-                        return true;
-                    }
-                    if (status == CheckTaskGroupOwnershipOperation.RETRYABLE) {
-                        anyRetryable = true;
-                    }
-                }
-                if (anyRetryable) {
-                    throw new IllegalStateException(
-                            "Retained ownership temporarily unresolved during master recovery for job "
-                                    + jobId);
-                }
-                synchronized (JobProcessManager.this) {
-                    // A new deployment may have replaced the finished claim during the RPC.
-                    // A stale revocation must neither stop nor renew its replacement.
-                    if (!groups.isEmpty() || !retainedCopy.containsAll(retained.values())) {
-                        throw new IllegalStateException(
-                                "Process ownership changed during renewal for job " + jobId);
-                    }
-                }
-                // All retained groups are definitively gone on the master; retire orphaned child.
-                return false;
-            }
-            return true;
+            Map<OwnershipClaim, Byte> decisions = verifyOwned(claims.keySet());
+            claims.forEach(
+                    (claim, index) ->
+                            result[index] =
+                                    decisions.getOrDefault(
+                                            claim, CheckTaskGroupOwnershipOperation.RETRYABLE));
+            return result;
         }
 
         /**
@@ -1743,10 +1724,10 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             }
             Deployment deployed;
             JobProcessMetrics.Terminal receipt;
-            synchronized (JobProcessManager.this) {
+            synchronized (ProcessBackend.this) {
                 deployed = groups.get(group);
                 if (stopped
-                        || jobProcesses.get(jobId) != generation
+                        || admission.generation(jobId) != generation
                         || deployed == null
                         || !deployed.dispatched
                         || state.getExecutionId() != deployed.executionId
@@ -1755,7 +1736,6 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                     return;
                 }
                 if (state.getExecutionState() == ExecutionState.FAILING) {
-                    deployed.beginCleanup();
                     deployed.failureReason = state.getThrowableMsg();
                     return;
                 }
@@ -1766,12 +1746,12 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                         metrics.seal(
                                 liveMetrics,
                                 group,
+                                deployed.executionId,
                                 report,
-                                JobProcessManager.this::ownsMetricGroup);
+                                ProcessBackend.this::ownsMetricGroup);
                 receipt = new JobProcessMetrics.Terminal(deployed.periodic, frozen, report == null);
                 deployed.terminal = receipt;
                 pendingTerminals.put(group, deployed);
-                deployed.cleanupStartedAt = 0;
             }
             deployed.result.thenAccept(
                     result -> completeTerminal(deployed, state, receipt, result));
@@ -1784,7 +1764,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 TaskDeployState result) {
             TaskGroupLocation group = state.getTaskGroupLocation();
             if (!result.isSuccess()) {
-                synchronized (JobProcessManager.this) {
+                synchronized (ProcessBackend.this) {
                     pendingTerminals.remove(group, deployed);
                     metrics.rollback(liveMetrics, group, receipt.sample);
                 }
@@ -1806,9 +1786,9 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
 
         private InvocationBuilder prepareTerminal(
                 TaskGroupLocation group, JobProcessMetrics.Group sample) {
-            synchronized (JobProcessManager.this) {
+            synchronized (ProcessBackend.this) {
                 JobProcessMetrics.Live live =
-                        jobProcesses.get(jobId) == generation ? liveMetrics : null;
+                        admission.generation(jobId) == generation ? liveMetrics : null;
                 if (stopped || !metrics.current(live, group, sample)) {
                     return null;
                 }
@@ -1822,13 +1802,13 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 Map<TaskLocation, SeaTunnelMetricsContext> snapshot,
                 Map<TaskGroupLocation, Long> executions) {
             JobProcessMetrics.Backup backup;
-            synchronized (JobProcessManager.this) {
+            synchronized (ProcessBackend.this) {
                 if (stopped
-                        || jobProcesses.get(jobId) != generation
+                        || admission.generation(jobId) != generation
                         || !metrics.publish(
                                 liveMetrics,
                                 report,
-                                JobProcessManager.this::ownsMetricGroup,
+                                ProcessBackend.this::ownsMetricGroup,
                                 group -> activeSample(group, executions) != null)) {
                     return;
                 }
@@ -1848,8 +1828,8 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 Map<TaskLocation, SeaTunnelMetricsContext> snapshot,
                 Map<TaskGroupLocation, Long> executions) {
             Set<TaskGroupLocation> candidates = report.candidates(snapshot);
-            synchronized (JobProcessManager.this) {
-                if (stopped || jobProcesses.get(jobId) != generation) {
+            synchronized (ProcessBackend.this) {
+                if (stopped || admission.generation(jobId) != generation) {
                     return null;
                 }
                 // Register only actual members. A late transport reply must not clear an
@@ -1881,14 +1861,14 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
 
         /**
          * Handles child-to-parent IPC commands. Rejects any command if this {@link Child} is no
-         * longer the current entry in {@link #jobProcesses}. Runs on the lease pool for {@code
-         * lease}, control pool for {@code status}, local receipt pool for {@code terminal}, and
-         * handler pool for task/metrics/counter RPCs.
+         * longer the current entry in {@link #admission}. Runs on the lease pool for {@code lease},
+         * control pool for {@code status}, local receipt pool for {@code terminal}, and handler
+         * pool for task/metrics/counter RPCs.
          */
         private Object handle(String command, ObjectDataInput data) throws Exception {
             JobProcessMetrics.Report report;
-            synchronized (JobProcessManager.this) {
-                if (stopped || jobProcesses.get(jobId) != generation) {
+            synchronized (ProcessBackend.this) {
+                if (stopped || admission.generation(jobId) != generation) {
                     throw new IOException("Stale job process " + jobId);
                 }
                 report = "report".equals(command) ? liveMetrics.beginReport() : null;
@@ -1897,7 +1877,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                 case "lease":
                     long before = System.nanoTime();
                     try {
-                        return renewLease();
+                        return renewLease(data.readObject());
                     } finally {
                         long now = System.nanoTime();
                         if (now - before >= TimeUnit.MILLISECONDS.toNanos(leaseMillis) / 2) {
@@ -1916,14 +1896,30 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
                     return forwardToMember(data);
                 case "status":
                     TaskExecutionState state = data.readObject();
+                    if (state.getExecutionState() != ExecutionState.FAILING) {
+                        throw new IOException("Expected a failure notice for job " + jobId);
+                    }
                     acceptTerminal(state, null);
                     return null;
                 case "event":
                     owner.reportEvent(data.readObject());
                     return null;
                 case JobProcessChannel.TERMINAL:
+                    TaskExecutionState terminal = data.readObject();
+                    if (terminal.getExecutionId() == null
+                            || terminal.getTaskGroupLocation().getJobId() != jobId
+                            || !terminal.getExecutionState().isEndState()) {
+                        throw new IOException("Invalid terminal for job " + jobId);
+                    }
+                    boolean hasSnapshot = data.readObject();
+                    if (hasSnapshot) {
+                        receiveMetrics(data, JobProcessMetrics.Report.terminal(), terminal);
+                    } else {
+                        acceptTerminal(terminal, null);
+                    }
+                    return null;
                 case "report":
-                    receiveMetrics(data, report);
+                    receiveMetrics(data, report, null);
                     return null;
                 case "metrics":
                     TaskLocation target = data.readObject();
@@ -1959,7 +1955,7 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
             // event back to the enumerator. Re-entering Hazelcast for each local hop
             // would pin one generic operation thread per nested call.
             if (node.getThisAddress().equals(member)) {
-                return channel.invoke(op, node.getThisAddress()).get(55, TimeUnit.SECONDS);
+                return commands.invoke(op, node.getThisAddress()).get(55, TimeUnit.SECONDS);
             }
             return NodeEngineUtil.sendOperationToMemberNode(node, op, member)
                     .get(55, TimeUnit.SECONDS);
@@ -1968,36 +1964,29 @@ public final class JobProcessManager implements TaskGroupExecutionBackend {
         /**
          * Periodic reports reserve their order before decoding. A terminal snapshot is immutable.
          */
-        private void receiveMetrics(ObjectDataInput data, JobProcessMetrics.Report report)
+        private void receiveMetrics(
+                ObjectDataInput data, JobProcessMetrics.Report report, TaskExecutionState terminal)
                 throws Exception {
             Map<TaskLocation, SeaTunnelMetricsContext> snapshot = data.readObject();
             Map<TaskLocation, String> names = data.readObject();
-            Map<TaskGroupLocation, Long> executions = data.readObject();
-            TaskExecutionState terminal = data.readObject();
-            if ((report == null) != (terminal != null)
-                    || !names.keySet().equals(snapshot.keySet())
+            Map<TaskGroupLocation, Long> executions =
+                    terminal == null
+                            ? data.readObject()
+                            : Map.of(terminal.getTaskGroupLocation(), terminal.getExecutionId());
+            if (!names.keySet().equals(snapshot.keySet())
                     || snapshot.keySet().stream()
                             .anyMatch(
                                     key ->
                                             key.getJobId() != jobId
-                                                    || !executions.containsKey(
-                                                            key.getTaskGroupLocation()))) {
+                                                    || executions.get(key.getTaskGroupLocation())
+                                                            == null)) {
                 throw new IOException("Invalid metric owner for job " + jobId);
             }
-            if (terminal != null) {
-                if (executions.size() != 1
-                        || !Objects.equals(
-                                executions.get(terminal.getTaskGroupLocation()),
-                                terminal.getExecutionId())
-                        || !terminal.getExecutionState().isEndState()) {
-                    throw new IOException("Invalid terminal metrics for job " + jobId);
-                }
-                report = JobProcessMetrics.Report.terminal();
-                report.group(snapshot, names);
-                acceptTerminal(terminal, report);
-            } else {
-                report.group(snapshot, names);
+            report.group(snapshot, names, executions);
+            if (terminal == null) {
                 acceptPeriodic(report, snapshot, executions);
+            } else {
+                acceptTerminal(terminal, report);
             }
         }
 
