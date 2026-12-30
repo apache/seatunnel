@@ -312,6 +312,11 @@ seatunnel:
 
 ### 4. Metrics and Logs to Collect Before Tuning
 
+With thread sharing enabled, cancellation must prevent queued tasks from starting and interrupt
+tasks that are already running. If cancellation stalls, capture the worker thread dump together
+with the task-group location and cancellation logs. A source parked in `ArrayBlockingQueue.put`
+may be waiting for a downstream task that has already stopped.
+
 Before making any configuration changes, collect the following data to establish a baseline.
 
 #### 4.1 Health Monitor Logs
