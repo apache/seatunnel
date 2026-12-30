@@ -20,8 +20,11 @@ package org.apache.seatunnel.connectors.seatunnel.file.obs;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseOptions;
+import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.file.obs.config.ObsFileSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.obs.sink.ObsFileSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.file.obs.source.ObsFileSourceFactory;
 
@@ -78,9 +81,82 @@ public class ObsFileFactoryTest {
         }
     }
 
+    @Test
+    void sinkConsumedOptionsAreDeclared() {
+        // Options the file sink reads. --check and --dry-run reject keys the rule does not
+        // declare (ConfigValidator#validateUnknownKeys).
+        Map<String, Object> config = new HashMap<>();
+        config.put(FileBaseSinkOptions.CSV_STRING_QUOTE_MODE.key(), "ALL");
+        config.put(FileBaseSinkOptions.SHEET_NAME.key(), "sheet");
+        config.put(FileBaseSinkOptions.SHEET_MAX_ROWS.key(), 1000);
+        config.put(FileBaseSinkOptions.MAX_ROWS_IN_MEMORY.key(), 100);
+        config.put(FileBaseSinkOptions.MERGE_UPDATE_EVENT.key(), true);
+        config.put(FileBaseSinkOptions.SCHEMA_EVOLUTION_ENABLED.key(), true);
+        config.put(FileBaseSinkOptions.TMP_PATH.key(), "/tmp/seatunnel");
+        config.put(FileBaseSinkOptions.ENCODING.key(), "UTF-8");
+        config.put(FileBaseSinkOptions.ENABLE_HEADER_WRITE.key(), true);
+        config.put(FileBaseSinkOptions.XML_USE_ATTR_FORMAT.key(), true);
+        config.put(FileBaseSinkOptions.XML_ROOT_TAG.key(), "RECORDS");
+        config.put(FileBaseSinkOptions.XML_ROW_TAG.key(), "RECORD");
+        config.put(FileBaseSinkOptions.PARQUET_AVRO_WRITE_TIMESTAMP_AS_INT96.key(), true);
+        config.put(
+                FileBaseSinkOptions.PARQUET_AVRO_WRITE_FIXED_AS_INT96.key(),
+                Collections.singletonList("c_bytes"));
+        OptionRule optionRule = new ObsFileSinkFactory().optionRule();
+        Assertions.assertDoesNotThrow(
+                () ->
+                        ConfigValidator.validateUnknownKeys(
+                                ReadonlyConfig.fromMap(config), optionRule, "ObsFile"));
+
+        // A misspelled key is still rejected
+        config.put("csv_string_quote_mod", "ALL");
+        OptionValidationException exception =
+                Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () ->
+                                ConfigValidator.validateUnknownKeys(
+                                        ReadonlyConfig.fromMap(config), optionRule, "ObsFile"));
+        Assertions.assertTrue(exception.getMessage().contains("[csv_string_quote_mod]"));
+    }
+
+    @Test
+    void sinkFormatOptionsPassValidation() {
+        OptionRule optionRule = new ObsFileSinkFactory().optionRule();
+
+        Map<String, Object> csv = sinkConfig("csv");
+        csv.put(FileBaseSinkOptions.ENABLE_HEADER_WRITE.key(), true);
+        csv.put(FileBaseSinkOptions.CSV_STRING_QUOTE_MODE.key(), "ALL");
+        Assertions.assertDoesNotThrow(() -> validate(csv, optionRule));
+
+        Map<String, Object> parquet = sinkConfig("parquet");
+        parquet.put(FileBaseSinkOptions.PARQUET_AVRO_WRITE_TIMESTAMP_AS_INT96.key(), true);
+        Assertions.assertDoesNotThrow(() -> validate(parquet, optionRule));
+
+        // Like the other file sinks, xml needs xml_use_attr_format (the sink fails without it)
+        Map<String, Object> xml = sinkConfig("xml");
+        Assertions.assertThrows(OptionValidationException.class, () -> validate(xml, optionRule));
+        xml.put(FileBaseSinkOptions.XML_USE_ATTR_FORMAT.key(), true);
+        Assertions.assertDoesNotThrow(() -> validate(xml, optionRule));
+    }
+
+    private static Map<String, Object> sinkConfig(String format) {
+        Map<String, Object> config = new HashMap<>();
+        config.put(FileBaseOptions.FILE_PATH.key(), "/sink");
+        config.put(ObsFileSinkOptions.BUCKET.key(), "obs://bucket");
+        config.put(ObsFileSinkOptions.ACCESS_KEY.key(), "access_key");
+        config.put(ObsFileSinkOptions.ACCESS_SECRET.key(), "access_secret");
+        config.put(ObsFileSinkOptions.ENDPOINT.key(), "endpoint");
+        config.put(FileBaseSinkOptions.FILE_FORMAT_TYPE.key(), format);
+        return config;
+    }
+
     private static Map<String, Object> sourceConfig() {
         Map<String, Object> config = new HashMap<>();
         config.put(FileBaseOptions.FILE_PATH.key(), "/source");
         return config;
+    }
+
+    private static void validate(Map<String, Object> config, OptionRule optionRule) {
+        ConfigValidator.of(ReadonlyConfig.fromMap(config)).validate(optionRule);
     }
 }
