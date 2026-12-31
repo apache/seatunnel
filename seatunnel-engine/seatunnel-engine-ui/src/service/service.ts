@@ -23,6 +23,7 @@ import type {
   InternalAxiosRequestConfig
 } from 'axios'
 import log from '@/utils/log'
+import { resolveApiBase } from './api-base'
 
 const handleError = (res: AxiosResponse<any, any>) => {
   if (import.meta.env.MODE === 'development') {
@@ -33,7 +34,7 @@ const handleError = (res: AxiosResponse<any, any>) => {
 
 const baseRequestConfig: AxiosRequestConfig = {
   timeout: 6000,
-  baseURL: import.meta.env.VITE_APP_API_BASE || ''
+  baseURL: resolveApiBase(import.meta.env.VITE_APP_API_BASE, window.location.pathname)
 }
 
 const service = axios.create(baseRequestConfig)

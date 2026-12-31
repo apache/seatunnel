@@ -35,26 +35,26 @@ import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonConfig;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonSinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.paimon.security.PaimonSecurityContext;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.PaimonSink;
 import org.apache.seatunnel.connectors.seatunnel.paimon.utils.SchemaUtil;
 
-import org.apache.paimon.CoreOptions;
 import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.schema.Schema;
 import org.apache.paimon.schema.SchemaChange;
 import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Table;
+import org.apache.paimon.table.sink.BatchTableCommit;
 import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.DataType;
 
-import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.Closeable;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -70,12 +70,16 @@ public class PaimonCatalog implements Catalog, PaimonTable {
     private final String catalogName;
     private final ReadonlyConfig readonlyConfig;
     private final PaimonCatalogLoader paimonCatalogLoader;
+    private final Map<String, String> databaseProps;
     private org.apache.paimon.catalog.Catalog catalog;
 
     public PaimonCatalog(String catalogName, ReadonlyConfig readonlyConfig) {
         this.readonlyConfig = readonlyConfig;
         this.catalogName = catalogName;
         this.paimonCatalogLoader = new PaimonCatalogLoader(new PaimonConfig(readonlyConfig));
+        this.databaseProps =
+                PaimonSinkConfig.validateDatabaseProps(
+                        readonlyConfig.get(PaimonSinkOptions.DATABASE_PROPS));
     }
 
     @Override
@@ -207,7 +211,11 @@ public class PaimonCatalog implements Catalog, PaimonTable {
     public void createDatabase(TablePath tablePath, boolean ignoreIfExists)
             throws DatabaseAlreadyExistException, CatalogException {
         try {
-            catalog.createDatabase(tablePath.getDatabaseName(), ignoreIfExists);
+            if (!databaseProps.isEmpty()) {
+                catalog.createDatabase(tablePath.getDatabaseName(), ignoreIfExists, databaseProps);
+            } else {
+                catalog.createDatabase(tablePath.getDatabaseName(), ignoreIfExists);
+            }
         } catch (org.apache.paimon.catalog.Catalog.DatabaseAlreadyExistException e) {
             throw new DatabaseAlreadyExistException(this.catalogName, tablePath.getDatabaseName());
         }
@@ -219,29 +227,26 @@ public class PaimonCatalog implements Catalog, PaimonTable {
         try {
             Identifier identifier = toIdentifier(tablePath);
             FileStoreTable table = (FileStoreTable) catalog.getTable(identifier);
-            Schema schema = buildPaimonSchema(table.schema());
-            dropTable(tablePath, ignoreIfNotExists);
-            catalog.createTable(identifier, schema, ignoreIfNotExists);
+            PaimonSecurityContext.runSecured(
+                    () -> {
+                        if (table.snapshotManager().latestSnapshotId() == null) {
+                            return null;
+                        }
+                        try (BatchTableCommit commit = table.newBatchWriteBuilder().newCommit()) {
+                            commit.truncateTable();
+                        }
+                        return null;
+                    });
         } catch (org.apache.paimon.catalog.Catalog.TableNotExistException e) {
-            throw new TableNotExistException(this.catalogName, tablePath);
-        } catch (org.apache.paimon.catalog.Catalog.TableAlreadyExistException e) {
-            throw new DatabaseAlreadyExistException(this.catalogName, tablePath.getDatabaseName());
-        } catch (org.apache.paimon.catalog.Catalog.DatabaseNotExistException e) {
-            throw new DatabaseNotExistException(this.catalogName, tablePath.getDatabaseName());
+            if (!ignoreIfNotExists) {
+                throw new TableNotExistException(this.catalogName, tablePath);
+            }
+        } catch (Exception e) {
+            throw new CatalogException(
+                    String.format(
+                            "Failed to truncate table %s in Catalog %s", tablePath, catalogName),
+                    e);
         }
-    }
-
-    private Schema buildPaimonSchema(@NonNull org.apache.paimon.schema.TableSchema schema) {
-        Schema.Builder builder = Schema.newBuilder();
-        schema.fields()
-                .forEach(field -> builder.column(field.name(), field.type(), field.description()));
-        Map<String, String> options = new HashMap<>(schema.options());
-        options.remove(CoreOptions.PATH.key());
-        builder.options(options);
-        builder.primaryKey(schema.primaryKeys());
-        builder.partitionKeys(schema.partitionKeys());
-        builder.comment(schema.comment());
-        return builder.build();
     }
 
     @Override
