@@ -36,13 +36,18 @@ import java.util.concurrent.TimeUnit;
 /** A private runtime owned by one parent worker. Its PID is never a cluster address. */
 @Slf4j
 public final class TaskExecutorProcess implements ResourceIDRetrievable {
+    // The first renewal includes child JVM startup and the READY handshake.
+    private static final long STARTUP_LEASE_NANOS = TimeUnit.SECONDS.toNanos(60);
+    private static final long RUNNING_LEASE_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final long STOP_TIMEOUT_SECONDS = 3;
+
     @Getter private final Process process;
     @Getter private final long heapBytes;
     @Getter private final JobProcessChannel channel;
     @Getter private final CompletableFuture<Void> terminated;
     private final ResourceID id;
     private CompletableFuture<Void> released;
-    private long leaseDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+    private long leaseDeadline = System.nanoTime() + STARTUP_LEASE_NANOS;
     private boolean expired;
 
     /**
@@ -62,7 +67,7 @@ public final class TaskExecutorProcess implements ResourceIDRetrievable {
                 serializer,
                 replies,
                 Runtime.getRuntime().maxMemory(),
-                ProcessWatch.observeExit(process),
+                ProcessExit.observe(process),
                 IpcSettings.defaults());
     }
 
@@ -101,7 +106,7 @@ public final class TaskExecutorProcess implements ResourceIDRetrievable {
 
     /** The child renews its lease on a dedicated IPC lane, independently of task calls. */
     public synchronized void renewLease() {
-        leaseDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        leaseDeadline = System.nanoTime() + RUNNING_LEASE_NANOS;
     }
 
     /**
@@ -155,9 +160,9 @@ public final class TaskExecutorProcess implements ResourceIDRetrievable {
             if (process.isAlive()) {
                 channel.request(TaskCommands.SHUTDOWN);
             }
-            if (!process.waitFor(3, TimeUnit.SECONDS)) {
+            if (!process.waitFor(STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.toHandle().destroyForcibly();
-                if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                if (!process.waitFor(STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                     throw new IllegalStateException(
                             "Could not stop executor " + id.getResourceIdString());
                 }

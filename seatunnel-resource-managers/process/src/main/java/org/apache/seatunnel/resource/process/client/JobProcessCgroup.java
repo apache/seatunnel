@@ -19,6 +19,7 @@ package org.apache.seatunnel.resource.process.client;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.WorkerServerConfigOptions;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -159,6 +160,12 @@ public final class JobProcessCgroup {
         }
     }
 
+    /** Keep blocking cgroup cleanup off the OS process reaper. */
+    CompletableFuture<Void> releaseOnExit(long jobId, Path leaf, CompletableFuture<Void> exit) {
+        return new CompletableFuture<>(
+                exit.thenRunAsync(() -> release(jobId, leaf), CompletableFuture.EXECUTOR));
+    }
+
     /** Only one generation can own a leaf. Keep admission closed after a failed removal. */
     void release(long jobId, Path leaf) {
         if (live.remove(jobId, leaf) && !remove(leaf)) {
@@ -184,6 +191,11 @@ public final class JobProcessCgroup {
     /** Reports whether an earlier failed cleanup still blocks new allocations. */
     public boolean cleanupPending() {
         return !pendingCleanup.isEmpty();
+    }
+
+    /** Reads only the current generation. A new leaf cannot inherit the old leaf's usage. */
+    public Path leaf(long jobId) {
+        return live.get(jobId);
     }
 
     /** Copies the active paths for a load sample outside the allocation lock. */

@@ -42,9 +42,9 @@ class WorkerLoadProtectionTest {
         config.setJobProcessTotalMemoryMb(3072);
         config.setJobProcessMemoryMb(1024);
         config.setJobProcessCpuMillis(1000);
-        assertEquals(2, WorkerLoadProtection.capacity(config));
+        assertEquals(2, ProcessCapacity.processLimit(config));
         config.setJobProcessTotalMemoryMb(1023);
-        assertThrows(IllegalArgumentException.class, () -> WorkerLoadProtection.capacity(config));
+        assertThrows(IllegalArgumentException.class, () -> ProcessCapacity.processLimit(config));
         config.setJobProcessTotalMemoryMb(3072);
         WorkerLoadProtection gate = new WorkerLoadProtection(config);
         assertNotNull(gate.busy());
@@ -105,10 +105,10 @@ class WorkerLoadProtectionTest {
         gate.update(.2, .2, .4, .5, false, available, Map.of());
         assertNull(gate.busy());
         config.setWorkerLoadMaxSampleAgeMs(config.getWorkerLoadSampleIntervalMs());
-        assertThrows(IllegalArgumentException.class, () -> WorkerLoadProtection.capacity(config));
+        assertThrows(IllegalArgumentException.class, () -> ProcessCapacity.processLimit(config));
         config.setWorkerLoadMaxSampleAgeMs(30000);
         config.setWorkerLoadMaxIpcByteUsage(Double.NaN);
-        assertThrows(IllegalArgumentException.class, () -> WorkerLoadProtection.capacity(config));
+        assertThrows(IllegalArgumentException.class, () -> ProcessCapacity.processLimit(config));
     }
 
     @Test

@@ -17,10 +17,8 @@
 
 package org.apache.seatunnel.resource.process.worker.executor;
 
-import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.resource.process.client.JobProcessCgroup;
 import org.apache.seatunnel.resource.process.config.ProcessConfig;
-import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.resource.process.ipc.transport.JobProcessReplies;
 import org.apache.seatunnel.resource.process.lease.JobProcessLease;
@@ -44,14 +42,8 @@ public final class TaskExecutorMain {
         OutputStream replies = JobProcessReplies.child();
         DataInputStream requests = new DataInputStream(System.in);
         System.setIn(InputStream.nullInputStream());
-        long jobId = requests.readLong();
-        long haltMillis = requests.readLong();
-        Optional<Path> leaf = Optional.empty();
-        if (requests.readBoolean()) {
-            leaf = Optional.of(Path.of(requests.readUTF()));
-        }
-        Runnable terminate = termination(jobId, leaf);
-        SeaTunnelConfig config = ProcessConfig.readSettings(requests);
+        ProcessConfig bootstrap = ProcessConfig.read(requests);
+        Runnable terminate = termination(bootstrap.getJobId(), bootstrap.getLeaf());
         InternalSerializationService serializer =
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
         JobProcessChannel channel =
@@ -60,9 +52,11 @@ public final class TaskExecutorMain {
                         requests,
                         replies,
                         failure -> terminate.run(),
-                        IpcSettings.read(requests));
-        JobProcessLease lease = JobProcessLease.create(haltMillis, terminate);
-        TaskExecutor executor = new TaskExecutor(jobId, config, serializer, channel, lease);
+                        bootstrap.getIpc());
+        JobProcessLease lease = JobProcessLease.create(bootstrap.getHaltMillis(), terminate);
+        TaskExecutor executor =
+                new TaskExecutor(
+                        bootstrap.getJobId(), bootstrap.getSettings(), serializer, channel, lease);
         executor.run();
     }
 

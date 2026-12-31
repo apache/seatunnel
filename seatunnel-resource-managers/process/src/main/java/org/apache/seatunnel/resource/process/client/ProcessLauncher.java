@@ -28,7 +28,6 @@ import org.apache.seatunnel.resource.process.worker.executor.TaskExecutorMain;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
 
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
@@ -59,48 +58,32 @@ public final class ProcessLauncher {
      */
     public TaskExecutorProcess launch(ProcessSpecification spec) throws IOException {
         ProcessBuilder builder = command(spec);
-        long jobId = spec.getJobId();
         Optional<JobProcessCgroup> groups = spec.getGroups();
-        Optional<Path> leaf = Optional.empty();
-        if (groups.isPresent()) {
-            leaf = Optional.of(groups.get().prepare(jobId));
-        }
+        Optional<Path> leaf =
+                groups.isPresent()
+                        ? Optional.of(groups.get().prepare(spec.getJobId()))
+                        : Optional.empty();
         Process process;
         try {
-            if (leaf.isPresent()) {
-                process = JobProcessReplies.start(builder, leaf.get());
-            } else {
-                process = JobProcessReplies.start(builder);
-            }
+            process =
+                    leaf.isPresent()
+                            ? JobProcessReplies.start(builder, leaf.get())
+                            : JobProcessReplies.start(builder);
         } catch (IOException | RuntimeException | Error failure) {
-            leaf.ifPresent(path -> groups.orElseThrow().release(jobId, path));
+            groups.ifPresent(group -> group.release(spec.getJobId(), leaf.orElseThrow()));
             throw failure;
         }
-        // The exit barrier covers failed bootstrap, intentional shutdown and unexpected exit.
-        Optional<Path> assigned = leaf;
-        CompletableFuture<Void> terminated =
-                new CompletableFuture<>(
-                        ProcessWatch.observeExit(process)
-                                .thenAcceptAsync(
-                                        ignored ->
-                                                assigned.ifPresent(
-                                                        path ->
-                                                                groups.orElseThrow()
-                                                                        .release(jobId, path)),
-                                        CompletableFuture.EXECUTOR));
+
+        // Arm observation before writing the bootstrap. Only a confirmed exit can release the leaf.
+        CompletableFuture<Void> terminated = ProcessExit.observe(process);
+        if (groups.isPresent()) {
+            terminated =
+                    groups.get().releaseOnExit(spec.getJobId(), leaf.orElseThrow(), terminated);
+        }
         try {
             SupplierWithException<InputStream, IOException> replies =
                     JobProcessReplies.worker(process);
-            DataOutputStream bootstrap = new DataOutputStream(process.getOutputStream());
-            bootstrap.writeLong(jobId);
-            bootstrap.writeLong(spec.getHaltMillis());
-            bootstrap.writeBoolean(assigned.isPresent());
-            if (assigned.isPresent()) {
-                bootstrap.writeUTF(assigned.get().toString());
-            }
-            ProcessConfig.writeSettings(config, bootstrap);
-            spec.getIpc().write(bootstrap);
-            bootstrap.flush();
+            ProcessConfig.write(process.getOutputStream(), spec, leaf, config);
             return new TaskExecutorProcess(
                     process,
                     serializer,

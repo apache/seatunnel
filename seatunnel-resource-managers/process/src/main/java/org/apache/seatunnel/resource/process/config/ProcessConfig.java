@@ -20,26 +20,45 @@ package org.apache.seatunnel.resource.process.config;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
+
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.file.Path;
+import java.util.Optional;
 
-/** Only the task runtime settings belong in the child process. */
+/** Unframed bootstrap exchanged exactly once before either side starts its IPC channel. */
+@Getter
+@RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public final class ProcessConfig {
-    private ProcessConfig() {}
+    private final long jobId;
+    private final long haltMillis;
+    private final Optional<Path> leaf;
+    private final SeaTunnelConfig settings;
+    private final IpcSettings ipc;
 
     /**
-     * Writes the task-only bootstrap values before the first framed message. Keep the field order
-     * aligned with {@link #readSettings}.
-     *
-     * @param config effective worker settings
-     * @param stream inherited input pipe of the child JVM
-     * @throws IOException if the settings cannot be written
+     * Send only the task runtime settings. The parent retains cluster membership and credentials.
      */
-    public static void writeSettings(EngineConfig config, OutputStream stream) throws IOException {
+    public static void write(
+            OutputStream stream,
+            ProcessSpecification spec,
+            Optional<Path> leaf,
+            EngineConfig config)
+            throws IOException {
         DataOutputStream out = new DataOutputStream(stream);
+        out.writeLong(spec.getJobId());
+        out.writeLong(spec.getHaltMillis());
+        out.writeBoolean(leaf.isPresent());
+        if (leaf.isPresent()) {
+            out.writeUTF(leaf.get().toString());
+        }
         out.writeUTF(config.getTaskExecutionThreadShareMode().name());
         out.writeInt(config.getTimerFlushPoolSize());
         out.writeInt(config.getJobMetricsBackupInterval());
@@ -49,17 +68,16 @@ public final class ProcessConfig {
         out.writeInt(config.getStainTraceMaxTracesPerSecondPerWorker());
         out.writeInt(config.getStainTraceMaxEntriesPerTrace());
         out.writeBoolean(config.isStainTracePropagateToAllSplits());
+        spec.getIpc().write(out);
         out.flush();
     }
 
-    /**
-     * Reconstructs the task runtime settings without transferring cluster membership configuration.
-     *
-     * @param in inherited stream positioned after transport bootstrap
-     * @return configuration used by the isolated task service
-     * @throws IOException if the bootstrap data is truncated
-     */
-    public static SeaTunnelConfig readSettings(DataInputStream in) throws IOException {
+    /** Leave the first framed request on the same input stream for the channel reader. */
+    public static ProcessConfig read(DataInputStream in) throws IOException {
+        long jobId = in.readLong();
+        long haltMillis = in.readLong();
+        Optional<Path> leaf =
+                in.readBoolean() ? Optional.of(Path.of(in.readUTF())) : Optional.empty();
         SeaTunnelConfig settings = new SeaTunnelConfig();
         EngineConfig config = settings.getEngineConfig();
         config.setTaskExecutionThreadShareMode(ThreadShareMode.valueOf(in.readUTF()));
@@ -71,6 +89,6 @@ public final class ProcessConfig {
         config.setStainTraceMaxTracesPerSecondPerWorker(in.readInt());
         config.setStainTraceMaxEntriesPerTrace(in.readInt());
         config.setStainTracePropagateToAllSplits(in.readBoolean());
-        return settings;
+        return new ProcessConfig(jobId, haltMillis, leaf, settings, IpcSettings.read(in));
     }
 }

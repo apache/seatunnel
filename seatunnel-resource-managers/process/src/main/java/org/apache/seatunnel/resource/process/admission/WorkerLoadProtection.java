@@ -20,19 +20,10 @@ package org.apache.seatunnel.resource.process.admission;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 
-import com.sun.management.OperatingSystemMXBean;
 import lombok.extern.slf4j.Slf4j;
-import oshi.SystemInfo;
-import oshi.hardware.GlobalMemory;
 
 import java.io.IOException;
-import java.lang.management.GarbageCollectorMXBean;
-import java.lang.management.ManagementFactory;
-import java.nio.file.FileStore;
-import java.nio.file.Files;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
@@ -48,7 +39,7 @@ public final class WorkerLoadProtection {
     private final long maxAge;
 
     private final EngineConfig config;
-    private final GlobalMemory memory;
+    private final WorkerLoadSampler sampler;
     private final long perProcess;
     private volatile LoadSample latest;
     // An OS read may span a grant. Publish under the same short monitor as admission so
@@ -58,9 +49,7 @@ public final class WorkerLoadProtection {
     private int high;
     private int low;
     private String pressure;
-    private long lastGcMillis = -1;
     private boolean sampleFailed;
-    private Map<Path, CpuSample> previousCpu = Map.of();
 
     WorkerLoadProtection(EngineConfig config) {
         this(config, new Object());
@@ -69,7 +58,7 @@ public final class WorkerLoadProtection {
     public WorkerLoadProtection(EngineConfig config, Object publicationLock) {
         this.publicationLock = publicationLock;
         this.config = config;
-        this.memory = new SystemInfo().getHardware().getMemory();
+        this.sampler = new WorkerLoadSampler(config);
         this.maxAge = TimeUnit.MILLISECONDS.toNanos(config.getWorkerLoadMaxSampleAgeMs());
         this.perProcess = config.getJobProcessMemoryMb() * MIB;
     }
@@ -79,200 +68,29 @@ public final class WorkerLoadProtection {
         return perProcess == 0 ? heapMb * MIB : perProcess;
     }
 
-    /** Aggregate budgets use full per-process cgroup limits, never heap or free slot counts. */
-    public static int capacity(EngineConfig config) {
-        int totalMemory = config.getJobProcessTotalMemoryMb();
-        int totalCpu = config.getJobProcessTotalCpuMillis();
-        int limit = config.getJobProcessLimit();
-        config.jobProcessHeapLimitMb();
-        if (config.getWorkerLoadSampleIntervalMs() <= 0
-                || config.getWorkerLoadMaxSampleAgeMs() <= config.getWorkerLoadSampleIntervalMs()
-                || config.getWorkerLoadMaxGcTimeMs() <= 0
-                || config.getWorkerLoadOverloadSamples() <= 0
-                || config.getWorkerLoadRecoverySamples() <= 0) {
-            throw new IllegalArgumentException(
-                    "worker-load-protection requires positive intervals and counts, with max-sample-age-ms greater than sample-interval-ms");
-        }
-        if (totalMemory < 0
-                || totalCpu < 0
-                || config.getJobProcessMaxConcurrentStarts() < 0
-                || config.getJobProcessMaxSlots() < 0
-                || config.getWorkerLoadMinAvailableMemoryMb() < 0) {
-            throw new IllegalArgumentException("Worker admission limits must not be negative");
-        }
-        if (totalMemory > 0) {
-            limit = Math.min(limit, totalMemory / Math.max(1, config.getJobProcessMemoryMb()));
-        }
-        if (totalCpu > 0) {
-            limit = Math.min(limit, totalCpu / Math.max(1, config.getJobProcessCpuMillis()));
-        }
-        if ((totalMemory > 0 || totalCpu > 0)
-                && (config.getJobProcessMemoryMb() <= 0
-                        || config.getJobProcessCpuMillis() <= 0
-                        || limit < 1)) {
-            throw new IllegalArgumentException(
-                    "Aggregate budgets require cgroup limits and room for at least one job process");
-        }
-        for (double value :
-                new double[] {
-                    config.getWorkerLoadMaxSystemCpuUsage(),
-                    config.getWorkerLoadMaxSystemMemoryUsage(),
-                    config.getWorkerLoadMaxJvmHeapUsage(),
-                    config.getWorkerLoadMaxDiskUsage(),
-                    config.getWorkerLoadMaxIpcPendingRatio(),
-                    config.getWorkerLoadMaxIpcByteUsage()
-                }) {
-            if (!(value > 0 && value <= 1)) {
-                throw new IllegalArgumentException("Worker load thresholds must be in (0, 1]");
-            }
-        }
-        return limit;
-    }
-
-    /**
-     * Account for each existing leaf by its unique path. A replacement at the same job ID must not
-     * receive credit for memory already used by the old generation.
-     */
+    /** Serialize the deltas across sampling rounds. No OS access holds the allocation lock. */
     public synchronized void sample(Map<Long, Path> leaves, SamplingTrigger trigger) {
         try {
-            long startedAt = System.nanoTime();
-            long total = memory.getTotal();
-            long available = memory.getAvailable();
-            if (total <= 0 || available < 0) {
-                throw new IOException("Memory or disk usage unavailable");
+            WorkerLoadSampler.Reading reading = sampler.read(leaves, trigger);
+            if (trigger == SamplingTrigger.HEARTBEAT) {
+                update(
+                        reading.cpu,
+                        reading.heap,
+                        reading.used,
+                        reading.disk,
+                        reading.gcPressure,
+                        reading.available,
+                        reading.usage,
+                        reading.startedAt);
+                sampleFailed = false;
+            } else {
+                refreshMemory(reading, trigger);
             }
-            Map<Path, Long> usage = new HashMap<>();
-            double used = 1.0 - (double) available / total;
-            available -= config.getWorkerLoadMinAvailableMemoryMb() * MIB;
-            // OSHI can see the entire node even when the worker and its children share a
-            // container limit. The JVM can see this limit without a delegated job cgroup.
-            OperatingSystemMXBean os =
-                    ManagementFactory.getPlatformMXBean(OperatingSystemMXBean.class);
-            long limitBytes = os.getTotalPhysicalMemorySize();
-            if (limitBytes > 0 && limitBytes < total) {
-                long free = os.getFreePhysicalMemorySize();
-                if (free < 0) {
-                    throw new IOException("Container memory usage unavailable");
-                }
-                available = Math.min(available, headroom(limitBytes, free));
-                used = Math.max(used, 1.0 - (double) free / limitBytes);
-            }
-            double quotaLoad = 0;
-            if (!config.getJobProcessCgroupRoot().isEmpty()) {
-                Map<Path, CpuSample> currentCpu = new HashMap<>();
-                Path root = Path.of(config.getJobProcessCgroupRoot()).toRealPath();
-                for (Path path = root;
-                        path != null
-                                && (path.equals(root)
-                                        || Files.exists(path.resolve("cgroup.controllers")));
-                        path = path.getParent()) {
-                    if (trigger == SamplingTrigger.HEARTBEAT) {
-                        CpuSample cpu = CpuSample.read(path);
-                        if (cpu != null) {
-                            currentCpu.put(path, cpu);
-                            quotaLoad = Math.max(quotaLoad, cpu.loadSince(previousCpu.get(path)));
-                        }
-                    }
-                    Path max = path.resolve("memory.max");
-                    if (Files.notExists(max) && !path.equals(root)) {
-                        continue;
-                    }
-                    String limit = Files.readString(max).trim();
-                    if (!"max".equals(limit)) {
-                        long bytes = Long.parseLong(limit);
-                        long current = currentBytes(path);
-                        available =
-                                Math.min(available, headroom(bytes, Math.max(0, bytes - current)));
-                        double fraction = bytes == 0 ? 1 : (double) current / bytes;
-                        used = Math.max(used, fraction);
-                    }
-                }
-                if (trigger == SamplingTrigger.HEARTBEAT) {
-                    previousCpu = currentCpu;
-                }
-                for (Path leaf : leaves.values()) {
-                    try {
-                        usage.put(leaf, Math.min(perProcess, currentBytes(leaf)));
-                    } catch (NoSuchFileException missing) {
-                        // Exit can remove this generation after the registry snapshot. A
-                        // missing controller on an existing leaf still invalidates the sample.
-                        if (!Files.notExists(leaf)) {
-                            throw missing;
-                        }
-                    }
-                }
-            }
-            if (trigger != SamplingTrigger.HEARTBEAT) {
-                // A memory refresh cannot turn a stale or unhealthy worker healthy.
-                synchronized (publicationLock) {
-                    LoadSample previous = latest;
-                    if (previous != null) {
-                        // Without per-child accounting a fork check may tighten the last grant
-                        // budget, but only a heartbeat or a confirmed exit can replenish it.
-                        if (trigger == SamplingTrigger.LAUNCH
-                                && config.getJobProcessMemoryMb() == 0) {
-                            available = Math.min(available, previous.available);
-                        }
-                        boolean exhausted = used > config.getWorkerLoadMaxSystemMemoryUsage();
-                        String reason = previous.reason;
-                        if (exhausted) {
-                            reason = "system memory";
-                        }
-                        latest =
-                                new LoadSample(
-                                        previous.timestamp,
-                                        reason,
-                                        exhausted || previous.unsafeToStart,
-                                        available,
-                                        usage,
-                                        previous.cpu,
-                                        used);
-                    }
-                }
-                return;
-            }
-            double cpu = os.getSystemCpuLoad();
-            double processCpu = os.getProcessCpuLoad();
-            if (!(cpu >= 0 && cpu <= 1 && processCpu >= 0 && processCpu <= 1)) {
-                throw new IOException("CPU load unavailable");
-            }
-            Runtime runtime = Runtime.getRuntime();
-            double heap =
-                    (double) (runtime.totalMemory() - runtime.freeMemory()) / runtime.maxMemory();
-            double diskUsed = diskUsage(Path.of("."));
-            String logs = System.getProperty("seatunnel.logs.path");
-            if (logs != null && !logs.isBlank()) {
-                diskUsed = Math.max(diskUsed, diskUsage(Path.of(logs)));
-            }
-            if (!Double.isFinite(diskUsed)) {
-                throw new IOException("Disk usage unavailable");
-            }
-            long gc =
-                    ManagementFactory.getGarbageCollectorMXBeans().stream()
-                            .mapToLong(GarbageCollectorMXBean::getCollectionTime)
-                            .filter(time -> time > 0)
-                            .sum();
-            boolean gcPressure =
-                    lastGcMillis >= 0 && gc - lastGcMillis >= config.getWorkerLoadMaxGcTimeMs();
-            lastGcMillis = gc;
-            update(
-                    Math.max(quotaLoad, Math.max(cpu, processCpu)),
-                    heap,
-                    used,
-                    diskUsed,
-                    gcPressure,
-                    available,
-                    usage,
-                    startedAt);
-            sampleFailed = false;
         } catch (IOException | RuntimeException ex) {
             if (!sampleFailed) {
                 log.warn("Pausing new worker allocations: cannot sample load", ex);
             }
             sampleFailed = true;
-            if (trigger == SamplingTrigger.HEARTBEAT) {
-                previousCpu = Map.of();
-            }
             high = 0;
             synchronized (publicationLock) {
                 latest = null;
@@ -281,17 +99,29 @@ public final class WorkerLoadProtection {
         }
     }
 
-    // Do not spend the container's safety margin on parallel cold starts. The percentage
-    // threshold and the explicit free-memory reserve describe overlapping headroom.
-    private long headroom(long limit, long free) {
-        long reserve = config.getWorkerLoadMinAvailableMemoryMb() * MIB;
-        long ceiling = (long) (config.getWorkerLoadMaxSystemMemoryUsage() * limit);
-        return Math.min(free - reserve, Math.max(0, free - (limit - ceiling)));
-    }
-
-    private static double diskUsage(Path directory) throws IOException {
-        FileStore disk = Files.getFileStore(directory.toRealPath());
-        return 1.0 - (double) disk.getUsableSpace() / disk.getTotalSpace();
+    /** A pre-fork memory check must never renew or clear a stale or unhealthy heartbeat. */
+    private void refreshMemory(WorkerLoadSampler.Reading reading, SamplingTrigger trigger) {
+        synchronized (publicationLock) {
+            LoadSample previous = latest;
+            if (previous == null) {
+                return;
+            }
+            long available = reading.available;
+            // Without a cgroup only a full heartbeat or a confirmed exit can replenish capacity.
+            if (trigger == SamplingTrigger.LAUNCH && perProcess == 0) {
+                available = Math.min(available, previous.available);
+            }
+            boolean exhausted = reading.used > config.getWorkerLoadMaxSystemMemoryUsage();
+            latest =
+                    new LoadSample(
+                            previous.timestamp,
+                            exhausted ? "system memory" : previous.reason,
+                            exhausted || previous.unsafeToStart,
+                            available,
+                            reading.usage,
+                            previous.cpu,
+                            reading.used);
+        }
     }
 
     // A sample started before the deployment acknowledgement can still contain pre-launch
@@ -306,10 +136,6 @@ public final class WorkerLoadProtection {
         return view == null
                 ? -1
                 : TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - view.timestamp);
-    }
-
-    private static long currentBytes(Path directory) throws IOException {
-        return Long.parseLong(Files.readString(directory.resolve("memory.current")).trim());
     }
 
     /**
