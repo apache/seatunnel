@@ -21,6 +21,8 @@ import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.server.execution.gateway.MemberTaskOperationGateway;
+import org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -31,28 +33,71 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
+import java.util.Objects;
+
 public class TaskExecutionContext {
 
     private final Task task;
     private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
     private final TaskExecutionService taskExecutionService;
+    private final TaskOperationGateway operations;
 
     public TaskExecutionContext(
             Task task,
             NodeEngineImpl nodeEngine,
             SeaTunnelEngineContext engineContext,
             TaskExecutionService taskExecutionService) {
+        this(
+                task,
+                nodeEngine,
+                engineContext,
+                taskExecutionService,
+                new MemberTaskOperationGateway(nodeEngine));
+    }
+
+    /**
+     * Binds the task's outbound calls when the execution context is created. The binding stays with
+     * the task when work moves from its execution thread to a timer or a callback.
+     *
+     * @param task task receiving this context
+     * @param nodeEngine local member used by the existing member-specific methods
+     * @param engineContext owner of the worker's state stores
+     * @param taskExecutionService worker service managing the task group
+     * @param operations gateway used for task-originated operations
+     */
+    protected TaskExecutionContext(
+            Task task,
+            NodeEngineImpl nodeEngine,
+            SeaTunnelEngineContext engineContext,
+            TaskExecutionService taskExecutionService,
+            TaskOperationGateway operations) {
         this.task = task;
         this.nodeEngine = nodeEngine;
         this.engineContext = engineContext;
         this.taskExecutionService = taskExecutionService;
+        this.operations = Objects.requireNonNull(operations, "operations");
     }
 
+    /**
+     * Returns the gateway for outgoing task calls. Use the returned stage directly for asynchronous
+     * notifications. Only convert it to a future at a call site that already waits for a reply.
+     *
+     * @return the gateway bound to this execution context
+     */
+    public TaskOperationGateway getOperations() {
+        return operations;
+    }
+
+    /**
+     * Retains the member API for callers that need an {@link InvocationFuture} or a plain {@link
+     * Operation}.
+     */
     public <E> InvocationFuture<E> sendToMaster(Operation operation) {
         return NodeEngineUtil.sendOperationToMasterNode(nodeEngine, operation);
     }
 
+    /** Member-specific counterpart to {@link #sendToMaster(Operation)} for a known address. */
     public <E> InvocationFuture<E> sendToMember(Operation operation, Address memberID) {
         return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, memberID);
     }

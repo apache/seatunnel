@@ -261,7 +261,9 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         return (Address)
                 runningTask
                         .getExecutionContext()
+                        .getOperations()
                         .sendToMaster(new GetTaskGroupAddressOperation(committerTaskLocation))
+                        .toCompletableFuture()
                         .get();
     }
 
@@ -295,6 +297,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             CompletableFuture<Object> registered = new CompletableFuture<>();
             runningTask
                     .getExecutionContext()
+                    .getOperations()
                     .sendToMember(
                             new SinkRegisterOperation(taskLocation, committerTaskLocation),
                             committerTaskAddress)
@@ -858,10 +861,12 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                     }
                     runningTask
                             .getExecutionContext()
+                            .getOperations()
                             .sendToMember(
                                     new SinkPrepareCommitOperation<CommitInfoT>(
                                             barrier, committerTaskLocation, commitInfoBytes),
                                     committerTaskAddress)
+                            .toCompletableFuture()
                             .join();
                 }
             } catch (Exception e) {
@@ -872,9 +877,11 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
             if (containAggCommitter) {
                 runningTask
                         .getExecutionContext()
+                        .getOperations()
                         .sendToMember(
                                 new BarrierFlowOperation(barrier, committerTaskLocation),
                                 committerTaskAddress)
+                        .toCompletableFuture()
                         .join();
             }
         }

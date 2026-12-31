@@ -75,6 +75,7 @@ public class SourceRegisterOperation extends TracingOperation
                                             task.receivedReader(readerTaskID, readerAddress);
                                         } catch (Exception e) {
                                             task.getExecutionContext()
+                                                    .getOperations()
                                                     .sendToMaster(
                                                             new CheckpointErrorReportOperation(
                                                                     enumeratorTaskID, e));

@@ -28,8 +28,10 @@ import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.flow.SinkFlowLifeCycle;
+import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkPrepareCommitOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
@@ -38,9 +40,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
-
-import com.hazelcast.spi.impl.operationservice.Operation;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -346,9 +345,11 @@ public class SinkAggregatedCommitterTaskTest {
                 .thenReturn(Optional.of(new NullRejectingSerializer()));
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         Mockito.when(writerTask.getExecutionContext()).thenReturn(context);
-        ArgumentCaptor<Operation> sent = ArgumentCaptor.forClass(Operation.class);
-        Mockito.when(context.sendToMember(sent.capture(), Mockito.any()))
-                .thenReturn(Mockito.mock(InvocationFuture.class));
+        TaskOperationGateway gateway = Mockito.mock(TaskOperationGateway.class);
+        Mockito.when(context.getOperations()).thenReturn(gateway);
+        ArgumentCaptor<TracingOperation> sent = ArgumentCaptor.forClass(TracingOperation.class);
+        Mockito.when(gateway.sendToMember(sent.capture(), Mockito.any()))
+                .thenReturn(CompletableFuture.completedFuture(null));
         TaskGroupLocation group = new TaskGroupLocation(1L, 1, 1L);
         SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
                 new SinkFlowLifeCycle<>(

@@ -45,6 +45,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
@@ -1059,12 +1060,13 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         TaskLocation committer = new TaskLocation(newTaskGroupLocation(), 1L, 0);
         TaskLocation writer = new TaskLocation(newTaskGroupLocation(), 2L, 0);
 
-        InvocationFuture<Object> committerAddress = Mockito.mock(InvocationFuture.class);
-        Mockito.when(committerAddress.get()).thenReturn(nodeEngine.getThisAddress());
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
-        Mockito.when(context.sendToMaster(Mockito.any())).thenReturn(committerAddress);
+        TaskOperationGateway gateway = Mockito.mock(TaskOperationGateway.class);
+        Mockito.when(context.getOperations()).thenReturn(gateway);
+        Mockito.when(gateway.sendToMaster(Mockito.any()))
+                .thenReturn(CompletableFuture.completedFuture(nodeEngine.getThisAddress()));
         AtomicReference<InvocationFuture<Object>> registration = new AtomicReference<>();
-        Mockito.when(context.sendToMember(Mockito.any(), Mockito.any()))
+        Mockito.when(gateway.sendToMember(Mockito.any(), Mockito.any()))
                 .thenAnswer(
                         invocation -> {
                             InvocationFuture<Object> future =

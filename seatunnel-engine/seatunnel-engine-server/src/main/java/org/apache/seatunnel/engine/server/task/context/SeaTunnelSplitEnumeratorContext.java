@@ -85,10 +85,12 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
                         .map(split -> sneaky(() -> task.getSplitSerializer().serialize(split)))
                         .collect(Collectors.toList());
         task.getExecutionContext()
+                .getOperations()
                 .sendToMember(
                         new AssignSplitOperation<>(
                                 task.getTaskMemberLocationByIndex(subtaskIndex), splitBytes),
                         task.getTaskMemberAddressByIndex(subtaskIndex))
+                .toCompletableFuture()
                 .join();
     }
 
@@ -97,10 +99,12 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
         noMoreSplitsSignaledReaders.add(subtaskIndex);
         List<byte[]> emptySplits = Collections.emptyList();
         task.getExecutionContext()
+                .getOperations()
                 .sendToMember(
                         new AssignSplitOperation<>(
                                 task.getTaskMemberLocationByIndex(subtaskIndex), emptySplits),
                         task.getTaskMemberAddressByIndex(subtaskIndex))
+                .toCompletableFuture()
                 .join();
     }
 
@@ -115,11 +119,11 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
                     event);
             return;
         }
-        // Fire-and-forget: this can be invoked on a Hazelcast operation thread while dispatching a
-        // reader event (e.g. a split report), so blocking on the send future may deadlock the
-        // operation system. A lost event is safe to drop: sources that rely on acknowledgements
-        // re-send their reports.
+        // A reader event may arrive on a Hazelcast operation thread. Waiting for a nested reply
+        // here could block the thread that has to deliver it. Sources that need acknowledgements
+        // resend their reports.
         task.getExecutionContext()
+                .getOperations()
                 .sendToMember(
                         new SourceEnumeratorEventOperation(
                                 targetLocation, task.getTaskLocation(), event),
