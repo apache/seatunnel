@@ -98,6 +98,7 @@ public class TypesenseSinkWriter
             case UPDATE_BEFORE:
             case DELETE:
                 String id = seaTunnelRowSerializer.serializeRowForDelete(element);
+                flushPendingUpserts();
                 typesenseClient.deleteCollectionData(collection, id);
                 break;
             default:
@@ -109,8 +110,15 @@ public class TypesenseSinkWriter
 
     @Override
     public Optional<TypesenseCommitInfo> prepareCommit() {
-        insert(this.collection, this.requestEsList);
+        flushPendingUpserts();
         return Optional.empty();
+    }
+
+    /** Flushes buffered upserts so later deletes cannot be reordered before earlier writes. */
+    private void flushPendingUpserts() {
+        if (!requestEsList.isEmpty()) {
+            insert(collection, requestEsList);
+        }
     }
 
     private void insert(String collection, List<String> requestEsList) {
@@ -134,6 +142,6 @@ public class TypesenseSinkWriter
 
     @Override
     public void close() {
-        insert(collection, requestEsList);
+        flushPendingUpserts();
     }
 }

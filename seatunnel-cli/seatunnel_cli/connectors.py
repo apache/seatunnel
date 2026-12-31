@@ -156,7 +156,7 @@ def _api_response_to_detail(resp: dict) -> dict:
 
     required = []
     for req_opt in rule.get("requiredOptions", []):
-        rule_type = req_opt.get("ruleType", "")
+        rule_type = (req_opt.get("ruleType") or "").lower()
         for opt in req_opt.get("options", []):
             required.append(_api_opt_to_dict(opt, rule_type=rule_type))
 
