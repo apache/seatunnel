@@ -873,9 +873,10 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                             serializeStates(writerStateSerializer.get(), states));
                 }
                 if (containAggCommitter) {
+                    // Forward empty commits as barriers. Serializers may reject null.
                     byte[] serializedCommit = null;
-                    if (commitInfoSerializer.isPresent()) {
-                        serializedCommit = commitInfoSerializer.get().serialize(info.orElse(null));
+                    if (info.isPresent() && commitInfoSerializer.isPresent()) {
+                        serializedCommit = commitInfoSerializer.get().serialize(info.get());
                     }
                     runningTask
                             .getExecutionContext()
