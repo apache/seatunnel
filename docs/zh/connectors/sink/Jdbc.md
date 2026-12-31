@@ -34,6 +34,18 @@ dialect = "GoldenDB"
 
 请自行安装与数据库版本兼容的 GoldenDB JDBC 驱动；驱动类名和支持的 URL 格式以实际版本为准。提供 MySQL 协议的 GoldenDB 部署也可以使用兼容的 MySQL JDBC 驱动和 `jdbc:mysql://` URL，此时会选择现有的 MySQL 方言。未显式指定方言的既有 `jdbc:goldendb:` 配置仍使用通用方言。MySQL catalog 要求配置 `username` 和 `password`，且不会将 JDBC `properties` 映射传给 catalog 连接。生产使用前请针对实际 GoldenDB 版本验证 SQL、数据类型和事务行为；MySQL 测试不能代替 GoldenDB 数据库及驱动的验证。
 
+## AnalyticDB for MySQL
+
+使用标准 MySQL JDBC 驱动连接阿里云 AnalyticDB for MySQL 时，请显式设置 `dialect = "AnalyticDBMySQL"`，例如：
+
+```hocon
+url = "jdbc:mysql://adb-host:3306/example"
+driver = "com.mysql.cj.jdbc.Driver"
+dialect = "AnalyticDBMySQL"
+```
+
+由于 AnalyticDB for MySQL 使用 `jdbc:mysql://` URL，未显式设置 `dialect = "AnalyticDBMySQL"` 的既有配置仍会选择标准 MySQL 方言和 catalog。AnalyticDB for MySQL catalog 会在读取元数据列时规避冲突的精度/长度字段，并在生成 `CREATE TABLE` DDL 时对同列重复索引进行去重。
+
 ## 使用依赖
 
 先安装 `connector-jdbc` 插件：
