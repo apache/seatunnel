@@ -82,6 +82,11 @@ import java.util.concurrent.TimeUnit;
  *   <li>release the job master and the whole fixed pool when the recovered job is cancelled.
  * </ol>
  *
+ * <p>A second case runs the same pipeline with a sink that commits through a {@code SinkCommitter}
+ * in the writer's own task. It has no committer task group, so instead of the {@code restoreCommit}
+ * hand-off the restored writer task itself must commit the commit info of the durable checkpoint
+ * again before it restores its writer.
+ *
  * <p><b>Why this is not already covered.</b> {@code
  * SinkAggregatedCommitterTaskCheckpointCacheLeakIT} drives the committer task through checkpoints
  * that carry no commit info and asserts its caches stay bounded, and {@code
@@ -120,10 +125,17 @@ public class CheckpointCommitFailureRestoreIT {
     /** Probe key hard-coded in the job conf; the test arms the same recorder. */
     private static final String PROBE_KEY = "commit-failure";
 
+    /** The same pipeline with a sink that commits in the writer's own task. */
+    private static final String WRITER_TASK_COMMIT_CONF_FILE =
+            "commit-failure/stream_fake_to_writer_task_commit_failure_sink.conf";
+
+    private static final String WRITER_TASK_COMMIT_PROBE_KEY = "commit-failure-writer-task";
+
     /**
      * Fixed slots of the only node. That is exactly what the job needs: one split-enumerator task
      * group, one chained source/sink task group and one aggregated committer task group for
-     * parallelism 1.
+     * parallelism 1. The sink that commits in the writer's task has no committer task group and
+     * leaves one slot free.
      */
     private static final int POOL_SIZE = 3;
 
@@ -141,14 +153,35 @@ public class CheckpointCommitFailureRestoreIT {
 
     @Test
     public void testFailedCommitRestoresFromTheDurableCheckpoint() throws Exception {
-        String testCaseName = "testFailedCommitRestoresFromTheDurableCheckpoint";
+        runFailedCommitRestore(
+                "testFailedCommitRestoresFromTheDurableCheckpoint", CONF_FILE, PROBE_KEY, false);
+    }
+
+    /**
+     * The same contract for a sink that commits through a {@code SinkCommitter} in the writer's own
+     * task. No committer task holds the commit info of the checkpoint, so the engine has to keep it
+     * in the writer task's checkpoint state and commit it again when the pipeline is restored.
+     * Without that the rows prepared at the checkpoint whose commit failed are never committed.
+     */
+    @Test
+    public void testFailedCommitInTheWriterTaskIsCommittedAgainAfterTheRestore() throws Exception {
+        runFailedCommitRestore(
+                "testFailedCommitInTheWriterTaskIsCommittedAgainAfterTheRestore",
+                WRITER_TASK_COMMIT_CONF_FILE,
+                WRITER_TASK_COMMIT_PROBE_KEY,
+                true);
+    }
+
+    private void runFailedCommitRestore(
+            String testCaseName, String confFile, String probeKey, boolean commitInWriterTask)
+            throws Exception {
         String testClusterName = "CheckpointCommitFailureRestoreIT_" + System.currentTimeMillis();
 
         HazelcastInstanceImpl node = null;
         SeaTunnelClient engineClient = null;
         ClientJobProxy job = null;
         try {
-            CommitFailureProbe.reset(PROBE_KEY);
+            CommitFailureProbe.reset(probeKey);
 
             SeaTunnelConfig seaTunnelConfig = getSeaTunnelConfig(testClusterName);
             node = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
@@ -164,12 +197,12 @@ public class CheckpointCommitFailureRestoreIT {
             job =
                     engineClient
                             .createExecutionContext(
-                                    TestUtils.getResource(CONF_FILE), jobConfig, seaTunnelConfig)
+                                    TestUtils.getResource(confFile), jobConfig, seaTunnelConfig)
                             .execute();
             long jobId = job.getJobId();
 
             awaitJobStatus(job, JobStatus.RUNNING);
-            CommitFailureProbe.Recorder recorder = CommitFailureProbe.recorder(PROBE_KEY);
+            CommitFailureProbe.Recorder recorder = CommitFailureProbe.recorder(probeKey);
             Awaitility.await()
                     .atMost(CLUSTER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .pollInterval(100, TimeUnit.MILLISECONDS)
@@ -241,23 +274,23 @@ public class CheckpointCommitFailureRestoreIT {
                     "Exactly one in-place restore attempt must be spent on the injected failure");
             awaitJobStatus(job, JobStatus.RUNNING);
 
-            // The pending aggregated commit info of the durable checkpoint must be handed back to
-            // the restored committer. The committer task clears its in-memory map before commit, so
-            // the checkpoint state is the only remaining copy.
-            Awaitility.await()
-                    .atMost(RESTORE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    .pollInterval(100, TimeUnit.MILLISECONDS)
-                    .untilAsserted(
-                            () ->
-                                    Assertions.assertTrue(
-                                            recorder.restoredCommitRows().contains(rowsAtFailure),
-                                            "The restored committer must be asked to re-commit the"
-                                                    + " pending commit info of checkpoint "
-                                                    + failingCheckpointId
-                                                    + " ("
-                                                    + rowsAtFailure
-                                                    + " rows), but restoreCommit received "
-                                                    + recorder.restoredCommitRows()));
+            if (commitInWriterTask) {
+                // The restored writer task must have committed the commit info of the durable
+                // checkpoint again before its writer was restored: the rejected attempt and this
+                // one. Nothing else could commit the same row counter by then.
+                Assertions.assertEquals(
+                        2,
+                        Collections.frequency(recorder.committedRowsAtRestore(), rowsAtFailure),
+                        "The restored writer task must commit the commit info of checkpoint "
+                                + failingCheckpointId
+                                + " ("
+                                + rowsAtFailure
+                                + " rows) again, but when the writer was restored the committer"
+                                + " had seen "
+                                + recorder.committedRowsAtRestore());
+            } else {
+                awaitRestoreCommit(recorder, rowsAtFailure, failingCheckpointId);
+            }
 
             // Checkpointing and committing must resume above the failed checkpoint.
             long firstCheckpointAfterRestore =
@@ -307,7 +340,7 @@ public class CheckpointCommitFailureRestoreIT {
             } catch (Throwable shutdownFailure) {
                 log.warn("Could not shut down the engine member during teardown", shutdownFailure);
             }
-            CommitFailureProbe.remove(PROBE_KEY);
+            CommitFailureProbe.remove(probeKey);
         }
     }
 
@@ -443,6 +476,29 @@ public class CheckpointCommitFailureRestoreIT {
                                                 + " restoreWriter was called "
                                                 + recorder.restoreAttempts()
                                                 + " times"));
+    }
+
+    /**
+     * Waits until the pending aggregated commit info of the durable checkpoint is handed back to
+     * the restored committer. The committer task clears its in-memory map before commit, so the
+     * checkpoint state is the only remaining copy.
+     */
+    private static void awaitRestoreCommit(
+            CommitFailureProbe.Recorder recorder, long rowsAtFailure, long failingCheckpointId) {
+        Awaitility.await()
+                .atMost(RESTORE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(100, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        recorder.restoredCommitRows().contains(rowsAtFailure),
+                                        "The restored committer must be asked to re-commit the"
+                                                + " pending commit info of checkpoint "
+                                                + failingCheckpointId
+                                                + " ("
+                                                + rowsAtFailure
+                                                + " rows), but restoreCommit received "
+                                                + recorder.restoredCommitRows()));
     }
 
     /**

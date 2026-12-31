@@ -75,6 +75,7 @@ public final class CommitFailureProbe {
         private final Map<Long, Long> snapshotRows = new ConcurrentHashMap<>();
         private final List<Long> committedRows = new ArrayList<>();
         private final List<Long> restoredCommitRows = new ArrayList<>();
+        private volatile List<Long> committedRowsAtRestore = new ArrayList<>();
 
         /** Records a fresh {@code createWriter} call (a deployment, not a restore). */
         public void recordWriterCreation() {
@@ -143,9 +144,15 @@ public final class CommitFailureProbe {
 
         /** Records a {@code restoreWriter} call and the row counter the engine handed back. */
         public void recordRestore(long rows) {
+            committedRowsAtRestore = committedRows();
             restoredRows.set(rows);
             liveRows.set(rows);
             restoreAttempts.incrementAndGet();
+        }
+
+        /** The commits the committer had been asked to perform when the writer was restored. */
+        public List<Long> committedRowsAtRestore() {
+            return new ArrayList<>(committedRowsAtRestore);
         }
 
         public int restoreAttempts() {

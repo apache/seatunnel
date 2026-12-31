@@ -98,6 +98,8 @@ Pulsar 事务超时时间，单位为秒。默认值为 `600`。
 
 该参数只在 `semantics = "EXACTLY_ONCE"` 时生效。如果事务没有在超时时间内提交，Pulsar 会自动中止该事务。
 
+被中止事务中写入的数据会丢失，而 Sink 之后提交该事务时只会打印一条警告日志。对于已经提交过的事务（作业恢复时会再次提交），Broker 返回的结果完全相同，因此无法区分这两种情况。请让超时时间明显大于 checkpoint 间隔加上作业故障恢复可能耗费的时间。
+
 ### pulsar.config [Map]
 
 通过 `ProducerBuilder.properties(...)` 附加到 Pulsar producer 上的额外 key/value 属性。Pulsar 会把它们作为应用自定义的 producer 元数据保存，例如用于在 topic 统计信息中识别 producer。

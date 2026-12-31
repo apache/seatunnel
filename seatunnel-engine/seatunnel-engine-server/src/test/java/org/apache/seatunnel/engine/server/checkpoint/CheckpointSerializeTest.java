@@ -27,15 +27,18 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -239,5 +242,97 @@ public class CheckpointSerializeTest {
                     "/tmp/seatunnel/uuid-" + (index + 1),
                     restoredSinkSubtaskState.getTransactionDir());
         }
+    }
+
+    /**
+     * A sink that commits in the writer's own task keeps the commit info of a checkpoint next to
+     * the writer state of each subtask. It must come back with the subtask it was stored for, and a
+     * subtask without commit info must come back without one.
+     */
+    @Test
+    public void testSinkCommitInfoRoundTrip() {
+        ActionStateKey sinkKey = new ActionStateKey("ActionStateKey - sink");
+        ActionState sinkState = new ActionState(sinkKey, 2);
+        sinkState.reportState(
+                0,
+                new ActionSubtaskState(
+                        sinkKey, 0, Collections.singletonList(bytes("state-0")), bytes("txn-0")));
+        sinkState.reportState(
+                1, new ActionSubtaskState(sinkKey, 1, Collections.singletonList(bytes("state-1"))));
+        Map<ActionStateKey, ActionState> taskStates = new HashMap<>();
+        taskStates.put(sinkKey, sinkState);
+        CompletedCheckpoint completedCheckpoint =
+                new CompletedCheckpoint(
+                        1L,
+                        1,
+                        7L,
+                        1000L,
+                        CheckpointType.CHECKPOINT_TYPE,
+                        2000L,
+                        taskStates,
+                        new HashMap<>());
+
+        ProtoStuffSerializer serializer = new ProtoStuffSerializer();
+        CompletedCheckpoint restoredCheckpoint =
+                serializer.deserialize(
+                        serializer.serialize(completedCheckpoint), CompletedCheckpoint.class);
+
+        List<ActionSubtaskState> restored =
+                restoredCheckpoint.getTaskStates().get(sinkKey).getSubtaskStates();
+        Assertions.assertArrayEquals(bytes("txn-0"), restored.get(0).getCommitInfo());
+        Assertions.assertArrayEquals(bytes("state-0"), restored.get(0).getState().get(0));
+        Assertions.assertNull(restored.get(1).getCommitInfo());
+        Assertions.assertArrayEquals(bytes("state-1"), restored.get(1).getState().get(0));
+    }
+
+    /**
+     * A checkpoint stored before {@link ActionSubtaskState} had the commit info field must still be
+     * read, with every state it holds and no commit info. The bytes below are a checkpoint of a
+     * source and a sink that the previous version of the engine serialized.
+     */
+    @Test
+    public void testCheckpointStoredBeforeTheCommitInfoFieldIsStillRead() {
+        byte[] storedByPreviousVersion =
+                Base64.getDecoder()
+                        .decode(
+                                "CAEQARgHIOgHKAAw0A87CwsKF0FjdGlvblN0YXRlS2V5IC0gc291cmNlDBMLChdBY3Rp"
+                                        + "b25TdGF0ZUtleSAtIHNvdXJjZQwTCwsKF0FjdGlvblN0YXRlS2V5IC0gc291cmNl"
+                                        + "DBAAGwoHc3BsaXQtYRABHAwUGwsKF0FjdGlvblN0YXRlS2V5IC0gc291cmNlDBD/"
+                                        + "//////////8BGwoKZW51bWVyYXRvchwcIAEUDAsLChVBY3Rpb25TdGF0ZUtleSAt"
+                                        + "IHNpbmsMEwsKFUFjdGlvblN0YXRlS2V5IC0gc2luawwTCwsKFUFjdGlvblN0YXRl"
+                                        + "S2V5IC0gc2luawwQABsKDndyaXRlci1zdGF0ZS0wHAwLCwoVQWN0aW9uU3RhdGVL"
+                                        + "ZXkgLSBzaW5rDBABGwoOd3JpdGVyLXN0YXRlLTEcDBQgAhQMPENESAA=");
+
+        CompletedCheckpoint restoredCheckpoint =
+                new ProtoStuffSerializer()
+                        .deserialize(storedByPreviousVersion, CompletedCheckpoint.class);
+
+        Assertions.assertEquals(1L, restoredCheckpoint.getJobId());
+        Assertions.assertEquals(7L, restoredCheckpoint.getCheckpointId());
+        Assertions.assertEquals(
+                CheckpointType.CHECKPOINT_TYPE, restoredCheckpoint.getCheckpointType());
+        ActionState sinkState =
+                restoredCheckpoint.getTaskStates().get(new ActionStateKey("ActionStateKey - sink"));
+        Assertions.assertEquals(2, sinkState.getParallelism());
+        for (int index = 0; index < 2; index++) {
+            ActionSubtaskState subtaskState = sinkState.getSubtaskStates().get(index);
+            Assertions.assertEquals(index, subtaskState.getIndex());
+            Assertions.assertArrayEquals(
+                    bytes("writer-state-" + index), subtaskState.getState().get(0));
+            Assertions.assertNull(subtaskState.getCommitInfo());
+        }
+        ActionState sourceState =
+                restoredCheckpoint
+                        .getTaskStates()
+                        .get(new ActionStateKey("ActionStateKey - source"));
+        Assertions.assertArrayEquals(
+                bytes("enumerator"), sourceState.getCoordinatorState().getState().get(0));
+        Assertions.assertNull(sourceState.getCoordinatorState().getCommitInfo());
+        Assertions.assertArrayEquals(
+                bytes("split-a"), sourceState.getSubtaskStates().get(0).getState().get(0));
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
     }
 }

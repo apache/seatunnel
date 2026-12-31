@@ -399,6 +399,10 @@ public class FileSinkWriter implements SinkWriter<SeaTunnelRow, FileCommitInfo, 
 The committer completes the second phase of the commit for the commit infos produced by writers.
 Where it runs depends on the engine: in the SeaTunnel Engine each sink task creates its own
 committer on the worker side and calls `commit()` from `notifyCheckpointComplete` (see section 2.2).
+The commit info is also kept in the sink task's checkpoint state. A task restored from that
+checkpoint commits it again before it creates its writer, because the engine cannot know whether
+the commit ran before the failure, so on every restore `commit()` receives a commit info that is
+usually committed already.
 
 ```java
 public interface SinkCommitter<CommitInfoT> extends Serializable {

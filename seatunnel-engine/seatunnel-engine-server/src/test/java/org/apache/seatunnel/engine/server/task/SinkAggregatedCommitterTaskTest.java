@@ -20,11 +20,14 @@ package org.apache.seatunnel.engine.server.task;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -36,7 +39,9 @@ import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.AdditionalMatchers;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import com.hazelcast.spi.impl.operationservice.Operation;
@@ -45,6 +50,7 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +58,9 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentMap;
 
 public class SinkAggregatedCommitterTaskTest {
+
+    private static final ActionStateKey SINK_STATE_KEY =
+            new ActionStateKey("ActionStateKey - sink");
 
     private SinkAggregatedCommitterTask<String, String> task;
     private SinkAction<SeaTunnelRow, ?, String, String> mockSinkAction;
@@ -321,6 +330,126 @@ public class SinkAggregatedCommitterTaskTest {
                 "txn-1".getBytes(StandardCharsets.UTF_8),
                 sentCommitInfo(writerTask, writer, barrier));
         Mockito.verify(writerTask).ack(barrier);
+        // The aggregated committer task keeps the commit info in its own checkpoint state.
+        Mockito.verify(writerTask)
+                .addState(Mockito.eq(barrier), Mockito.any(), Mockito.anyList(), Mockito.isNull());
+    }
+
+    /**
+     * A sink that commits in the writer's own task commits after the checkpoint is stored. The
+     * checkpoint must keep the commit info, or a restore after a failed commit has nothing to
+     * commit again.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void testWriterWithItsOwnCommitterKeepsTheCommitInfoInTheCheckpoint() throws Exception {
+        Barrier barrier = snapshotBarrier();
+        SeaTunnelTask writerTask = Mockito.mock(SeaTunnelTask.class);
+        SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
+        Mockito.when(writer.prepareCommit(Mockito.anyLong())).thenReturn(Optional.of("txn-1"));
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                writerFlow(writerTask, sink(Mockito.mock(SinkCommitter.class)), false);
+        setWriter(flow, writer);
+
+        flow.received(new Record<>(barrier));
+
+        Mockito.verify(writerTask)
+                .addState(
+                        Mockito.eq(barrier),
+                        Mockito.any(),
+                        Mockito.anyList(),
+                        AdditionalMatchers.aryEq("txn-1".getBytes(StandardCharsets.UTF_8)));
+        Mockito.verify(writerTask).ack(barrier);
+    }
+
+    /**
+     * A checkpoint is stored before the writer's own committer commits it, so a restore cannot tell
+     * whether that commit was made. The restored commit info must be committed again before the
+     * writer goes on, including that of every former subtask this one takes over after the
+     * parallelism was reduced.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void testRestoreCommitsTheRestoredCommitInfoAgainBeforeCreatingTheWriter() throws Exception {
+        SinkCommitter<String> committer = Mockito.mock(SinkCommitter.class);
+        SeaTunnelSink<SeaTunnelRow, String, String, String> sink = sink(committer);
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                writerFlow(Mockito.mock(SeaTunnelTask.class), sink, false);
+
+        flow.restoreState(Arrays.asList(restoredState(0, "txn-1"), restoredState(1, "txn-2")));
+
+        InOrder inOrder = Mockito.inOrder(committer, sink);
+        inOrder.verify(committer).commit(Arrays.asList("txn-1", "txn-2"));
+        inOrder.verify(sink).createWriter(Mockito.any());
+    }
+
+    /**
+     * The restored commit info cannot be committed again, for example because the receiving system
+     * is still unreachable. The restore must fail before a writer is created, so the job does not
+     * move past a checkpoint whose rows are not committed.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void testRestoreFailsWhenTheWriterCannotCommitTheRestoredCommitInfoAgain() throws Exception {
+        SinkCommitter<String> committer = Mockito.mock(SinkCommitter.class);
+        Mockito.when(committer.commit(Mockito.anyList()))
+                .thenThrow(new IOException("receiver unreachable"));
+        SeaTunnelSink<SeaTunnelRow, String, String, String> sink = sink(committer);
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                writerFlow(Mockito.mock(SeaTunnelTask.class), sink, false);
+
+        IOException e =
+                Assertions.assertThrows(
+                        IOException.class,
+                        () -> flow.restoreState(Collections.singletonList(restoredState(0, "t"))));
+
+        Assertions.assertEquals("receiver unreachable", e.getCause().getMessage());
+        Mockito.verify(sink, Mockito.never()).createWriter(Mockito.any());
+        Mockito.verify(sink, Mockito.never()).restoreWriter(Mockito.any(), Mockito.anyList());
+    }
+
+    /**
+     * A checkpoint written before the engine kept the commit info, or by a writer that had nothing
+     * to commit, holds none. The restore must go on with nothing to commit again.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void testRestoreWithoutCommitInfoInTheCheckpointCommitsNothing() throws Exception {
+        SinkCommitter<String> committer = Mockito.mock(SinkCommitter.class);
+        SeaTunnelSink<SeaTunnelRow, String, String, String> sink = sink(committer);
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                writerFlow(Mockito.mock(SeaTunnelTask.class), sink, false);
+
+        flow.restoreState(
+                Collections.singletonList(
+                        new ActionSubtaskState(SINK_STATE_KEY, 0, Collections.emptyList())));
+
+        Mockito.verify(committer, Mockito.never()).commit(Mockito.anyList());
+        Mockito.verify(sink).createWriter(Mockito.any());
+    }
+
+    /**
+     * The restored checkpoint holds commit info, but the sink no longer commits in the writer's own
+     * task, for example after it moved to an aggregated committer. That commit info cannot be
+     * committed here, and the restore must go on.
+     */
+    @Test
+    void testRestoreGoesOnWhenTheSinkNoLongerHasItsOwnCommitter() throws Exception {
+        SeaTunnelSink<SeaTunnelRow, String, String, String> sink = sink(null);
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                writerFlow(Mockito.mock(SeaTunnelTask.class), sink, false);
+
+        flow.restoreState(Collections.singletonList(restoredState(0, "txn-1")));
+
+        Mockito.verify(sink).createWriter(Mockito.any());
+    }
+
+    private static ActionSubtaskState restoredState(int index, String commitInfo) {
+        return new ActionSubtaskState(
+                SINK_STATE_KEY,
+                index,
+                Collections.emptyList(),
+                commitInfo.getBytes(StandardCharsets.UTF_8));
     }
 
     private static Barrier snapshotBarrier() {
@@ -331,24 +460,52 @@ public class SinkAggregatedCommitterTaskTest {
     }
 
     /** Runs a checkpoint barrier through the writer's flow and returns the payload it sends. */
-    @SuppressWarnings("unchecked")
     private static byte[] sentCommitInfo(
             SeaTunnelTask writerTask,
             SinkWriter<SeaTunnelRow, String, String> writer,
             Barrier barrier)
             throws Exception {
-        SeaTunnelSink<SeaTunnelRow, String, String, String> sink =
-                Mockito.mock(SeaTunnelSink.class);
-        Mockito.when(sink.getWriteCatalogTable()).thenReturn(Optional.empty());
-        Mockito.when(sink.getWriterStateSerializer()).thenReturn(Optional.empty());
-        Mockito.when(sink.createCommitter()).thenReturn(Optional.empty());
-        Mockito.when(sink.getCommitInfoSerializer())
-                .thenReturn(Optional.of(new NullRejectingSerializer()));
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
         Mockito.when(writerTask.getExecutionContext()).thenReturn(context);
         ArgumentCaptor<Operation> sent = ArgumentCaptor.forClass(Operation.class);
         Mockito.when(context.sendToMember(sent.capture(), Mockito.any()))
                 .thenReturn(Mockito.mock(InvocationFuture.class));
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                writerFlow(writerTask, sink(null), true);
+        setWriter(flow, writer);
+
+        flow.received(new Record<>(barrier));
+
+        Assertions.assertTrue(sent.getValue() instanceof SinkPrepareCommitOperation);
+        Field commitInfos = SinkPrepareCommitOperation.class.getDeclaredField("commitInfos");
+        commitInfos.setAccessible(true);
+        return (byte[]) commitInfos.get(sent.getValue());
+    }
+
+    /**
+     * Builds a sink whose writer task commits through {@code committer}, or has no committer of its
+     * own when {@code committer} is null.
+     */
+    @SuppressWarnings("unchecked")
+    private static SeaTunnelSink<SeaTunnelRow, String, String, String> sink(
+            SinkCommitter<String> committer) throws IOException {
+        SeaTunnelSink<SeaTunnelRow, String, String, String> sink =
+                Mockito.mock(SeaTunnelSink.class);
+        Mockito.when(sink.getWriteCatalogTable()).thenReturn(Optional.empty());
+        Mockito.when(sink.getWriterStateSerializer()).thenReturn(Optional.empty());
+        Mockito.when(sink.createCommitter()).thenReturn(Optional.ofNullable(committer));
+        Mockito.when(sink.getCommitInfoSerializer())
+                .thenReturn(Optional.of(new NullRejectingSerializer()));
+        Mockito.when(sink.createWriter(Mockito.any())).thenReturn(Mockito.mock(SinkWriter.class));
+        return sink;
+    }
+
+    /** Builds and initializes the flow of the sink's writer that runs in {@code writerTask}. */
+    private static SinkFlowLifeCycle<SeaTunnelRow, String, String, String> writerFlow(
+            SeaTunnelTask writerTask,
+            SeaTunnelSink<SeaTunnelRow, String, String, String> sink,
+            boolean containAggCommitter)
+            throws Exception {
         TaskGroupLocation group = new TaskGroupLocation(1L, 1, 1L);
         SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
                 new SinkFlowLifeCycle<>(
@@ -358,20 +515,20 @@ public class SinkAggregatedCommitterTaskTest {
                         0,
                         writerTask,
                         new TaskLocation(group, 1L, 1),
-                        true,
+                        containAggCommitter,
                         new CompletableFuture<>(),
                         new SeaTunnelMetricsContext());
         flow.init();
+        return flow;
+    }
+
+    private static void setWriter(
+            SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow,
+            SinkWriter<SeaTunnelRow, String, String> writer)
+            throws Exception {
         Field writerField = SinkFlowLifeCycle.class.getDeclaredField("writer");
         writerField.setAccessible(true);
         writerField.set(flow, writer);
-
-        flow.received(new Record<>(barrier));
-
-        Assertions.assertTrue(sent.getValue() instanceof SinkPrepareCommitOperation);
-        Field commitInfos = SinkPrepareCommitOperation.class.getDeclaredField("commitInfos");
-        commitInfos.setAccessible(true);
-        return (byte[]) commitInfos.get(sent.getValue());
     }
 
     private static class NullRejectingSerializer implements Serializer<String> {

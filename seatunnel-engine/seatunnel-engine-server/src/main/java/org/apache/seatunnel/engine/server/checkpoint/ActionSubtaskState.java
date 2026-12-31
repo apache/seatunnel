@@ -23,11 +23,37 @@ import lombok.ToString;
 import java.io.Serializable;
 import java.util.List;
 
+/**
+ * What one subtask of an action adds to a checkpoint.
+ *
+ * <p>Stored checkpoints number these fields in the order they are declared, so a new field must be
+ * added after the existing ones.
+ */
 @Data
-@ToString(exclude = "state")
+@ToString(exclude = {"state", "commitInfo"})
 public class ActionSubtaskState implements Serializable {
     private static final long serialVersionUID = 1L;
     private final ActionStateKey stateKey;
     private final int index;
     private final List<byte[]> state;
+
+    /**
+     * The serialized commit info a sink writer prepared for this checkpoint, kept when the sink
+     * commits through a {@code SinkCommitter} in the writer's own task, so that the commit can be
+     * repeated after a restore. It is {@code null} for every other action, when the writer had
+     * nothing to commit, and in a checkpoint written before this field existed.
+     */
+    private final byte[] commitInfo;
+
+    public ActionSubtaskState(ActionStateKey stateKey, int index, List<byte[]> state) {
+        this(stateKey, index, state, null);
+    }
+
+    public ActionSubtaskState(
+            ActionStateKey stateKey, int index, List<byte[]> state, byte[] commitInfo) {
+        this.stateKey = stateKey;
+        this.index = index;
+        this.state = state;
+        this.commitInfo = commitInfo;
+    }
 }

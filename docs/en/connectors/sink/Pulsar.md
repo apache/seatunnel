@@ -99,6 +99,8 @@ Pulsar transaction timeout in seconds. The default value is `600`.
 
 This option is only used when `semantics = "EXACTLY_ONCE"`. If a transaction is not committed before the timeout, Pulsar aborts it automatically.
 
+The rows written in an aborted transaction are lost, and the sink only logs a warning when it later tries to commit it. The broker answers the same way for a transaction that is already committed, which is what a restored job commits again, so the two cases cannot be told apart. Keep the timeout well above the checkpoint interval plus the time the job may need to restore after a failure.
+
 ### pulsar.config [Map]
 
 Extra key/value properties attached to the Pulsar producer through `ProducerBuilder.properties(...)`. Pulsar keeps them as application-defined producer metadata, for example to identify the producer in topic stats.

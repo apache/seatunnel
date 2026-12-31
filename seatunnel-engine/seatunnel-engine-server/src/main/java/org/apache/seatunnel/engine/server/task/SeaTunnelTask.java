@@ -584,9 +584,24 @@ public abstract class SeaTunnelTask extends AbstractTask {
      * @param state the serialized action state as a list of byte arrays
      */
     public void addState(Barrier barrier, ActionStateKey stateKey, List<byte[]> state) {
+        addState(barrier, stateKey, state, null);
+    }
+
+    /**
+     * Buffers a sink action's checkpoint state together with the commit info its writer prepared
+     * for the same checkpoint, so that both are stored and restored as one unit.
+     *
+     * @param barrier the checkpoint barrier this state belongs to
+     * @param stateKey identifies the action that produced the state
+     * @param state the serialized action state as a list of byte arrays
+     * @param commitInfo the serialized commit info to commit again after a restore from this
+     *     checkpoint, or {@code null} when there is none
+     */
+    public void addState(
+            Barrier barrier, ActionStateKey stateKey, List<byte[]> state, byte[] commitInfo) {
         List<ActionSubtaskState> states =
                 checkpointStates.computeIfAbsent(barrier.getId(), id -> new ArrayList<>());
-        states.add(new ActionSubtaskState(stateKey, indexID, state));
+        states.add(new ActionSubtaskState(stateKey, indexID, state, commitInfo));
     }
 
     @Override
