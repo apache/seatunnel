@@ -54,6 +54,7 @@ import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.instance.impl.HazelcastInstanceFactory;
 import com.hazelcast.internal.util.ConcurrencyUtil;
+import com.hazelcast.spi.properties.ClusterProperty;
 import lombok.extern.slf4j.Slf4j;
 
 import java.nio.file.Path;
@@ -66,6 +67,7 @@ import java.util.Random;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.apache.seatunnel.core.starter.utils.FileUtils.checkConfigExist;
 
@@ -243,12 +245,23 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                                                             () -> {
                                                                 log.info(
                                                                         "run shutdown hook because get close signal");
-                                                                shutdownHook(clientJobProxy);
+                                                                shutdownHook(
+                                                                        clientJobProxy,
+                                                                        isLocalMode);
                                                             });
                                             try {
                                                 future.get(15, TimeUnit.SECONDS);
+                                            } catch (TimeoutException e) {
+                                                log.error(
+                                                        "Job ({}) did not end within 15 seconds after the close signal.",
+                                                        clientJobProxy.getJobId());
                                             } catch (Exception e) {
                                                 log.error("Cancel job failed.", e);
+                                            } finally {
+                                                if (isLocalMode) {
+                                                    engineClient.close();
+                                                    instance.getLifecycleService().terminate();
+                                                }
                                             }
                                         }));
                 // get job id
@@ -354,6 +367,10 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
         // set local mode
         seaTunnelConfig.getEngineConfig().setMode(ExecutionMode.LOCAL);
         seaTunnelConfig.getHazelcastConfig().getNetworkConfig().setPortAutoIncrement(true);
+        // Canceling the job on JVM shutdown needs the member, so the cancel hook terminates it
+        seaTunnelConfig
+                .getHazelcastConfig()
+                .setProperty(ClusterProperty.SHUTDOWNHOOK_ENABLED.getName(), "false");
 
         // Ensure the local mode can expose REST/UI endpoints by default when users didn't provide
         // a custom seatunnel.yaml. If users explicitly provide a config (system property:
@@ -388,12 +405,22 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
         return namePrefix + "-" + random.nextInt(1000000);
     }
 
-    private void shutdownHook(ClientJobProxy clientJobProxy) {
+    private void shutdownHook(ClientJobProxy clientJobProxy, boolean isLocalMode) {
         if (clientCommandArgs.isCloseJob()) {
             if (clientJobProxy.getJobResultCache() == null
                     && (jobStatus == null || !jobStatus.isEndState())) {
                 log.warn("Task will be closed due to client shutdown.");
+                if (!isLocalMode) {
+                    clientJobProxy.cancelJob();
+                    return;
+                }
+                // cancelJob() does not wait for the job to end, but this JVM also runs the engine
+                CompletableFuture<JobResult> jobResult = clientJobProxy.doWaitForJobComplete();
                 clientJobProxy.cancelJob();
+                log.warn(
+                        "Job ({}) end with state {} due to client shutdown.",
+                        clientJobProxy.getJobId(),
+                        jobResult.join().getStatus());
             }
         }
     }
