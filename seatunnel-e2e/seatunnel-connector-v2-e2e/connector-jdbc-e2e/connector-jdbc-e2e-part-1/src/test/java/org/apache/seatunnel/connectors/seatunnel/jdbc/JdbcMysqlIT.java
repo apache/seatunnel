@@ -34,10 +34,12 @@ import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.analyticdb.AnalyticDBMySqlCatalog;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.mysql.MySqlCatalog;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.mysql.MysqlCreateTableSqlBuilder;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceConfig;
@@ -127,6 +129,7 @@ public class JdbcMysqlIT extends AbstractJdbcIT {
             Lists.newArrayList(
                     "/jdbc_mysql_source_and_sink.conf",
                     "/jdbc_goldendb_mysql_protocol_source_and_sink.conf",
+                    "/jdbc_analyticdb_mysql_protocol_source_and_sink.conf",
                     "/jdbc_mysql_source_and_sink_parallel.conf",
                     "/jdbc_mysql_source_and_sink_parallel_upper_lower.conf",
                     "/jdbc_mysql_source_and_sink.sql",
@@ -484,6 +487,89 @@ public class JdbcMysqlIT extends AbstractJdbcIT {
         defaultSinkParametersTest();
         defaultSourceParametersTest();
         defaultMultiSinkParametersTest();
+    }
+
+    /** MySQL accepts redundant indexes that AnalyticDB MySQL rejects when copying a table. */
+    @Test
+    public void testAnalyticDBMySqlCatalog() throws Exception {
+        TablePath source = TablePath.of(MYSQL_DATABASE, "adb_source");
+        TablePath sink = TablePath.of(MYSQL_DATABASE, "adb_sink");
+        try (Statement statement = connection.createStatement()) {
+            try (AnalyticDBMySqlCatalog adb =
+                    new AnalyticDBMySqlCatalog(
+                            DatabaseIdentifier.ANALYTICDB_MYSQL,
+                            MYSQL_USERNAME,
+                            MYSQL_PASSWORD,
+                            JdbcUrlUtil.getUrlInfo(
+                                    jdbcCase.getJdbcUrl().replace(HOST, dbServer.getHost())),
+                            DRIVER_CLASS)) {
+                adb.open();
+                statement.execute(
+                        "CREATE TABLE adb_source (id BIGINT PRIMARY KEY, code VARCHAR(32) NOT NULL,"
+                                + " amount DECIMAL(18,4) NOT NULL, created_at DATETIME(3), updated_at TIMESTAMP(6) NULL,"
+                                + " KEY idx_id (id), KEY idx_code_amount (code, amount),"
+                                + " UNIQUE KEY uk_code_amount (code, amount)) DEFAULT CHARSET=utf8mb4");
+                CatalogTable table = adb.getTable(source);
+                TableSchema schema = table.getTableSchema();
+                Assertions.assertEquals(
+                        new DecimalType(18, 4), schema.getColumn("amount").getDataType());
+                Assertions.assertEquals(
+                        BasicType.STRING_TYPE, schema.getColumn("code").getDataType());
+                Assertions.assertEquals(128L, schema.getColumn("code").getColumnLength());
+                Assertions.assertEquals(
+                        LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                        schema.getColumn("created_at").getDataType());
+                Assertions.assertEquals(3, schema.getColumn("created_at").getScale());
+                Assertions.assertEquals(
+                        LocalTimeType.OFFSET_DATE_TIME_TYPE,
+                        schema.getColumn("updated_at").getDataType());
+                Assertions.assertEquals(6, schema.getColumn("updated_at").getScale());
+                Assertions.assertEquals(List.of("id"), schema.getPrimaryKey().getColumnNames());
+                Assertions.assertEquals(3, schema.getConstraintKeys().size());
+
+                adb.createTable(sink, table, false, true);
+                assertAnalyticDBMySqlIndexes(sink);
+
+                statement.executeUpdate(
+                        "INSERT INTO adb_source VALUES"
+                                + " (1, 'A', 12345678901234.5678, '2024-05-01 10:20:30.123', '2024-05-01 10:20:30.123456'),"
+                                + " (2, 'A', -0.0001, NULL, NULL)");
+                Assertions.assertEquals(
+                        2,
+                        statement.executeUpdate("INSERT INTO adb_sink SELECT * FROM adb_source"));
+                String[] fields = schema.getFieldNames();
+                Object[] expected;
+                try (ResultSet rows =
+                        statement.executeQuery("SELECT * FROM adb_source ORDER BY id")) {
+                    expected = toArrayResult(rows, fields);
+                }
+                try (ResultSet rows =
+                        statement.executeQuery("SELECT * FROM adb_sink ORDER BY id")) {
+                    Assertions.assertArrayEquals(expected, toArrayResult(rows, fields));
+                }
+            } finally {
+                statement.execute("DROP TABLE IF EXISTS adb_sink, adb_source");
+            }
+        }
+    }
+
+    private void assertAnalyticDBMySqlIndexes(TablePath table) throws SQLException {
+        Map<String, List<String>> indexes = new HashMap<>();
+        try (ResultSet rows =
+                connection
+                        .getMetaData()
+                        .getIndexInfo(
+                                table.getDatabaseName(), null, table.getTableName(), false, true)) {
+            while (rows.next()) {
+                String index = rows.getString("INDEX_NAME");
+                Assertions.assertFalse(rows.getBoolean("NON_UNIQUE"), index);
+                indexes.computeIfAbsent(index, key -> new ArrayList<>())
+                        .add(rows.getString("COLUMN_NAME"));
+            }
+        }
+        Assertions.assertEquals(
+                Map.of("PRIMARY", List.of("id"), "uk_code_amount", List.of("code", "amount")),
+                indexes);
     }
 
     @Test
