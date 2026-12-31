@@ -123,6 +123,8 @@ The root package contains the local `ProcessResourceManager` and its driver. The
 
 The `admission` package checks capacity without changing a job's reservation. After sampling memory, the manager checks that the allocation is still current and records launch approval under the same lock. The `allocation` package owns per-job reservations, task attempts and terminal reports.
 
+Thread workers still receive the original two-argument `SlotService.requestSlot` call. Existing implementations can keep that method. A worker that accepts caller-supplied allocation sequences or explicit job heap sizes must implement the corresponding overload. The defaults reject unsupported requirements before allocating a slot.
+
 `ProcessSlotService` reuses the assignment lock and heartbeat of `DefaultSlotService`. It reserves process capacity with the slot sequence and rolls back a rejected grant under the same lock. The master cannot observe a partial assignment. Local and remote deployments take the sequence from the original slot assignment. The `WorkerTaskExecutionService.deployTask` override passes the group and sequence to `ProcessResourceManager`. The sequence stays on the parent and is omitted from serialized task groups. A release must match the job and sequence before it returns capacity.
 
 If the master fails between granting a slot and publishing its assignment, the worker still holds the reservation. Before scheduling resumes, the new master compares process workers' grants with the published assignments by job, worker, slot ID and sequence. It returns only unmatched grants. A normal heartbeat cannot make this decision because a grant may still be in progress.

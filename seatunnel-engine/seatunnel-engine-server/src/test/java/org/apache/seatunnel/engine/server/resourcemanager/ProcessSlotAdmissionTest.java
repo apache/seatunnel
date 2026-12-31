@@ -26,6 +26,8 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfi
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
+import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
 
 import org.junit.jupiter.api.AfterEach;
@@ -82,6 +84,56 @@ class ProcessSlotAdmissionTest {
     }
 
     @Test
+    void legacyWorkerKeepsItsSlotContractAndCannotSilentlyLoseProcessRequirements() {
+        // Compile an implementation of the original interface without either new overload.
+        class LegacySlots implements SlotService {
+            private int grants;
+
+            @Override
+            public SlotAndWorkerProfile requestSlot(long jobId, ResourceProfile resource) {
+                grants++;
+                return new SlotAndWorkerProfile();
+            }
+
+            @Override
+            public void init() {}
+
+            @Override
+            public void reset() {}
+
+            @Override
+            public SlotContext getSlotContext(SlotProfile slot) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public void releaseSlot(long jobId, SlotProfile slot) {}
+
+            @Override
+            public WorkerProfile getWorkerProfile() {
+                return null;
+            }
+
+            @Override
+            public void close() {}
+        }
+        LegacySlots slots = new LegacySlots();
+        ResourceProfile resources = new ResourceProfile();
+        slots.requestSlot(77L, resources);
+        slots.requestSlot(77L, resources, null, 0);
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> slots.requestSlot(77L, resources, "grant"));
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> slots.requestSlot(77L, resources, "grant", 0));
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> slots.requestSlot(77L, resources, null, 512));
+        assertEquals(2, slots.grants);
+    }
+
+    @Test
     void onlyTrackedProcessRequestsCarryTheJobHeap() throws Exception {
         ResourceProfile resources = new ResourceProfile();
         RequestSlotOperation thread = new RequestSlotOperation(77L, resources, null, 2048);
@@ -105,6 +157,11 @@ class ProcessSlotAdmissionTest {
         SlotService slots = mock(SlotService.class);
         when(node.getMasterAddress()).thenReturn(master);
         when(server.getSlotService()).thenReturn(slots);
+        thread.setNodeEngine(node);
+        thread.setService(server);
+        OperationAccessor.setCallerAddress(thread, master);
+        thread.run();
+        verify(slots).requestSlot(eq(77L), eq(resources));
         process.setNodeEngine(node);
         process.setService(server);
         OperationAccessor.setCallerAddress(process, master);

@@ -57,15 +57,33 @@ public interface SlotService {
      *
      * @param jobId the job that will own the slot
      * @param resourceProfile the resources required by the task group
-     * @param sequence the unique identifier for this allocation
+     * @param sequence the unique identifier for this allocation, or null for a worker-generated
+     *     token
      * @return the worker snapshot after the request, with a {@code null} slot profile if the worker
      *     could not allocate a slot
      */
-    SlotAndWorkerProfile requestSlot(long jobId, ResourceProfile resourceProfile, String sequence);
+    default SlotAndWorkerProfile requestSlot(
+            long jobId, ResourceProfile resourceProfile, String sequence) {
+        // Older workers generate their own assignment tokens. Dropping a caller-supplied token
+        // would leave a grant that the resource manager cannot identify after a lost reply.
+        if (sequence != null) {
+            throw new UnsupportedOperationException(
+                    "Caller-supplied slot sequences are not supported");
+        }
+        return requestSlot(jobId, resourceProfile);
+    }
 
-    /** Requested job JVM heap in MiB, or zero to inherit the worker default. */
-    SlotAndWorkerProfile requestSlot(
-            long jobId, ResourceProfile resourceProfile, String sequence, int requestedHeapMb);
+    /**
+     * Requests the job JVM heap in MiB. Only a zero request may use the worker default.
+     * Implementations supporting tracked slots alone can keep the three-argument overload.
+     */
+    default SlotAndWorkerProfile requestSlot(
+            long jobId, ResourceProfile resourceProfile, String sequence, int requestedHeapMb) {
+        if (requestedHeapMb != 0) {
+            throw new UnsupportedOperationException("Per-job process heap is not supported");
+        }
+        return requestSlot(jobId, resourceProfile, sequence);
+    }
 
     /**
      * Resolves the execution context for task deployment.
