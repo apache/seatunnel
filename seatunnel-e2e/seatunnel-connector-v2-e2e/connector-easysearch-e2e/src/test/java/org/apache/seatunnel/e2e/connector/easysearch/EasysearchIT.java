@@ -34,11 +34,15 @@ import org.apache.seatunnel.connectors.seatunnel.easysearch.client.EasysearchCli
 import org.apache.seatunnel.connectors.seatunnel.easysearch.dto.source.ScrollResult;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.container.TestContainerId;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.TestTemplate;
@@ -63,7 +67,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -225,6 +236,260 @@ public class EasysearchIT extends TestSuiteBase implements TestResource {
                         () ->
                                 Assertions.assertIterableEquals(
                                         mapTestDatasetForDSL(), readSinkDataFromIndex(indexName)));
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "Checkpoint restore E2E runs on Zeta")
+    public void testEasysearchCheckpointRestore(TestContainer container) throws Exception {
+        Assumptions.assumeTrue(container.identifier() == TestContainerId.SEATUNNEL);
+
+        int indexCount = 24;
+        int docsPerIndex = 200;
+        int totalDocs = indexCount * docsPerIndex;
+        Set<Integer> expectedIds = new TreeSet<>();
+        for (int idx = 0; idx < indexCount; idx++) {
+            String sourceIndex = "st_ckpt_src_" + idx;
+            StringBuilder bulkBody = new StringBuilder();
+            for (int row = 0; row < docsPerIndex; row++) {
+                int cInt = idx * docsPerIndex + row;
+                expectedIds.add(cInt);
+                bulkBody.append("{\"index\":{\"_index\":\"")
+                        .append(sourceIndex)
+                        .append("\"}}\n{\"c_int\":")
+                        .append(cInt)
+                        .append(",\"c_string\":\"doc_")
+                        .append(cInt)
+                        .append("\"}\n");
+            }
+            easysearchClient.bulk(bulkBody.toString());
+        }
+        Awaitility.given()
+                .ignoreExceptions()
+                .pollInterval(1L, TimeUnit.SECONDS)
+                .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            long docs =
+                                    easysearchClient.getIndexDocsCount("st_ckpt_src_*").stream()
+                                            .mapToLong(
+                                                    x ->
+                                                            x.getDocsCount() == null
+                                                                    ? 0L
+                                                                    : x.getDocsCount())
+                                            .sum();
+                            Assertions.assertEquals(totalDocs, docs);
+                        });
+
+        String jobId = Long.toString(System.currentTimeMillis());
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<Container.ExecResult> initialRun = null;
+        try {
+            initialRun =
+                    executor.submit(
+                            () ->
+                                    container.executeJob(
+                                            "/easysearch/easysearch_checkpoint_restore.conf",
+                                            jobId));
+            Set<Integer> preCheckpointCompletedSplits = new TreeSet<>();
+            Awaitility.given()
+                    .ignoreExceptions()
+                    .pollInterval(200L, TimeUnit.MILLISECONDS)
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(
+                            () -> {
+                                if (container.getCompletedCheckpointCount(jobId) < 1L) {
+                                    return false;
+                                }
+                                Set<Integer> finished =
+                                        findFullyCommittedIndices(
+                                                "st_ckpt_sink", indexCount, docsPerIndex);
+                                if (finished.isEmpty()) {
+                                    return false;
+                                }
+                                preCheckpointCompletedSplits.addAll(finished);
+                                return true;
+                            });
+            Assertions.assertTrue(
+                    preCheckpointCompletedSplits.size() < indexCount,
+                    "Expected remaining unread splits before savepoint");
+            long checkpointsAtCompletion = container.getCompletedCheckpointCount(jobId);
+            Awaitility.given()
+                    .pollInterval(100L, TimeUnit.MILLISECONDS)
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    container.getCompletedCheckpointCount(jobId)
+                                            >= checkpointsAtCompletion + 1L);
+
+            Container.ExecResult savepoint = container.savepointJob(jobId);
+            Assertions.assertEquals(0, savepoint.getExitCode(), savepoint.getStderr());
+            Container.ExecResult initialResult = initialRun.get(60L, TimeUnit.SECONDS);
+            Assertions.assertEquals(0, initialResult.getExitCode(), initialResult.getStderr());
+
+            int sentinelId = 999999;
+            StringBuilder sentinelBulk = new StringBuilder();
+            for (int completedIdx : preCheckpointCompletedSplits) {
+                sentinelBulk
+                        .append("{\"index\":{\"_index\":\"st_ckpt_src_")
+                        .append(completedIdx)
+                        .append("\"}}\n{\"c_int\":")
+                        .append(sentinelId)
+                        .append(",\"c_string\":\"sentinel_")
+                        .append(completedIdx)
+                        .append("\"}\n");
+            }
+            easysearchClient.bulk(sentinelBulk.toString());
+            long expectedSourceDocsWithSentinels =
+                    (long) totalDocs + preCheckpointCompletedSplits.size();
+            Awaitility.given()
+                    .ignoreExceptions()
+                    .pollInterval(200L, TimeUnit.MILLISECONDS)
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                long docs =
+                                        easysearchClient.getIndexDocsCount("st_ckpt_src_*").stream()
+                                                .mapToLong(
+                                                        x ->
+                                                                x.getDocsCount() == null
+                                                                        ? 0L
+                                                                        : x.getDocsCount())
+                                                .sum();
+                                Assertions.assertEquals(expectedSourceDocsWithSentinels, docs);
+                            });
+
+            String logsBeforeRestore = container.getServerLogs();
+            String restoreJobId = Long.toString(Long.parseLong(jobId) + 1L);
+            Container.ExecResult restored =
+                    container.restoreJobWithCheckpoint(
+                            "/easysearch/easysearch_checkpoint_restore.conf", jobId, restoreJobId);
+            Assertions.assertEquals(0, restored.getExitCode(), restored.getStderr());
+            String restoredLogs = container.getServerLogs().substring(logsBeforeRestore.length());
+            Assertions.assertTrue(restoredLogs.contains("restore with CHECKPOINT"));
+            Set<Integer> restoredSplitIndices =
+                    assertUniqueSplitDeliveriesInRestoredAttempt(
+                            restoredLogs, "st_ckpt_src_(\\d+)");
+            Assertions.assertTrue(
+                    Collections.disjoint(preCheckpointCompletedSplits, restoredSplitIndices),
+                    "Completed splits "
+                            + preCheckpointCompletedSplits
+                            + " must not be re-assigned in restored attempt: "
+                            + restoredSplitIndices);
+
+            Awaitility.given()
+                    .ignoreExceptions()
+                    .pollInterval(1L, TimeUnit.SECONDS)
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Map<Integer, Integer> counts =
+                                        readCheckpointSinkIdCounts("st_ckpt_sink");
+                                Assertions.assertFalse(
+                                        counts.containsKey(sentinelId),
+                                        "Completed split sentinel leaked into sink on restore");
+                                Assertions.assertEquals(expectedIds, counts.keySet());
+                                for (Map.Entry<Integer, Integer> entry : counts.entrySet()) {
+                                    int splitIdx = entry.getKey() / docsPerIndex;
+                                    int maxAllowed =
+                                            preCheckpointCompletedSplits.contains(splitIdx) ? 1 : 2;
+                                    Assertions.assertTrue(
+                                            entry.getValue() >= 1 && entry.getValue() <= maxAllowed,
+                                            "Unexpected count "
+                                                    + entry.getValue()
+                                                    + " for id="
+                                                    + entry.getKey()
+                                                    + " (splitIdx="
+                                                    + splitIdx
+                                                    + ", preCheckpointCompleted="
+                                                    + preCheckpointCompletedSplits
+                                                    + ")");
+                                }
+                            });
+        } finally {
+            if (initialRun != null && !initialRun.isDone()) {
+                try {
+                    container.cancelJob(jobId);
+                } catch (Exception ignored) {
+                    // Best-effort cleanup when canceling an unfinished initial job.
+                }
+                initialRun.cancel(true);
+            }
+            executor.shutdownNow();
+        }
+    }
+
+    private static Set<Integer> assertUniqueSplitDeliveriesInRestoredAttempt(
+            String restoredLogs, String indexRegex) {
+        Pattern assignLine = Pattern.compile("Assign splits \\[(.*)\\] to reader (\\d+)");
+        Pattern splitIndex = Pattern.compile(indexRegex);
+        Map<Integer, Integer> deliveriesByIndex = new HashMap<>();
+        for (String line : restoredLogs.split("\\R")) {
+            Matcher lineMatcher = assignLine.matcher(line);
+            if (lineMatcher.find()) {
+                Matcher indexMatcher = splitIndex.matcher(lineMatcher.group(1));
+                while (indexMatcher.find()) {
+                    deliveriesByIndex.merge(
+                            Integer.valueOf(indexMatcher.group(1)), 1, Integer::sum);
+                }
+            }
+        }
+        Assertions.assertFalse(
+                deliveriesByIndex.isEmpty(),
+                "Expected restored attempt to deliver remaining unread splits");
+        deliveriesByIndex.forEach(
+                (idx, count) ->
+                        Assertions.assertEquals(
+                                1,
+                                count,
+                                "Expected split " + idx + " to be delivered once on restore"));
+        return deliveriesByIndex.keySet();
+    }
+
+    private Set<Integer> findFullyCommittedIndices(
+            String sinkIndex, int indexCount, int docsPerIndex) {
+        Map<Integer, Integer> sinkCounts = readCheckpointSinkIdCounts(sinkIndex);
+        Set<Integer> finished = new TreeSet<>();
+        for (int idx = 0; idx < indexCount; idx++) {
+            boolean allPresent = true;
+            int start = idx * docsPerIndex;
+            int end = start + docsPerIndex;
+            for (int id = start; id < end; id++) {
+                if (!sinkCounts.containsKey(id)) {
+                    allPresent = false;
+                    break;
+                }
+            }
+            if (allPresent) {
+                finished.add(idx);
+            }
+        }
+        return finished;
+    }
+
+    private Map<Integer, Integer> readCheckpointSinkIdCounts(String indexName) {
+        Map<Integer, Integer> counts = new HashMap<>();
+        Map<String, Object> query = Collections.singletonMap("match_all", Collections.emptyMap());
+        ScrollResult scrollResult =
+                easysearchClient.searchByScroll(
+                        indexName, Collections.singletonList("c_int"), query, "1m", 500);
+        String scrollId = scrollResult.getScrollId();
+        try {
+            while (scrollResult.getDocs() != null && !scrollResult.getDocs().isEmpty()) {
+                for (Map<String, Object> doc : scrollResult.getDocs()) {
+                    counts.merge(Integer.valueOf(doc.get("c_int").toString()), 1, Integer::sum);
+                }
+                scrollResult = easysearchClient.searchWithScrollId(scrollId, "1m");
+                scrollId = scrollResult.getScrollId();
+            }
+        } finally {
+            if (scrollId != null && !scrollId.isEmpty()) {
+                easysearchClient.clearScroll(scrollId);
+            }
+        }
+        return counts;
     }
 
     private List<String> readSinkDataFromIndex(String indexName) {
