@@ -93,6 +93,9 @@ public final class TaskIpc {
     // to reach the master while the outer SourceNoMoreElementOperation holds a permit.
     // Readiness must not wait for a split permit held until the enumerator opens.
     private final Semaphore lifecycle = new Semaphore(4, true);
+    // Bound concurrent checkpoint acknowledgements so parallel readers with multi-MiB
+    // state snapshots cannot buffer dozens of serialized frames simultaneously in the writer queue.
+    private final Semaphore checkpointAcks = new Semaphore(4, true);
 
     public TaskIpc(JobProcessChannel channel) {
         this.channel = channel;
@@ -208,6 +211,8 @@ public final class TaskIpc {
         Semaphore window;
         if (op instanceof RequestSplitOperation || op instanceof RestoredSplitOperation) {
             window = splitRequests;
+        } else if (op instanceof TaskAcknowledgeOperation) {
+            window = checkpointAcks;
         } else if (op != null && op.getClass() == BarrierFlowOperation.class) {
             // SinkPrepareCommitOperation extends BarrierFlowOperation but is a nested callback.
             window = barriers;

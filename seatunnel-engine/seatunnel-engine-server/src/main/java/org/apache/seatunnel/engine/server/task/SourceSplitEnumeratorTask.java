@@ -86,6 +86,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
 
     private int maxReaderSize;
     private Set<Long> unfinishedReaders;
+    private transient boolean closeStarted;
     private Map<TaskLocation, Address> taskMemberMapping;
     private Map<Long, TaskLocation> taskIDToTaskLocationMapping;
     private Map<Integer, TaskLocation> taskIndexToTaskLocationMapping;
@@ -121,12 +122,21 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
 
     @Override
     public void close() throws IOException {
-        super.close();
-        if (enumerator != null) {
-            enumerator.close();
-            enumeratorContext.getEventListener().onEvent(new EnumeratorCloseEvent());
+        if (closeStarted) {
+            return;
         }
-        progress.done();
+        closeStarted = true;
+        try {
+            super.close();
+            if (enumerator != null) {
+                enumerator.close();
+                if (enumeratorContext != null) {
+                    enumeratorContext.getEventListener().onEvent(new EnumeratorCloseEvent());
+                }
+            }
+        } finally {
+            progress.done();
+        }
     }
 
     @SuppressWarnings("unchecked")

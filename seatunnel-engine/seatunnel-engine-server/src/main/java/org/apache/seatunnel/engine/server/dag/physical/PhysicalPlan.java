@@ -110,6 +110,7 @@ public class PhysicalPlan {
     private String pendingRejection;
     private UUID savepointRequest;
     private volatile Phase savepointPhase;
+    private boolean savepointForceStopped;
 
     // A savepoint targets the executions it started with. Never reset those executions while
     // the barrier outcome is pending. Do not take the plan monitor from a SubPlan callback:
@@ -325,6 +326,7 @@ public class PhysicalPlan {
                             receipt.prepare(request);
                             savepointRequest = request;
                             savepointPhase = Phase.PREPARED;
+                            savepointForceStopped = false;
                             storeDecision(JobStatus.RUNNING, JobStatus.DOING_SAVEPOINT);
                             return true;
                         });
@@ -359,7 +361,9 @@ public class PhysicalPlan {
         JobStatus target =
                 result == Phase.WITHDRAWN
                         ? JobStatus.RUNNING
-                        : result == Phase.UNCERTAIN ? JobStatus.FAILING : JobStatus.DOING_SAVEPOINT;
+                        : result == Phase.UNCERTAIN
+                                ? (savepointForceStopped ? JobStatus.CANCELING : JobStatus.FAILING)
+                                : JobStatus.DOING_SAVEPOINT;
         boolean retry = savepointPhase == result;
         boolean accepted =
                 receipt.decide(
@@ -397,7 +401,9 @@ public class PhysicalPlan {
         }
         if (result == Phase.UNCERTAIN) {
             jobMaster.neverNeedRestore();
-            errorBySubPlan.compareAndSet(null, "Unconfirmed savepoint for " + jobFullName);
+            if (!savepointForceStopped) {
+                errorBySubPlan.compareAndSet(null, "Unconfirmed savepoint for " + jobFullName);
+            }
         }
         if (!retry && target != JobStatus.DOING_SAVEPOINT) {
             reportJobStateEvent(target);
@@ -461,7 +467,7 @@ public class PhysicalPlan {
             if (savepointPhase == Phase.ISSUED) {
                 resolveSavepoint(savepointRequest, false, false);
             } else if (savepointPhase != Phase.CONFIRMED) {
-                updateJobState(JobStatus.FAILING);
+                updateJobState(savepointForceStopped ? JobStatus.CANCELING : JobStatus.FAILING);
                 finishAfterPipelines();
             }
         }
@@ -486,6 +492,9 @@ public class PhysicalPlan {
                                 ? JobStatus.SAVEPOINT_DONE
                                 : JobStatus.CANCELED);
                 return;
+            }
+            if (savepointPhase != Phase.CONFIRMED) {
+                savepointForceStopped = true;
             }
             this.pipelineList.forEach(SubPlan::stopPipelineWithCheckpointFallback);
         } else {
@@ -643,6 +652,8 @@ public class PhysicalPlan {
                     throw uncertain;
                 }
             }
+            log.info(
+                    String.format("%s turned from state %s to %s.", jobFullName, expected, target));
         }
     }
 

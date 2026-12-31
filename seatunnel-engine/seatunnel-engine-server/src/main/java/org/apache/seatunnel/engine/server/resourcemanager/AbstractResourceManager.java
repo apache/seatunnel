@@ -58,6 +58,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledExecutorService;
@@ -659,12 +660,42 @@ public abstract class AbstractResourceManager implements ResourceManager {
                     new IllegalStateException("Mismatched process slot grant"));
             return failed;
         }
-        return this.<Boolean>sendToMember(new ConfirmSlotOperation(slot), address)
-                .thenApply(
-                        confirmed ->
-                                Boolean.TRUE.equals(confirmed)
-                                        ? reply
-                                        : new SlotAndWorkerProfile(snapshot, null));
+        return new CompletableFuture<>(
+                this.<Boolean>sendToMember(new ConfirmSlotOperation(slot), address)
+                        .handle(
+                                (confirmed, error) -> {
+                                    if (error != null) {
+                                        releaseUnconfirmedSlot(jobId, slot);
+                                        throw error instanceof CompletionException
+                                                ? (CompletionException) error
+                                                : new CompletionException(error);
+                                    }
+                                    return Boolean.TRUE.equals(confirmed)
+                                            ? reply
+                                            : new SlotAndWorkerProfile(snapshot, null);
+                                }));
+    }
+
+    private void releaseUnconfirmedSlot(long jobId, SlotProfile slot) {
+        try {
+            releaseResource(jobId, slot)
+                    .whenComplete(
+                            (ignored, error) -> {
+                                if (error != null) {
+                                    log.warn(
+                                            "Could not release unconfirmed process slot {} on {}",
+                                            slot.getSequence(),
+                                            slot.getWorker(),
+                                            error);
+                                }
+                            });
+        } catch (RuntimeException error) {
+            log.warn(
+                    "Could not schedule release for unconfirmed process slot {} on {}",
+                    slot.getSequence(),
+                    slot.getWorker(),
+                    error);
+        }
     }
 
     void recordRequestSlotOperationSuccess(long elapsedMillis) {

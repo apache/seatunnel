@@ -1271,18 +1271,23 @@ public final class ProcessBackend implements ExecutionBackend, SlotAdmission {
             executor.execute(
                     () -> {
                         TaskGroupLocation group = state.getTaskGroupLocation();
+                        boolean retrying = false;
                         try {
                             owner.notifyTaskStatusToMaster(group, state);
                         } catch (HazelcastOverloadException refused) {
                             // The invocation could not register. No Future exists for the usual
                             // retry loop.
+                            retrying = true;
                             retryTerminal(state, refused);
-                            return;
-                        }
-                        synchronized (this) {
-                            if (Objects.equals(
-                                    pendingTerminalExecution(group), state.getExecutionId())) {
-                                pendingTerminals.remove(group);
+                        } finally {
+                            if (!retrying) {
+                                synchronized (this) {
+                                    if (Objects.equals(
+                                            pendingTerminalExecution(group),
+                                            state.getExecutionId())) {
+                                        pendingTerminals.remove(group);
+                                    }
+                                }
                             }
                         }
                     });

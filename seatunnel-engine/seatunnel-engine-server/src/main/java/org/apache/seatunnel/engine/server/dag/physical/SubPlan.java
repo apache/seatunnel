@@ -958,7 +958,7 @@ public class SubPlan {
             case DEPLOYING:
                 coordinatorVertexList.forEach(
                         task -> {
-                            if (jobMaster.isActive()
+                            if ((jobMaster == null || jobMaster.isActive())
                                     && task.getExecutionState().equals(ExecutionState.CREATED)) {
                                 task.startPhysicalVertex();
                                 task.makeTaskGroupDeploy();
@@ -967,7 +967,7 @@ public class SubPlan {
 
                 physicalVertexList.forEach(
                         task -> {
-                            if (jobMaster.isActive()
+                            if ((jobMaster == null || jobMaster.isActive())
                                     && task.getExecutionState().equals(ExecutionState.CREATED)) {
                                 task.startPhysicalVertex();
                                 task.makeTaskGroupDeploy();

@@ -93,6 +93,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
     private CompletableFuture<Void> completableFuture;
 
     private volatile boolean receivedSinkWriter;
+    private transient boolean closeStarted;
 
     // Notifications are serialized per committer. Once the connector has been called, an
     // exception cannot distinguish a lost reply from a failed commit. Never submit it again.
@@ -199,10 +200,21 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
 
     @Override
     public void close() throws IOException {
-        super.close();
-        aggregatedCommitter.close();
-        progress.done();
-        completableFuture.complete(null);
+        if (closeStarted) {
+            return;
+        }
+        closeStarted = true;
+        try {
+            super.close();
+            if (aggregatedCommitter != null) {
+                aggregatedCommitter.close();
+            }
+        } finally {
+            progress.done();
+            if (completableFuture != null) {
+                completableFuture.complete(null);
+            }
+        }
     }
 
     private long getClosedWriters(Barrier barrier) {

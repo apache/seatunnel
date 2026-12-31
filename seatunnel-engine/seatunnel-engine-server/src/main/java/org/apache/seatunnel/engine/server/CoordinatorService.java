@@ -667,6 +667,10 @@ public class CoordinatorService {
 
     /** Keep a completing entry visible to waiters while archiving off the scheduling thread. */
     private void completeFreshSubmission(PendingJobInfo entry, JobResult result) {
+        completeFreshSubmission(entry, result, false);
+    }
+
+    private void completeFreshSubmission(PendingJobInfo entry, JobResult result, boolean inline) {
         JobMaster master = entry.getJobMaster();
         UUID owner = activation;
         if (owner == null) {
@@ -683,6 +687,10 @@ public class CoordinatorService {
                         master.getPhysicalPlan().completeJobEndFuture(result);
                     }
                 };
+        if (inline) {
+            finish.run();
+            return;
+        }
         try {
             executorService.execute(finish);
         } catch (RejectedExecutionException busy) {
@@ -2378,7 +2386,7 @@ public class CoordinatorService {
             }
         }
         if (fresh != null) {
-            completeFreshSubmission(fresh, new JobResult(JobStatus.CANCELED));
+            completeFreshSubmission(fresh, new JobResult(JobStatus.CANCELED), true);
         } else if (force) {
             master.stopJob();
         } else {

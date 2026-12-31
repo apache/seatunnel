@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -42,7 +43,7 @@ public final class WorkerTerminalReporter {
 
     WorkerTerminalReporter(NodeEngineImpl nodeEngine, BooleanSupplier running) {
         this.nodeEngine = nodeEngine;
-        this.logger = nodeEngine.getLoggingService().getLogger(WorkerTerminalReporter.class);
+        this.logger = nodeEngine.getLoggingService().getLogger(TaskExecutionService.class);
         this.running = running;
     }
 
@@ -53,8 +54,7 @@ public final class WorkerTerminalReporter {
                 sendTaskStatus(taskGroupLocation, taskExecutionState);
                 return;
             } catch (JobNotFoundException gone) {
-                logger.warning(
-                        "Cannot report task status for a retired job " + taskGroupLocation, gone);
+                logger.warning("can't find job, " + ExceptionUtils.getMessage(gone));
                 return;
             } catch (JobRestoreInProgressException
                     | HazelcastOverloadException
@@ -66,8 +66,7 @@ public final class WorkerTerminalReporter {
                 // Keep the execution visible to takeover until the original report is resolved.
                 if (failure.getCause() instanceof JobNotFoundException) {
                     logger.warning(
-                            "Cannot report task status for a retired job " + taskGroupLocation,
-                            failure);
+                            "can't find job, " + ExceptionUtils.getMessage(failure.getCause()));
                     return;
                 }
                 logger.warning(
