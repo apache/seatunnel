@@ -203,15 +203,11 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 - **最终指标**只包含结束的任务组，通过控制通道先于终态送达。父 Worker 忽略同一执行迟到的周期快照，在 Master 归档作业前提交最终计数。
 - **Master 切换**时，`PhysicalVertex` 读取已持久化的执行 ID。线程模式和进程模式的 Worker 上报终态时都携带执行 ID。即使子 JVM 已退出，父 Worker 仍保留终态，直到 Master 确认。新 Master 只等待相同执行 ID 的回执，旧回执不能释放新执行的 Slot。使用 `WAIT` 时，如果队首请求因资源不足而阻塞，已持有 Slot 的作业可以先恢复，原有排队顺序不变。
 
-### 切主时如何判断 Savepoint 结果
+### Savepoint 期间切主的已知限制
 
-纯线程作业沿用原有恢复逻辑。存在进程模式 Pipeline 时，`SavepointHandover` 按作业记录请求和阶段。同一作业的并发请求共用一次触发。Master 只在更新决策时持锁，等待各 Pipeline 回执时不持锁。
+线程模式和进程模式都沿用原有的 Savepoint 流程。作业处于 `DOING_SAVEPOINT` 时，如果 Pipeline A 已确认，Pipeline B 尚未回复，Master 此时宕机，新 Master 无法仅凭单个 Pipeline 的最终检查点记录判断整个作业的 Savepoint 是否成功。
 
-| 切主时的记录 | 新 Master 的动作 |
-| --- | --- |
-| 已准备，尚未允许发送，或所有 Pipeline 均因启动前置条件拒绝 | 撤回请求，继续运行 |
-| 已允许发送，但缺少全作业确认，或仅部分成功 | 停止自动重试并按失败收尾。先核对外部提交结果，再决定如何恢复 |
-| 全部 Pipeline 已确认 | 等待原任务终态，按 Savepoint 完成挂起，不重复发送屏障 |
+后续需要区分请求尚未发出、请求已发出但确认未收齐、全部 Pipeline 已确认但任务终态未收齐这三种情况。恢复时应避免重复发送屏障、将部分成功误判为作业成功，或在外部提交结果不明时自动重试。
 
 ### 同一 JobId 的重提与回收
 

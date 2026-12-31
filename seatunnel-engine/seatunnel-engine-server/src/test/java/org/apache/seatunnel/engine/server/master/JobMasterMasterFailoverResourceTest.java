@@ -22,17 +22,13 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.exception.JobFailedException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -59,8 +55,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
@@ -336,68 +330,6 @@ public class JobMasterMasterFailoverResourceTest
             resourceManager.releaseResources(jobId + 1, blockerSlots).join();
             resourceManager.releaseResource(jobId, reassignedSlot).join();
             releasePersistedSlotsExcept(resourceManager, original, jobId, staleSlot);
-        }
-    }
-
-    @Test
-    void concurrentSavepointsShareOneDispatchAndRejectPartialSuspension() throws Exception {
-        long id = instance.getFlakeIdGenerator("savepoint").newId();
-        Data data = createJobImmutableInformationData(id);
-        JobInfo registration = new JobInfo(System.currentTimeMillis(), data, id);
-        IMap<Long, JobInfo> registrations =
-                nodeEngine.getHazelcastInstance().getMap("runningJobInfo");
-        registrations.set(id, registration);
-        JobMaster master = newJobMaster(id, data);
-        master.init(registration, false);
-        IMap<Object, Object> states = master.getRunningJobStateIMap();
-        PhysicalPlan plan =
-                new PhysicalPlan(
-                        List.of(Mockito.mock(SubPlan.class), Mockito.mock(SubPlan.class)),
-                        master.getExecutorService(),
-                        master.getJobImmutableInformation(),
-                        System.currentTimeMillis(),
-                        states,
-                        nodeEngine.getHazelcastInstance().getMap("stateTimestamps"));
-        plan.setJobMaster(master);
-        ReflectionUtils.setField(master, "physicalPlan", plan);
-        states.set(id, JobStatus.RUNNING);
-        CheckpointManager checkpoints = Mockito.mock(CheckpointManager.class);
-        ReflectionUtils.setField(master, "checkpointManager", checkpoints);
-        Mockito.when(checkpoints.hasProcessPipeline()).thenReturn(true);
-        Mockito.when(checkpoints.isCurrentMaster()).thenReturn(true);
-        CountDownLatch sent = new CountDownLatch(1);
-        CompletableFuture<CheckpointCoordinatorState> last = new CompletableFuture<>();
-        Mockito.when(checkpoints.triggerSavePointsAndWaitComplete())
-                .thenAnswer(
-                        invocation -> {
-                            Assertions.assertFalse(states.isLocked(id));
-                            sent.countDown();
-                            return new PassiveCompletableFuture[] {
-                                new PassiveCompletableFuture<>(
-                                        CompletableFuture.completedFuture(
-                                                new CheckpointCoordinatorState(
-                                                        CheckpointCoordinatorStatus.SUSPEND,
-                                                        null))),
-                                new PassiveCompletableFuture<>(last)
-                            };
-                        });
-        try {
-            CompletableFuture<Boolean> first = master.savePoint();
-            Assertions.assertTrue(sent.await(10, TimeUnit.SECONDS));
-            CompletableFuture<Boolean> follower = master.savePoint();
-            Assertions.assertEquals(JobStatus.DOING_SAVEPOINT, master.getJobStatus());
-            last.complete(
-                    new CheckpointCoordinatorState(CheckpointCoordinatorStatus.FAILED, "failed"));
-            Assertions.assertThrows(
-                    ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
-            Assertions.assertThrows(
-                    ExecutionException.class, () -> follower.get(10, TimeUnit.SECONDS));
-            Assertions.assertEquals(JobStatus.FAILING, master.getJobStatus());
-            Mockito.verify(checkpoints).triggerSavePointsAndWaitComplete();
-        } finally {
-            last.cancel(false);
-            states.remove(plan.savepointStateKey());
-            registrations.remove(id);
         }
     }
 

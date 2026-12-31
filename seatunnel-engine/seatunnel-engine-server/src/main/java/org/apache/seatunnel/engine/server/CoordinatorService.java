@@ -555,7 +555,6 @@ public class CoordinatorService {
                         JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
                         if (pendingSourceState == PendingSourceState.RESTORE
                                 && jobStatus != JobStatus.CANCELING
-                                && !jobMaster.isSavepointInProgress()
                                 && !jobStatus.isEndState()) {
                             jobMaster.getPhysicalPlan().getPipelineList().stream()
                                     // A never-started pipeline must consume its first grant in
@@ -1298,15 +1297,9 @@ public class CoordinatorService {
             throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
         }
 
-        // Resolve process savepoints before the queue can overwrite a durable decision.
-        if ((jobState == JobStatus.DOING_SAVEPOINT || jobState == JobStatus.FAILING)
-                && jobMaster.getCheckpointManager().hasProcessPipeline()) {
-            jobMaster.getPhysicalPlan().recoverSavepoint();
-            jobState = jobMaster.getJobStatus();
-        }
-        // A stopping job already owns any slots it needs to release. Queuing it behind
+        // A cancellation already owns any slots it needs to release. Queuing it behind
         // resource requests can deadlock a full cluster and PENDING would erase user intent.
-        if (jobState == JobStatus.CANCELING || jobMaster.isSavepointInProgress()) {
+        if (jobState == JobStatus.CANCELING) {
             if (!isActive || !nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress())) {
                 jobMaster.interrupt();
                 return;

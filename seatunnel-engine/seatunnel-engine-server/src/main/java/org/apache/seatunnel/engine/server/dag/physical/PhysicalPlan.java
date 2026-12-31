@@ -31,7 +31,6 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineExecutionState;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
-import org.apache.seatunnel.engine.server.dag.physical.SavepointHandover.Phase;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -42,7 +41,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -82,8 +80,6 @@ public class PhysicalPlan {
     private final long jobId;
 
     private JobMaster jobMaster;
-    private SavepointHandover savepoints;
-    private volatile Phase savepointPhase;
 
     private EngineConfig engineConfig;
 
@@ -155,13 +151,6 @@ public class PhysicalPlan {
 
     public void setJobMaster(JobMaster jobMaster) {
         this.jobMaster = jobMaster;
-        this.savepoints =
-                new SavepointHandover(
-                        runningJobStateIMap,
-                        jobId,
-                        jobMaster.getRegistrationId(),
-                        jobMaster::isSavepointOwner,
-                        this::updateStateTimestamps);
         pipelineList.forEach(pipeline -> pipeline.setJobMaster(jobMaster));
         this.engineConfig = jobMaster.getEngineConfig();
     }
@@ -187,10 +176,7 @@ public class PhysicalPlan {
                                 pipelineState.getPipelineStatus())) {
                             failedPipelineNum.incrementAndGet();
                             errorBySubPlan.compareAndSet(null, pipelineState.getThrowableMsg());
-                            if (makeJobEndWhenPipelineEnded
-                                    && (savepointPhase == null
-                                            || (jobMaster.isSavepointOwner()
-                                                    && getJobStatus() != JobStatus.CANCELING))) {
+                            if (makeJobEndWhenPipelineEnded) {
                                 log.info(
                                         String.format(
                                                 "cancel job %s because makeJobEndWhenPipelineEnded is true",
@@ -199,8 +185,22 @@ public class PhysicalPlan {
                             }
                         }
 
-                        if (finishedPipelineNum.incrementAndGet() == pipelineList.size()) {
-                            finishJob();
+                        if (finishedPipelineNum.incrementAndGet() == this.pipelineList.size()) {
+                            JobStatus jobStatus;
+                            if (failedPipelineNum.get() > 0) {
+                                jobStatus = JobStatus.FAILED;
+                                updateJobState(jobStatus);
+                            } else if (canceledPipelineNum.get() > 0) {
+                                jobStatus = JobStatus.CANCELED;
+                                updateJobState(jobStatus);
+                            } else {
+                                if (this.getJobStatus() == JobStatus.DOING_SAVEPOINT) {
+                                    jobStatus = JobStatus.SAVEPOINT_DONE;
+                                } else {
+                                    jobStatus = JobStatus.FINISHED;
+                                }
+                                updateJobState(jobStatus);
+                            }
                         }
                     } catch (Throwable e) {
                         // Because only cancelJob or releasePipelineResource can throw exception, so
@@ -209,29 +209,6 @@ public class PhysicalPlan {
                     }
                 },
                 jobMaster.getExecutorService());
-    }
-
-    /** Either the last pipeline or the last savepoint reply can arrive first. */
-    private synchronized void finishJob() {
-        if (savepointPhase != null && !jobMaster.isSavepointOwner()) {
-            return;
-        }
-        JobStatus current = getJobStatus();
-        if (current == null || current.isEndState()) {
-            return;
-        }
-        if (savepointPhase != null && current == JobStatus.CANCELING) {
-            updateJobState(JobStatus.CANCELED);
-        } else if (failedPipelineNum.get() > 0
-                || (savepointPhase != null && current == JobStatus.FAILING)) {
-            updateJobState(JobStatus.FAILED);
-        } else if (canceledPipelineNum.get() > 0) {
-            updateJobState(JobStatus.CANCELED);
-        } else if (current != JobStatus.DOING_SAVEPOINT) {
-            updateJobState(JobStatus.FINISHED);
-        } else if (savepointPhase == null || savepointPhase == Phase.CONFIRMED) {
-            updateJobState(JobStatus.SAVEPOINT_DONE);
-        }
     }
 
     public void cancelJob() {
@@ -250,75 +227,6 @@ public class PhysicalPlan {
             jobEndFuture.complete(new JobResult(JobStatus.CANCELED));
         } else {
             updateJobState(JobStatus.CANCELING);
-            if (blocksPipelineRetry() && finishedPipelineNum.get() == pipelineList.size()) {
-                // All callbacks may already have returned while waiting for the receipt.
-                finishJob();
-            }
-        }
-    }
-
-    public String savepointStateKey() {
-        return savepoints.getKey();
-    }
-
-    public boolean blocksPipelineRetry() {
-        return savepointPhase != null && savepointPhase != Phase.WITHDRAWN;
-    }
-
-    public synchronized void prepareSavepoint(UUID request) {
-        savepoints.prepare(request);
-        savepointPhase = Phase.PREPARED;
-        reportJobStateEvent(JobStatus.DOING_SAVEPOINT);
-    }
-
-    public synchronized void issueSavepoint(UUID request) {
-        if (savepointPhase != Phase.PREPARED) {
-            throw new SeaTunnelEngineException(
-                    "Savepoint is no longer prepared for " + jobFullName);
-        }
-        savepoints.issue(request);
-        savepointPhase = Phase.ISSUED;
-    }
-
-    public synchronized boolean resolveSavepoint(
-            UUID request, boolean suspended, boolean rejected) {
-        Phase outcome = suspended ? Phase.CONFIRMED : rejected ? Phase.WITHDRAWN : Phase.UNCERTAIN;
-        if (savepointPhase != Phase.ISSUED || !savepoints.resolve(request, outcome)) {
-            return false;
-        }
-        applySavepointDecision(outcome);
-        if (outcome == Phase.UNCERTAIN) {
-            stateProcess();
-        }
-        if (finishedPipelineNum.get() == pipelineList.size()) {
-            finishJob();
-        }
-        return suspended;
-    }
-
-    /** Decide before the scheduling queue can replace DOING_SAVEPOINT with PENDING. */
-    public synchronized void recoverSavepoint() {
-        if (getJobStatus() == JobStatus.FAILING) {
-            // A second election may interrupt cancellation after publishing the failure.
-            if (savepoints.hasOutstandingRequest()) {
-                savepointPhase = Phase.UNCERTAIN;
-                errorBySubPlan.compareAndSet(null, "Unconfirmed savepoint for " + jobFullName);
-            }
-            return;
-        }
-        Phase outcome = savepoints.recover();
-        if (outcome != null) {
-            applySavepointDecision(outcome);
-        }
-    }
-
-    private void applySavepointDecision(Phase outcome) {
-        savepointPhase = outcome;
-        if (outcome == Phase.UNCERTAIN) {
-            errorBySubPlan.compareAndSet(null, "Unconfirmed savepoint for " + jobFullName);
-            reportJobStateEvent(JobStatus.FAILING);
-        } else if (outcome == Phase.WITHDRAWN) {
-            reportJobStateEvent(JobStatus.RUNNING);
         }
     }
 
@@ -364,7 +272,7 @@ public class PhysicalPlan {
             // the 'CANCELLED' state because it has not yet started running
             updateJobState(JobStatus.CANCELED);
             completeJobEndFuture(new JobResult(JobStatus.CANCELED, null));
-        } else if (jobStatus == JobStatus.DOING_SAVEPOINT && !blocksPipelineRetry()) {
+        } else if (jobStatus == JobStatus.DOING_SAVEPOINT) {
             this.pipelineList.forEach(SubPlan::stopPipelineWithCheckpointFallback);
         } else {
             updateJobState(JobStatus.CANCELING);
@@ -476,14 +384,7 @@ public class PhysicalPlan {
     public synchronized void startJob() {
         isRunning = true;
         log.info("{} state process is start", getJobFullName());
-        JobStatus current = getJobStatus();
-        if (current == JobStatus.DOING_SAVEPOINT && savepointPhase == Phase.CONFIRMED) {
-            jobMaster.neverNeedRestore();
-            pipelineList.forEach(SubPlan::resumeSavepoint);
-            return;
-        }
-        if (current == JobStatus.CANCELING
-                || (current == JobStatus.FAILING && savepointPhase == Phase.UNCERTAIN)) {
+        if (getJobStatus() == JobStatus.CANCELING) {
             // Resume the existing cancellation before any deployment or vertex callback.
             jobMaster.neverNeedRestore();
             pipelineList.forEach(SubPlan::markCancelRequested);

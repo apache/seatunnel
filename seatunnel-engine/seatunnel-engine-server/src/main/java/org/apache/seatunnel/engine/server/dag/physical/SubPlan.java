@@ -452,7 +452,6 @@ public class SubPlan {
         CheckpointCoordinator coordinator = checkpointCoordinator();
         return (coordinator == null || !coordinator.getFinalCheckpoint().preventsRetry())
                 && jobMaster.isNeedRestore()
-                && !jobMaster.isSavepointInProgress()
                 && getPipelineRestoreNum() < pipelineMaxRestoreNum;
     }
 
@@ -525,25 +524,6 @@ public class SubPlan {
      */
     public void markCancelRequested() {
         this.cancelRequested = true;
-    }
-
-    /** A confirmed savepoint only needs the original task groups' terminal reports. */
-    synchronized void resumeSavepoint() {
-        if (!getPipelineState().isEndState()) {
-            if (getPipelineState() != PipelineStatus.RUNNING
-                    || !areAllVerticesRunningOrFinished(
-                            coordinatorVertexList, physicalVertexList)) {
-                resumeCancellation();
-                return;
-            }
-            checkpointCoordinator()
-                    .completeRestoredCheckpoint(
-                            new CheckpointCoordinatorState(
-                                    CheckpointCoordinatorStatus.SUSPEND, null));
-            physicalVertexList.forEach(PhysicalVertex::restoreExecutionState);
-            coordinatorVertexList.forEach(PhysicalVertex::restoreExecutionState);
-        }
-        startSubPlanStateProcess();
     }
 
     /** Reattach terminal callbacks without replaying DEPLOYING on the new master. */

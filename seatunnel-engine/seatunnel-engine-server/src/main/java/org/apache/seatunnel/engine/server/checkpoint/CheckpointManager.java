@@ -311,14 +311,7 @@ public class CheckpointManager {
         return stateStores.authoritative().finalCheckpointStore();
     }
 
-    /** A mixed job needs one decision for all pipelines, including its thread workers. */
-    public boolean hasProcessPipeline() {
-        return coordinatorMap.values().stream()
-                .map(CheckpointCoordinator::getFinalCheckpoint)
-                .anyMatch(recovery -> recovery.isRecovering() || recovery.owner() != null);
-    }
-
-    public boolean isCurrentMaster() {
+    boolean isCurrentMaster() {
         return nodeEngine.isRunning()
                 && nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress());
     }

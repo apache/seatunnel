@@ -203,17 +203,18 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 - **Final metrics** cover just the completing group. They use the control lane before the terminal status. The parent ignores older samples for that execution and flushes the counters to the master before the job moves to history.
 - **Master takeover** uses the execution ID persisted by `PhysicalVertex`. Both thread and process workers include the execution ID in terminal reports. The parent worker retains each child terminal report until the master acknowledges it, even if the child has exited. A recovering master waits only for the matching execution. A delayed report cannot release a replacement's slot. With `WAIT`, a restoring job that already holds slots can resume behind a blocked request without changing the queue order.
 
-### Savepoint takeover
+### Known limitation during master failover with a savepoint in progress
 
-Thread-only jobs keep their existing recovery behavior. For a job with a process pipeline,
-`SavepointHandover` records the request and phase for the whole job. Concurrent callers
-share one trigger. The master releases the job lock before waiting for pipeline acknowledgements.
+Thread and process modes both use the existing savepoint flow. Suppose the master fails
+while the job is in `DOING_SAVEPOINT`, after pipeline A has acknowledged the request
+but before pipeline B has replied. A single pipeline's final checkpoint record cannot
+tell the new master whether the savepoint succeeded for the whole job.
 
-| Evidence at takeover | New master action |
-| --- | --- |
-| Prepared but not authorized for dispatch, or every pipeline rejected the start precondition | Withdraw the request and continue running |
-| Dispatch authorized without confirmation from every pipeline, including partial success | Fail without automatic retry. Check external commits before restarting |
-| Every pipeline confirmed | Wait for terminal reports and complete suspension without a second barrier |
+Recovery still needs to distinguish three cases. The request may be unsent, some or all
+acknowledgements may be missing after dispatch, or every pipeline may have acknowledged
+while terminal task reports are still pending. Recovery should avoid sending a second
+barrier, reporting partial success as job success, or retrying automatically when the
+outcome of an external commit is unknown.
 
 ### Resubmitting a job ID
 

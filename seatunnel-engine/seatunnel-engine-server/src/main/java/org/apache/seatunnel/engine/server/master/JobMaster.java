@@ -179,8 +179,6 @@ public class JobMaster {
 
     private volatile boolean isRunning = true;
 
-    private CompletableFuture<Boolean> savepointInFlight;
-
     private Map<Integer, CheckpointPlan> checkpointPlanMap;
 
     private final Map<Integer, List<SlotProfile>> releasedSlotWhenTaskGroupFinished;
@@ -845,7 +843,6 @@ public class JobMaster {
         Set<Object> stateKeys = new LinkedHashSet<>();
         Set<Object> timestampKeys = new LinkedHashSet<>();
         stateKeys.add(jobId);
-        stateKeys.add(physicalPlan.savepointStateKey());
         timestampKeys.add(jobId);
 
         getPhysicalPlan()
@@ -1410,72 +1407,50 @@ public class JobMaster {
         }
     }
 
-    public boolean isSavepointOwner() {
-        return isRunning && checkpointManager.isCurrentMaster() && ownsRegistration();
-    }
-
-    public boolean isSavepointInProgress() {
-        return physicalPlan.blocksPipelineRetry();
-    }
-
-    /** Concurrent process clients share the fan-out but cannot cancel its owner. */
-    public synchronized CompletableFuture<Boolean> savePoint() {
-        if (!checkpointManager.hasProcessPipeline()) {
-            return CompletableFuture.supplyAsync(() -> executeSavepoint(null));
-        }
-        if (savepointInFlight == null || savepointInFlight.isDone()) {
-            UUID request = UUID.randomUUID();
-            savepointInFlight = CompletableFuture.supplyAsync(() -> executeSavepoint(request));
-        }
-        return savepointInFlight.thenApply(success -> success);
-    }
-
-    private boolean executeSavepoint(UUID request) {
-        LOGGER.info("Begin savepoint for job " + jobImmutableInformation.getJobId());
-        if (request != null) {
-            physicalPlan.prepareSavepoint(request);
-            physicalPlan.issueSavepoint(request);
-        } else {
-            physicalPlan.savepointJob();
-        }
-        SavepointCompletionResult result = null;
-        try {
-            if (request != null && !isSavepointOwner()) {
-                return false;
-            }
-            PassiveCompletableFuture<CheckpointCoordinatorState>[] responses =
-                    checkpointManager.triggerSavePointsAndWaitComplete();
-            result = waitSavepointCompleted(responses);
-            if (request != null && responses.length != physicalPlan.getPipelineList().size()) {
-                result = null;
-                throw new SeaTunnelEngineException("Incomplete savepoint response set");
-            }
-        } finally {
-            if (result == null) {
-                if (request == null) {
-                    physicalPlan.savepointFailed();
-                } else if (isSavepointOwner()) {
-                    physicalPlan.resolveSavepoint(request, false, false);
-                }
-            }
-        }
-        boolean completed = result.isCompleted();
-        boolean rejected = isSavepointStartPreconditionFailure(result);
-        if (request != null) {
-            completed = physicalPlan.resolveSavepoint(request, completed, rejected);
-        } else if (!completed) {
-            if (rejected) {
-                restoreRunningAfterSavepointStartFailure();
-            } else {
-                physicalPlan.savepointFailed();
-            }
-        }
-        getSavepointFailureException(result)
-                .ifPresent(
-                        failure -> {
-                            throw new SeaTunnelEngineException(failure);
-                        });
-        return completed;
+    /** Execute savePoint, which will cause the job to end. */
+    public CompletableFuture<Boolean> savePoint() {
+        LOGGER.info(
+                String.format(
+                        "Begin do save point for Job %s (%s) ",
+                        jobImmutableInformation.getJobConfig().getName(),
+                        jobImmutableInformation.getJobId()));
+        return CompletableFuture.supplyAsync(
+                () -> {
+                    boolean savepointCompleted = false;
+                    SavepointCompletionResult savepointCompletionResult = null;
+                    try {
+                        physicalPlan.savepointJob();
+                        PassiveCompletableFuture<CheckpointCoordinatorState>[]
+                                passiveCompletableFutures =
+                                        checkpointManager.triggerSavePointsAndWaitComplete();
+                        savepointCompletionResult =
+                                waitSavepointCompleted(passiveCompletableFutures);
+                        savepointCompleted = savepointCompletionResult.isCompleted();
+                        Optional<Exception> failureException =
+                                getSavepointFailureException(savepointCompletionResult);
+                        if (failureException.isPresent()) {
+                            throw new SeaTunnelEngineException(failureException.get());
+                        }
+                        return savepointCompleted;
+                    } finally {
+                        if (!savepointCompleted) {
+                            if (isSavepointStartPreconditionFailure(savepointCompletionResult)) {
+                                LOGGER.info(
+                                        String.format(
+                                                "Savepoint for Job %s (%s) could not start because the checkpoint coordinator is not ready; restore job status to RUNNING for retry.",
+                                                jobImmutableInformation.getJobConfig().getName(),
+                                                jobImmutableInformation.getJobId()));
+                                restoreRunningAfterSavepointStartFailure();
+                            } else {
+                                // At least one pipeline failed its final checkpoint. Some other
+                                // pipelines may already have completed the savepoint and stopped,
+                                // so the job must leave DOING_SAVEPOINT through a deterministic
+                                // stop path instead of being reported as RUNNING.
+                                physicalPlan.savepointFailed();
+                            }
+                        }
+                    }
+                });
     }
 
     private Optional<Exception> getSavepointFailureException(
@@ -1515,7 +1490,7 @@ public class JobMaster {
                     e);
         }
 
-        boolean savepointCompleted = passiveCompletableFutures.length > 0;
+        boolean savepointCompleted = true;
         boolean anyPipelineSuspended = false;
         List<Exception> exceptions = new ArrayList<>();
         for (PassiveCompletableFuture<CheckpointCoordinatorState> future :
@@ -1526,8 +1501,6 @@ public class JobMaster {
                         || state.getCheckpointCoordinatorStatus()
                                 != CheckpointCoordinatorStatus.SUSPEND) {
                     savepointCompleted = false;
-                    exceptions.add(
-                            new SeaTunnelEngineException("Pipeline did not suspend for savepoint"));
                 } else {
                     anyPipelineSuspended = true;
                 }
