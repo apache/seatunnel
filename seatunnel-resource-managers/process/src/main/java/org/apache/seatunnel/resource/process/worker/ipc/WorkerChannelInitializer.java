@@ -15,10 +15,9 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process.worker;
+package org.apache.seatunnel.resource.process.worker.ipc;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelInitializer;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelPipeline;
@@ -26,6 +25,7 @@ import org.apache.seatunnel.resource.process.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcReply;
 import org.apache.seatunnel.resource.process.task.TaskCommands;
 import org.apache.seatunnel.resource.process.task.TaskFlowControlHandler;
+import org.apache.seatunnel.resource.process.worker.lifecycle.TaskExecutorProcess;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
 

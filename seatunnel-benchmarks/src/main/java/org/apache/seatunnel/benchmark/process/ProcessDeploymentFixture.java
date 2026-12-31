@@ -27,13 +27,13 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
-import org.apache.seatunnel.resource.process.client.ProcessLauncher;
-import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.config.ProcessSpecification;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.task.message.TaskMetricsReport;
-import org.apache.seatunnel.resource.process.worker.TaskIpcAdapter;
-import org.apache.seatunnel.resource.process.worker.TaskIpcListener;
+import org.apache.seatunnel.resource.process.worker.ipc.TaskIpcAdapter;
+import org.apache.seatunnel.resource.process.worker.ipc.TaskIpcListener;
+import org.apache.seatunnel.resource.process.worker.lifecycle.ProcessLauncher;
+import org.apache.seatunnel.resource.process.worker.lifecycle.TaskExecutorProcess;
 
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.internal.serialization.InternalSerializationService;

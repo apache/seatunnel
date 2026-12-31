@@ -33,13 +33,17 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.resource.process.admission.ProcessAdmission;
+import org.apache.seatunnel.resource.process.allocation.JobAllocation;
+import org.apache.seatunnel.resource.process.allocation.TaskGroupDeployment;
+import org.apache.seatunnel.resource.process.allocation.TaskGroupReports;
 import org.apache.seatunnel.resource.process.cgroup.CgroupManager;
-import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.config.JobHeap;
 import org.apache.seatunnel.resource.process.config.ProcessSpecification;
 import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
 import org.apache.seatunnel.resource.process.monitor.WorkerLoadSampler;
-import org.apache.seatunnel.resource.process.worker.TaskIpcAdapter;
+import org.apache.seatunnel.resource.process.worker.ipc.TaskIpcAdapter;
+import org.apache.seatunnel.resource.process.worker.lifecycle.TaskExecutorProcess;
 
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.Getter;
@@ -68,7 +72,7 @@ import java.util.function.Consumer;
  * under the allocation lock. A retiring executor counts until OS exit.
  */
 @Slf4j
-final class ProcessResourceManager
+public final class ProcessResourceManager
         implements ResourceEventHandler<TaskExecutorProcess>, AutoCloseable {
     /**
      * Reservations keyed by job ID. A retiring generation remains charged until its last slot is
@@ -106,7 +110,7 @@ final class ProcessResourceManager
      * @param groups optional worker subtree shared with the launcher and sampler
      * @param notifyMaster reports terminal states through the parent member
      */
-    ProcessResourceManager(
+    public ProcessResourceManager(
             SeaTunnelServer server,
             ResourceManagerDriver<TaskExecutorProcess> driver,
             Optional<CgroupManager> groups,
@@ -174,8 +178,10 @@ final class ProcessResourceManager
     private void applyWorker(JobAllocation job) {
         CompletableFuture<ProcessSpecification> launch =
                 CompletableFuture.supplyAsync(() -> specification(job), ioExecutor);
-        job.request = new CompletableFuture<>(launch.thenCompose(driver::requestWorker));
-        job.request.whenCompleteAsync((worker, error) -> started(job, worker, error), ioExecutor);
+        CompletableFuture<TaskExecutorProcess> request =
+                new CompletableFuture<>(launch.thenCompose(driver::requestWorker));
+        job.requestLaunch(request);
+        request.whenCompleteAsync((worker, error) -> started(job, worker, error), ioExecutor);
     }
 
     /** Leave the event thread free to observe exits while the OS sampler is running. */
@@ -227,14 +233,21 @@ final class ProcessResourceManager
     private ProcessSpecification specification(JobAllocation job) {
         sample(sampler::sampleMemory, admission::refreshMemory);
         synchronized (this) {
-            admission.approveLaunch(jobs, job);
+            // Revalidate the exact allocation after sampling outside the manager lock.
+            if (jobs.get(job.getId()) != job
+                    || !job.isCurrent()
+                    || !admission.canLaunch(jobs, job.getHeapMb())) {
+                throw new IllegalStateException(
+                        "Worker unable to start executor for job " + job.getId());
+            }
+            job.markLaunchApproved();
         }
         return new ProcessSpecification(
-                job.id,
-                job.heapMb,
+                job.getId(),
+                job.getHeapMb(),
                 engineConfig.getSlotServiceConfig().getSlotNum(),
                 ownership.haltMillis(),
-                job.ipc);
+                job.getIpc());
     }
 
     /**
@@ -251,25 +264,28 @@ final class ProcessResourceManager
             return;
         }
         synchronized (this) {
-            if (jobs.get(job.id) != job || !job.isCurrent()) {
+            if (jobs.get(job.getId()) != job || !job.isCurrent()) {
                 // The releasing thread or driver shutdown owns the in-flight launch.
-                job.ready.cancel(false);
+                job.shutdown();
                 return;
             }
-            job.process = worker;
+            job.attach(worker);
             if (!worker.getProcess().isAlive()) {
                 exited(
                         job,
                         new IllegalStateException(
-                                "Executor for job " + job.id + " exited before IPC startup"));
+                                "Executor for job " + job.getId() + " exited before IPC startup"));
                 return;
             }
         }
         try {
-            TaskIpcAdapter adapter = new TaskIpcAdapter(job.id, server, worker, job);
+            TaskIpcAdapter adapter = new TaskIpcAdapter(job.getId(), server, worker, job);
             adapter.start();
-            if (job.ready.complete(adapter)) {
-                log.info("Job {} started task executor PID {}", job.id, worker.getProcess().pid());
+            if (job.connected(adapter)) {
+                log.info(
+                        "Job {} started task executor PID {}",
+                        job.getId(),
+                        worker.getProcess().pid());
             }
         } catch (RuntimeException error) {
             job.exited(error);
@@ -282,13 +298,13 @@ final class ProcessResourceManager
      * already have been admitted.
      */
     private synchronized void exited(JobAllocation job, Throwable cause) {
-        if (jobs.get(job.id) == job && job.exited(cause)) {
-            jobs.remove(job.id, job);
+        if (jobs.get(job.getId()) == job && job.exited(cause)) {
+            jobs.remove(job.getId(), job);
         }
     }
 
     /** Use the same per-job decision for the coordinator snapshot and the final slot grant. */
-    synchronized void describe(WorkerProfile profile) {
+    public synchronized void describe(WorkerProfile profile) {
         admission.describe(jobs, profile);
     }
 
@@ -296,11 +312,11 @@ final class ProcessResourceManager
      * Charges one process reservation for the first slot of a job. Additional slots are subject to
      * the per-job limit and share the same eventual process.
      */
-    boolean reserveSlot(long jobId, String sequence) {
+    public boolean reserveSlot(long jobId, String sequence) {
         return reserveSlot(jobId, sequence, 0);
     }
 
-    synchronized boolean reserveSlot(long jobId, String sequence, int requestedHeapMb) {
+    public synchronized boolean reserveSlot(long jobId, String sequence, int requestedHeapMb) {
         if (!initialized || closed) {
             return false;
         }
@@ -326,9 +342,9 @@ final class ProcessResourceManager
     /**
      * Validate the immutable part of a replay without rechecking transient load or charging twice.
      */
-    synchronized boolean matchesHeap(long jobId, int requestedHeapMb) {
+    public synchronized boolean matchesHeap(long jobId, int requestedHeapMb) {
         JobAllocation job = jobs.get(jobId);
-        return job != null && job.heapMb == JobHeap.resolve(engineConfig, requestedHeapMb);
+        return job != null && job.getHeapMb() == JobHeap.resolve(engineConfig, requestedHeapMb);
     }
 
     private synchronized JobAllocation lookup(long jobId) {
@@ -339,7 +355,7 @@ final class ProcessResourceManager
      * Reclaims a reservation only if the matching assignment has been released and no retained task
      * context still needs the process.
      */
-    void releaseSlot(long jobId, String sequence) {
+    public void releaseSlot(long jobId, String sequence) {
         JobAllocation job = lookup(jobId);
         if (job != null && job.releaseSlot(sequence)) {
             retire(job, "Task executor released after losing its slot");
@@ -358,11 +374,11 @@ final class ProcessResourceManager
     private void retire(JobAllocation job, String reason) {
         CompletableFuture<TaskExecutorProcess> request;
         synchronized (this) {
-            if (jobs.get(job.id) != job) {
+            if (jobs.get(job.getId()) != job) {
                 return;
             }
             // A slot may be revoked between claiming the attempt and publishing the launch.
-            request = job.request;
+            request = job.getRequest();
         }
         TaskExecutorProcess worker = null;
         if (request != null) {
@@ -397,26 +413,26 @@ final class ProcessResourceManager
      * @return the shared deployment result
      * @throws IllegalStateException if the assignment is stale or another attempt owns the group
      */
-    TaskDeployState deploy(TaskGroupImmutableInformation info, String sequence) {
+    public TaskDeployState deploy(TaskGroupImmutableInformation info, String sequence) {
         JobAllocation job;
         TaskGroupDeployment attempt = new TaskGroupDeployment(info, sequence);
         TaskGroupDeployment claimed;
         synchronized (this) {
             job = jobs.get(info.getJobId());
             if (job == null) {
-                throw new IllegalStateException("Expired slot for " + attempt.group);
+                throw new IllegalStateException("Expired slot for " + attempt.getGroup());
             }
             claimed = job.claim(attempt);
-            if (claimed == attempt && job.request == null) {
+            if (claimed == attempt && job.getRequest() == null) {
                 applyWorker(job);
             }
         }
         if (claimed != attempt) {
-            return claimed.result.join();
+            return claimed.awaitResult();
         }
         TaskDeployState result;
         try {
-            TaskIpcAdapter adapter = job.ready.join();
+            TaskIpcAdapter adapter = job.awaitReady();
             TaskGroupImmutableInformation resolved = resolveJars(info);
             job.authorize(attempt);
             result = adapter.deploy(resolved);
@@ -452,36 +468,36 @@ final class ProcessResourceManager
     }
 
     /** A matching pending report lets the new master wait for delivery after the JVM exits. */
-    synchronized Serializable probeTaskGroup(TaskGroupLocation group) {
+    public synchronized Serializable probeTaskGroup(TaskGroupLocation group) {
         if (isActive(group)) {
             return Boolean.TRUE;
         }
         TaskGroupDeployment pending = reports.pending(group);
         if (pending != null) {
-            return pending.id;
+            return pending.getId();
         }
         return Boolean.FALSE;
     }
 
-    boolean isActive(TaskGroupLocation group) {
+    public boolean isActive(TaskGroupLocation group) {
         JobAllocation job = lookup(group.getJobId());
         return job != null && job.isActive(group);
     }
 
     /** Never fall through to local task execution when a child has lost its assignment. */
-    void forward(TaskLocation target, TracingOperation operation) {
+    public void forward(TaskLocation target, TracingOperation operation) {
         JobAllocation job = lookup(target.getJobId());
         if (job == null || !job.owns(target.getTaskGroupLocation())) {
             throw new IllegalStateException("No task executor for " + target);
         }
-        job.ready.join().forward(target, operation);
+        job.awaitReady().forward(target, operation);
     }
 
     /**
      * Cancels only the current attempt. An unresponsive executor is retired after the cancellation
      * deadline.
      */
-    void cancel(TaskGroupLocation group, long executionId) {
+    public void cancel(TaskGroupLocation group, long executionId) {
         JobAllocation job = lookup(group.getJobId());
         if (job != null) {
             job.cancel(
@@ -492,7 +508,7 @@ final class ProcessResourceManager
     }
 
     /** Drops an acknowledged task context and retires the job if it no longer owns any slots. */
-    CompletableFuture<Void> cleanAsync(TaskGroupLocation group) {
+    public CompletableFuture<Void> cleanAsync(TaskGroupLocation group) {
         JobAllocation job = lookup(group.getJobId());
         if (job == null) {
             return CompletableFuture.completedFuture(null);
@@ -500,7 +516,7 @@ final class ProcessResourceManager
         return CompletableFuture.runAsync(() -> clean(job, group), ioExecutor);
     }
 
-    void clean(TaskGroupLocation group) {
+    public void clean(TaskGroupLocation group) {
         JobAllocation job = lookup(group.getJobId());
         if (job != null) {
             clean(job, group);
@@ -523,12 +539,12 @@ final class ProcessResourceManager
     @Override
     public synchronized void onWorkerTerminated(TaskExecutorProcess worker, String diagnostics) {
         for (JobAllocation job : jobs.values()) {
-            if (job.process == worker) {
+            if (job.getProcess() == worker) {
                 exited(
                         job,
                         new IllegalStateException(
                                 "Job "
-                                        + job.id
+                                        + job.getId()
                                         + " executor "
                                         + worker.getResourceID().getResourceIdString()
                                         + " terminated: "
@@ -578,12 +594,12 @@ final class ProcessResourceManager
         List<CompletableFuture<Void>> releases = new ArrayList<>();
         for (JobAllocation job : jobs.values()) {
             job.shutdown();
-            if (job.request != null && !job.request.isDone()) {
-                job.request.cancel(true);
+            if (job.getRequest() != null && !job.getRequest().isDone()) {
+                job.getRequest().cancel(true);
             }
-            if (job.process != null) {
+            if (job.getProcess() != null) {
                 try {
-                    releases.add(driver.releaseWorker(job.process));
+                    releases.add(driver.releaseWorker(job.getProcess()));
                 } catch (RuntimeException error) {
                     failure = ExceptionUtils.collect(failure, error);
                 }
@@ -614,11 +630,11 @@ final class ProcessResourceManager
         }
     }
 
-    synchronized void collectMetrics(Map<TaskLocation, SeaTunnelMetricsContext> metrics) {
+    public synchronized void collectMetrics(Map<TaskLocation, SeaTunnelMetricsContext> metrics) {
         jobs.values().forEach(job -> job.collectMetrics(metrics));
     }
 
-    synchronized void collectMetrics(
+    public synchronized void collectMetrics(
             Map<TaskLocation, SeaTunnelMetricsContext> metrics, Map<TaskLocation, String> names) {
         jobs.values().forEach(job -> job.collectMetrics(metrics, names));
     }

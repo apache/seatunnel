@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process;
+package org.apache.seatunnel.resource.process.allocation;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -26,13 +26,14 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
-import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
 import org.apache.seatunnel.resource.process.task.message.TaskMetricsReport;
-import org.apache.seatunnel.resource.process.worker.TaskIpcAdapter;
-import org.apache.seatunnel.resource.process.worker.TaskIpcListener;
+import org.apache.seatunnel.resource.process.worker.ipc.TaskIpcAdapter;
+import org.apache.seatunnel.resource.process.worker.ipc.TaskIpcListener;
+import org.apache.seatunnel.resource.process.worker.lifecycle.TaskExecutorProcess;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
@@ -46,29 +47,29 @@ import java.util.concurrent.TimeUnit;
  * holding the job monitor.
  */
 @Slf4j
-final class JobAllocation implements TaskIpcListener {
+public final class JobAllocation implements TaskIpcListener {
     static final Duration CLEANUP_GRACE = Duration.ofSeconds(30);
-    final long id;
-    final int heapMb;
-    final IpcSettings ipc;
+    @Getter private final long id;
+    @Getter private final int heapMb;
+    @Getter private final IpcSettings ipc;
 
     /**
      * Shared by concurrent deployments. Completed only after the child acknowledges this job's ID,
      * or failed when launch or transport setup fails.
      */
-    final CompletableFuture<TaskIpcAdapter> ready = new CompletableFuture<>();
+    private final CompletableFuture<TaskIpcAdapter> ready = new CompletableFuture<>();
 
     /**
      * Launch future published under the manager monitor so retirement can wait for an in-flight OS
      * process.
      */
-    CompletableFuture<TaskExecutorProcess> request;
+    @Getter private CompletableFuture<TaskExecutorProcess> request;
 
     /** Timestamp of the first successful DEPLOY, used to charge launches until a fresh sample. */
-    volatile long readyAt;
+    @Getter private volatile long readyAt;
 
-    boolean launchApproved;
-    volatile TaskExecutorProcess process;
+    @Getter private boolean launchApproved;
+    @Getter private volatile TaskExecutorProcess process;
     private final int maxSlots;
     private final WorkerOwnership ownership;
     private final TaskGroupReports reports;
@@ -84,7 +85,7 @@ final class JobAllocation implements TaskIpcListener {
     private boolean retiring;
     private String cleanupTimeout;
 
-    JobAllocation(
+    public JobAllocation(
             long id,
             int maxSlots,
             TaskGroupReports reports,
@@ -99,11 +100,39 @@ final class JobAllocation implements TaskIpcListener {
         this.reports = reports;
     }
 
+    /** The manager publishes the shared launch under its allocation lock before releasing it. */
+    public void requestLaunch(CompletableFuture<TaskExecutorProcess> launch) {
+        if (request != null) {
+            throw new IllegalStateException("Duplicate launch for job " + id);
+        }
+        request = launch;
+    }
+
+    /** Charge this start against subsequent pre-fork checks under the same manager lock. */
+    public void markLaunchApproved() {
+        launchApproved = true;
+    }
+
+    /** Attach the OS handle before the handshake so an early exit can be attributed to this job. */
+    public void attach(TaskExecutorProcess worker) {
+        process = worker;
+    }
+
+    /** Publish the channel only after the executor has acknowledged the job ID. */
+    public boolean connected(TaskIpcAdapter adapter) {
+        return ready.complete(adapter);
+    }
+
+    /** Wait outside the manager lock for the first deployment to finish the handshake. */
+    public TaskIpcAdapter awaitReady() {
+        return ready.join();
+    }
+
     /**
      * Checks the per-job slot limit and process liveness without consuming another worker-wide
      * reservation.
      */
-    synchronized boolean canReserve() {
+    public synchronized boolean canReserve() {
         return !retiring
                 && (maxSlots == 0 || slots.size() < maxSlots)
                 && (process == null || process.getProcess().isAlive());
@@ -112,7 +141,7 @@ final class JobAllocation implements TaskIpcListener {
     /**
      * Binds a fresh assignment token to this job. Duplicate tokens never increase its slot count.
      */
-    synchronized boolean reserveSlot(String sequence) {
+    public synchronized boolean reserveSlot(String sequence) {
         return canReserve() && slots.putIfAbsent(sequence, 0) == null;
     }
 
@@ -123,7 +152,7 @@ final class JobAllocation implements TaskIpcListener {
      * @return whether the manager must release the process, including when a running task loses its
      *     slot
      */
-    synchronized boolean releaseSlot(String sequence) {
+    public synchronized boolean releaseSlot(String sequence) {
         Integer live = slots.remove(sequence);
         return live != null && beginRetirement(live > 0);
     }
@@ -147,11 +176,11 @@ final class JobAllocation implements TaskIpcListener {
         return !retiring;
     }
 
-    synchronized boolean owns(TaskGroupLocation group) {
+    public synchronized boolean owns(TaskGroupLocation group) {
         return !retiring && groups.containsKey(group);
     }
 
-    synchronized boolean isActive(TaskGroupLocation group) {
+    public synchronized boolean isActive(TaskGroupLocation group) {
         TaskGroupDeployment deployment = groups.get(group);
         return deployment != null && !deployment.terminal;
     }
@@ -164,7 +193,7 @@ final class JobAllocation implements TaskIpcListener {
      * @throws IllegalStateException if the reservation expired or the group has a conflicting
      *     attempt
      */
-    synchronized TaskGroupDeployment claim(TaskGroupDeployment attempt) {
+    public synchronized TaskGroupDeployment claim(TaskGroupDeployment attempt) {
         if (retiring || attempt.group.getJobId() != id || !slots.containsKey(attempt.sequence)) {
             throw new IllegalStateException("Expired slot for " + attempt.group);
         }
@@ -195,7 +224,7 @@ final class JobAllocation implements TaskIpcListener {
      * Revalidate the exact grant after jar resolution. Master I/O is outside the job monitor. A
      * revoked grant must never reach the child even during the first write window.
      */
-    void authorize(TaskGroupDeployment attempt) {
+    public void authorize(TaskGroupDeployment attempt) {
         validate(attempt);
         if (!ownership.authorize(attempt.claim)) {
             throw new IllegalStateException("Unconfirmed slot ownership for " + attempt.group);
@@ -288,7 +317,7 @@ final class JobAllocation implements TaskIpcListener {
     }
 
     /** Removes a failed attempt by identity before publishing its result to duplicate callers. */
-    void complete(TaskGroupDeployment attempt, TaskDeployState result) {
+    public void complete(TaskGroupDeployment attempt, TaskDeployState result) {
         if (result.isSuccess() && readyAt == 0) {
             readyAt = System.nanoTime();
         }
@@ -310,7 +339,7 @@ final class JobAllocation implements TaskIpcListener {
      * @param executionId deployment selected before sending the cancellation
      * @param timeout action that releases an unresponsive executor outside the job monitor
      */
-    synchronized void cancel(TaskGroupLocation group, long executionId, Runnable timeout) {
+    public synchronized void cancel(TaskGroupLocation group, long executionId, Runnable timeout) {
         TaskGroupDeployment deployment = groups.get(group);
         if (retiring
                 || deployment == null
@@ -354,7 +383,7 @@ final class JobAllocation implements TaskIpcListener {
      * @param group terminal task group
      * @return whether the manager can release the executor after cleanup
      */
-    boolean clean(TaskGroupLocation group) {
+    public boolean clean(TaskGroupLocation group) {
         TaskGroupDeployment deployment;
         synchronized (this) {
             deployment = groups.get(group);
@@ -369,7 +398,7 @@ final class JobAllocation implements TaskIpcListener {
     }
 
     /** Rejects subsequent callbacks and wakes deployments still waiting for the handshake. */
-    synchronized void shutdown() {
+    public synchronized void shutdown() {
         retiring = true;
         ready.cancel(false);
     }
@@ -380,7 +409,7 @@ final class JobAllocation implements TaskIpcListener {
      * @param cause observed exit or launch failure
      * @return whether every slot was returned and the manager can forget this allocation
      */
-    synchronized boolean exited(Throwable cause) {
+    public synchronized boolean exited(Throwable cause) {
         retiring = true;
         ready.completeExceptionally(cause);
         // Terminal reports race at the master. A sibling may reach it before the failed writer,
@@ -472,11 +501,11 @@ final class JobAllocation implements TaskIpcListener {
         }
     }
 
-    synchronized void collectMetrics(Map<TaskLocation, SeaTunnelMetricsContext> metrics) {
+    public synchronized void collectMetrics(Map<TaskLocation, SeaTunnelMetricsContext> metrics) {
         groups.values().forEach(group -> metrics.putAll(group.metrics));
     }
 
-    synchronized void collectMetrics(
+    public synchronized void collectMetrics(
             Map<TaskLocation, SeaTunnelMetricsContext> metrics, Map<TaskLocation, String> names) {
         collectMetrics(metrics);
         groups.values().forEach(group -> names.putAll(group.names));

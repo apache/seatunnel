@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process.client;
+package org.apache.seatunnel.resource.process.worker.lifecycle;
 
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceEventHandler;
 

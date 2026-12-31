@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process.worker;
+package org.apache.seatunnel.resource.process.worker.ipc;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
@@ -23,12 +23,12 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
-import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.resource.process.task.TaskCommands;
 import org.apache.seatunnel.resource.process.task.TaskOperationRouting;
 import org.apache.seatunnel.resource.process.task.message.OperationCall;
 import org.apache.seatunnel.resource.process.task.message.TaskAttemptId;
+import org.apache.seatunnel.resource.process.worker.lifecycle.TaskExecutorProcess;
 
 /**
  * Bridges one job's local executor and its parent. All cluster traffic uses existing engine

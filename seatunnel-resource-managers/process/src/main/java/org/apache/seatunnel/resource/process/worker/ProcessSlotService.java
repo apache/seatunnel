@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process;
+package org.apache.seatunnel.resource.process.worker;
 
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfi
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
+import org.apache.seatunnel.resource.process.ProcessResourceManager;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
 

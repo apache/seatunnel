@@ -84,8 +84,8 @@ import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
-import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
 import org.apache.seatunnel.resource.process.lease.JobProcessLease;
+import org.apache.seatunnel.resource.process.worker.SeaTunnelProcessWorker;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;

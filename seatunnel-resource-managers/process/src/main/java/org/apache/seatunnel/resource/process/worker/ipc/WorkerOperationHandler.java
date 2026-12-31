@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process.worker;
+package org.apache.seatunnel.resource.process.worker.ipc;
 
 import org.apache.seatunnel.engine.server.execution.gateway.MemberTaskOperationGateway;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;

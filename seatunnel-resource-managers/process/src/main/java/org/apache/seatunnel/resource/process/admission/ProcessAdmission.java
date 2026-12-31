@@ -15,18 +15,17 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process;
+package org.apache.seatunnel.resource.process.admission;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
-import org.apache.seatunnel.resource.process.admission.ProcessCapacity;
-import org.apache.seatunnel.resource.process.admission.WorkerLoadProtection;
+import org.apache.seatunnel.resource.process.allocation.JobAllocation;
 import org.apache.seatunnel.resource.process.cgroup.CgroupManager;
-import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.config.AdmissionSettings;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.resource.process.monitor.WorkerLoadSnapshot;
+import org.apache.seatunnel.resource.process.worker.lifecycle.TaskExecutorProcess;
 
 import java.util.HashSet;
 import java.util.Map;
@@ -39,7 +38,7 @@ import java.util.concurrent.TimeUnit;
  * worker manager serializes decisions with reservation changes. Sampling reads the OS outside that
  * monitor and publishes one immutable sample under it.
  */
-final class ProcessAdmission {
+public final class ProcessAdmission {
     private final EngineConfig config;
     private final WorkerLoadProtection load;
     private final AdmissionSettings limits;
@@ -52,7 +51,7 @@ final class ProcessAdmission {
     private long rejected;
     private volatile long slowRenewal;
 
-    ProcessAdmission(EngineConfig config, String member, Optional<CgroupManager> groups) {
+    public ProcessAdmission(EngineConfig config, String member, Optional<CgroupManager> groups) {
         this.config = config;
         this.member = member;
         this.limits = AdmissionSettings.resolve(config);
@@ -62,20 +61,20 @@ final class ProcessAdmission {
         this.groups = groups;
     }
 
-    void update(WorkerLoadSnapshot snapshot) {
+    public void update(WorkerLoadSnapshot snapshot) {
         load.update(snapshot);
     }
 
-    void refreshMemory(WorkerLoadSnapshot.Memory memory) {
+    public void refreshMemory(WorkerLoadSnapshot.Memory memory) {
         load.refreshMemory(memory);
     }
 
-    void invalidate() {
+    public void invalidate() {
         load.invalidate();
     }
 
     /** Every allocation owns at most one fixed share of the worker pool until removal. */
-    IpcSettings settings(int heapMb) {
+    public IpcSettings settings(int heapMb) {
         return heapMb == limits.defaultHeapMb() ? defaultIpc : resolveIpc(heapMb);
     }
 
@@ -83,17 +82,19 @@ final class ProcessAdmission {
         return IpcSettings.resolve(config, workerHeap, limits.processLimit(), (long) heapMb << 20);
     }
 
-    void slowRenewal() {
+    public void slowRenewal() {
         slowRenewal = System.nanoTime();
     }
 
     /** Existing jobs may reuse their JVM when only the cold-start budget is exhausted. */
-    boolean accept(Map<Long, JobAllocation> jobs, long jobId, int heapMb) {
+    public boolean accept(Map<Long, JobAllocation> jobs, long jobId, int heapMb) {
         JobAllocation current = jobs.get(jobId);
         if (pressure() == null
                 && (current == null
                         ? canStart(jobs, heapMb)
-                        : current.heapMb == heapMb && !congested(current) && canReserve(current))) {
+                        : current.getHeapMb() == heapMb
+                                && !congested(current)
+                                && canReserve(current))) {
             return true;
         }
         rejected++;
@@ -113,12 +114,12 @@ final class ProcessAdmission {
     }
 
     private boolean congested(JobAllocation job) {
-        TaskExecutorProcess process = job.process;
+        TaskExecutorProcess process = job.getProcess();
         return process != null && process.getChannel().underPressure();
     }
 
     /** Refresh the advertised decision and diagnostics together under the allocation lock. */
-    void describe(Map<Long, JobAllocation> jobs, WorkerProfile profile) {
+    public void describe(Map<Long, JobAllocation> jobs, WorkerProfile profile) {
         ProcessCapacity capacity = capacity(jobs.size(), limits.defaultHeapMb());
         String reason = pressure();
         Set<Long> reusable = new HashSet<>();
@@ -127,8 +128,8 @@ final class ProcessAdmission {
         boolean backlog = false;
         for (JobAllocation job : jobs.values()) {
             reserve(capacity, job);
-            reserved += job.ipc.chargeBytes();
-            TaskExecutorProcess process = job.process;
+            reserved += job.getIpc().chargeBytes();
+            TaskExecutorProcess process = job.getProcess();
             if (process != null) {
                 JobProcessChannel channel = process.getChannel();
                 inbound += channel.inboundBytes();
@@ -138,7 +139,7 @@ final class ProcessAdmission {
             if (congested(job)) {
                 backlog = true;
             } else if (reason == null && canReserve(job)) {
-                reusable.add(job.id);
+                reusable.add(job.getId());
             }
         }
         if (reason == null && backlog) {
@@ -157,7 +158,7 @@ final class ProcessAdmission {
                 capacity.remainingBytes(),
                 paused ? 0 : capacity.availableStarts());
         for (JobAllocation job : jobs.values()) {
-            profile.recordProcessHeap(job.id, job.heapMb);
+            profile.recordProcessHeap(job.getId(), job.getHeapMb());
         }
         profile.recordProcessIpc(ipcPool, reserved, inbound, outbound, pending);
         profile.recordProcessUsage(
@@ -166,7 +167,8 @@ final class ProcessAdmission {
     }
 
     private boolean canReserve(JobAllocation job) {
-        return job.canReserve() && (groups.isEmpty() || !load.full(groups.get().current(job.id)));
+        return job.canReserve()
+                && (groups.isEmpty() || !load.full(groups.get().current(job.getId())));
     }
 
     private String pressure() {
@@ -186,8 +188,8 @@ final class ProcessAdmission {
     }
 
     private void reserve(ProcessCapacity capacity, JobAllocation job) {
-        long used = groups.isPresent() ? load.usageBytes(groups.get().current(job.id)) : 0;
-        capacity.reserve(job.heapMb, job.readyAt, used);
+        long used = groups.isPresent() ? load.usageBytes(groups.get().current(job.getId())) : 0;
+        capacity.reserve(job.getHeapMb(), job.getReadyAt(), used);
     }
 
     private ProcessCapacity capacity(int allocated, int heapMb) {
@@ -199,20 +201,13 @@ final class ProcessAdmission {
      * At fork time only approved starts compete for memory. Otherwise pending grants can block each
      * other when headroom drops after the slots were granted.
      */
-    void approveLaunch(Map<Long, JobAllocation> jobs, JobAllocation job) {
-        if (!job.isCurrent()
-                || jobs.get(job.id) != job
-                || pressure() != null
-                || !canLaunch(jobs, job.heapMb)) {
-            throw new IllegalStateException("Worker unable to start executor for job " + job.id);
+    public boolean canLaunch(Map<Long, JobAllocation> jobs, int heapMb) {
+        if (pressure() != null) {
+            return false;
         }
-        job.launchApproved = true;
-    }
-
-    private boolean canLaunch(Map<Long, JobAllocation> jobs, int heapMb) {
         ProcessCapacity capacity = capacity(jobs.size(), heapMb);
         for (JobAllocation job : jobs.values()) {
-            if (job.launchApproved) {
+            if (job.isLaunchApproved()) {
                 reserve(capacity, job);
             }
         }

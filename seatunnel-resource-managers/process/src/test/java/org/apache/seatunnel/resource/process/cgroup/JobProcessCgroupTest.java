@@ -18,10 +18,10 @@
 package org.apache.seatunnel.resource.process.cgroup;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.resource.process.client.ProcessLauncher;
-import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.config.ProcessSpecification;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
+import org.apache.seatunnel.resource.process.worker.lifecycle.ProcessLauncher;
+import org.apache.seatunnel.resource.process.worker.lifecycle.TaskExecutorProcess;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;

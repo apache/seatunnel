@@ -20,7 +20,6 @@ package org.apache.seatunnel.resource.process.worker;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProcessFactory;
-import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
 import org.apache.seatunnel.resource.process.worker.executor.TaskExecutorMain;
 
 import com.google.auto.service.AutoService;

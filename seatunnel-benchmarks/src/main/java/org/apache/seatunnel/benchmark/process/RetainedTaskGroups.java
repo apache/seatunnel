@@ -24,12 +24,10 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
-import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
-import org.apache.seatunnel.resource.process.worker.TaskIpcListener;
+import org.apache.seatunnel.resource.process.allocation.JobAllocation;
+import org.apache.seatunnel.resource.process.allocation.TaskGroupDeployment;
+import org.apache.seatunnel.resource.process.worker.SeaTunnelProcessWorker;
 
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
 import java.util.List;
 import java.util.Map;
 
@@ -37,31 +35,18 @@ import java.util.Map;
 public final class RetainedTaskGroups {
     private final Object manager;
     private final Map<?, ?> jobs;
-    private final MethodHandle deployment;
-    private final MethodHandle claim;
     private long executionId;
 
     public RetainedTaskGroups(SeaTunnelProcessWorker worker) throws ReflectiveOperationException {
         manager = ReflectionUtils.getField(worker, "manager").orElseThrow();
         jobs = (Map<?, ?>) ReflectionUtils.getField(manager, "jobs").orElseThrow();
-        String prefix = SeaTunnelProcessWorker.class.getPackageName() + ".";
-        Class<?> attempt = Class.forName(prefix + "TaskGroupDeployment");
-        Class<?> allocation = Class.forName(prefix + "JobAllocation");
-        MethodHandles.Lookup lookup =
-                MethodHandles.privateLookupIn(attempt, MethodHandles.lookup());
-        deployment =
-                lookup.findConstructor(
-                        attempt,
-                        MethodType.methodType(
-                                void.class, TaskGroupImmutableInformation.class, String.class));
-        claim = lookup.findVirtual(allocation, "claim", MethodType.methodType(attempt, attempt));
     }
 
     /** A new execution supersedes the preceding terminal receipt at the same location. */
     public void finish(SlotProfile[] grants) throws Throwable {
-        TaskIpcListener job;
+        JobAllocation job;
         synchronized (manager) {
-            job = (TaskIpcListener) jobs.get(grants[0].getOwnerJobID());
+            job = (JobAllocation) jobs.get(grants[0].getOwnerJobID());
         }
         for (int i = 0; i < grants.length; i++) {
             long jobId = grants[i].getOwnerJobID();
@@ -76,8 +61,7 @@ public final class RetainedTaskGroups {
                             List.of(),
                             List.of(),
                             List.of());
-            Object attempt = deployment.invoke(info, grants[i].getSequence());
-            claim.invoke(job, attempt);
+            job.claim(new TaskGroupDeployment(info, grants[i].getSequence()));
             job.onStatus(executionId, new TaskExecutionState(group, ExecutionState.FINISHED));
         }
     }

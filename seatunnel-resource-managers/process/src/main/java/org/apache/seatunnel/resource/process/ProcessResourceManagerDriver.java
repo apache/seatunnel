@@ -21,10 +21,10 @@ import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceEventHandler;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
-import org.apache.seatunnel.resource.process.client.ProcessLauncher;
-import org.apache.seatunnel.resource.process.client.ProcessWatch;
-import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.config.ProcessSpecification;
+import org.apache.seatunnel.resource.process.worker.lifecycle.ProcessLauncher;
+import org.apache.seatunnel.resource.process.worker.lifecycle.ProcessWatch;
+import org.apache.seatunnel.resource.process.worker.lifecycle.TaskExecutorProcess;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -39,7 +39,8 @@ import java.util.function.Supplier;
  * Allocates local JVMs using the same request/release contract as application workers. The parent
  * has already assigned the slots. The worker configuration sets the heap for each child.
  */
-final class ProcessResourceManagerDriver implements ResourceManagerDriver<TaskExecutorProcess> {
+public final class ProcessResourceManagerDriver
+        implements ResourceManagerDriver<TaskExecutorProcess> {
     private final ProcessLauncher launcher;
     private Executor ioExecutor;
     private ProcessWatch watch;
@@ -52,7 +53,7 @@ final class ProcessResourceManagerDriver implements ResourceManagerDriver<TaskEx
 
     private boolean closed;
 
-    ProcessResourceManagerDriver(ProcessLauncher launcher) {
+    public ProcessResourceManagerDriver(ProcessLauncher launcher) {
         this.launcher = launcher;
     }
 

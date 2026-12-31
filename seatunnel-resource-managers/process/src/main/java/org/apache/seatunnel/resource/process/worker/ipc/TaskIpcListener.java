@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process.worker;
+package org.apache.seatunnel.resource.process.worker.ipc;
 
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.resource.process.task.message.TaskMetricsReport;

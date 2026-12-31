@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process;
+package org.apache.seatunnel.resource.process.allocation;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -35,18 +35,18 @@ import java.util.function.Consumer;
  * can outlive its JVM and slot, including across a coordinator election.
  */
 @Slf4j
-final class TaskGroupReports implements AutoCloseable {
+public final class TaskGroupReports implements AutoCloseable {
     private final ConcurrentMap<TaskGroupLocation, TaskGroupDeployment> pending =
             new ConcurrentHashMap<>();
     private final Consumer<TaskExecutionState> notifyMaster;
     private volatile boolean closed;
 
-    TaskGroupReports(Consumer<TaskExecutionState> notifyMaster) {
+    public TaskGroupReports(Consumer<TaskExecutionState> notifyMaster) {
         this.notifyMaster = notifyMaster;
     }
 
     /** Returns the attempt awaiting acknowledgement, or null if no report is in flight. */
-    TaskGroupDeployment pending(TaskGroupLocation group) {
+    public TaskGroupDeployment pending(TaskGroupLocation group) {
         return pending.get(group);
     }
 

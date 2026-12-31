@@ -15,15 +15,17 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process;
+package org.apache.seatunnel.resource.process.worker;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.resource.process.ProcessResourceManager;
+import org.apache.seatunnel.resource.process.ProcessResourceManagerDriver;
 import org.apache.seatunnel.resource.process.cgroup.CgroupManager;
-import org.apache.seatunnel.resource.process.client.ProcessLauncher;
+import org.apache.seatunnel.resource.process.worker.lifecycle.ProcessLauncher;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
 

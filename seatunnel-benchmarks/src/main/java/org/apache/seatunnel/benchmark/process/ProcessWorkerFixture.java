@@ -27,7 +27,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
-import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
+import org.apache.seatunnel.resource.process.worker.SeaTunnelProcessWorker;
 
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 

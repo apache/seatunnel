@@ -19,26 +19,24 @@ package org.apache.seatunnel.benchmark.process;
 
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
+import org.apache.seatunnel.resource.process.admission.ProcessAdmission;
+import org.apache.seatunnel.resource.process.allocation.JobAllocation;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
-import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
 import org.apache.seatunnel.resource.process.monitor.WorkerLoadSampler;
 
 import java.io.IOException;
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.reflect.Constructor;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
 /**
- * Benchmark-only access to the package-private admission decision. Model already observed jobs
- * without launching their executors. Sampling and initial slot assignment happen before timing.
+ * Model jobs with reserved slots and a fresh load sample without launching their executors.
+ * Sampling and initial slot assignment happen before timing.
  */
 public final class ProcessAdmissionFixture {
     private static final int HEAP_MB = 128;
-    private final MethodHandle accept;
+    private final ProcessAdmission admission;
+    private final Map<Long, JobAllocation> jobs = new HashMap<>();
     private final long nextJob;
 
     public ProcessAdmissionFixture(int activeJobs) {
@@ -54,56 +52,23 @@ public final class ProcessAdmissionFixture {
         config.setWorkerLoadMaxJvmHeapUsage(1);
         config.setWorkerLoadMaxDiskUsage(1);
         nextJob = activeJobs + 1L;
-        try {
-            accept = prepareAdmission(config, activeJobs);
-        } catch (ReflectiveOperationException | IOException e) {
-            throw new IllegalStateException("Cannot prepare worker admission benchmark", e);
-        }
-        admitNewJob();
-        reuseJob();
-    }
-
-    /** Resolve internal types once. The timed method invokes a bound (long, int) decision. */
-    private MethodHandle prepareAdmission(EngineConfig config, int activeJobs)
-            throws ReflectiveOperationException, IOException {
-        String prefix = SeaTunnelProcessWorker.class.getPackageName() + ".";
-        Class<?> type = Class.forName(prefix + "ProcessAdmission");
-        Constructor<?> constructor =
-                type.getDeclaredConstructor(EngineConfig.class, String.class, Optional.class);
-        constructor.setAccessible(true);
-        Object admission = constructor.newInstance(config, "benchmark", Optional.empty());
-        Object settings =
-                ReflectionUtils.invoke(
-                        admission, "settings", new Class<?>[] {int.class}, new Object[] {HEAP_MB});
-
-        Constructor<?> allocation =
-                Class.forName(prefix + "JobAllocation")
-                        .getDeclaredConstructor(
-                                long.class,
-                                int.class,
-                                Class.forName(prefix + "TaskGroupReports"),
-                                WorkerOwnership.class,
-                                int.class,
-                                IpcSettings.class);
-        allocation.setAccessible(true);
-        Map<Long, Object> jobs = new HashMap<>();
+        admission = new ProcessAdmission(config, "benchmark", Optional.empty());
+        IpcSettings settings = admission.settings(HEAP_MB);
         for (long id = 1; id <= activeJobs; id++) {
-            Object job = allocation.newInstance(id, 2, null, null, HEAP_MB, settings);
-            if (!Boolean.TRUE.equals(ReflectionUtils.invoke(job, "reserveSlot", "slot-" + id))) {
+            JobAllocation job = new JobAllocation(id, 2, null, null, HEAP_MB, settings);
+            if (!job.reserveSlot("slot-" + id)) {
                 throw new IllegalStateException("Could not reserve a slot for job " + id);
             }
             ReflectionUtils.setField(job, "readyAt", System.nanoTime());
             jobs.put(id, job);
         }
-        ReflectionUtils.invoke(
-                admission, "update", new WorkerLoadSampler(Optional.empty()).sample());
-        return MethodHandles.lookup()
-                .unreflect(
-                        ReflectionUtils.getDeclaredMethod(
-                                        type, "accept", Map.class, long.class, int.class)
-                                .orElseThrow(NoSuchMethodException::new))
-                .bindTo(admission)
-                .bindTo(jobs);
+        try {
+            admission.update(new WorkerLoadSampler(Optional.empty()).sample());
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot sample worker load", e);
+        }
+        admitNewJob();
+        reuseJob();
     }
 
     public boolean admitNewJob() {
@@ -115,14 +80,7 @@ public final class ProcessAdmissionFixture {
     }
 
     private boolean requireAccepted(long id) {
-        boolean accepted;
-        try {
-            accepted = (boolean) accept.invokeExact(id, HEAP_MB);
-        } catch (RuntimeException | Error e) {
-            throw e;
-        } catch (Throwable e) {
-            throw new IllegalStateException("Cannot invoke worker admission", e);
-        }
+        boolean accepted = admission.accept(jobs, id, HEAP_MB);
         if (!accepted) {
             throw new IllegalStateException("Expected resource admission for job " + id);
         }

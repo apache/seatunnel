@@ -119,6 +119,10 @@ Child JVM (one job)
 
 On Kubernetes, the master owns the driver and `ApplicationResourceManager` waits for worker registration. In process mode each worker owns a local driver. The same driver lifecycle applies, with an IPC handshake establishing readiness.
 
+The root package contains the local `ProcessResourceManager` and its driver. The `worker` package connects the engine services to the parent worker. Its `lifecycle` package tracks OS processes, `ipc` handles parent-side messages and `executor` runs inside the child JVM. The shared transport lives in the module's top-level `ipc` package.
+
+The `admission` package checks capacity without changing a job's reservation. After sampling memory, the manager checks that the allocation is still current and records launch approval under the same lock. The `allocation` package owns per-job reservations, task attempts and terminal reports.
+
 `ProcessSlotService` reuses the assignment lock and heartbeat of `DefaultSlotService`. It reserves process capacity with the slot sequence and rolls back a rejected grant under the same lock. The master cannot observe a partial assignment. Local and remote deployments take the sequence from the original slot assignment. The `WorkerTaskExecutionService.deployTask` override passes the group and sequence to `ProcessResourceManager`. The sequence stays on the parent and is omitted from serialized task groups. A release must match the job and sequence before it returns capacity.
 
 If the master fails between granting a slot and publishing its assignment, the worker still holds the reservation. Before scheduling resumes, the new master compares process workers' grants with the published assignments by job, worker, slot ID and sequence. It returns only unmatched grants. A normal heartbeat cannot make this decision because a grant may still be in progress.

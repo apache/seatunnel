@@ -57,7 +57,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfi
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
-import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
+import org.apache.seatunnel.resource.process.worker.SeaTunnelProcessWorker;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process;
+package org.apache.seatunnel.resource.process.allocation;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
@@ -25,14 +25,16 @@ import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 
+import lombok.Getter;
+
 import java.util.HashMap;
 import java.util.Map;
 
 /** One task group attempt. JobAllocation guards its mutable state. */
-final class TaskGroupDeployment {
-    final TaskGroupLocation group;
+public final class TaskGroupDeployment {
+    @Getter final TaskGroupLocation group;
     final CompletableFuture<TaskDeployState> result = new CompletableFuture<>();
-    final long id;
+    @Getter final long id;
     final String sequence;
     final OwnershipClaim claim;
     boolean dispatched;
@@ -45,11 +47,16 @@ final class TaskGroupDeployment {
     final Map<TaskLocation, SeaTunnelMetricsContext> metrics = new HashMap<>();
     final Map<TaskLocation, String> names = new HashMap<>();
 
-    TaskGroupDeployment(TaskGroupImmutableInformation info, String sequence) {
+    public TaskGroupDeployment(TaskGroupImmutableInformation info, String sequence) {
         this.id = info.getExecutionId();
         this.group = info.getTaskGroupLocation();
         this.sequence = sequence;
         this.claim = new OwnershipClaim(group, sequence);
+    }
+
+    /** A replay of the same deployment observes the original result. */
+    public TaskDeployState awaitResult() {
+        return result.join();
     }
 
     /** Duplicate failure reports cannot extend the original cleanup window. */

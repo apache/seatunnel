@@ -119,6 +119,10 @@ Master
 
 Kubernetes 的 `ApplicationResourceManager` 等待新 Worker 注册。进程模式沿用驱动的申请、释放和异常退出回调，以子 JVM 完成 IPC 握手作为就绪条件。在 Kubernetes 模式下，Master 管理驱动。在进程模式下，各 Worker 管理本机的驱动。
 
+根包保留本地资源管理器 `ProcessResourceManager` 及其驱动。`worker` 包负责将引擎服务接入父 Worker。其子包 `lifecycle` 管理本机进程，`ipc` 处理父端消息，`executor` 在子 JVM 中执行任务。父子两端共用的通信机制放在模块顶层的 `ipc` 包中。
+
+`admission` 包判断容量是否充足。采集内存后，资源管理器在同一把锁内核对当前分配、检查准入条件并记录启动许可。`allocation` 包维护作业的资源预留、执行实例和终态上报。
+
 `ProcessSlotService` 复用 `DefaultSlotService` 的分配锁和心跳。拿到 slot 后，它使用分配序号预留进程容量。被拒绝时，在同一把锁内退回 slot。Master 看不到只分配了 slot 的中间状态。本地和远程部署都从原有 Slot 请求中取得分配序号。`WorkerTaskExecutionService` 覆写 `deployTask` 将任务组和序号交给 `ProcessResourceManager`。分配序号只在父 Worker 使用，不写入任务组的序列化数据。释放时先校验作业与序号，再归还对应名额。
 
 如果 Master 在 Worker 授予 slot 后、任务归属发布前退出，Worker 仍会保留这笔预留。新 Master 在恢复调度前，按作业、Worker、slot ID 和分配序号核对进程模式 Worker 的分配记录，只归还没有匹配归属的 slot。正常心跳期间可能仍有申请在途，因此不会执行这项清理。
