@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.connectors.doris.sink.writer;
 
+import org.apache.seatunnel.shade.com.google.common.base.Strings;
+
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.sink.DefaultSinkWriterContext;
 import org.apache.seatunnel.api.sink.SinkWriter;
@@ -35,6 +37,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.utils.function.RunnableWithException;
 import org.apache.seatunnel.connectors.doris.config.DorisSinkConfig;
+import org.apache.seatunnel.connectors.doris.exception.DorisConnectorException;
 import org.apache.seatunnel.connectors.doris.exception.DorisSchemaChangeException;
 import org.apache.seatunnel.connectors.doris.rest.models.RespContent;
 import org.apache.seatunnel.connectors.doris.schema.SchemaChangeManager;
@@ -53,14 +56,17 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.io.IOException;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -74,6 +80,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+/**
+ * Exercises writer label, recovery and lifecycle behavior through injected stream-load handles.
+ * Label regressions inspect production construction and state rather than copying prefix logic.
+ */
 public class DorisSinkWriterTest {
 
     @Test
@@ -405,101 +415,310 @@ public class DorisSinkWriterTest {
         }
     }
 
-    private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC) {
-        return createSinkConfig(directToBe, enable2PC, "json");
-    }
+    @Test
+    void testSubWritersWithTheSameSinkTableGetDistinctTwoPhaseCommitLabels() throws Exception {
+        DorisStreamLoad streamLoad = mock(DorisStreamLoad.class);
+        doNothing().when(streamLoad).abortPreCommit(anyString(), anyLong());
 
-    private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC, String format) {
-        return createSinkConfig(directToBe, enable2PC, format, Collections.emptyMap());
-    }
+        RecordingStreamLoadFactory factory = new RecordingStreamLoadFactory();
+        factory.register("fe1:8030", streamLoad);
 
-    private DorisSinkConfig createSinkConfig(
-            boolean directToBe,
-            boolean enable2PC,
-            String format,
-            Map<String, Object> extraOptions) {
-        Map<String, Object> options = new HashMap<>(extraOptions);
-        options.put("fenodes", "fe1:8030");
-        options.put("benodes", "be1:8040");
-        options.put("direct_to_be", directToBe);
-        options.put("sink.enable-2pc", enable2PC);
-        options.put("username", "root");
-        options.put("password", "");
-        options.put("database", "test_db");
-        options.put("table", "test_table");
-        options.put("sink.label-prefix", "test_job");
-        options.put("doris.config", createStreamLoadProperties(format));
-        return DorisSinkConfig.of(ReadonlyConfig.fromMap(options));
-    }
+        DorisSinkWriter first = null;
+        DorisSinkWriter second = null;
+        try {
+            first =
+                    new DorisSinkWriter(
+                            new DefaultSinkWriterContext(0, 1),
+                            new ArrayList<>(),
+                            mockCatalogTable(),
+                            createSinkConfig(false, true),
+                            "job_1",
+                            "source_a",
+                            factory);
+            second =
+                    new DorisSinkWriter(
+                            new DefaultSinkWriterContext(0, 1),
+                            new ArrayList<>(),
+                            mockCatalogTable(),
+                            createSinkConfig(false, true),
+                            "job_1",
+                            "source_b",
+                            factory);
 
-    private Map<String, String> createStreamLoadProperties(String format) {
-        Map<String, String> properties = new HashMap<>();
-        properties.put("format", format);
-        properties.put("read_json_by_line", "true");
-        return properties;
-    }
-
-    private CatalogTable mockCatalogTable() {
-        TableSchema tableSchema =
-                TableSchema.builder()
-                        .column(
-                                PhysicalColumn.of(
-                                        "id", BasicType.LONG_TYPE, (Long) null, true, null, null))
-                        .build();
-        CatalogTable catalogTable = mock(CatalogTable.class);
-        when(catalogTable.getTablePath()).thenReturn(TablePath.of("test_db", "test_table"));
-        when(catalogTable.getTableSchema()).thenReturn(tableSchema);
-        when(catalogTable.getSeaTunnelRowType()).thenReturn(tableSchema.toPhysicalRowDataType());
-        return catalogTable;
-    }
-
-    private AlterTableAddColumnEvent addColumnEvent() {
-        return AlterTableAddColumnEvent.add(
-                TableIdentifier.of("doris", "test_db", null, "test_table"),
-                PhysicalColumn.of("age", BasicType.INT_TYPE, (Long) null, true, null, null));
-    }
-
-    private RespContent successRespContent(long txnId) {
-        RespContent respContent = new RespContent();
-        respContent.setTxnId(txnId);
-        respContent.setStatus(LoadStatus.SUCCESS);
-        return respContent;
-    }
-
-    private static final class RecordingStreamLoadFactory implements DorisStreamLoadFactory {
-        private final Map<String, DorisStreamLoad> streamLoads = new HashMap<>();
-        private final Map<String, RuntimeException> createFailures = new HashMap<>();
-        private final List<String> createdHosts = new ArrayList<>();
-
-        private void register(String host, DorisStreamLoad streamLoad) {
-            streamLoads.put(host, streamLoad);
-        }
-
-        private void registerFailure(String host, RuntimeException exception) {
-            createFailures.put(host, exception);
-        }
-
-        @Override
-        public DorisStreamLoad create(
-                String hostPort,
-                TablePath tablePath,
-                DorisSinkConfig dorisSinkConfig,
-                LabelGenerator labelGenerator) {
-            createdHosts.add(hostPort);
-            RuntimeException createFailure = createFailures.get(hostPort);
-            if (createFailure != null) {
-                throw createFailure;
+            ArgumentCaptor<String> labelCaptor = ArgumentCaptor.forClass(String.class);
+            verify(streamLoad, times(2)).startLoad(labelCaptor.capture());
+            List<String> labels = labelCaptor.getAllValues();
+            Assertions.assertEquals(2, labels.size());
+            Assertions.assertNotEquals(labels.get(0), labels.get(1));
+        } finally {
+            if (first != null) {
+                first.close();
             }
-            DorisStreamLoad streamLoad = streamLoads.get(hostPort);
-            if (streamLoad == null) {
-                throw new IllegalArgumentException("Unexpected host " + hostPort);
+            if (second != null) {
+                second.close();
             }
-            return streamLoad;
         }
+    }
 
-        private List<String> getCreatedHosts() {
-            return createdHosts;
+    @Test
+    void testSameSourceTableKeepsTwoPhaseCommitLabelAcrossAttempts() throws Exception {
+        DorisStreamLoad streamLoad = mock(DorisStreamLoad.class);
+        doNothing().when(streamLoad).abortPreCommit(anyString(), anyLong());
+
+        RecordingStreamLoadFactory factory = new RecordingStreamLoadFactory();
+        factory.register("fe1:8030", streamLoad);
+
+        DorisSinkWriter first = null;
+        DorisSinkWriter second = null;
+        try {
+            first =
+                    new DorisSinkWriter(
+                            new DefaultSinkWriterContext(0, 1),
+                            new ArrayList<>(),
+                            mockCatalogTable(),
+                            createSinkConfig(false, true),
+                            "job_1",
+                            "source_a",
+                            factory);
+            second =
+                    new DorisSinkWriter(
+                            new DefaultSinkWriterContext(0, 1),
+                            new ArrayList<>(),
+                            mockCatalogTable(),
+                            createSinkConfig(false, true),
+                            "job_1",
+                            "source_a",
+                            factory);
+
+            ArgumentCaptor<String> labelCaptor = ArgumentCaptor.forClass(String.class);
+            verify(streamLoad, times(2)).startLoad(labelCaptor.capture());
+            List<String> labels = labelCaptor.getAllValues();
+            Assertions.assertEquals(2, labels.size());
+            Assertions.assertEquals(labels.get(0), labels.get(1));
+            Assertions.assertEquals(
+                    "test_job_test_db_test_table_job_1_0_82e71bb8_1", labels.get(0));
+        } finally {
+            if (first != null) {
+                first.close();
+            }
+            if (second != null) {
+                second.close();
+            }
         }
+    }
+
+    @Test
+    void testSubWritersWithTheSameSinkTableGetDistinctNonTwoPhaseCommitLabels() throws Exception {
+        DorisStreamLoad streamLoad = mock(DorisStreamLoad.class);
+        when(streamLoad.stopLoad()).thenReturn(successRespContent(1L));
+
+        RecordingStreamLoadFactory factory = new RecordingStreamLoadFactory();
+        factory.register("fe1:8030", streamLoad);
+
+        DorisSinkWriter first = null;
+        DorisSinkWriter second = null;
+        try {
+            first =
+                    new DorisSinkWriter(
+                            new DefaultSinkWriterContext(0, 1),
+                            new ArrayList<>(),
+                            mockCatalogTable(),
+                            createSinkConfig(false, false),
+                            "job_1",
+                            "source_a",
+                            factory);
+            second =
+                    new DorisSinkWriter(
+                            new DefaultSinkWriterContext(0, 1),
+                            new ArrayList<>(),
+                            mockCatalogTable(),
+                            createSinkConfig(false, false),
+                            "job_1",
+                            "source_b",
+                            factory);
+
+            ArgumentCaptor<String> labelCaptor = ArgumentCaptor.forClass(String.class);
+            verify(streamLoad, times(2)).startLoad(labelCaptor.capture());
+            List<String> labels = labelCaptor.getAllValues();
+            Assertions.assertEquals(2, labels.size());
+            Assertions.assertNotEquals(labels.get(0), labels.get(1));
+        } finally {
+            if (first != null) {
+                first.close();
+            }
+            if (second != null) {
+                second.close();
+            }
+        }
+    }
+
+    @Test
+    void testRestoreAbortsTwoPhaseCommitLabelsWithThePersistedPrefix() throws Exception {
+        DorisStreamLoad streamLoad = mock(DorisStreamLoad.class);
+        doNothing().when(streamLoad).abortPreCommit(anyString(), anyLong());
+
+        RecordingStreamLoadFactory factory = new RecordingStreamLoadFactory();
+        factory.register("fe1:8030", streamLoad);
+
+        List<DorisSinkState> state =
+                Collections.singletonList(new DorisSinkState("persisted_label_prefix", 7L));
+        DorisSinkWriter writer = null;
+        try {
+            writer =
+                    new DorisSinkWriter(
+                            new DefaultSinkWriterContext(0, 1),
+                            state,
+                            mockCatalogTable(),
+                            createSinkConfig(false, true),
+                            "job_1",
+                            "source_a",
+                            factory);
+
+            verify(streamLoad).abortPreCommit("persisted_label_prefix", 8L);
+            ArgumentCaptor<String> labelCaptor = ArgumentCaptor.forClass(String.class);
+            verify(streamLoad).startLoad(labelCaptor.capture());
+            Assertions.assertFalse(labelCaptor.getValue().startsWith("persisted_label_prefix"));
+        } finally {
+            if (writer != null) {
+                writer.close();
+            }
+        }
+    }
+
+    /**
+     * Detects unbounded prefixes and lost identity suffixes while preserving fitting labels and the
+     * existing character policy. Production writer state and generated labels provide the oracle.
+     */
+    @Test
+    void testLongAsciiPrefixesAreBoundedWithoutChangingOtherLabelPolicies() throws Exception {
+        for (boolean enable2PC : new boolean[] {false, true}) {
+            int budget = enable2PC ? 107 : 92;
+            String suffix = "_db_t_1_0_82e71bb8";
+            String atBoundary = "client:-" + Strings.repeat("a", budget - suffix.length() - 8);
+            Assertions.assertEquals(atBoundary + suffix, labelPrefixForTest(atBoundary, enable2PC));
+
+            String bounded = labelPrefixForTest(atBoundary + "b", enable2PC);
+            Assertions.assertEquals(budget, bounded.length());
+            Assertions.assertTrue(bounded.startsWith("client:-"));
+            Assertions.assertTrue(bounded.matches("[-_A-Za-z0-9:]+"));
+            Assertions.assertEquals(bounded, labelPrefixForTest(atBoundary + "b", enable2PC));
+            Assertions.assertNotEquals(bounded, labelPrefixForTest(atBoundary + "c", enable2PC));
+            Assertions.assertTrue(
+                    new LabelGenerator(bounded, enable2PC).generateLabel(Long.MIN_VALUE).length()
+                            <= 128);
+            if (!enable2PC) {
+                LabelGenerator generator = new LabelGenerator(bounded, false);
+                Set<String> labels = new HashSet<>();
+                for (int i = 0; i < 100; i++) {
+                    String label = generator.generateLabel(0);
+                    Assertions.assertTrue(label.length() <= 128);
+                    Assertions.assertTrue(labels.add(label), label);
+                }
+            }
+            for (String invalidOrUnicode :
+                    new String[] {"bad$" + Strings.repeat("x", 120), Strings.repeat("表", 120)}) {
+                Assertions.assertEquals(
+                        invalidOrUnicode + suffix, labelPrefixForTest(invalidOrUnicode, enable2PC));
+            }
+        }
+    }
+
+    /**
+     * Requires legacy and active cleanup before each repeated old-state restore, then checks that
+     * newly saved active state needs only one cleanup before the next load is opened.
+     */
+    @Test
+    void testRepeatedRestoreCleansLegacyAndBoundedPrefixesBeforeStartingLoad() throws Exception {
+        DorisStreamLoad streamLoad = mock(DorisStreamLoad.class);
+        RecordingStreamLoadFactory factory = new RecordingStreamLoadFactory();
+        factory.register("fe1:8030", streamLoad);
+        DorisSinkConfig config = createSinkConfig(false, true);
+        config.setLabelPrefix(Strings.repeat("j", 120));
+        List<DorisSinkState> legacy =
+                Collections.singletonList(new DorisSinkState("persisted_label_prefix", 7));
+        String active = null;
+        List<DorisSinkState> updated = null;
+        InOrder order = inOrder(streamLoad);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            DorisSinkWriter writer =
+                    new DorisSinkWriter(
+                            new DefaultSinkWriterContext(0, 1),
+                            legacy,
+                            mockCatalogTable(),
+                            config,
+                            "1",
+                            "source_a",
+                            factory);
+            try {
+                if (active == null) {
+                    ArgumentCaptor<String> firstLabel = ArgumentCaptor.forClass(String.class);
+                    verify(streamLoad).startLoad(firstLabel.capture());
+                    String label = firstLabel.getValue();
+                    active = label.substring(0, label.lastIndexOf('_'));
+                    Assertions.assertEquals(107, active.length());
+                }
+                order.verify(streamLoad).abortPreCommit("persisted_label_prefix", 8L);
+                order.verify(streamLoad).abortPreCommit(active, 8L);
+                order.verify(streamLoad).startLoad(active + "_8");
+                if (attempt == 1) {
+                    updated = writer.snapshotState(8);
+                    Assertions.assertEquals(active, updated.get(0).getLabelPrefix());
+                    order.verify(streamLoad).startLoad(active + "_9");
+                }
+            } finally {
+                writer.close();
+            }
+        }
+        DorisSinkWriter restored =
+                new DorisSinkWriter(
+                        new DefaultSinkWriterContext(0, 1),
+                        updated,
+                        mockCatalogTable(),
+                        config,
+                        "1",
+                        "source_a",
+                        factory);
+        try {
+            order.verify(streamLoad).abortPreCommit(active, 9L);
+            order.verify(streamLoad).startLoad(active + "_9");
+            verify(streamLoad, times(1)).abortPreCommit(active, 9L);
+        } finally {
+            restored.close();
+        }
+    }
+
+    /**
+     * Fails if an active-prefix cleanup exception is skipped or a restored load starts afterward.
+     * The failed candidate handle must close while the exact legacy cleanup remains observable.
+     */
+    @Test
+    void testBoundedPrefixAbortFailurePreventsStartingRestoredLoad() throws Exception {
+        DorisSinkConfig config = createSinkConfig(false, true);
+        config.setLabelPrefix(Strings.repeat("j", 120));
+        String active = labelPrefixForTest(config.getLabelPrefix(), true);
+        CatalogTable table = mockCatalogTable();
+        when(table.getTablePath()).thenReturn(TablePath.of("db", "t"));
+        DorisStreamLoad streamLoad = mock(DorisStreamLoad.class);
+        doThrow(new IOException("bounded prefix abort failed"))
+                .when(streamLoad)
+                .abortPreCommit(active, 8L);
+        RecordingStreamLoadFactory factory = new RecordingStreamLoadFactory();
+        factory.register("fe1:8030", streamLoad);
+        Assertions.assertThrows(
+                DorisConnectorException.class,
+                () ->
+                        new DorisSinkWriter(
+                                new DefaultSinkWriterContext(0, 1),
+                                Collections.singletonList(
+                                        new DorisSinkState("persisted_label_prefix", 7)),
+                                table,
+                                config,
+                                "1",
+                                "source_a",
+                                factory));
+        verify(streamLoad).abortPreCommit("persisted_label_prefix", 8L);
+        verify(streamLoad).close();
+        verify(streamLoad, never()).startLoad(anyString());
     }
 
     @Test
@@ -654,6 +873,67 @@ public class DorisSinkWriterTest {
         Assertions.assertTrue(warnings.isEmpty(), warnings.toString());
     }
 
+    private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC) {
+        return createSinkConfig(directToBe, enable2PC, "json");
+    }
+
+    private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC, String format) {
+        return createSinkConfig(directToBe, enable2PC, format, Collections.emptyMap());
+    }
+
+    private DorisSinkConfig createSinkConfig(
+            boolean directToBe,
+            boolean enable2PC,
+            String format,
+            Map<String, Object> extraOptions) {
+        Map<String, Object> options = new HashMap<>(extraOptions);
+        options.put("fenodes", "fe1:8030");
+        options.put("benodes", "be1:8040");
+        options.put("direct_to_be", directToBe);
+        options.put("sink.enable-2pc", enable2PC);
+        options.put("username", "root");
+        options.put("password", "");
+        options.put("database", "test_db");
+        options.put("table", "test_table");
+        options.put("sink.label-prefix", "test_job");
+        options.put("doris.config", createStreamLoadProperties(format));
+        return DorisSinkConfig.of(ReadonlyConfig.fromMap(options));
+    }
+
+    private Map<String, String> createStreamLoadProperties(String format) {
+        Map<String, String> properties = new HashMap<>();
+        properties.put("format", format);
+        properties.put("read_json_by_line", "true");
+        return properties;
+    }
+
+    private CatalogTable mockCatalogTable() {
+        TableSchema tableSchema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.of(
+                                        "id", BasicType.LONG_TYPE, (Long) null, true, null, null))
+                        .build();
+        CatalogTable catalogTable = mock(CatalogTable.class);
+        when(catalogTable.getTablePath()).thenReturn(TablePath.of("test_db", "test_table"));
+        when(catalogTable.getTableSchema()).thenReturn(tableSchema);
+        when(catalogTable.getSeaTunnelRowType()).thenReturn(tableSchema.toPhysicalRowDataType());
+        return catalogTable;
+    }
+
+    private AlterTableAddColumnEvent addColumnEvent() {
+        return AlterTableAddColumnEvent.add(
+                TableIdentifier.of("doris", "test_db", null, "test_table"),
+                PhysicalColumn.of("age", BasicType.INT_TYPE, (Long) null, true, null, null));
+    }
+
+    private RespContent successRespContent(long txnId) {
+        RespContent respContent = new RespContent();
+        respContent.setTxnId(txnId);
+        respContent.setStatus(LoadStatus.SUCCESS);
+        return respContent;
+    }
+
     private List<String> captureTimestampTzZoneWarnings(RunnableWithException action)
             throws Exception {
         List<String> warnings = Collections.synchronizedList(new ArrayList<>());
@@ -716,5 +996,69 @@ public class DorisSinkWriterTest {
         when(catalogTable.getTableSchema()).thenReturn(tableSchema);
         when(catalogTable.getSeaTunnelRowType()).thenReturn(tableSchema.toPhysicalRowDataType());
         return catalogTable;
+    }
+
+    private String labelPrefixForTest(String configuredPrefix, boolean enable2PC) throws Exception {
+        DorisStreamLoad streamLoad = mock(DorisStreamLoad.class);
+        RecordingStreamLoadFactory factory = new RecordingStreamLoadFactory();
+        factory.register("fe1:8030", streamLoad);
+        CatalogTable table = mockCatalogTable();
+        when(table.getTablePath()).thenReturn(TablePath.of("db", "t"));
+        DorisSinkConfig config = createSinkConfig(false, enable2PC);
+        config.setLabelPrefix(configuredPrefix);
+        DorisSinkWriter writer =
+                new DorisSinkWriter(
+                        new DefaultSinkWriterContext(0, 1),
+                        new ArrayList<>(),
+                        table,
+                        config,
+                        "1",
+                        "source_a",
+                        factory);
+        try {
+            return writer.snapshotState(0).get(0).getLabelPrefix();
+        } finally {
+            writer.close();
+        }
+    }
+
+    /**
+     * Supplies deterministic native handles or construction failures without opening HTTP clients.
+     * Recorded host selection keeps routed and direct-to-BE initialization assertions observable.
+     */
+    private static final class RecordingStreamLoadFactory implements DorisStreamLoadFactory {
+        private final Map<String, DorisStreamLoad> streamLoads = new HashMap<>();
+        private final Map<String, RuntimeException> createFailures = new HashMap<>();
+        private final List<String> createdHosts = new ArrayList<>();
+
+        @Override
+        public DorisStreamLoad create(
+                String hostPort,
+                TablePath tablePath,
+                DorisSinkConfig dorisSinkConfig,
+                LabelGenerator labelGenerator) {
+            createdHosts.add(hostPort);
+            RuntimeException createFailure = createFailures.get(hostPort);
+            if (createFailure != null) {
+                throw createFailure;
+            }
+            DorisStreamLoad streamLoad = streamLoads.get(hostPort);
+            if (streamLoad == null) {
+                throw new IllegalArgumentException("Unexpected host " + hostPort);
+            }
+            return streamLoad;
+        }
+
+        private void register(String host, DorisStreamLoad streamLoad) {
+            streamLoads.put(host, streamLoad);
+        }
+
+        private void registerFailure(String host, RuntimeException exception) {
+            createFailures.put(host, exception);
+        }
+
+        private List<String> getCreatedHosts() {
+            return createdHosts;
+        }
     }
 }

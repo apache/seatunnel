@@ -65,13 +65,38 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
     protected static final LocalDate[] TYPE_ARRAY_LOCAL_DATE = new LocalDate[0];
     protected static final LocalDateTime[] TYPE_ARRAY_LOCAL_DATETIME = new LocalDateTime[0];
 
+    /**
+     * Serialization identifier of the released converter class. The converter is {@link
+     * java.io.Serializable} through {@link JdbcRowConverter}; the released {@code connector-jdbc}
+     * 3.1.0 class declared no explicit identifier, and its compiler-derived value is {@code
+     * -3491972169969348866L}. The identifier is pinned to that value so a stream written by the
+     * released class, including one holding a serialized {@code JdbcInputFormat} with a converter,
+     * still validates here. The metadata caches below are transient, so the added state does not
+     * change the wire form either.
+     */
+    private static final long serialVersionUID = -3491972169969348866L;
+
+    // Remember only the last schema in each direction. A different schema instance, including
+    // one produced by schema evolution, always gets its own conversion metadata.
+    private transient volatile ReadMetadata readMetadata;
+    // Two entries in the write direction: an upsert-by-query statement binds the key schema and
+    // the value schema alternately on the same converter, so a single entry would be rebuilt on
+    // every row of that path. The cache stays bounded at two entries.
+    private transient volatile WriteMetadata writeMetadata;
+    private transient volatile WriteMetadata writeMetadataAlternate;
+
     public abstract String converterName();
 
     public AbstractJdbcRowConverter() {}
 
     @Override
     public SeaTunnelRow toInternal(ResultSet rs, TableSchema tableSchema) throws SQLException {
-        SeaTunnelRowType typeInfo = tableSchema.toPhysicalRowDataType();
+        ReadMetadata metadata = readMetadata;
+        if (metadata == null || metadata.schema != tableSchema) {
+            metadata = new ReadMetadata(tableSchema);
+            readMetadata = metadata;
+        }
+        SeaTunnelRowType typeInfo = metadata.rowType;
         Object[] fields = new Object[typeInfo.getTotalFields()];
         for (int fieldIndex = 0; fieldIndex < typeInfo.getTotalFields(); fieldIndex++) {
             SeaTunnelDataType<?> seaTunnelDataType = typeInfo.getFieldType(fieldIndex);
@@ -114,9 +139,7 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
                     fields[fieldIndex] = readTime(rs, resultSetIndex);
                     break;
                 case TIMESTAMP:
-                    // Use getLocalDateTime() which avoids JVM-default-timezone influence.
-                    // See JdbcFieldTypeUtils.getLocalDateTime() for full strategy details.
-                    fields[fieldIndex] = JdbcFieldTypeUtils.getLocalDateTime(rs, resultSetIndex);
+                    fields[fieldIndex] = readTimestamp(rs, resultSetIndex);
                     break;
                 case TIMESTAMP_TZ:
                     OffsetDateTime offsetDateTime =
@@ -146,6 +169,22 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
     protected LocalTime readTime(ResultSet rs, int resultSetIndex) throws SQLException {
         Time sqlTime = JdbcFieldTypeUtils.getTime(rs, resultSetIndex);
         return Optional.ofNullable(sqlTime).map(e -> e.toLocalTime()).orElse(null);
+    }
+
+    /**
+     * Reads a timestamp without a time zone as a local date and time.
+     *
+     * <p>The default delegates to {@link JdbcFieldTypeUtils#getLocalDateTime(ResultSet, int)} and
+     * retains its existing getter strategy and driver limitations. Dialects may override this hook
+     * when their driver needs a different strategy to preserve the stored wall-clock value.
+     *
+     * @param rs result set positioned on the current row
+     * @param resultSetIndex one-based JDBC column index
+     * @return the local date and time, or {@code null} for SQL {@code NULL}
+     * @throws SQLException if the driver cannot read or convert the value
+     */
+    protected LocalDateTime readTimestamp(ResultSet rs, int resultSetIndex) throws SQLException {
+        return JdbcFieldTypeUtils.getLocalDateTime(rs, resultSetIndex);
     }
 
     public Object[] convertToArray(
@@ -202,16 +241,13 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
             SeaTunnelRow row,
             PreparedStatement statement)
             throws SQLException {
-        SeaTunnelRowType rowType = tableSchema.toPhysicalRowDataType();
+        WriteMetadata metadata = resolveWriteMetadata(tableSchema, databaseTableSchema);
+        SeaTunnelRowType rowType = metadata.rowType;
         for (int fieldIndex = 0; fieldIndex < rowType.getTotalFields(); fieldIndex++) {
             try {
                 SeaTunnelDataType<?> seaTunnelDataType = rowType.getFieldType(fieldIndex);
-                String fieldName = rowType.getFieldName(fieldIndex);
                 int statementIndex = fieldIndex + 1;
-                String sourceType = null;
-                if (databaseTableSchema != null && databaseTableSchema.contains(fieldName)) {
-                    sourceType = databaseTableSchema.getColumn(fieldName).getSourceType();
-                }
+                String sourceType = metadata.sourceTypes[fieldIndex];
                 Object fieldValue = row.getField(fieldIndex);
                 if (fieldValue == null) {
                     setNullToStatementByDataType(
@@ -219,11 +255,7 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
                     continue;
                 }
                 setValueToStatementByDataType(
-                        row.getField(fieldIndex),
-                        statement,
-                        seaTunnelDataType,
-                        statementIndex,
-                        sourceType);
+                        fieldValue, statement, seaTunnelDataType, statementIndex, sourceType);
             } catch (Exception e) {
                 throw new JdbcConnectorException(
                         JdbcConnectorErrorCode.DATA_TYPE_CAST_FAILED,
@@ -233,6 +265,34 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
         }
         return statement;
     }
+
+    /**
+     * Returns the write metadata of the given schema pair, reusing one of the two cached entries
+     * when the schema identities match. A hit on the second entry promotes it, so an alternating
+     * key/value schema binding keeps both entries warm instead of rebuilding metadata per row.
+     *
+     * <p>Package-private so the cache can be asserted directly; the public behaviour is the binding
+     * of {@link #toExternal(TableSchema, TableSchema, SeaTunnelRow, PreparedStatement)}. The class
+     * pins its serialization identifier explicitly, so this seam does not change it.
+     */
+    WriteMetadata resolveWriteMetadata(
+            TableSchema tableSchema, @Nullable TableSchema databaseTableSchema) {
+        WriteMetadata primary = writeMetadata;
+        if (primary != null && primary.matches(tableSchema, databaseTableSchema)) {
+            return primary;
+        }
+        WriteMetadata alternate = writeMetadataAlternate;
+        if (alternate != null && alternate.matches(tableSchema, databaseTableSchema)) {
+            writeMetadataAlternate = primary;
+            writeMetadata = alternate;
+            return alternate;
+        }
+        WriteMetadata created = new WriteMetadata(tableSchema, databaseTableSchema);
+        writeMetadataAlternate = primary;
+        writeMetadata = created;
+        return created;
+    }
+
     /**
      * Bind a null value to the PreparedStatement parameter.
      *
@@ -367,5 +427,42 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
     protected void writeTimestamp(PreparedStatement statement, int index, LocalDateTime value)
             throws SQLException {
         statement.setTimestamp(index, Timestamp.valueOf(value));
+    }
+
+    private static final class ReadMetadata {
+        private final TableSchema schema;
+        private final SeaTunnelRowType rowType;
+
+        private ReadMetadata(TableSchema schema) {
+            this.schema = schema;
+            this.rowType = schema.toPhysicalRowDataType();
+        }
+    }
+
+    static final class WriteMetadata {
+        private final TableSchema schema;
+        private final TableSchema databaseSchema;
+        private final SeaTunnelRowType rowType;
+        private final String[] sourceTypes;
+
+        /** A schema instance change always invalidates the entry, as before the cache change. */
+        private boolean matches(TableSchema schema, @Nullable TableSchema databaseTableSchema) {
+            return this.schema == schema && this.databaseSchema == databaseTableSchema;
+        }
+
+        private WriteMetadata(TableSchema schema, @Nullable TableSchema databaseSchema) {
+            this.schema = schema;
+            this.databaseSchema = databaseSchema;
+            this.rowType = schema.toPhysicalRowDataType();
+            this.sourceTypes = new String[rowType.getTotalFields()];
+            if (databaseSchema != null) {
+                for (int i = 0; i < sourceTypes.length; i++) {
+                    String fieldName = rowType.getFieldName(i);
+                    if (databaseSchema.contains(fieldName)) {
+                        sourceTypes[i] = databaseSchema.getColumn(fieldName).getSourceType();
+                    }
+                }
+            }
+        }
     }
 }

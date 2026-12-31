@@ -54,16 +54,21 @@ Write data to Snowflake through JDBC. The sink supports batch and streaming jobs
 | BINARY<br/>VARBINARY                                                        | BYTES               |
 | GEOGRAPHY<br/>GEOMETRY                                                      | STRING              |
 
+When the sink creates a table, a SeaTunnel `DECIMAL(p, s)` column with `p > 38` is reduced to precision 38, with the scale reduced by the same overflow. SeaTunnel `BYTES` columns are created as Snowflake `GEOMETRY`.
+
 ## Sink Options
 
 |                   Name                    |  Type   | Required | Default | Description                                                                                                                                                                                |
 |-------------------------------------------|---------|----------|---------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| url                                       | String  | Yes      | -       | JDBC connection URL, for example `jdbc:snowflake://<account_name>.snowflakecomputing.com`.                                                                                                  |
+| url                                       | String  | Yes      | -       | JDBC connection URL, for example `jdbc:snowflake://<account_name>.snowflakecomputing.com`. |
 | driver                                    | String  | Yes      | -       | JDBC driver class name. Use `net.snowflake.client.jdbc.SnowflakeDriver` for Snowflake.                                                                                                     |
+| schema_save_mode                          | Enum    | No       | CREATE_SCHEMA_WHEN_NOT_EXIST | How to handle the target table schema before writing: `RECREATE_SCHEMA`, `CREATE_SCHEMA_WHEN_NOT_EXIST`, `ERROR_WHEN_SCHEMA_NOT_EXIST`, `IGNORE`. For Snowflake, a created SeaTunnel `DECIMAL(p, s)` column with `p > 38` is reduced to precision 38. |
+| data_save_mode                            | Enum    | No       | APPEND_DATA | How to handle existing data before writing: `DROP_DATA`, `APPEND_DATA`, `CUSTOM_PROCESSING` (runs the configured `custom_sql`), `ERROR_WHEN_DATA_EXISTS`.                                   |
+| generate_sink_sql                         | Boolean | No       | false   | Generate sink SQL from `database`, `table`, and `primary_keys` instead of using a custom `query`. When `true`, `database` becomes required; omit `query` so the generated SQL is used — a nonblank `query` still takes precedence.                          |
 | username                                  | String  | No       | -       | Username for the Snowflake account.                                                                                                                                                        |
 | password                                  | String  | No       | -       | Password for the Snowflake account.                                                                                                                                                        |
 | query                                     | String  | No       | -       | SQL used to write upstream rows. Takes precedence over `database`/`table` auto-generated SQL, and disables catalog-based optimizations (no auto-generated upsert).                          |
-| database                                  | String  | No       | -       | Database name. When `generate_sink_sql = true`, used with `table` to generate `INSERT`/upsert SQL. Mutually exclusive with `query`; when both are set, `query` wins.                        |
+| database | String | Yes when `generate_sink_sql = true` | - | Target database used with `table` to generate write SQL. |
 | table                                     | String  | No       | -       | Target table name. Used together with `database` and `generate_sink_sql` to generate writes.                                                                                              |
 | primary_keys                              | Array   | No       | -       | Primary-key columns. Required when `generate_sink_sql = true` together with `enable_upsert = true` to build an upsert (insert-or-update) statement.                                        |
 | connection_check_timeout_sec              | Int     | No       | 30      | Seconds to wait for the connection check before failing.                                                                                                                                   |
@@ -76,6 +81,9 @@ Write data to Snowflake through JDBC. The sink supports batch and streaming jobs
 | properties                                | Map     | No       | -       | Extra JDBC connection properties. When the same key appears in both `properties` and `url`, the precedence is driver-specific.                                                            |
 | common-options                            |         | No       | -       | Sink plugin common parameters, please refer to [Sink Common Options](../common-options/sink-common-options.md) for details.                                                              |
 | enable_upsert                             | Boolean | No       | true    | When `primary_keys` is set with `generate_sink_sql = true`, generate upsert SQL. The Snowflake dialect has no native upsert statement, so upsert is executed as client-side insert-or-update. Set to `false` if your input has no duplicate keys and you want the faster insert-only path.       |
+| is_primary_key_updated                    | Boolean | No       | true    | Whether the primary key columns are updated when performing the update part of the client-side insert-or-update.                                                                                                                            |
+| support_upsert_by_insert_only             | Boolean | No       | false   | Execute the upsert as an insert-only statement when the target table can tolerate it.                                                                                                                                                      |
+| upsert_batch_key_ordered                  | Boolean | No       | false   | Sort standard upsert batches by primary key before flushing to reduce lock-order deadlocks; disabled by default and does not change custom query ordering.                                                                                  |
 
 ## Notes
 

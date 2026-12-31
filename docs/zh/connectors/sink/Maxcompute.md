@@ -33,7 +33,7 @@ import ChangeLog from '../changelog/connector-maxcompute.md';
 | table_name                | string  | 是   | -                            | 目标 MaxCompute 表名，例如 `fake`。                                                                |
 | schema_name               | string  | 否   | -                            | MaxCompute Schema 名称；仅当表位于非默认 Schema 时需要设置。                                       |
 | partition_spec            | string  | 否   | -                            | MaxCompute 分区表的规范，例如 `ds='20220101'`。                                                    |
-| overwrite                 | boolean | 否   | false                        | 是否覆盖整张表或单个分区。                                                                          |
+| overwrite                 | boolean | 否   | false                        | 是否覆盖整张表或单个分区。已废弃：请改用 `data_save_mode = DROP_DATA`；设置为 `true` 时按 `DROP_DATA` 处理。        |
 | schema_save_mode          | enum    | 否   | CREATE_SCHEMA_WHEN_NOT_EXIST | 写入前如何处理目标表结构，例如 `RECREATE_SCHEMA` 或 `CREATE_SCHEMA_WHEN_NOT_EXIST`。                |
 | data_save_mode            | enum    | 否   | APPEND_DATA                  | 写入前如何处理已有数据，例如 `DROP_DATA`、`APPEND_DATA`、`ERROR_WHEN_DATA_EXISTS`。                |
 | custom_sql                | string  | 否   | -                            | 当 `data_save_mode = CUSTOM_PROCESSING` 时执行的 SQL。                                              |
@@ -63,12 +63,22 @@ import ChangeLog from '../changelog/connector-maxcompute.md';
 
 `sts_token` 您的 MaxCompute STS Token，用于临时认证。 **注意：** 如果提供了 `sts_token`，则必须同时提供 `accessId` 和 `accesskey`。
 
-> **免密认证 (ECS RAM Role, 环境变量等)**
+> **免密认证 (ECS RAM Role, OIDC / RRSA, 环境变量等)**
 > 要使用免密认证，只需将 `accessId`、`accesskey` 和 `sts_token` 全部留空不填。连接器将自动回退到阿里云默认凭据链 (DefaultCredentialsProvider) 读取凭证（包括环境变量、系统属性、CLI 配置文件、OIDC 以及 ECS RAM 角色）。
+>
+> **VPC STS 端点配置 (ACK RRSA / OIDC 环境)**:
+> 在使用 RRSA (RAM Roles for Service Accounts) 或 OIDC 认证的阿里云容器服务 ACK (Kubernetes) 环境中：
+> - 可设置环境变量 `ALIBABA_CLOUD_VPC_ENDPOINT_ENABLED=true` 以及 `ALIBABA_CLOUD_STS_REGION=<region-id>`（例如 `cn-hangzhou`），使 STS AssumeRole 请求通过专有网络 VPC 端点（`sts-vpc.<region>.aliyuncs.com`）解析与访问。
+> - 这两项环境变量必须同时配置。若仅设置了 `ALIBABA_CLOUD_VPC_ENDPOINT_ENABLED=true` 而未指定 `ALIBABA_CLOUD_STS_REGION`，SDK 将回退至公网 STS 端点（`sts.aliyuncs.com`）。
+>
+> **运行时凭证刷新机制**:
+> 对于长时间运行的流式作业或耗时超出 Token 有效期的批处理任务，`AklessAccount` 会在缓存凭证过期或达到失效阈值时按需同步刷新凭证，无需手动轮换凭据或重启作业。
 
 ### endpoint [string]
 
 `endpoint` 您的 Maxcompute endpoint，以 http 开头。
+
+此必填选项不能为空字符串或仅包含空白字符。选项规则校验不会裁剪或改写非空白值；URL 解析和连接检查仍在运行时初始化阶段进行。
 
 ### project [string]
 
@@ -94,11 +104,13 @@ import ChangeLog from '../changelog/connector-maxcompute.md';
 
 `overwrite` 是否覆盖表或分区，默认值：false。
 
+**已废弃**：该配置已废弃，请使用 `data_save_mode = "DROP_DATA"` 代替。设置为 `true` 时，连接器会输出警告日志并按 `data_save_mode = "DROP_DATA"` 处理。
+
 ### save_mode_create_template
 
 我们使用模板来自动创建 MaxCompute 表，
 它将根据上游数据和模式类型的类型创建相应的表创建语句，
-默认模板可以根据情况进行修改。目前仅在多表模式下工作。
+默认模板可以根据情况进行修改。无论是单表还是多表模式，只要 SaveMode 处理器需要创建目标表，就会应用该模板。
 
 默认模板：
 
@@ -124,7 +136,7 @@ CREATE TABLE IF NOT EXISTS `${table}`
 您可以使用以下占位符
 
 - database：用于获取上游模式中的数据库
-- table_name：用于获取上游模式中的表名
+- table：用于获取上游模式中的表名
 - rowtype_fields：用于获取上游模式中的所有字段，我们将自动映射到 MaxCompute 的字段描述
 - rowtype_primary_key：用于获取上游模式中的主键（可能是列表）
 - rowtype_unique_key：用于获取上游模式中的唯一键（可能是列表）

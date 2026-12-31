@@ -1,281 +1,250 @@
 # JSON 路径提取
 
-> JsonPath：使用 JSONPath 从 JSON 数据中提取字段
+> JSON 路径提取转换插件
+
+## 支持的引擎
+
+> SeaTunnel Zeta<br/>
+> Flink<br/>
+> Spark<br/>
 
 ## 描述
 
-JsonPath 转换插件支持使用 JSONPath 选择数据。
+JsonPath 从输入行指定字段包含的 JSON 数据中提取值，并追加为指定类型的输出字段（若目标字段名已存在，则替换该字段）。每条提取规则需指定源字段、JSONPath 表达式和目标字段。例如，可以从事件的 JSON 内容中提取用户 ID，作为后续转换或写入的列。JsonPath 支持多表配置，参见 [多表配置](#多表配置)。
 
-## 属性
+## 选项
 
-| 名称                   | 类型    | 是否必须 | 默认值  |
-|----------------------|-------|------|------|    
-| columns              | Array | Yes  |      | 
-| row_error_handle_way | Enum  | No   | FAIL |
+| 名称 | 类型 | 是否必须 | 默认值 | 描述 |
+| --- | --- | --- | --- | --- |
+| columns | Array&lt;Map&gt; | 条件必填 | - | 转换级别提取规则列表，将 JSONPath 表达式映射到输出字段。 |
+| row_error_handle_way | Enum | 否 | `FAIL` | 当出错列未设置显式策略时，决定如何处理该行。 |
+| table_match_regex | String | 否 | `.*` | 转换级别规则所适用的上游表路径正则表达式。 |
+| table_transform | Array&lt;Map&gt; | 否 | `[]` | 针对单表的完整提取规则列表，参见 [多表转换](transform-multi-table.md)。 |
+| rule_match_mode | Enum | 否 | `FIRST_MATCH` | 当多个 `table_transform` 条目的 `table_path` 相同时，决定它们的匹配方式。 |
+| common options | - | 否 | - | 转换插件的通用参数，参见 [Transform Plugin](common-options/common-options.md)。 |
 
-### 通用选项 [string]
+:::caution
 
-转换插件的常见参数, 请参考  [Transform Plugin](common-options/common-options.md) 了解详情
+`table_transform` 未配置或为 `[]` 时，必须提供非空的转换级别 `columns`。`table_transform` 非空时，可以省略转换级别的 `columns`。每个单表规则以及已配置的转换级别规则都必须包含非空的 `columns` 列表。
+
+:::
+
+### columns [Array&lt;Map&gt;]
+
+提取规则列表，每个列表项读取一个输入字段，并从中提取一个或多个值。
+
+| 名称 | 类型 | 是否必须 | 默认值 | 描述 |
+| --- | --- | --- | --- | --- |
+| src_field | String | 是 | - | 包含 JSON 数据的已有输入字段。 |
+| path | String 或 Array&lt;String&gt; | 是 | - | 单个 JSONPath 表达式或表达式数组。 |
+| dest_field | String 或 Array&lt;String&gt; | 是 | - | 输出字段名或字段名数组。 |
+| dest_type | String 或 Array&lt;String&gt; | 单个输出时可省略 | `string` | 各输出字段的 SeaTunnel 类型。 |
+| column_error_handle_way | Enum | 否 | - | 当前配置项输出字段的错误处理策略。省略时继承行级策略。 |
+
+- `src_field` 支持 `STRING`、`BYTES`、`ARRAY`、`MAP` 和 `ROW` 类型。其中 `ROW` 按表结构中的字段顺序读取为数组，例如 `$[0]` 表示选择第一个字段。
+- `path`、`dest_field` 和 `dest_type` 按位置一一对应。输出多个字段时，这三项都必须提供长度相同的数组。例如，从同一个 `payload` 字段提取两个值时，可设置 `path = ["$.user.id", "$.user.name"]`、`dest_field = ["user_id", "user_name"]` 和 `dest_type = ["int", "string"]`。支持的类型写法参见 [表结构配置](../introduction/concepts/schema-feature.md)。
+- `column_error_handle_way` 优先于行级策略，可选值为 `FAIL`（使作业失败）、`SKIP`（将出错的目标字段设为 `null`）和 `SKIP_ROW`（丢弃整行）。适用的错误类型参见 [配置异常数据处理策略](#配置异常数据处理策略)。
 
 ### row_error_handle_way [Enum]
 
-该选项用于指定当该行发生错误时的处理方式，默认值为 `FAIL`。
+行级错误处理策略。可选值为 `FAIL`（默认值，使作业失败）和 `SKIP`（丢弃出错的行）。当出错列未配置 `column_error_handle_way` 时生效。
 
-- FAIL：选择`FAIL`时，数据格式错误会阻塞并抛出异常。
-- SKIP：选择`SKIP`时，数据格式错误会跳过该行数据。
-- ROUTE_TO_TABLE：JsonPath 转换尚未实现该处理方式。该值目前可以配置，但实际行为与 `FAIL` 完全相同：解析失败的行会直接使作业失败，不会被路由到错误表。
+:::info
 
-未配置列级策略时，此选项适用于路径读取错误和已识别的数据转换失败。
-JsonPath 不支持 `ROUTE_TO_TABLE`：不会路由错误，为失败值选择此策略时会抛出异常。
-策略优先级和示例见[配置异常数据处理策略](#配置异常数据处理策略)。
+配置项接受 `ROUTE_TO_TABLE`。当发生错误且适用此策略时，JsonPath 会传播异常，不会路由记录。正常数据行照常处理。
 
-### columns [array]
+:::
 
-#### 属性
+### table_match_regex [String]
 
-| 名称                      | 类型              | 是否必须 | 默认值    |
-|-------------------------|-----------------|------|--------|
-| src_field               | String          | Yes  |        |
-| dest_field              | String or Array | Yes  |        |
-| path                    | String or Array | Yes  |        |
-| dest_type               | String or Array | No   | String |
-| column_error_handle_way | Enum            | No   |        |
+与上游表路径进行匹配的正则表达式。转换级别规则（位于 `table_transform` 之外的 `columns`）只会应用于匹配的表。默认值 `.*` 匹配所有表。
 
-#### src_field
+在 `table_transform` 中有精确匹配条目的表，优先使用单表规则，不受此正则表达式影响。
 
-> 要解析的 JSON 源字段
+### table_transform [Array&lt;Map&gt;]
 
-支持的Seatunnel数据类型
+针对单表的提取规则列表。每个条目必须包含非空白的 `table_path` 以及非空的 `columns` 列表。`table_path` 必须与上游表的实际完整路径精确匹配，例如 `databaseName.tableName` 或 `databaseName.schemaName.tableName`。如果上游表路径只有表名，则填写该表名，例如 `orders`。
 
-* STRING
-* BYTES
-* ARRAY
-* MAP
-* ROW
+单表规则可以设置独立的 `row_error_handle_way`，省略时默认使用 `FAIL`。当某张表在 `table_transform` 中有对应条目时，转换级别规则不会应用于该表。参见 [多表配置](#多表配置)。
 
-#### dest_field
+### rule_match_mode [Enum]
 
-> 使用 JSONPath 后的输出字段
+控制当多个 `table_transform` 条目的 `table_path` 相同时的处理方式：
 
-可以是单个字段名；当需要从同一个源字段提取多个值时，也可以配置为字段名数组。
+- `FIRST_MATCH`：按列表顺序只应用第一条匹配的规则。
+- `ALL_MATCH`：按列表顺序应用所有匹配的规则，前一条规则的输出将作为下一条规则的输入。
 
-#### dest_type
+如果未显式设置 `rule_match_mode`，重复的 `table_path` 条目会被拒绝。当多个条目使用相同的 `table_path` 时，请显式设置为 `FIRST_MATCH` 或 `ALL_MATCH`。
 
-> 目标字段的类型
+### common options
 
-可以是单个类型；也可以在批量提取时配置为类型数组。单字段提取时如果省略，默认使用 `string`。
+转换插件的通用参数，请参考 [Transform Plugin](common-options/common-options.md) 了解详情。
 
-#### path
+## 多表配置
 
-> Jsonpath
+当上游数据源输出多张表时，SeaTunnel 为每张上游表独立选择匹配规则：
 
-可以是单个 JSONPath 表达式，也可以是 JSONPath 表达式数组。
+1. **优先匹配单表规则**：如果表路径匹配 `table_transform` 中的某项，使用该单表规则。
+2. **其次匹配转换级别规则**：否则，如果已配置转换级别的 `columns`，且表路径匹配 `table_match_regex`，使用转换级别规则。
+3. **其余表透传**：不匹配上述任何规则的表，将保留原有表结构和数据行直接传给下游。
 
-#### column_error_handle_way [Enum]
+共享配置的详细说明参见 [多表转换](transform-multi-table.md)。
 
-该选项用于指定当列发生错误时的处理方式。
+## 示例
 
-- FAIL：选择`FAIL`时，数据格式错误会阻塞并抛出异常。
-- SKIP：选择`SKIP`时，数据格式错误会跳过此列数据。
-- SKIP_ROW：选择`SKIP_ROW`时，数据格式错误会跳过此行数据。
+### 多表
 
-这些策略也适用于已识别的数据转换失败，例如无效的日期或数字。
-列级 `SKIP` 将目标字段设为 `null`，不会丢弃整行。不支持 `ROUTE_TO_TABLE`。
-策略优先级和限制见[配置异常数据处理策略](#配置异常数据处理策略)。
+两张输入表各有一个名为 `payload` 的 `STRING` 字段：
 
-## 读取 JSON 示例
+| 表 | payload |
+| --- | --- |
+| `demo.orders` | `{"user":{"id":42,"name":"Ada"}}` |
+| `demo.refunds` | `{"user":{"id":7,"name":"Lin"}}` |
 
-从源读取的数据是像这样的 JSON
+#### 1. 只配置转换级别规则
 
-```json
-{
-  "data": {
-    "c_string": "this is a string",
-    "c_boolean": true,
-    "c_integer": 42,
-    "c_float": 3.14,
-    "c_double": 3.14,
-    "c_decimal": 10.55,
-    "c_date": "2023-10-29",
-    "c_datetime": "16:12:43.459",
-    "c_array":["item1", "item2", "item3"],
-    "c_map_array": [{"c_string_1":"c_string_1","c_string_2":"c_string_2","c_string_3":"c_string_3"},{"c_string_1":"c_string_1","c_string_2":"c_string_2","c_string_3":"c_string_3"}]
+将下面的批处理配置保存为 `jsonpath.conf`。在 SeaTunnel 安装目录下运行 `bin/seatunnel.sh --config jsonpath.conf -e local`。默认的 `table_match_regex`（`.*`）会使两张表应用相同的提取规则：
+
+```hocon
+env {
+  job.mode = "BATCH"
+  parallelism = 1
+}
+
+source {
+  FakeSource {
+    tables_configs = [
+      {
+        schema {
+          table = "demo.orders"
+          fields { payload = string }
+        }
+        rows = [
+          { kind = INSERT, fields = ["""{"user":{"id":42,"name":"Ada"}}"""] }
+        ]
+      },
+      {
+        schema {
+          table = "demo.refunds"
+          fields { payload = string }
+        }
+        rows = [
+          { kind = INSERT, fields = ["""{"user":{"id":7,"name":"Lin"}}"""] }
+        ]
+      }
+    ]
   }
+}
+
+transform {
+  JsonPath {
+    columns = [
+      { src_field = "payload", path = "$.user.id", dest_field = "user_id", dest_type = "int" }
+    ]
+  }
+}
+
+sink {
+  Console {}
 }
 ```
 
-假设我们想要使用 JsonPath 提取属性。
+两张表都保留原有的 `payload` 字段，输出结果如下：
+
+| 表 | 新增字段 |
+| --- | --- |
+| `demo.orders` | `user_id`（INT）= `42` |
+| `demo.refunds` | `user_id`（INT）= `7` |
+
+#### 2. 同时配置转换级别规则和单表规则
+
+在上面的批处理作业中，用下面的配置替换整个 `transform` 块并重新运行：
 
 ```hocon
 transform {
   JsonPath {
-    plugin_input = "fake"
-    plugin_output = "fake1"
     columns = [
-     {
-        "src_field" = "data"
-        "path" = "$.data.c_string"
-        "dest_field" = "c1_string"
-     },
-     {
-        "src_field" = "data"
-        "path" = "$.data.c_boolean"
-        "dest_field" = "c1_boolean"
-        "dest_type" = "boolean"
-     },
-     {
-        "src_field" = "data"
-        "path" = "$.data.c_integer"
-        "dest_field" = "c1_integer"
-        "dest_type" = "int"
-     },
-     {
-        "src_field" = "data"
-        "path" = "$.data.c_float"
-        "dest_field" = "c1_float"
-        "dest_type" = "float"
-     },
-     {
-        "src_field" = "data"
-        "path" = "$.data.c_double"
-        "dest_field" = "c1_double"
-        "dest_type" = "double"
-     },
+      { src_field = "payload", path = "$.user.id", dest_field = "user_id", dest_type = "int" }
+    ]
+    table_transform = [
       {
-         "src_field" = "data"
-         "path" = "$.data.c_decimal"
-         "dest_field" = "c1_decimal"
-         "dest_type" = "decimal(4,2)"
-      },
-      {
-         "src_field" = "data"
-         "path" = "$.data.c_date"
-         "dest_field" = "c1_date"
-         "dest_type" = "date"
-      },
-      {
-         "src_field" = "data"
-         "path" = "$.data.c_datetime"
-         "dest_field" = "c1_datetime"
-         "dest_type" = "time"
-      },
-	  {
-         "src_field" = "data"
-         "path" = "$.data.c_array"
-         "dest_field" = "c1_array"
-         "dest_type" = "array<string>"
-      },
-      {
-        "src_field" = "data"
-        "path" = "$.data.c_map_array"
-        "dest_field" = "c1_map_array"
-        "dest_type" = "array<map<string, string>>"
+        table_path = "demo.refunds"
+        columns = [
+          { src_field = "payload", path = "$.user.name", dest_field = "user_name" }
+        ]
       }
     ]
   }
 }
 ```
 
-使用批量字段提取功能可以用更简洁的数组格式配置实现相同的结果：
+两张表都保留原有的 `payload` 字段，输出结果如下：
+
+| 表 | 新增字段 |
+| --- | --- |
+| `demo.orders` | `user_id`（INT）= `42` |
+| `demo.refunds` | `user_name`（STRING）= `"Lin"` |
+
+#### 3. 只配置单表规则
+
+在同一个批处理作业中，用下面的配置替换整个 `transform` 块（省略转换级别的 `columns`）：
 
 ```hocon
 transform {
   JsonPath {
-    plugin_input = "fake"
-    plugin_output = "fake1"
-    columns = [
-     {
-        "src_field" = "data"
-        "path" = ["$.data.c_string", "$.data.c_boolean", "$.data.c_integer", "$.data.c_float", "$.data.c_double", "$.data.c_decimal", "$.data.c_date", "$.data.c_datetime", "$.data.c_array", "$.data.c_map_array"]
-        "dest_field" = ["c1_string", "c1_boolean", "c1_integer", "c1_float", "c1_double", "c1_decimal", "c1_date", "c1_datetime", "c1_array", "c1_map_array"]
-        "dest_type" = ["string", "boolean", "int", "float", "double", "decimal(4,2)", "date", "time", "array<string>", "array<map<string, string>>"]
-     }
-    ]
-  }
-}
-```
-**重要提示：** 使用批量字段提取时，`path`、`dest_field` 和 `dest_type` 的数组长度必须一致。如果省略 `dest_type`，Transform 只会使用单个默认类型 `string`，因此多个输出字段应显式配置 `dest_type` 数组。
-
-那么数据结果表 `fake1` 将会像这样
-
-|             data             |    c1_string     | c1_boolean | c1_integer | c1_float | c1_double | c1_decimal |  c1_date   | c1_datetime  |          c1_array           |         c1_map_array         |
-|------------------------------|------------------|------------|------------|----------|-----------|------------|------------|--------------|-----------------------------|------------------------------|
-| too much content not to show | this is a string | true       | 42         | 3.14     | 3.14      | 10.55      | 2023-10-29 | 16:12:43.459 | ["item1", "item2", "item3"] | [{"c_string_1": "c_string_1", "c_string_2": "c_string_2", "c_string_3": "c_string_3"}, {"c_string_1": "c_string_1", "c_string_2": "c_string_2", "c_string_3": "c_string_3"}] |
-
-## 读取 SeatunnelRow 示例
-
-假设数据行中的一列的类型是 SeatunnelRow，列的名称为 col
-
-<table>
-<tr><th colspan="2">SeatunnelRow(col)</th><th>other</th></tr>
-<tr><td>name</td><td>age</td><td>....</td></tr>
-<tr><td>a</td><td>18</td><td>....</td></tr>
-</table>
-
-JsonPath 转换将 seatunnel 的值转换为一个数组。
-
-```hocon
-transform {
-  JsonPath {
-    plugin_input = "fake"
-    plugin_output = "fake1"
-
-    row_error_handle_way = FAIL
-    columns = [
-     {
-        "src_field" = "col"
-        "path" = "$[0]"
-        "dest_field" = "name"
-        "dest_type" = "string"
-     },
-     {
-        "src_field" = "col"
-        "path" = "$[1]"
-        "dest_field" = "age"
-        "dest_type" = "int"
-     }
+    table_transform = [
+      {
+        table_path = "demo.refunds"
+        columns = [
+          { src_field = "payload", path = "$.user.name", dest_field = "user_name" }
+        ]
+      }
     ]
   }
 }
 ```
 
-那么数据结果表 `fake1` 将会像这样:
+输出结果如下：
 
-|   col    | other | name | age |
-|----------|-------|------|-----|
-| ["a",18] | ...   | a    | 18  |
-
-
+| 表 | 输出字段 |
+| --- | --- |
+| `demo.orders` | 只有原有的 `payload` |
+| `demo.refunds` | 原有的 `payload` 和 `user_name`（STRING）= `"Lin"` |
 
 ## 配置异常数据处理策略
 
-您可以配置 `row_error_handle_way` 与 `column_error_handle_way` 来处理异常数据，两者都是非必填项。
+通过配置 `row_error_handle_way` 与 `column_error_handle_way`（均为非必填项），可以控制异常数据的处理方式。
 
-这些策略适用于路径读取错误和已识别的值转换失败（数字、日期/时间、二进制数据及其嵌套转换）。
-列级 `SKIP` 将失败的目标字段设为 `null` 并继续处理其他列；列级 `SKIP_ROW` 丢弃整行。
-未配置列级策略时，使用行级 `FAIL` 或 `SKIP`。显式列级策略优先，因此即使行级策略为
-`SKIP`，列级 `FAIL` 仍会失败。此转换不支持 `ROUTE_TO_TABLE`，为失败值选择该策略时
-会传播异常，而不是路由记录。
+### 策略优先级与行为
 
-不支持的转换、意外的程序/配置错误和致命 JVM 错误会使任务失败，不会被跳过。
-已识别的转换失败使用 `JSONPATH_ERROR_CODE-07`，诊断包含安全的源/目标字段标识符、目标 SQL 类型
-及通用的 `data conversion failure` 类别，而不是按原因类型细分的类别。
-无效的 `float_vector` 结构及非数值向量元素目前使用共享转换器的不支持类型错误，不能由这些策略跳过。
-转换异常和跳过日志不包含源记录、提取值、路径表达式或可能携带隐私数据的原始异常；
-配置路径中的字面量也可能包含隐私数据。路径读取错误诊断及跳过日志仅包含安全的源/目标字段标识符
-和异常类型；不符合 `[A-Za-z_][A-Za-z0-9_]{0,63}` 的字段标识符显示为 `<redacted>`。
-从零开始的 `column_index` 表示展开后的输出字段位置，包括由同一 `columns` 配置项中的数组展开的字段，
-即使字段名被隐藏也能用于定位。
-源 JSON、配置路径和原始异常消息均不会包含在这些诊断中。`FAIL` 时，
-`ErrorDataTransformException` 附加经过净化的 `JsonPathException` cause，而不是原始异常：
-保留原始消息或堆栈可能重新暴露输入数据或私有路径字面量。这样保留了 cause 链，
-但不保留原始 cause 的子类型和堆栈细节。无效的配置路径即使在 `SKIP` 下也会以经过净化的
-异常使任务失败。意外失败仍会传播。
+- **策略优先级**：显式的列级策略优先于行级策略。例如，即使行级策略设为 `SKIP`，配置了 `column_error_handle_way = FAIL` 的列出错时仍会导致作业失败。
+- **处理动作**：
+  - 列级 `SKIP`：将失败的目标字段设为 `null`，并继续处理同行的其他列。
+  - 列级 `SKIP_ROW` / 行级 `SKIP`：丢弃整行数据。
+  - 列级 `FAIL` / 行级 `FAIL`（默认）：立即使作业失败。
+  - `ROUTE_TO_TABLE`：当发生错误且适用此策略时，传播异常，不路由记录。
 
-### 跳过无法转换的值
+### 适用范围与限制
 
-当 `json_data` 中的输入为 `{"amount":"invalid","description":"retained"}` 时，
-以下配置将 `amount` 设为 null，并保留 `description`：
+- **可捕获的异常**：仅适用于 JSONPath 路径读取错误，以及可识别的数据类型转换失败（包括数字、日期/时间、二进制数据及其嵌套结构转换）。
+- **不可跳过的异常**：以下错误无法通过 `SKIP` 或 `SKIP_ROW` 跳过，会直接导致作业失败：
+  - 非法的 JSONPath 配置路径。
+  - 不支持的类型转换，例如无效的 `float_vector` 结构或包含非数值的向量元素。
+  - 意外的程序错误、配置错误或致命的 JVM 错误。
+
+### 诊断信息与隐私保护
+
+为避免在日志中泄露敏感业务数据，JsonPath 的错误诊断和跳过日志遵循以下规则：
+
+- **脱敏范围**：对于路径读取错误和可识别的值转换失败，JsonPath 的诊断信息和跳过日志会省略源记录、提取值、JSONPath 表达式和原始异常详情。路径读取错误若以 `ErrorDataTransformException` 抛出，会附带脱敏后的 `JsonPathException` 作为异常原因。可识别的值转换失败会生成单独的脱敏诊断信息，不附带异常原因。未识别的转换异常和致命错误会直接传播，不经过 JsonPath 脱敏。
+- **可查看的定位字段**：
+  - **字段标识符**：仅输出安全的源/目标字段名；不符合 `[A-Za-z_][A-Za-z0-9_]{0,63}` 规范的字段名会显示为 `<redacted>`。
+  - **列索引（`column_index`）**：从 `0` 开始，表示展开后的输出字段位置（包含同一 `columns` 配置项中由数组展开的字段），即使字段名被脱敏也可据此定位具体列。
+  - **错误分类**：路径读取错误会输出异常类型；可识别的数据转换失败统一使用错误码 `JSONPATH_ERROR_CODE-07`、目标 SQL 类型以及通用的 `data conversion failure` 类别。
+
+### 示例：跳过无法转换的值
+
+当 `json_data` 字段的输入为 `{"amount":"invalid","description":"retained"}` 时，以下配置会将 `amount` 设为 `null`，同时保留 `description` 并使作业继续运行：
 
 ```hocon
 transform {
@@ -289,88 +258,8 @@ transform {
 }
 ```
 
-### 跳过异常数据行
-
-配置跳过任意列有异常的整行数据
-
-```hocon
-transform {
-  JsonPath {
-
-    row_error_handle_way = SKIP
-    
-    columns = [
-     {
-        "src_field" = "json_data"
-        "path" = "$.f1"
-        "dest_field" = "json_data_f1"
-     },
-     {
-        "src_field" = "json_data"
-        "path" = "$.f2"
-        "dest_field" = "json_data_f2"
-     }
-    ]
-  }
-}
-```
-
-### 跳过部分异常数据列
-
-配置仅对 `json_data_f1` 列数据异常跳过，填充空值，其他列数据异常继续抛出异常中断处理程序
-
-```hocon
-transform {
-  JsonPath {
-
-    row_error_handle_way = FAIL
-    
-    columns = [
-     {
-        "src_field" = "json_data"
-        "path" = "$.f1"
-        "dest_field" = "json_data_f1"
-        
-        "column_error_handle_way" = "SKIP"
-     },
-     {
-        "src_field" = "json_data"
-        "path" = "$.f2"
-        "dest_field" = "json_data_f2"
-     }
-    ]
-  }
-}
-```
-
-### 部分列异常跳过整行
-
-配置仅对 `json_data_f1` 列数据异常跳过整行数据，其他列数据异常继续抛出异常中断处理程序
-
-```hocon
-transform {
-  JsonPath {
-
-    row_error_handle_way = FAIL
-    
-    columns = [
-     {
-        "src_field" = "json_data"
-        "path" = "$.f1"
-        "dest_field" = "json_data_f1"
-        
-        "column_error_handle_way" = "SKIP_ROW"
-     },
-     {
-        "src_field" = "json_data"
-        "path" = "$.f2"
-        "dest_field" = "json_data_f2"
-     }
-    ]
-  }
-}
-```
-
 ## 更新日志
 
-* 添加 JsonPath 转换
+### 新版本
+
+- 添加 JsonPath 转换

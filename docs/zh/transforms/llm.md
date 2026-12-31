@@ -17,17 +17,27 @@ LLM 转换插件利用大型语言模型（LLM）的能力处理数据，将输�
 | prompt                 | string | yes      |             |
 | inference_columns      | list   | no       |             |
 | model                  | string | yes      |             |
-| api_key                    | string | 条件必填（OPENAI、DOUBAO、MICROSOFT、QIANFAN 时必填；QIANFAN 还需 `secret_key` 与 `oauth_path`） |             |
-| api_path               | string | no       |             |
-| custom_config          | map    | no       |             |
+| api_key                    | string | 条件必填（OPENAI、DOUBAO、MICROSOFT 时必填） |             |
+| api_path               | string | no       | 提供商相关，见下方说明 |
+| process_batch_size     | int    | no       | 100         |
+| custom_config          | map    | 条件必填（CUSTOM 时必填） |             |
 | custom_response_parse  | string | no       |             |
 | custom_request_headers | map    | no       |             |
 | custom_request_body    | map    | no       |             |
+| table_transform        | array  | no       |             |
+| table_match_regex      | string | no       | `.*`        |
+| rule_match_mode        | enum   | no       | FIRST_MATCH |
+
+> 注意：`process_batch_size` 仅为兼容保留并被 LLM 转换工厂接受，默认值为 `100`，但当前 LLM 转换并未使用该配置：每行数据都会以单条请求发送给模型，调整该值不会改变批处理行为。
+
+> 注意：多表处理方面，该转换同样支持 `table_transform`、`table_match_regex` 和 `rule_match_mode`，参见[多表转换](transform-multi-table.md)。
 
 ### model_provider
 
 要使用的模型提供者。可用选项为:
-OPENAI,DOUBAO,DEEPSEEK,KIMIAI,MICROSOFT, ZHIPU, CUSTOM
+OPENAI,DOUBAO,DEEPSEEK,KIMIAI,MICROSOFT,ZHIPU,CUSTOM
+
+> 注意：QIANFAN 虽然是枚举中的合法取值，但 LLM 转换并未实现该提供者，初始化时会抛出不支持的异常；目前仅 Embedding 转换支持 QIANFAN。
 
 > tips: 如果使用 Microsoft, 请确保 api_path 配置不能为空
 ### output_data_type
@@ -117,6 +127,13 @@ transform {
 ### api_path
 
 用于模型提供者的 API 路径。在大多数情况下，您不需要更改此配置。如果使用 API 代理的服务，您可能需要将其配置为代理的 API 地址。
+
+未配置时会使用各提供商内置的默认路径，例如 OPENAI
+`https://api.openai.com/v1/chat/completions`、DOUBAO
+`https://ark.cn-beijing.volces.com/api/v3/chat/completions`、KIMIAI
+`https://api.moonshot.cn/v1/chat/completions`、DEEPSEEK `https://api.deepseek.com/chat/completions`、
+ZHIPU `https://open.bigmodel.cn/api/paas/v4/chat/completions`。在 LLM 转换支持的提供商中，
+MICROSOFT 和 CUSTOM 没有内置默认值，需要配置该选项（MICROSOFT 必须配置，见上方提示）。
 
 ### custom_config
 

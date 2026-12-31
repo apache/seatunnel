@@ -74,12 +74,22 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | password                     | String     | 否       | -       | DB2 密码。                                                                                                                                                                 |
 | query                        | String     | 否       | -       | 读取数据的 SELECT 语句。SELECT 的列列表决定输出 schema，只选择需要的列即可。未配置 `table_path` 和 `table_list` 时必填。                                                                                              |
 | connection_check_timeout_sec | Int        | 否       | 30      | 连接校验超时时间（秒），超过该时间未完成则失败。                                                                                                                          |
-| partition_column             | String     | 否       | -       | 用于并行拆分读取的列。支持数值列和字符串列（配合 `split.string_split_mode` 使用）；只能配置一列。                                                                          |
+| partition_column             | String     | 否       | -       | 用于并行拆分读取的列。支持数值列、字符串列（配合 `split.string_split_mode` 使用）和日期列；只能配置一列。                                                                          |
 | partition_lower_bound        | String     | 否       | -       | `partition_column` 的下界，用于范围拆分；不设置时 SeaTunnel 查询最小值。                                                                                                  |
 | partition_upper_bound        | String     | 否       | -       | `partition_column` 的上界，用于范围拆分；不设置时 SeaTunnel 查询最大值。                                                                                                  |
 | partition_num                | Int        | 否       | 10      | 并行读取时的拆分数量，默认值为 `10`。如果 `env.parallelism` 更大并希望每个读取任务一个拆分，可适当上调。                                                                    |
 | fetch_size                   | Int        | 否       | 0       | JDBC 读取时的 fetch size。`0` 表示使用驱动默认值；对于返回大量行的查询，可设为正值以减少数据库往返次数。                                                                  |
 | properties                   | Map        | 否       | -       | 额外的 JDBC 连接参数。当 `properties` 与 `url` 包含相同键时，优先级由驱动决定。                                                                                            |
+| use_regex                   | Boolean    | 否       | false   | 控制 `table_path` 的正则匹配。`true` 时按正则匹配，`false`（默认）时按精确路径匹配。                                                                                                                               |
+| table_path                  | String     | 否       | -       | 表的完整路径，例如 `test_schema.table1`。DB2 连接由 JDBC URL 绑定数据库，因此使用 `schema.table` 两段形式。可单独使用，也可与 `query` 组合。                                                                              |
+| table_list                  | Array      | 否       | -       | 要读取的表列表，可替代 `table_path`。示例：`[{ table_path = "test_schema.table1"}, {table_path = "test_schema.table2", query = "select id, name from test_schema.table2"}]`。                                              |
+| where_condition             | String     | 否       | -       | 所有表/查询的通用行过滤条件，必须以 `where` 开头。例如 `where id > 100`。                                                                                                                              |
+| split.size                  | Int        | 否       | 8096    | 使用动态拆分器时每个 split 的目标行数。                                                                                                                                                                |
+| split.even-distribution.factor.lower-bound | Double     | 否       | 0.05    | 分块键分布因子的下界。分布因子大于等于该下界（即 (MAX(id) - MIN(id) + 1) / 行数）时按均匀分布优化拆分；否则在估算分片数超过 `split.sample-sharding.threshold` 时进入采样分片路径。 |
+| split.even-distribution.factor.upper-bound | Double     | 否       | 100     | 分块键分布因子的上界。分布因子小于等于该上界时按均匀分布优化拆分；否则在估算分片数超过 `split.sample-sharding.threshold` 时进入采样分片路径。 |
+| split.sample-sharding.threshold | Int        | 否       | 1000    | 触发采样分片策略的估算分片数阈值。当分布因子超出上下界且估算分片数（近似行数 / 分块大小）超过该阈值时，使用采样分片策略。 |
+| split.allow-sampling        | Boolean    | 否       | true    | 是否允许对分布不均的分片键使用基于采样的分片策略。设置为 `false` 时，SeaTunnel 将回退到迭代式的不均匀分块拆分。                                                                 |
+| split.inverse-sampling.rate | Int        | 否       | 1000    | 采样分片策略中采样率的倒数。例如 `1000` 表示采样过程中应用 1/1000 的采样率。                                                                                                                  |
 | common-options               |            | 否       | -       | Source 插件通用参数，详见 [源通用选项](../common-options/source-common-options.md)。                                                                                       |
 
 ### 小贴士

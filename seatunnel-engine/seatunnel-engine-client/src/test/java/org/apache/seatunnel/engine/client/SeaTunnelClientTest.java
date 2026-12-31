@@ -54,11 +54,13 @@ import lombok.extern.slf4j.Slf4j;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Spliterators;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -565,6 +567,57 @@ public class SeaTunnelClientTest {
     }
 
     @Test
+    public void testRestoreWithoutCheckpointDataFailsFast() {
+        Common.setDeployMode(DeployMode.CLIENT);
+        String filePath = ContentFormatUtilTest.getResource("/streaming_fake_to_console.conf");
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setName("testRestoreWithoutCheckpointDataFailsFast");
+
+        try (SeaTunnelClient seaTunnelClient = createSeaTunnelClient()) {
+            long missingSourceJobId = Long.MAX_VALUE - 1;
+
+            // restoreMode=CHECKPOINT must be rejected instead of silently starting from scratch.
+            IllegalArgumentException checkpointRestoreFailure =
+                    Assertions.assertThrows(
+                            IllegalArgumentException.class,
+                            () ->
+                                    seaTunnelClient
+                                            .restoreFromCheckpointExecutionContext(
+                                                    filePath,
+                                                    Collections.emptyList(),
+                                                    jobConfig,
+                                                    SEATUNNEL_CONFIG,
+                                                    missingSourceJobId,
+                                                    null)
+                                            .execute());
+            Assertions.assertTrue(
+                    checkpointRestoreFailure.getMessage().contains("No checkpoint found"),
+                    checkpointRestoreFailure.getMessage());
+            Assertions.assertTrue(
+                    checkpointRestoreFailure
+                            .getMessage()
+                            .contains(String.valueOf(missingSourceJobId)),
+                    checkpointRestoreFailure.getMessage());
+
+            // The savepoint restore entry point shares the same precondition.
+            IllegalArgumentException savepointRestoreFailure =
+                    Assertions.assertThrows(
+                            IllegalArgumentException.class,
+                            () ->
+                                    seaTunnelClient
+                                            .restoreExecutionContext(
+                                                    filePath,
+                                                    jobConfig,
+                                                    SEATUNNEL_CONFIG,
+                                                    missingSourceJobId)
+                                            .execute());
+            Assertions.assertTrue(
+                    savepointRestoreFailure.getMessage().contains("No checkpoint found"),
+                    savepointRestoreFailure.getMessage());
+        }
+    }
+
+    @Test
     public void testGetMultiTableJobMetrics() {
         Common.setDeployMode(DeployMode.CLIENT);
         String filePath =
@@ -685,60 +738,13 @@ public class SeaTunnelClientTest {
                             .filter(e -> e.getKey().startsWith(SINK_WRITE_BYTES + "#"))
                             .mapToLong(Map.Entry::getValue)
                             .sum());
-            // Instantaneous rates in the same direction are directly added
-            // The size does not fluctuate more than %2 of the total value
-            Assertions.assertTrue(
-                    Math.abs(
-                                    totalCount.get(SOURCE_RECEIVED_QPS)
-                                            - tableCount.entrySet().stream()
-                                                    .filter(
-                                                            e ->
-                                                                    e.getKey()
-                                                                            .startsWith(
-                                                                                    SOURCE_RECEIVED_QPS
-                                                                                            + "#"))
-                                                    .mapToLong(Map.Entry::getValue)
-                                                    .sum())
-                            < totalCount.get(SOURCE_RECEIVED_QPS) * 0.02);
-            Assertions.assertTrue(
-                    Math.abs(
-                                    totalCount.get(SINK_WRITE_QPS)
-                                            - tableCount.entrySet().stream()
-                                                    .filter(
-                                                            e ->
-                                                                    e.getKey()
-                                                                            .startsWith(
-                                                                                    SINK_WRITE_QPS
-                                                                                            + "#"))
-                                                    .mapToLong(Map.Entry::getValue)
-                                                    .sum())
-                            < totalCount.get(SINK_WRITE_QPS) * 0.02);
-            Assertions.assertTrue(
-                    Math.abs(
-                                    totalCount.get(SOURCE_RECEIVED_BYTES_PER_SECONDS)
-                                            - tableCount.entrySet().stream()
-                                                    .filter(
-                                                            e ->
-                                                                    e.getKey()
-                                                                            .startsWith(
-                                                                                    SOURCE_RECEIVED_BYTES_PER_SECONDS
-                                                                                            + "#"))
-                                                    .mapToLong(Map.Entry::getValue)
-                                                    .sum())
-                            < totalCount.get(SOURCE_RECEIVED_BYTES_PER_SECONDS) * 0.02);
-            Assertions.assertTrue(
-                    Math.abs(
-                                    totalCount.get(SINK_WRITE_BYTES_PER_SECONDS)
-                                            - tableCount.entrySet().stream()
-                                                    .filter(
-                                                            e ->
-                                                                    e.getKey()
-                                                                            .startsWith(
-                                                                                    SINK_WRITE_BYTES_PER_SECONDS
-                                                                                            + "#"))
-                                                    .mapToLong(Map.Entry::getValue)
-                                                    .sum())
-                            < totalCount.get(SINK_WRITE_BYTES_PER_SECONDS) * 0.02);
+            // Every rate is a double sampled from its own meter, so a table's rate and its part
+            // of the total differ slightly. Add them up unrounded: truncating each value first
+            // turns a gap of 0.01 into 1 when the two lie on either side of a whole number.
+            assertTableRatesAddUp(jobMetricsStr, SOURCE_RECEIVED_QPS);
+            assertTableRatesAddUp(jobMetricsStr, SINK_WRITE_QPS);
+            assertTableRatesAddUp(jobMetricsStr, SOURCE_RECEIVED_BYTES_PER_SECONDS);
+            assertTableRatesAddUp(jobMetricsStr, SINK_WRITE_BYTES_PER_SECONDS);
 
         } catch (ExecutionException | InterruptedException | JsonProcessingException e) {
             throw new RuntimeException(e);
@@ -759,5 +765,23 @@ public class SeaTunnelClientTest {
     @AfterAll
     public static void after() {
         INSTANCE.shutdown();
+    }
+
+    /** Asserts that the per-table values of a rate metric add up to its total within 2%. */
+    private static void assertTableRatesAddUp(JsonNode metrics, String rate) {
+        double total = sumOfValues(metrics, name -> name.equals(rate));
+        double tables = sumOfValues(metrics, name -> name.startsWith(rate + "#"));
+        Assertions.assertTrue(
+                Math.abs(total - tables) < total * 0.02,
+                String.format("%s: total %s, sum of the tables %s", rate, total, tables));
+    }
+
+    private static double sumOfValues(JsonNode metrics, Predicate<String> names) {
+        return StreamSupport.stream(
+                        Spliterators.spliteratorUnknownSize(metrics.fieldNames(), 0), false)
+                .filter(names)
+                .flatMap(name -> StreamSupport.stream(metrics.get(name).spliterator(), false))
+                .mapToDouble(value -> value.get("value").asDouble())
+                .sum();
     }
 }

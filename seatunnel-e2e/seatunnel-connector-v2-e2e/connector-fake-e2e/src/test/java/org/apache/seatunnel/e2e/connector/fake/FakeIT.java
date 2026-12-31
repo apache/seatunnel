@@ -41,6 +41,9 @@ public class FakeIT extends TestSuiteBase {
         Container.ExecResult fakeWithRange =
                 container.executeJob("/fake_to_assert_with_range.conf");
         Assertions.assertEquals(0, fakeWithRange.getExitCode());
+        Container.ExecResult scaledDouble =
+                container.executeJob("/fake_to_assert_with_double_scale.conf");
+        Assertions.assertEquals(0, scaledDouble.getExitCode(), scaledDouble.getStderr());
         Container.ExecResult fakeWithTemplate =
                 container.executeJob("/fake_to_assert_with_template.conf");
         Assertions.assertEquals(0, fakeWithTemplate.getExitCode());

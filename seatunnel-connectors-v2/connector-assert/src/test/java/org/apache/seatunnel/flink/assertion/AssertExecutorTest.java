@@ -31,6 +31,7 @@ import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.api.table.type.VectorType;
 import org.apache.seatunnel.connectors.seatunnel.assertion.excecutor.AssertExecutor;
 import org.apache.seatunnel.connectors.seatunnel.assertion.rule.AssertFieldRule;
 import org.apache.seatunnel.connectors.seatunnel.assertion.rule.AssertRuleParser;
@@ -63,6 +64,12 @@ public class AssertExecutorTest {
             new SeaTunnelRowType(
                     new String[] {"name", "age"},
                     new SeaTunnelDataType[] {BasicType.STRING_TYPE, BasicType.INT_TYPE});
+    private final SeaTunnelRowType oneInt =
+            new SeaTunnelRowType(new String[] {"a"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
+    private final SeaTunnelRowType twoInts =
+            new SeaTunnelRowType(
+                    new String[] {"a", "b"},
+                    new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.INT_TYPE});
     AssertExecutor assertExecutor = new AssertExecutor();
 
     @Test
@@ -275,6 +282,40 @@ public class AssertExecutorTest {
     }
 
     @Test
+    public void testNestedRowMissingField() {
+        assertNotNull(validateNestedRow(twoInts, oneInt, 1));
+    }
+
+    @Test
+    public void testNestedRowExtraField() {
+        assertNotNull(validateNestedRow(oneInt, twoInts, 1, 2));
+    }
+
+    @Test
+    public void testNestedRowMatchingFields() {
+        assertNull(validateNestedRow(twoInts, twoInts, 1, 2));
+    }
+
+    @Test
+    public void testNestedRowWrongFieldType() {
+        SeaTunnelRowType intAndString =
+                new SeaTunnelRowType(
+                        new String[] {"a", "b"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+        assertNotNull(validateNestedRow(twoInts, intAndString, 1, "2"));
+    }
+
+    private AssertFieldRule validateNestedRow(
+            SeaTunnelRowType expected, SeaTunnelRowType actual, Object... fields) {
+        AssertFieldRule rule = newFieldRule("x", AssertFieldRule.AssertRuleType.NOT_NULL);
+        rule.setFieldType(expected);
+        SeaTunnelRowType inputType =
+                new SeaTunnelRowType(new String[] {"x"}, new SeaTunnelDataType[] {actual});
+        SeaTunnelRow input = new SeaTunnelRow(new Object[] {new SeaTunnelRow(fields)});
+        return assertExecutor.fail(input, inputType, Collections.singletonList(rule)).orElse(null);
+    }
+
+    @Test
     public void testRowEqualsTo() {
         SeaTunnelRowType assertFieldType =
                 new SeaTunnelRowType(
@@ -331,6 +372,15 @@ public class AssertExecutorTest {
                 ConfigFactory.parseString("{equals_to = { k0 = v0 } }").getValue("equals_to"),
                 new MapType<String, String>(BasicType.STRING_TYPE, BasicType.STRING_TYPE),
                 map);
+    }
+
+    @Test
+    public void testSparseFloatVectorTypeCheck() {
+        Map<Integer, Float> vector = new HashMap<>();
+        vector.put(0, 0.1F);
+        vector.put(3, 0.5F);
+
+        assertFieldRuleNotNull(VectorType.VECTOR_SPARSE_FLOAT_TYPE, vector);
     }
 
     @Test

@@ -20,10 +20,12 @@ package org.apache.seatunnel.connectors.seatunnel.azurecosmosdb.source;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.event.EventListener;
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.source.Boundedness;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -32,12 +34,18 @@ import org.apache.seatunnel.connectors.seatunnel.azurecosmosdb.config.AzureCosmo
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 
 import com.azure.cosmos.models.FeedResponse;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -46,6 +54,147 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class AzureCosmosDBSourceReaderTest {
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @SuppressWarnings("unchecked")
+    public void testReaderResumesAfterFirstPollOrDirectRestore(boolean directRestore)
+            throws Exception {
+        SourceSplitEnumerator.Context<AzureCosmosDBSourceSplit> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.currentParallelism()).thenReturn(2);
+        Mockito.when(context.registeredReaders()).thenReturn(Set.of(0, 1));
+        AzureCosmosDBSourceState checkpoint;
+        try (AzureCosmosDBSourceSplitEnumerator original =
+                new AzureCosmosDBSourceSplitEnumerator(context, null)) {
+            original.run();
+            checkpoint = original.snapshotState(1L);
+        }
+        Assertions.assertFalse(checkpoint.isShouldEnumerate());
+        Assertions.assertTrue(checkpoint.getPendingSplits().isEmpty());
+
+        Mockito.clearInvocations(context);
+        RecordingCollector collector = new RecordingCollector();
+        RecordingReaderContext readerContext = new RecordingReaderContext();
+        FeedResponse<Object> page = Mockito.mock(FeedResponse.class);
+        Mockito.when(page.getResults()).thenReturn(Collections.singletonList(Map.of("id", "2")));
+        AzureCosmosDBSourceState completedCheckpoint;
+        List<AzureCosmosDBSourceSplit> completedSplits;
+        try (AzureCosmosDBSourceReader reader =
+                        new AzureCosmosDBSourceReader(
+                                readerContext, createConfig(1), createRowType()) {
+                            @Override
+                            FeedResponse<Object> fetchPage(String token) {
+                                Assertions.assertEquals("after-first-page", token);
+                                return page;
+                            }
+                        };
+                AzureCosmosDBSourceSplitEnumerator restored =
+                        new AzureCosmosDBSourceSplitEnumerator(context, roundTrip(checkpoint))) {
+            connect(context, reader);
+            List<AzureCosmosDBSourceSplit> splits =
+                    Collections.singletonList(new AzureCosmosDBSourceSplit(0, "after-first-page"));
+            if (directRestore) {
+                reader.addSplits(splits);
+            }
+            restored.registerReader(0);
+            restored.registerReader(1);
+            restored.run();
+            Mockito.verify(context).signalNoMoreSplits(1);
+            Mockito.verify(context, Mockito.never()).signalNoMoreSplits(0);
+            if (!directRestore) {
+                reader.pollNext(collector);
+                Assertions.assertEquals(0, readerContext.completions);
+                restored.addSplitsBack(splits, 0);
+            }
+            reader.pollNext(collector);
+            if (directRestore) {
+                Assertions.assertEquals(1, readerContext.requests);
+                restored.handleSplitRequest(0);
+            }
+            reader.pollNext(collector);
+            reader.pollNext(collector);
+            Assertions.assertEquals(Collections.singletonList("2"), collector.ids);
+            Assertions.assertEquals(1, readerContext.completions);
+            Mockito.verify(context).signalNoMoreSplits(0);
+            completedCheckpoint = restored.snapshotState(2L);
+            completedSplits = reader.snapshotState(2L);
+        }
+
+        // A completed scan must survive a second restore without querying the first page.
+        RecordingReaderContext completedContext = new RecordingReaderContext();
+        try (AzureCosmosDBSourceReader reader =
+                        new AzureCosmosDBSourceReader(
+                                completedContext, createConfig(1), createRowType());
+                AzureCosmosDBSourceSplitEnumerator restored =
+                        new AzureCosmosDBSourceSplitEnumerator(context, completedCheckpoint)) {
+            connect(context, reader);
+            restored.addSplitsBack(Collections.singletonList(roundTrip(completedSplits.get(0))), 0);
+            restored.registerReader(0);
+            restored.run();
+            reader.pollNext(collector);
+            Assertions.assertEquals(1, completedContext.completions);
+            Assertions.assertEquals(Collections.singletonList("2"), collector.ids);
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testLegacyEmptyCheckpointFinishesAndRejectsLateDelivery() throws Exception {
+        SourceSplitEnumerator.Context<AzureCosmosDBSourceSplit> context =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(context.currentParallelism()).thenReturn(1);
+        Mockito.when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        RecordingReaderContext readerContext = new RecordingReaderContext();
+        try (AzureCosmosDBSourceReader reader =
+                        new AzureCosmosDBSourceReader(
+                                readerContext, createConfig(1), createRowType());
+                AzureCosmosDBSourceSplitEnumerator restored =
+                        new AzureCosmosDBSourceSplitEnumerator(
+                                context,
+                                new AzureCosmosDBSourceState(false, Collections.emptyMap()))) {
+            connect(context, reader);
+            restored.registerReader(0);
+            restored.run();
+            reader.pollNext(new RecordingCollector());
+            Assertions.assertEquals(1, readerContext.completions);
+            AzureCosmosDBSourceSplit late = new AzureCosmosDBSourceSplit(0, "token");
+            Assertions.assertThrows(
+                    IllegalStateException.class,
+                    () -> restored.addSplitsBack(Collections.singletonList(late), 0));
+            Assertions.assertEquals(
+                    "token",
+                    restored.snapshotState(2L)
+                            .getPendingSplits()
+                            .get(0)
+                            .get(0)
+                            .getContinuationToken());
+        }
+    }
+
+    private static <T extends java.io.Serializable> T roundTrip(T state) throws Exception {
+        DefaultSerializer<T> serializer = new DefaultSerializer<>();
+        return serializer.deserialize(serializer.serialize(state));
+    }
+
+    private static void connect(
+            SourceSplitEnumerator.Context<AzureCosmosDBSourceSplit> context,
+            AzureCosmosDBSourceReader reader) {
+        Mockito.doAnswer(
+                        invocation -> {
+                            reader.addSplits(invocation.getArgument(1));
+                            return null;
+                        })
+                .when(context)
+                .assignSplit(Mockito.eq(0), Mockito.anyList());
+        Mockito.doAnswer(
+                        invocation -> {
+                            reader.handleNoMoreSplits();
+                            return null;
+                        })
+                .when(context)
+                .signalNoMoreSplits(0);
+    }
 
     @Test
     public void testUsesConfiguredQueryPageSize() {
@@ -167,9 +316,12 @@ public class AzureCosmosDBSourceReaderTest {
 
     private static class RecordingCollector implements Collector<SeaTunnelRow> {
         private final Object checkpointLock = new Object();
+        private final List<Object> ids = new ArrayList<>();
 
         @Override
-        public void collect(SeaTunnelRow record) {}
+        public void collect(SeaTunnelRow record) {
+            ids.add(record.getField(0));
+        }
 
         @Override
         public Object getCheckpointLock() {
@@ -178,6 +330,9 @@ public class AzureCosmosDBSourceReaderTest {
     }
 
     private static class RecordingReaderContext implements SourceReader.Context {
+        private int completions;
+        private int requests;
+
         @Override
         public int getIndexOfSubtask() {
             return 0;
@@ -189,10 +344,14 @@ public class AzureCosmosDBSourceReaderTest {
         }
 
         @Override
-        public void signalNoMoreElement() {}
+        public void signalNoMoreElement() {
+            completions++;
+        }
 
         @Override
-        public void sendSplitRequest() {}
+        public void sendSplitRequest() {
+            requests++;
+        }
 
         @Override
         public void sendSourceEventToEnumerator(SourceEvent sourceEvent) {}

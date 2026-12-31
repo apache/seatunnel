@@ -25,10 +25,13 @@ import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnecto
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorException;
 
 import org.apache.paimon.CoreOptions;
+import org.apache.paimon.schema.SchemaManager;
+import org.apache.paimon.table.FileStoreTable;
 
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -96,6 +99,58 @@ public class PaimonSinkConfig extends PaimonConfig {
                 writeProps.getOrDefault(
                         PaimonSinkOptions.CHANGELOG_TMP_PATH, System.getProperty("java.io.tmpdir"));
         this.branch = readonlyConfig.get(PaimonSinkOptions.BRANCH);
+    }
+
+    /**
+     * Overlay runtime dynamic options from {@code paimon.table.write-props} onto a loaded Paimon
+     * table, skipping immutable table-creation options via {@link
+     * SchemaManager#checkAlterTableOption}.
+     */
+    public FileStoreTable applyDynamicWriteProps(FileStoreTable table) {
+        if (table == null || this.writeProps == null || this.writeProps.isEmpty()) {
+            return table;
+        }
+        Map<String, String> dynamicProps = new HashMap<>();
+        List<String> skippedKeys = new ArrayList<>();
+        Map<String, String> tableOptions = table.options();
+        for (Map.Entry<String, String> entry : this.writeProps.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            if (isNonDynamicOption(key, tableOptions.get(key), value)) {
+                skippedKeys.add(key);
+                continue;
+            }
+            dynamicProps.put(key, value);
+        }
+        if (!skippedKeys.isEmpty()) {
+            log.info(
+                    "Skipping non-dynamic write-props {} on existing Paimon table '{}'.",
+                    skippedKeys,
+                    table.name());
+        }
+        if (dynamicProps.isEmpty()) {
+            return table;
+        }
+        log.info(
+                "Applying runtime write-props {} to Paimon table '{}'.",
+                dynamicProps.keySet(),
+                table.name());
+        return (FileStoreTable) table.copy(dynamicProps);
+    }
+
+    private static boolean isNonDynamicOption(String key, String existingValue, String newValue) {
+        // Keep existing PaimonSinkWriter contract: changelog-producer uses the table's setting,
+        // and changelog-tmp-path is a SeaTunnel-local IOManager setting rather than a Paimon key.
+        if (CoreOptions.CHANGELOG_PRODUCER.key().equals(key)
+                || PaimonSinkOptions.CHANGELOG_TMP_PATH.equals(key)) {
+            return true;
+        }
+        try {
+            SchemaManager.checkAlterTableOption(key, existingValue, newValue, true);
+            return false;
+        } catch (UnsupportedOperationException e) {
+            return true;
+        }
     }
 
     /**

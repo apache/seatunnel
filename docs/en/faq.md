@@ -10,8 +10,8 @@ Use these entry points first:
 
 ## What data sources and destinations does SeaTunnel support?
 SeaTunnel supports various data sources and destinations. You can find a detailed list on the following list:
-- Supported data sources (Source): [Source List](./connectors/source)
-- Supported data destinations (Sink): [Sink List](./connectors/sink)
+- Supported data sources (Source): [Source List](./connectors/source-overview.md)
+- Supported data destinations (Sink): [Sink List](./connectors/sink-overview.md)
 
 ## Does SeaTunnel support batch and streaming processing?
 SeaTunnel supports both batch and streaming processing modes. You can select the appropriate mode based on your specific business scenarios and needs. Batch processing is suitable for scheduled data integration tasks, while streaming processing is ideal for real-time integration and Change Data Capture (CDC).
@@ -20,7 +20,7 @@ SeaTunnel supports both batch and streaming processing modes. You can select the
 Spark and Flink are not mandatory. SeaTunnel supports Zeta, Spark, and Flink as integration engines, allowing you to choose one based on your needs. The community highly recommends Zeta, a new generation high-performance integration engine specifically designed for integration scenarios. Zeta is affectionately called "Ultraman Zeta" by community users! The community offers extensive support for Zeta, making it the most feature-rich option.
 
 ## What data transformation functions does SeaTunnel provide?
-SeaTunnel supports multiple data transformation functions, including field mapping, data filtering, data format conversion, and more. You can implement data transformations through the `transform` module in the configuration file. For more details, refer to the SeaTunnel [Transform Documentation](./transforms).
+SeaTunnel supports multiple data transformation functions, including field mapping, data filtering, data format conversion, and more. You can implement data transformations through the `transform` module in the configuration file. For more details, refer to the SeaTunnel [Transform Documentation](./transforms/overview.md).
 
 ## Can SeaTunnel support custom data cleansing rules?
 Yes, SeaTunnel supports custom data cleansing rules. You can configure custom rules in the `transform` module, such as cleaning up dirty data, removing invalid records, or converting fields.
@@ -29,7 +29,7 @@ Yes, SeaTunnel supports custom data cleansing rules. You can configure custom ru
 SeaTunnel supports incremental data integration. For example, the CDC connector allows real-time capture of data changes, which is ideal for scenarios requiring real-time data integration.
 
 ## What CDC data sources are currently supported by SeaTunnel?
-SeaTunnel currently supports MongoDB CDC, MySQL CDC, OpenGauss CDC, Oracle CDC, PostgreSQL CDC, SQL Server CDC, TiDB CDC, DB2 CDC, OceanBase CDC, Vitess CDC, and more. For more details, refer to the [Source List](./connectors/source).
+SeaTunnel currently supports MongoDB CDC, MySQL CDC, OpenGauss CDC, Oracle CDC, PostgreSQL CDC, SQL Server CDC, TiDB CDC, DB2 CDC, OceanBase CDC, Vitess CDC, and more. For more details, refer to the [Source List](./connectors/source-overview.md).
 
 ## How do I enable permissions required for SeaTunnel CDC integration?
 Please refer to the official SeaTunnel documentation for the necessary steps to enable permissions for each connector’s CDC functionality.

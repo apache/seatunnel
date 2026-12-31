@@ -35,6 +35,7 @@ import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.core.starter.exception.TaskExecuteException;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelFactoryDiscovery;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelTransformPluginDiscovery;
+import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionControlMessage;
 
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.flink.api.common.functions.AbstractRichFunction;
@@ -43,6 +44,7 @@ import org.apache.flink.api.common.functions.MapFunction;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
 import org.apache.flink.streaming.api.operators.StreamMap;
 import org.apache.flink.util.Collector;
 
@@ -140,7 +142,10 @@ public class TransformExecuteProcessor
 
                 transform.setJobContext(jobContext);
                 DataStream<SeaTunnelRow> inputStream =
-                        flinkTransform(transform, stream.getDataStream());
+                        flinkTransform(
+                                transform,
+                                stream.getDataStream(),
+                                stream.isSchemaEvolutionEnabled());
                 String pluginOutputIdentifier =
                         ReadonlyConfig.fromConfig(pluginConfig).get(PLUGIN_OUTPUT);
                 // TODO transform support multi tables
@@ -149,7 +154,8 @@ public class TransformExecuteProcessor
                         new DataStreamTableInfo(
                                 inputStream,
                                 transform.getProducedCatalogTables(),
-                                pluginOutputIdentifier));
+                                pluginOutputIdentifier,
+                                stream.isSchemaEvolutionEnabled()));
             } catch (Exception e) {
                 throw new TaskExecuteException(
                         String.format(
@@ -163,20 +169,42 @@ public class TransformExecuteProcessor
 
     protected DataStream<SeaTunnelRow> flinkTransform(
             SeaTunnelTransform transform, DataStream<SeaTunnelRow> stream) {
+        return flinkTransform(transform, stream, false);
+    }
+
+    protected DataStream<SeaTunnelRow> flinkTransform(
+            SeaTunnelTransform transform,
+            DataStream<SeaTunnelRow> stream,
+            boolean preserveUpstreamParallelism) {
+        int upstreamParallelism = stream.getParallelism();
+        boolean alignParallelism = preserveUpstreamParallelism && upstreamParallelism > 0;
         if (transform instanceof SeaTunnelFlatMapTransform) {
-            return stream.flatMap(
-                    new ArrayFlatMap(transform), TypeInformation.of(SeaTunnelRow.class));
+            SingleOutputStreamOperator<SeaTunnelRow> flatMapped =
+                    stream.flatMap(
+                            new ArrayFlatMap(transform), TypeInformation.of(SeaTunnelRow.class));
+            if (alignParallelism) {
+                flatMapped.setParallelism(upstreamParallelism);
+            }
+            return flatMapped;
         }
 
-        return stream.transform(
+        SingleOutputStreamOperator<SeaTunnelRow> mapped =
+                stream.transform(
                         String.format("%s-Transform", transform.getPluginName()),
                         TypeInformation.of(SeaTunnelRow.class),
                         new StreamMap<>(
                                 flinkRuntimeEnvironment
                                         .getStreamExecutionEnvironment()
-                                        .clean(new TransformMapFunction(transform))))
-                // null value shouldn't be passed to downstream
-                .filter(Objects::nonNull);
+                                        .clean(new TransformMapFunction(transform))));
+        if (alignParallelism) {
+            mapped.setParallelism(upstreamParallelism);
+        }
+        // null value shouldn't be passed to downstream
+        SingleOutputStreamOperator<SeaTunnelRow> filtered = mapped.filter(Objects::nonNull);
+        if (alignParallelism) {
+            filtered.setParallelism(upstreamParallelism);
+        }
+        return filtered;
     }
 
     /**
@@ -218,6 +246,22 @@ public class TransformExecuteProcessor
         }
     }
 
+    static SeaTunnelRow mapRow(SeaTunnelTransform transform, SeaTunnelRow row) {
+        if (SchemaEvolutionControlMessage.isSchemaBroadcast(row)) {
+            if (SchemaEvolutionControlMessage.isFilteredSchemaChange(row)) {
+                return row;
+            }
+            return SchemaEvolutionControlMessage.transformedSchemaChangeRow(
+                    row,
+                    transform.mapSchemaChangeEvent(
+                            SchemaEvolutionControlMessage.schemaChangeEvent(row)));
+        }
+
+        SeaTunnelRow mappedRow = ((SeaTunnelMapTransform<SeaTunnelRow>) transform).map(row);
+        SchemaEvolutionControlMessage.copyRequiredSchemaChange(row, mappedRow);
+        return mappedRow;
+    }
+
     /** Lifecycle-aware adapter for map transforms. */
     static class TransformMapFunction extends LifecycleAwareTransformFunction
             implements MapFunction<SeaTunnelRow, SeaTunnelRow> {
@@ -228,7 +272,7 @@ public class TransformExecuteProcessor
 
         @Override
         public SeaTunnelRow map(SeaTunnelRow row) {
-            return ((SeaTunnelMapTransform<SeaTunnelRow>) transform).map(row);
+            return mapRow(transform, row);
         }
     }
 
@@ -242,10 +286,24 @@ public class TransformExecuteProcessor
 
         @Override
         public void flatMap(SeaTunnelRow row, Collector<SeaTunnelRow> collector) {
+            if (SchemaEvolutionControlMessage.isSchemaBroadcast(row)) {
+                if (SchemaEvolutionControlMessage.isFilteredSchemaChange(row)) {
+                    collector.collect(row);
+                } else {
+                    collector.collect(
+                            SchemaEvolutionControlMessage.transformedSchemaChangeRow(
+                                    row,
+                                    transform.mapSchemaChangeEvent(
+                                            SchemaEvolutionControlMessage.schemaChangeEvent(row))));
+                }
+                return;
+            }
+
             List<SeaTunnelRow> rows =
                     ((SeaTunnelFlatMapTransform<SeaTunnelRow>) transform).flatMap(row);
             if (CollectionUtils.isNotEmpty(rows)) {
                 for (SeaTunnelRow rowResult : rows) {
+                    SchemaEvolutionControlMessage.copyRequiredSchemaChange(row, rowResult);
                     collector.collect(rowResult);
                 }
             }

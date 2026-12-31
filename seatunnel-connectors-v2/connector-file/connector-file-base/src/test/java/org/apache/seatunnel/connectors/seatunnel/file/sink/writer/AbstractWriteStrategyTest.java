@@ -42,8 +42,11 @@ import org.mockito.Mockito;
 import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -178,6 +181,130 @@ class AbstractWriteStrategyTest {
     }
 
     @Test
+    void generatorPartitionDirWithNullPartitionValue() {
+        TestTextWriteStrategy writeStrategy =
+                new TestTextWriteStrategy(
+                        newPartitionedFileSinkConfig(newPartitionRowType(), null));
+
+        LinkedHashMap<String, List<String>> partitionDirAndValues =
+                writeStrategy.generatorPartitionDir(new SeaTunnelRow(new Object[] {1, null}));
+
+        Assertions.assertEquals(
+                Collections.singletonList("c_null=null"),
+                new ArrayList<>(partitionDirAndValues.keySet()));
+        Assertions.assertEquals(
+                Collections.singletonList("null"), partitionDirAndValues.get("c_null=null"));
+    }
+
+    @Test
+    void generatorPartitionDirWithNullPartitionValueAndExpression() {
+        // "${k0}/${v0}" renders differently from the default branch on purpose: if the expression
+        // were ignored, the directory would be "c_null=null" and the assertion below would fail.
+        TestTextWriteStrategy writeStrategy =
+                new TestTextWriteStrategy(
+                        newPartitionedFileSinkConfig(newPartitionRowType(), "${k0}/${v0}"));
+
+        LinkedHashMap<String, List<String>> partitionDirAndValues =
+                writeStrategy.generatorPartitionDir(new SeaTunnelRow(new Object[] {1, null}));
+
+        Assertions.assertEquals(
+                Collections.singletonList("c_null/null"),
+                new ArrayList<>(partitionDirAndValues.keySet()));
+        Assertions.assertEquals(
+                Collections.singletonList("null"), partitionDirAndValues.get("c_null/null"));
+    }
+
+    @Test
+    void generatorPartitionDirKeepsNonNullPartitionValue() {
+        TestTextWriteStrategy writeStrategy =
+                new TestTextWriteStrategy(
+                        newPartitionedFileSinkConfig(newPartitionRowType(), null));
+
+        LinkedHashMap<String, List<String>> partitionDirAndValues =
+                writeStrategy.generatorPartitionDir(new SeaTunnelRow(new Object[] {1, "alice"}));
+
+        Assertions.assertEquals(
+                Collections.singletonList("c_null=alice"),
+                new ArrayList<>(partitionDirAndValues.keySet()));
+        Assertions.assertEquals(
+                Collections.singletonList("alice"), partitionDirAndValues.get("c_null=alice"));
+    }
+
+    @Test
+    void shouldReuseOneFilePathForAllRowsOfANonPartitionedTable() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "name"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+        TestTextWriteStrategy writeStrategy =
+                Mockito.spy(new TestTextWriteStrategy(newTextFileSinkConfig(rowType)));
+        writeStrategy.setTransactionContext(JOB_ID, UUID_PREFIX);
+        writeStrategy.beginTransaction(1L);
+
+        String firstFilePath =
+                writeStrategy.getOrCreateFilePathBeingWritten(
+                        new SeaTunnelRow(new Object[] {1, "alice"}));
+        String secondFilePath =
+                writeStrategy.getOrCreateFilePathBeingWritten(
+                        new SeaTunnelRow(new Object[] {2, "bob"}));
+
+        Assertions.assertEquals(firstFilePath, secondFilePath);
+        Assertions.assertEquals(writeStrategy.createFilePathWithoutPartition(), firstFilePath);
+        Assertions.assertEquals(
+                String.join(
+                        File.separator,
+                        newTransactionPath().transactionDir,
+                        FileBaseSinkOptions.NON_PARTITION,
+                        "T_job-1_uuid-1_0_1_0.txt"),
+                firstFilePath);
+        // The partition directory is a constant for such a table: deriving it from the row would
+        // allocate a map, a key-set array and a key string per written row for nothing.
+        Mockito.verify(writeStrategy, Mockito.never()).generatorPartitionDir(Mockito.any());
+    }
+
+    @Test
+    void shouldResolveOneFilePathPerPartitionValue() {
+        TestTextWriteStrategy writeStrategy =
+                Mockito.spy(
+                        new TestTextWriteStrategy(
+                                newPartitionedFileSinkConfig(newPartitionRowType(), null)));
+        writeStrategy.setTransactionContext(JOB_ID, UUID_PREFIX);
+        writeStrategy.beginTransaction(1L);
+
+        String aliceFilePath =
+                writeStrategy.getOrCreateFilePathBeingWritten(
+                        new SeaTunnelRow(new Object[] {1, "alice"}));
+        String bobFilePath =
+                writeStrategy.getOrCreateFilePathBeingWritten(
+                        new SeaTunnelRow(new Object[] {2, "bob"}));
+        String aliceAgain =
+                writeStrategy.getOrCreateFilePathBeingWritten(
+                        new SeaTunnelRow(new Object[] {3, "alice"}));
+
+        Assertions.assertNotEquals(aliceFilePath, bobFilePath);
+        Assertions.assertEquals(aliceFilePath, aliceAgain);
+        Assertions.assertTrue(aliceFilePath.contains("c_null=alice"), aliceFilePath);
+        Assertions.assertTrue(bobFilePath.contains("c_null=bob"), bobFilePath);
+        // Partitioned tables still derive the directory from each row.
+        Mockito.verify(writeStrategy, Mockito.times(3)).generatorPartitionDir(Mockito.any());
+    }
+
+    @Test
+    void shouldKeepAnOverriddenPartitionDirGeneratorOnTheUnpartitionedPath() {
+        TestWriteStrategy plain =
+                new TestWriteStrategy(newTextFileSinkConfig(newPartitionRowType()));
+        Assertions.assertTrue(
+                plain.canSkipPartitionDirGeneration(),
+                "the default generator maps an unpartitioned row to one directory");
+
+        CustomPartitionDirStrategy custom =
+                new CustomPartitionDirStrategy(newTextFileSinkConfig(newPartitionRowType()));
+        Assertions.assertFalse(
+                custom.canSkipPartitionDirGeneration(),
+                "a subclass that derives its own partition directory must still be called");
+    }
+
+    @Test
     void shouldNotCloseOrcWriterWhileWriteIsInProgress() throws Exception {
         assertCloseWaitsForColumnarWrite(Mockito.spy(new OrcWriteStrategy(newFileSinkConfig())));
     }
@@ -258,6 +385,26 @@ class AbstractWriteStrategyTest {
         return fileSinkConfig;
     }
 
+    private static SeaTunnelRowType newPartitionRowType() {
+        return new SeaTunnelRowType(
+                new String[] {"id", "c_null"},
+                new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.STRING_TYPE});
+    }
+
+    private static FileSinkConfig newPartitionedFileSinkConfig(
+            SeaTunnelRowType rowType, String partitionDirExpression) {
+        Map<String, Object> writeConfig = new HashMap<>();
+        writeConfig.put("tmp_path", TMP_PATH);
+        writeConfig.put("path", "/tmp/seatunnel-target");
+        writeConfig.put("file_format_type", FileFormat.TEXT.name());
+        writeConfig.put("partition_by", Collections.singletonList("c_null"));
+        if (partitionDirExpression != null) {
+            writeConfig.put("partition_dir_expression", partitionDirExpression);
+        }
+        return new FileSinkConfig(
+                ReadonlyConfig.fromConfig(ConfigFactory.parseMap(writeConfig)), rowType);
+    }
+
     private static FileSinkConfig newTextFileSinkConfig(SeaTunnelRowType rowType) {
         Map<String, Object> writeConfig = new HashMap<>();
         writeConfig.put("tmp_path", TMP_PATH);
@@ -315,6 +462,20 @@ class AbstractWriteStrategyTest {
 
         @Override
         public void finishAndCloseFile() {}
+    }
+
+    private static class CustomPartitionDirStrategy extends TestWriteStrategy {
+
+        private CustomPartitionDirStrategy(FileSinkConfig fileSinkConfig) {
+            super(fileSinkConfig);
+        }
+
+        @Override
+        public LinkedHashMap<String, List<String>> generatorPartitionDir(SeaTunnelRow row) {
+            LinkedHashMap<String, List<String>> directories = new LinkedHashMap<>(1);
+            directories.put("custom", Collections.emptyList());
+            return directories;
+        }
     }
 
     private static class TestTextWriteStrategy extends TextWriteStrategy {

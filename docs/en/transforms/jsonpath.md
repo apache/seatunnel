@@ -1,292 +1,250 @@
 # JsonPath
 
-> JsonPath transform plugin
+> JSON path extraction transform plugin
+
+## Support Those Engines
+
+> SeaTunnel Zeta<br/>
+> Flink<br/>
+> Spark<br/>
 
 ## Description
 
-> Support use jsonpath select data
+JsonPath extracts values from JSON data in a specified input field and appends them as output fields of the specified types (replacing an existing field if the destination name already exists). Each extraction rule specifies a source field, a JSONPath expression, and a destination field. For example, it can extract a user ID from an event payload for use by subsequent transforms or sinks. JsonPath supports multi-table configuration. See [Multi-Table Configuration](#multi-table-configuration).
 
 ## Options
 
-| name                 | type  | required | default value |
-|----------------------|-------|----------|---------------|
-| columns              | Array | Yes      |               |
-| row_error_handle_way | Enum  | No       | FAIL          |
+| Name | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| columns | Array&lt;Map&gt; | Conditional | - | Transform-level extraction rules mapping JSONPath expressions to output fields. |
+| row_error_handle_way | Enum | No | `FAIL` | Determines how to handle a row when the failing column has no explicit policy. |
+| table_match_regex | String | No | `.*` | Regular expression for upstream table paths to which the transform-level rule applies. |
+| table_transform | Array&lt;Map&gt; | No | `[]` | Complete per-table extraction rules. See [Multi-Table Transform](transform-multi-table.md). |
+| rule_match_mode | Enum | No | `FIRST_MATCH` | Determines how multiple `table_transform` entries with the same `table_path` are matched. |
+| common options | - | No | - | Common transform parameters. See [Transform Plugin](common-options/common-options.md). |
 
-### common options [string]
+:::caution
 
-Transform plugin common parameters, please refer to [Transform Plugin](common-options/common-options.md) for details
+A non-empty transform-level `columns` list is required when `table_transform` is omitted or set to `[]`. The transform-level `columns` can be omitted when `table_transform` is non-empty. Each per-table rule and any configured transform-level rule must contain a non-empty `columns` list.
+
+:::
+
+### columns [Array&lt;Map&gt;]
+
+Extraction rules. Each entry reads an input field and extracts one or more values from it.
+
+| Name | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| src_field | String | Yes | - | Existing input field containing JSON data. |
+| path | String or Array&lt;String&gt; | Yes | - | A JSONPath expression or an array of expressions. |
+| dest_field | String or Array&lt;String&gt; | Yes | - | An output field name or an array of names. |
+| dest_type | String or Array&lt;String&gt; | Optional for a single output | `string` | SeaTunnel type of each output field. |
+| column_error_handle_way | Enum | No | - | Error policy for the output fields of this entry. Inherits the row policy when omitted. |
+
+- `src_field` supports `STRING`, `BYTES`, `ARRAY`, `MAP`, and `ROW`. A `ROW` is read as an array in schema field order. For example, `$[0]` selects the first field.
+- `path`, `dest_field`, and `dest_type` correspond by position. For multiple output fields, all three must be arrays of equal length. For example, to extract two values from `payload`, set `path = ["$.user.id", "$.user.name"]`, `dest_field = ["user_id", "user_name"]`, and `dest_type = ["int", "string"]`. See [Schema Feature](../introduction/concepts/schema-feature.md) for supported type syntax.
+- `column_error_handle_way` takes precedence over the row policy. Available values are `FAIL` (fails the job), `SKIP` (sets the failing destination field to `null`), and `SKIP_ROW` (discards the entire row). See [Configure Error Data Handling](#configure-error-data-handling) for applicable errors.
 
 ### row_error_handle_way [Enum]
 
-This option is used to specify the processing method when an error occurs in the row, the default value is `FAIL`.
+Row-level error policy. Available values are `FAIL` (the default, fails the job) and `SKIP` (discards the failing row). Applies when the failing column has no `column_error_handle_way` configured.
 
-- FAIL: When `FAIL` is selected, data format error will block and an exception will be thrown.
-- SKIP: When `SKIP` is selected, data format error will skip this row data.
-- ROUTE_TO_TABLE: not implemented by the JsonPath transform yet. The value can be configured, but its actual behavior is identical to `FAIL`: rows that fail to parse make the job fail and are not routed to an error table.
+:::info
 
-This applies to path-reading errors and recognized data-conversion failures when no
-column policy is configured. `ROUTE_TO_TABLE` is not supported by JsonPath: it does
-not route errors and fails when selected for a failing value. See
-[Configure error data handle way](#configure-error-data-handle-way) for precedence and examples.
+The configuration accepts `ROUTE_TO_TABLE`. If this policy applies to an error, JsonPath propagates the error without routing the record. Valid rows are processed as usual.
 
-### columns [array]
+:::
 
-#### option
+### table_match_regex [String]
 
-| name                    | type            | required | default value |
-|-------------------------|-----------------|----------|---------------|
-| src_field               | String          | Yes      |               |
-| dest_field              | String or Array | Yes      |               |
-| path                    | String or Array | Yes      |               |
-| dest_type               | String or Array | No       | String        |
-| column_error_handle_way | Enum            | No       |               |
+Regular expression matched against upstream table paths. The transform-level rule (`columns` outside `table_transform`) applies only to matching tables. The default `.*` matches all tables.
 
-#### src_field
+Tables with an exact match in `table_transform` use the per-table rule first and are unaffected by this regular expression.
 
-> the json source field you want to parse
+### table_transform [Array&lt;Map&gt;]
 
-Support SeatunnelDateType
+Per-table extraction rules. Each entry must contain a non-blank `table_path` and a non-empty `columns` list. The `table_path` must exactly match the actual full upstream table path, such as `databaseName.tableName` or `databaseName.schemaName.tableName`. If the upstream table path contains only a table name, use that name, such as `orders`.
 
-* STRING
-* BYTES
-* ARRAY
-* MAP
-* ROW
+A per-table rule can set its own `row_error_handle_way`, which defaults to `FAIL` when omitted. When a table has a matching entry in `table_transform`, the transform-level rule does not apply to that table. See [Multi-Table Configuration](#multi-table-configuration).
 
-#### dest_field
+### rule_match_mode [Enum]
 
-> after use jsonpath output field
+Controls how multiple `table_transform` entries with the same `table_path` are processed:
 
-This can be a single field name or an array of field names when extracting multiple values from the same source field.
+- `FIRST_MATCH`: Applies only the first matching rule in list order.
+- `ALL_MATCH`: Applies all matching rules in list order, passing each rule's output to the next rule.
 
-#### dest_type
+If `rule_match_mode` is not explicitly set, duplicate `table_path` entries are rejected. When multiple entries use the same `table_path`, explicitly set `FIRST_MATCH` or `ALL_MATCH`.
 
-> the type of dest field
+### common options
 
-This can be a single type or an array of types. If omitted for a single output field, the default type is `string`.
+For common transform parameters, see [Transform Plugin](common-options/common-options.md).
 
-#### path
+## Multi-Table Configuration
 
-> Jsonpath
+When the upstream source outputs multiple tables, SeaTunnel selects matching rules independently for each table:
 
-This can be a single JSONPath expression or an array of JSONPath expressions.
+1. **Per-table rules take precedence**: If the table path matches a `table_transform` entry, use that per-table rule.
+2. **Then match the transform-level rule**: Otherwise, if transform-level `columns` is configured and the table path matches `table_match_regex`, use the transform-level rule.
+3. **Pass through the remaining tables**: Tables matching neither rule retain their original schema and rows and pass directly downstream.
 
-#### column_error_handle_way [Enum]
+See [Multi-Table Transform](transform-multi-table.md) for shared configuration details.
 
-This option is used to specify the processing method when an error occurs in the column.
+## Example
 
-- FAIL: When `FAIL` is selected, data format error will block and an exception will be thrown.
-- SKIP: When `SKIP` is selected, data format error will skip this column data.
-- SKIP_ROW: When `SKIP_ROW` is selected, data format error will skip this row data.
+### Multiple tables
 
-These policies also apply to recognized data-conversion failures, such as an invalid
-date or number. Column `SKIP` sets the destination field to `null`, not the whole row.
-`ROUTE_TO_TABLE` is not supported. See
-[Configure error data handle way](#configure-error-data-handle-way) for policy precedence and limits.
+Both input tables have a `STRING` field named `payload`:
 
-## Read Json Example
+| Table | payload |
+| --- | --- |
+| `demo.orders` | `{"user":{"id":42,"name":"Ada"}}` |
+| `demo.refunds` | `{"user":{"id":7,"name":"Lin"}}` |
 
-The data read from source is a table like this json:
+#### 1. Transform-level rule only
 
-```json
-{
-  "data": {
-    "c_string": "this is a string",
-    "c_boolean": true,
-    "c_integer": 42,
-    "c_float": 3.14,
-    "c_double": 3.14,
-    "c_decimal": 10.55,
-    "c_date": "2023-10-29",
-    "c_datetime": "16:12:43.459",
-    "c_array":["item1", "item2", "item3"],
-    "c_map_array": [{"c_string_1":"c_string_1","c_string_2":"c_string_2","c_string_3":"c_string_3"},{"c_string_1":"c_string_1","c_string_2":"c_string_2","c_string_3":"c_string_3"}]
+Save the following batch configuration as `jsonpath.conf`. Run `bin/seatunnel.sh --config jsonpath.conf -e local` from the SeaTunnel installation directory. The default `table_match_regex` (`.*`) makes both tables use the same extraction rule:
+
+```hocon
+env {
+  job.mode = "BATCH"
+  parallelism = 1
+}
+
+source {
+  FakeSource {
+    tables_configs = [
+      {
+        schema {
+          table = "demo.orders"
+          fields { payload = string }
+        }
+        rows = [
+          { kind = INSERT, fields = ["""{"user":{"id":42,"name":"Ada"}}"""] }
+        ]
+      },
+      {
+        schema {
+          table = "demo.refunds"
+          fields { payload = string }
+        }
+        rows = [
+          { kind = INSERT, fields = ["""{"user":{"id":7,"name":"Lin"}}"""] }
+        ]
+      }
+    ]
   }
+}
+
+transform {
+  JsonPath {
+    columns = [
+      { src_field = "payload", path = "$.user.id", dest_field = "user_id", dest_type = "int" }
+    ]
+  }
+}
+
+sink {
+  Console {}
 }
 ```
 
-Assuming we want to use JsonPath to extract properties.
+Both tables retain the original `payload` field. The output is:
+
+| Table | Appended field |
+| --- | --- |
+| `demo.orders` | `user_id` (INT) = `42` |
+| `demo.refunds` | `user_id` (INT) = `7` |
+
+#### 2. Transform-level and per-table rules
+
+In the batch job above, replace the entire `transform` block with the following and run it again:
 
 ```hocon
 transform {
   JsonPath {
-    plugin_input = "fake"
-    plugin_output = "fake1"
     columns = [
-     {
-        "src_field" = "data"
-        "path" = "$.data.c_string"
-        "dest_field" = "c1_string"
-     },
-     {
-        "src_field" = "data"
-        "path" = "$.data.c_boolean"
-        "dest_field" = "c1_boolean"
-        "dest_type" = "boolean"
-     },
-     {
-        "src_field" = "data"
-        "path" = "$.data.c_integer"
-        "dest_field" = "c1_integer"
-        "dest_type" = "int"
-     },
-     {
-        "src_field" = "data"
-        "path" = "$.data.c_float"
-        "dest_field" = "c1_float"
-        "dest_type" = "float"
-     },
-     {
-        "src_field" = "data"
-        "path" = "$.data.c_double"
-        "dest_field" = "c1_double"
-        "dest_type" = "double"
-     },
+      { src_field = "payload", path = "$.user.id", dest_field = "user_id", dest_type = "int" }
+    ]
+    table_transform = [
       {
-         "src_field" = "data"
-         "path" = "$.data.c_decimal"
-         "dest_field" = "c1_decimal"
-         "dest_type" = "decimal(4,2)"
-      },
-      {
-         "src_field" = "data"
-         "path" = "$.data.c_date"
-         "dest_field" = "c1_date"
-         "dest_type" = "date"
-      },
-      {
-         "src_field" = "data"
-         "path" = "$.data.c_datetime"
-         "dest_field" = "c1_datetime"
-         "dest_type" = "time"
-      },
-      {
-         "src_field" = "data"
-         "path" = "$.data.c_array"
-         "dest_field" = "c1_array"
-         "dest_type" = "array<string>"        
-      },
-      {
-        "src_field" = "data"
-        "path" = "$.data.c_map_array"
-        "dest_field" = "c1_map_array"
-        "dest_type" = "array<map<string, string>>"
+        table_path = "demo.refunds"
+        columns = [
+          { src_field = "payload", path = "$.user.name", dest_field = "user_name" }
+        ]
       }
     ]
   }
 }
 ```
 
-The same result can be achieved with much simpler configuration using batch field extraction with array format:
+Both tables retain the original `payload` field. The output is:
+
+| Table | Appended field |
+| --- | --- |
+| `demo.orders` | `user_id` (INT) = `42` |
+| `demo.refunds` | `user_name` (STRING) = `"Lin"` |
+
+#### 3. Per-table rules only
+
+In the same batch job, replace the entire `transform` block with the following (omitting transform-level `columns`):
 
 ```hocon
 transform {
   JsonPath {
-    plugin_input = "fake"
-    plugin_output = "fake1"
-    columns = [
-     {
-        "src_field" = "data"
-        "path" = ["$.data.c_string", "$.data.c_boolean", "$.data.c_integer", "$.data.c_float", "$.data.c_double", "$.data.c_decimal", "$.data.c_date", "$.data.c_datetime", "$.data.c_array", "$.data.c_map_array"]
-        "dest_field" = ["c1_string", "c1_boolean", "c1_integer", "c1_float", "c1_double", "c1_decimal", "c1_date", "c1_datetime", "c1_array", "c1_map_array"]
-        "dest_type" = ["string", "boolean", "int", "float", "double", "decimal(4,2)", "date", "time", "array<string>", "array<map<string, string>>"]
-     }
+    table_transform = [
+      {
+        table_path = "demo.refunds"
+        columns = [
+          { src_field = "payload", path = "$.user.name", dest_field = "user_name" }
+        ]
+      }
     ]
   }
 }
 ```
 
-**Important:** When using batch field extraction, `path`, `dest_field`, and `dest_type` must have the same number of items. If you omit `dest_type`, the transform uses the single default type `string`, so multiple output fields should provide a `dest_type` array explicitly.
+The output is:
 
-Then the data result table `fake1` will like this
+| Table | Output fields |
+| --- | --- |
+| `demo.orders` | Original `payload` only |
+| `demo.refunds` | Original `payload` and `user_name` (STRING) = `"Lin"` |
 
-|             data             |    c1_string     | c1_boolean | c1_integer | c1_float | c1_double | c1_decimal |  c1_date   | c1_datetime  |          c1_array           |         c1_map_array         |
-|------------------------------|------------------|------------|------------|----------|-----------|------------|------------|--------------|-----------------------------|------------------------------|
-| too much content not to show | this is a string | true       | 42         | 3.14     | 3.14      | 10.55      | 2023-10-29 | 16:12:43.459 | ["item1", "item2", "item3"] | [{"c_string_1": "c_string_1", "c_string_2": "c_string_2", "c_string_3": "c_string_3"}, {"c_string_1": "c_string_1", "c_string_2": "c_string_2", "c_string_3": "c_string_3"}] |
+## Configure Error Data Handling
 
-## Read SeatunnelRow Example
+Configure `row_error_handle_way` and `column_error_handle_way` (both optional) to control how abnormal data is handled.
 
-Suppose a column in a row of data is of type SeatunnelRow and that the name of the column is col
+### Policy precedence and behavior
 
-<table>
-<tr><th colspan="2">SeatunnelRow(col)</th><th>other</th></tr>
-<tr><td>name</td><td>age</td><td>....</td></tr>
-<tr><td>a</td><td>18</td><td>....</td></tr>
-</table>
+- **Policy precedence**: An explicit column policy takes precedence over the row policy. For example, even when the row policy is `SKIP`, an error in a column configured with `column_error_handle_way = FAIL` fails the job.
+- **Actions**:
+  - Column `SKIP`: Sets the failing destination field to `null` and continues processing other columns in the row.
+  - Column `SKIP_ROW` / row `SKIP`: Discards the entire row.
+  - Column `FAIL` / row `FAIL` (default): Immediately fails the job.
+  - `ROUTE_TO_TABLE`: Propagates the error when this policy applies, without routing the record.
 
-The JsonPath transform converts the values of seatunnel into an array,
+### Scope and limitations
 
-```hocon
-transform {
-  JsonPath {
-    plugin_input = "fake"
-    plugin_output = "fake1"
-  
-    row_error_handle_way = FAIL
-    columns = [
-     {
-        "src_field" = "col"
-        "path" = "$[0]"
-        "dest_field" = "name"
-        "dest_type" = "string"
-     },
-     {
-        "src_field" = "col"
-        "path" = "$[1]"
-        "dest_field" = "age"
-        "dest_type" = "int"
-     }
-    ]
-  }
-}
-```
+- **Handled errors**: Applies only to JSONPath path-reading errors and recognized data conversion failures (including numbers, dates/times, binary data, and their nested conversions).
+- **Errors that cannot be skipped**: The following errors cannot be skipped through `SKIP` or `SKIP_ROW` and directly fail the job:
+  - Invalid configured JSONPath expressions.
+  - Unsupported type conversions, such as invalid `float_vector` structures or non-numeric vector elements.
+  - Unexpected programming errors, configuration errors, or fatal JVM errors.
 
-Then the data result table `fake1` will like this
+### Diagnostics and privacy protection
 
-|   col    | other | name | age |
-|----------|-------|------|-----|
-| ["a",18] | ...   | a    | 18  |
+To avoid exposing sensitive business data in logs, JsonPath error diagnostics and skip logs follow these rules:
 
+- **Redaction scope**: For path-reading errors and recognized value-conversion failures, JsonPath omits source records, extracted values, JSONPath expressions, and original exception details from its diagnostics and skip logs. If JsonPath throws an `ErrorDataTransformException` for a path-reading error, it attaches a sanitized `JsonPathException` as the cause. For a recognized value-conversion failure, it reports a separate sanitized diagnostic and leaves the cause unset. Unrecognized conversion exceptions and fatal errors propagate without redaction by JsonPath.
+- **Available diagnostic fields**:
+  - **Field identifiers**: Only safe source/destination field names are shown. Names outside `[A-Za-z_][A-Za-z0-9_]{0,63}` appear as `<redacted>`.
+  - **Column index (`column_index`)**: Starts at `0` and identifies the flattened output field position, including fields expanded from arrays in a single `columns` entry. It identifies the column even when its name is redacted.
+  - **Error category**: Path-reading errors report the exception type. Recognized conversion failures use error code `JSONPATH_ERROR_CODE-07`, the destination SQL type, and the generic `data conversion failure` category.
 
-## Configure error data handle way
+### Example: Skip an invalid converted value
 
-You can configure `row_error_handle_way` and `column_error_handle_way` to handle abnormal data. Both are optional.
-
-The policies apply to path-reading errors and recognized value-conversion failures
-(numbers, dates/times, binary data and their nested conversions). Column `SKIP`
-sets the failed destination field to `null` and continues processing other columns;
-column `SKIP_ROW` discards the row. Without a column policy, row `FAIL` or `SKIP`
-applies. An explicit column policy takes precedence, so column `FAIL` still fails
-when row `SKIP` is configured. `ROUTE_TO_TABLE` does not route records in this
-transform and propagates the failure when selected for the failing value.
-
-Unsupported conversions, unexpected programming/configuration failures and fatal
-JVM errors fail the task instead of being skipped. Recognized conversion failures
-use `JSONPATH_ERROR_CODE-07` with safe source/destination field identifiers, destination SQL
-type and the generic `data conversion failure` category, not a typed cause category.
-Invalid `float_vector` shapes and non-numeric vector elements currently use the
-shared converter's unsupported-type error and are not skippable by these policies.
-Conversion diagnostics and skip logs omit source
-records, extracted values, path expressions and original exceptions, which can
-contain private data, including literals in configured paths. Path-reading
-diagnostics and skip logs include only safe source/destination field identifiers
-and the exception type; field identifiers outside `[A-Za-z_][A-Za-z0-9_]{0,63}`
-are shown as `<redacted>`. They omit the source JSON, configured path and raw
-exception message. The zero-based `column_index` identifies the flattened output
-field position, including fields expanded from an array-valued `columns` entry,
-even when its name is redacted. For `FAIL`,
-`ErrorDataTransformException` retains a sanitized
-`JsonPathException` cause, not the original exception: preserving its message or
-stack trace could re-expose input data or a private path literal. This keeps the
-cause chain present but sacrifices the original cause subtype and stack detail.
-Invalid configured paths also fail the task with a sanitized exception, even
-under `SKIP`. Unexpected failures still propagate.
-
-### Skip an invalid converted value
-
-For input `{"amount":"invalid","description":"retained"}` in `json_data`, this
-configuration produces a null `amount` and preserves `description`:
+For input `{"amount":"invalid","description":"retained"}` in `json_data`, the following configuration sets `amount` to `null`, retains `description`, and lets the job continue:
 
 ```hocon
 transform {
@@ -300,90 +258,8 @@ transform {
 }
 ```
 
-### Skip error data rows
-
-Configure to skip row data with exceptions in any column
-
-```hocon
-transform {
-  JsonPath {
-
-    row_error_handle_way = SKIP
-    
-    columns = [
-     {
-        "src_field" = "json_data"
-        "path" = "$.f1"
-        "dest_field" = "json_data_f1"
-     },
-     {
-        "src_field" = "json_data"
-        "path" = "$.f2"
-        "dest_field" = "json_data_f2"
-     }
-    ]
-  }
-}
-```
-
-### Skip error data column
-
-Configure only `json_data_f1` column data exceptions to skip and fill in null values, other column data exceptions will continue to throw exception interrupt handlers
-
-
-```hocon
-transform {
-  JsonPath {
-
-    row_error_handle_way = FAIL
-    
-    columns = [
-     {
-        "src_field" = "json_data"
-        "path" = "$.f1"
-        "dest_field" = "json_data_f1"
-        
-        "column_error_handle_way" = "SKIP"
-     },
-     {
-        "src_field" = "json_data"
-        "path" = "$.f2"
-        "dest_field" = "json_data_f2"
-     }
-    ]
-  }
-}
-```
-
-### Skip the row for specified column error
-
-Configure to skip the row of data only for `json_data_f1` column data exceptions, and continue to throw exceptions to interrupt the handler for other column data exceptions
-
-
-```hocon
-transform {
-  JsonPath {
-
-    row_error_handle_way = FAIL
-    
-    columns = [
-     {
-        "src_field" = "json_data"
-        "path" = "$.f1"
-        "dest_field" = "json_data_f1"
-        
-        "column_error_handle_way" = "SKIP_ROW"
-     },
-     {
-        "src_field" = "json_data"
-        "path" = "$.f2"
-        "dest_field" = "json_data_f2"
-     }
-    ]
-  }
-}
-```
-
 ## Changelog
 
-* Add JsonPath Transform
+### New version
+
+- Add JsonPath Transform
