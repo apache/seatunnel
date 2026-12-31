@@ -21,9 +21,11 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 
 /**
- * Non-blocking admission for one traffic class. Count a frame from the first byte of encoding until
- * the writer flushes or discards it. Accounting only for the queue would leave concurrent producers
- * and a blocked writer outside the bound.
+ * Non-blocking admission for one traffic class. Each frame reserves a slot before encoding, even
+ * for an empty payload. The encoder charges bytes as it grows the payload buffers.
+ *
+ * <p>If encoding or enqueueing fails, the encoder releases the slot and any reserved bytes. Once
+ * enqueued, the frame holds both until the writer flushes or discards it.
  */
 public final class IpcBudget {
     private final Semaphore slots;

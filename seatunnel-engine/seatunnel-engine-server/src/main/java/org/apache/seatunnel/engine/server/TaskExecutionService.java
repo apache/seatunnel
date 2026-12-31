@@ -482,11 +482,13 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     }
 
     /**
-     * Gets a task by its location.
+     * Resolves a task in an active task group on this worker. Checkpoint callbacks that need the
+     * retained context of a finished group can use {@link #getExecutionContext(TaskGroupLocation)}.
      *
      * @param taskLocation the location of the task
      * @param <T> the task type
      * @return the task
+     * @throws TaskGroupContextNotFoundException if the group has no active context on this worker
      */
     public <T extends Task> T getTask(@NonNull TaskLocation taskLocation) {
         TaskGroupContext executionContext =
@@ -1121,9 +1123,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      *
      * @param taskLocation source subtask location (map key)
      * @param callback flush callback to run on each tick
-     * @param intervalMs flush interval in milliseconds, must be > 0
+     * @param intervalMs flush interval in milliseconds, must be {@code > 0}
      * @return scheduled future for later cancellation
-     * @throws IllegalArgumentException if intervalMs <= 0
+     * @throws IllegalArgumentException if {@code intervalMs <= 0}
      */
     public ScheduledFuture<?> registerTimerFlushTask(
             TaskLocation taskLocation, Runnable callback, long intervalMs) {

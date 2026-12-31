@@ -21,9 +21,13 @@ package org.apache.seatunnel.engine.ipc.channel;
  * One step in a connection's ordered pipeline. Each endpoint installs its own handlers before
  * opening the reader.
  *
- * <p>Lifecycle events move from transport to application. Handlers that own resources release them
- * on disconnect and forward the event so pending writes and reader threads can also be stopped.
- * Inbound calls may run concurrently after dispatch.
+ * <p>The channel's reader thread invokes inbound handlers synchronously. Outbound handlers run on
+ * the submitting threads, so writes can overlap reads and other writes.
+ *
+ * <p>The channel closes the transport before firing {@code channelInactive}. Closing from an
+ * inbound handler can invoke this callback before {@code channelRead} returns. A close on another
+ * thread can overlap an ongoing read. Release connection-local resources and forward the event so
+ * downstream handlers can release theirs.
  */
 public interface IpcChannelHandler {
     /**

@@ -102,8 +102,10 @@ public final class IpcChannel implements AutoCloseable {
     }
 
     /**
-     * Submits a message without waiting for the peer. The built-in encoder accepts an {@link
-     * OutboundFrame}. An endpoint may install handlers for additional application types.
+     * Submits a message without waiting for the peer. For an {@link OutboundFrame} sent through the
+     * built-in encoder and transport, success means the local writer accepted the frame. A custom
+     * outbound handler can also consume a message and return successfully without enqueueing a
+     * frame.
      *
      * @param message outbound value owned by the caller until encoding returns
      * @throws IOException if the channel is inactive or the payload is too large

@@ -543,9 +543,12 @@ public abstract class SeaTunnelTask extends AbstractTask {
     }
 
     /**
-     * Waits for the master to acknowledge the requested schema checkpoint before the reader
-     * advances to the next phase. Keep the member-specific trigger methods available to callers
-     * that consume their {@link InvocationFuture} directly.
+     * Waits for the master to handle a schema checkpoint request. The checkpoint may still be
+     * pending when this method returns. The reader remains paused until {@link
+     * SourceFlowLifeCycle#notifyCheckpointEnd(long)} clears the matching schema change phase.
+     *
+     * <p>The member-specific trigger methods remain available to callers that consume their {@link
+     * InvocationFuture} directly.
      *
      * @param before true before applying the schema change, false after applying it
      * @throws InterruptedException if interrupted while waiting for the response

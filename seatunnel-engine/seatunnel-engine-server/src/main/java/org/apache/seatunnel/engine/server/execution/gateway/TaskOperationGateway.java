@@ -27,9 +27,13 @@ import java.util.concurrent.CompletionStage;
  * Sends operations on behalf of an executing task. The gateway selects the transport. The caller
  * decides whether to wait for a reply, attach a callback or continue without waiting.
  *
+ * <p>Both methods must return stages that support {@link CompletionStage#toCompletableFuture()}.
+ * Callers that wait on the converted future and callers that attach a callback to the stage must
+ * observe the same invocation result or failure.
+ *
  * <p>Completion follows the operation's response contract. For example, an acknowledgement of a
- * barrier trigger may precede the asynchronous snapshot. Preserve the response and any failure from
- * the invocation. Losing the reply alone does not make it safe to repeat the operation.
+ * barrier trigger may precede the asynchronous snapshot. Losing the reply alone does not make it
+ * safe to repeat the operation.
  */
 public interface TaskOperationGateway {
 

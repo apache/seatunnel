@@ -21,10 +21,13 @@ import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 /**
- * Services available to an incoming {@link WorkerTaskOperation}.
+ * Provides local task execution and task group state checks for an incoming {@link
+ * WorkerTaskOperation}. The {@link
+ * org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway} sends outgoing
+ * operations.
  *
- * <p>The cluster member and an executor outside the cluster can bind the same operation to
- * different implementations. Dispatch and the handler use the service bound to the invocation.
+ * <p>A cluster member or an executor outside the cluster can bind its own implementation to the
+ * invocation. Dispatch and the handler use that same binding.
  */
 public interface TaskOperationService {
 
@@ -33,10 +36,12 @@ public interface TaskOperationService {
 
     /**
      * Checks the cluster's view of the group when a handler decides whether to retry a lookup. A
-     * missing local context alone does not establish that the group has ended.
+     * missing local context alone does not establish that the group has ended. For the local
+     * context check, see {@link TaskExecutionService#isTaskGroupEnded(TaskGroupLocation)}.
      *
      * @param taskGroupLocation group whose state is being checked
-     * @return whether the group is known to be in a terminal state
+     * @return {@code true} if the cluster records a terminal state for the group, or {@code false}
+     *     if the recorded state is nonterminal or no state is recorded
      */
     boolean taskIsEnded(TaskGroupLocation taskGroupLocation);
 }

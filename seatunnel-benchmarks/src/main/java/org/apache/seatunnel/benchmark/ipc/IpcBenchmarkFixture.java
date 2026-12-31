@@ -39,7 +39,10 @@ public final class IpcBenchmarkFixture {
 
     private IpcBenchmarkFixture() {}
 
-    /** Reuse one deterministic message so allocation and CRC generation stay outside the sample. */
+    /**
+     * Prepare the payload and expected CRC32 once per trial. Each timed round trip includes the
+     * peer's CRC32 calculation and the sender's verification of the receipt.
+     */
     @State(Scope.Thread)
     public static class RoundTripFixture {
         @Param({"1024", "65536", "1048576"})
@@ -82,8 +85,10 @@ public final class IpcBenchmarkFixture {
     }
 
     /**
-     * Time the same probe as the idle benchmark while a large data frame is in flight. Preparing
-     * and draining that frame outside the sample isolates the latency of the priority probe.
+     * Setup queues a large frame and pauses the writer before its first full segment. The timed
+     * call queues the same probe as {@link IdleFixture}, releases the writer and waits for the
+     * probe receipt. This includes transmission of the first segment. Teardown waits for and
+     * verifies the large frame's receipt.
      */
     @State(Scope.Thread)
     public static class UploadFixture {

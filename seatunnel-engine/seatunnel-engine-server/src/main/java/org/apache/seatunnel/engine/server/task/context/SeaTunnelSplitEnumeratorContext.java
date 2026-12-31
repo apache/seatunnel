@@ -119,9 +119,9 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
                     event);
             return;
         }
-        // A reader event may arrive on a Hazelcast operation thread. Waiting for a nested reply
-        // here could block the thread that has to deliver it. Sources that need acknowledgements
-        // resend their reports.
+        // Waiting for a nested reply here can block the Hazelcast operation thread needed to
+        // deliver it. This method sends without waiting. Sources that require reliable delivery
+        // must handle acknowledgements and retries in their own event protocol.
         task.getExecutionContext()
                 .getOperations()
                 .sendToMember(
