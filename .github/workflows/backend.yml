@@ -147,6 +147,7 @@ jobs:
       engine: ${{ steps.filter.outputs.engine }}
       ui: ${{ steps.filter.outputs.ui }}
       engine-e2e: ${{ steps.filter.outputs.engine-e2e }}
+      engine-it-shards: ${{ steps.engine-it-shards.outputs.shards }}
       edge-agent: ${{ steps.filter.outputs.edge-agent }}
       edge-agent-e2e: ${{ steps.filter.outputs.edge-agent-e2e }}
       resource-managers: ${{ steps.filter.outputs.resource-managers }}
@@ -504,6 +505,18 @@ jobs:
           echo $build_modules
           modules_json=$(python tools/update_modules_check/update_modules_check.py json "$build_modules")
           echo "modules=$modules_json" >> "$GITHUB_OUTPUT"
+
+      - name: Plan engine integration test shards
+        id: engine-it-shards
+        if: >-
+          steps.filter.outputs.api == 'true' ||
+          steps.filter.outputs.engine == 'true' ||
+          steps.filter.outputs.engine-e2e == 'true' ||
+          contains(fromJSON(steps.filter.outputs.shared_files), 'tools/update_modules_check/engine_it_shards.py') ||
+          contains(fromJSON(steps.filter.outputs.shared_files), 'tools/update_modules_check/test_engine_it_shards.py')
+        run: |
+          shards=$(python3 tools/update_modules_check/engine_it_shards.py --matrix)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
       - name: Make updated integration test shards
         id: updated-it-shards
@@ -1126,14 +1139,16 @@ jobs:
           id: ${{ matrix.java }}-${{ matrix.os }}
 
   engine-v2-it:
+    name: engine-v2-it-part-${{ matrix.shard }} (${{ matrix.java }}, ${{ matrix.os }})
     needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || needs.changes.outputs.engine-e2e == 'true'
+    if: needs.changes.outputs.engine-it-shards != ''
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
+        shard: ${{ fromJSON(needs.changes.outputs.engine-it-shards) }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
@@ -1145,16 +1160,21 @@ jobs:
           cache: 'maven'
       - name: free disk space
         run: tools/github/free_disk_space.sh
-      - name: run seatunnel zeta integration test
-        run: |
-          ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true --no-snapshot-updates -pl :connector-seatunnel-e2e-base,:connector-console-seatunnel-e2e -am -Pci
+      - name: Run Zeta integration tests
         env:
           MAVEN_OPTS: -Xmx4096m
+          SHARD: ${{ matrix.shard }}
+        run: |
+          helper=tools/update_modules_check/engine_it_shards.py
+          filter=$(python3 "$helper" --shard "$SHARD" --output "$RUNNER_TEMP/engine-it.txt")
+          ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -Dlicense.skipAddThirdParty=true \
+            --no-snapshot-updates -pl :connector-seatunnel-e2e-base,:connector-console-seatunnel-e2e -am -Pci "$filter"
+          python3 "$helper" --shard "$SHARD" --verify
       - name: Upload test reports
-        if: failure()
+        if: ${{ !cancelled() }}
         uses: ./.github/actions/upload-test-reports
         with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
+          id: part-${{ matrix.shard }}-${{ matrix.java }}-${{ matrix.os }}
 
   edge-agent-it:
     needs: [ changes, sanity-check ]
@@ -2254,7 +2274,13 @@ jobs:
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
-    timeout-minutes: 150
+    # A green run of this job takes around 95-100 minutes on ubuntu-latest and goes over 120
+    # minutes on slower runners. Cancellations before the last test classes finished were
+    # originally observed under the historical 120-minute budget, where timed-out jobs are
+    # reported as "cancelled" rather than "failure" and turn otherwise green runs red. Although
+    # the baseline was later raised to 150 minutes, setting this job to 210 minutes provides
+    # consistent headroom for runner variance, matching the other long connector IT shards.
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK ${{ matrix.java }}
