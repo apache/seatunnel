@@ -106,6 +106,8 @@ Schema 更新使用 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`。如果目标表
 - `batch`：使用 BigQuery buffered write stream，并在 SeaTunnel checkpoint/commit 阶段提交数据。主要特性中的精确一次能力指的是该模式。
 - `streaming`：使用默认 stream，并携带 BigQuery change 字段写入 CDC 记录。该模式适合 CDC 的 upsert/delete 数据，但该连接器没有将它标记为精确一次。
 
+在 `batch` 模式下，writer 发送每个批次时不会等待上一个批次的响应，最迟在下一次 checkpoint 时确认所有响应。每个 writer 最多保留 100 个、合计不超过 100 MB 的尚未收到响应的批次，达到上限后会暂停发送，因此请为每个 sink subtask 中的每张表预留相应的内存。
+
 使用 `streaming` 模式写入 CDC 数据时，请先在 BigQuery 中创建好带 Primary Key 的目标表。连接器会把 SeaTunnel 的行类型转换为 BigQuery change 记录：`INSERT` 和 `UPDATE_AFTER` 会写成 `UPSERT`，`DELETE` 和 `UPDATE_BEFORE` 会写成 `DELETE`。
 
 #### sequence_number_column

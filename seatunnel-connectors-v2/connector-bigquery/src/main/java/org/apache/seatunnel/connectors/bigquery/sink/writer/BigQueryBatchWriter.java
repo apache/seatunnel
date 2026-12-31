@@ -168,6 +168,11 @@ public class BigQueryBatchWriter implements BigQueryWriter {
     }
 
     @Override
+    public void onAppendSent(int rowCount) {
+        nextOffset += rowCount;
+    }
+
+    @Override
     public boolean isClosed() {
         return streamWriter.isClosed();
     }

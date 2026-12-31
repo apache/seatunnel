@@ -28,6 +28,7 @@ import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.bigquery.client.BigQueryClientFactory;
 import org.apache.seatunnel.connectors.bigquery.convert.BigQuerySerializer;
+import org.apache.seatunnel.connectors.bigquery.exception.BigQueryConnectorException;
 import org.apache.seatunnel.connectors.bigquery.option.BigQuerySinkOptions;
 import org.apache.seatunnel.connectors.bigquery.sink.writer.BigQueryWriter;
 
@@ -57,6 +58,7 @@ import java.util.Map;
 
 import static org.apache.seatunnel.connectors.bigquery.sink.writer.BigQueryStreamWriter.SEQUENCE_NUM;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -238,6 +240,93 @@ class BigQuerySinkSchemaEvolutionTest {
         verify(closedWriter).refreshSchema(writeClient, config);
         verify(recreatedWriter).append(any(JSONArray.class));
         verify(recreatedWriter).onAppendSuccess(1);
+    }
+
+    @Test
+    void testBatchWriterChecksAppendsInFlightBeforeSchemaChange() throws Exception {
+        ReadonlyConfig config = batchConfig();
+        TableSchema originalSchema =
+                schema(column("id", BasicType.LONG_TYPE), column("version", BasicType.LONG_TYPE));
+        BigQueryWriter oldWriter = mock(BigQueryWriter.class);
+        when(oldWriter.append(any(JSONArray.class)))
+                .thenReturn(
+                        ApiFutures.immediateFailedFuture(
+                                new IllegalStateException("append failed")));
+        BigQueryWriteClient writeClient = mock(BigQueryWriteClient.class);
+        BigQuerySinkBatchWriter sinkWriter = batchSinkWriter(config, originalSchema, oldWriter);
+        sinkWriter.client = writeClient;
+        sinkWriter.buffer.put("row-before-change");
+        sinkWriter.flush();
+
+        AlterTableAddColumnEvent event =
+                AlterTableAddColumnEvent.addAfter(
+                        SOURCE_TABLE, column("email", BasicType.STRING_TYPE), "id");
+
+        // The append sent before the event is checked first: the table is not altered and the
+        // writer is not rebuilt at an offset BigQuery never acknowledged.
+        assertThrows(BigQueryConnectorException.class, () -> sinkWriter.applySchemaChange(event));
+        verify(oldWriter, never()).refreshSchema(writeClient, config);
+    }
+
+    @Test
+    void testBatchWriterAwaitsOnlyTheFirstAppendAfterSchemaChange() throws Exception {
+        ReadonlyConfig config = batchConfig();
+        TableSchema originalSchema =
+                schema(column("id", BasicType.LONG_TYPE), column("version", BasicType.LONG_TYPE));
+        BigQueryWriter oldWriter = mock(BigQueryWriter.class);
+        BigQueryWriter refreshedWriter = mock(BigQueryWriter.class);
+        BigQueryWriteClient writeClient = mock(BigQueryWriteClient.class);
+        when(oldWriter.refreshSchema(writeClient, config)).thenReturn(refreshedWriter);
+        when(refreshedWriter.append(any(JSONArray.class)))
+                .thenReturn(ApiFutures.immediateFuture(AppendRowsResponse.getDefaultInstance()));
+        BigQuery bigQuery = mockBigQueryWithSchema();
+        BigQuerySinkBatchWriter sinkWriter = batchSinkWriter(config, originalSchema, oldWriter);
+        sinkWriter.client = writeClient;
+
+        AlterTableAddColumnEvent event =
+                AlterTableAddColumnEvent.addAfter(
+                        SOURCE_TABLE, column("email", BasicType.STRING_TYPE), "id");
+
+        try (MockedStatic<BigQueryClientFactory> clientFactory =
+                mockStatic(BigQueryClientFactory.class)) {
+            clientFactory
+                    .when(() -> BigQueryClientFactory.getBigQuery(any(ReadonlyConfig.class)))
+                    .thenReturn(bigQuery);
+
+            sinkWriter.applySchemaChange(event);
+        }
+
+        // The first append may have to be repeated until the new schema is accepted, so it is
+        // awaited. Once it is accepted, appends are sent without waiting again.
+        sinkWriter.buffer.put("first-row-after-change");
+        sinkWriter.flush();
+        verify(refreshedWriter).onAppendSuccess(1);
+        verify(refreshedWriter, never()).onAppendSent(1);
+
+        sinkWriter.buffer.put("second-row-after-change");
+        sinkWriter.flush();
+        verify(refreshedWriter).onAppendSent(1);
+    }
+
+    private static ReadonlyConfig batchConfig() {
+        Map<String, Object> options = new HashMap<>();
+        options.put(BigQuerySinkOptions.PROJECT_ID.key(), "test-project");
+        options.put(BigQuerySinkOptions.DATASET_ID.key(), "test_dataset");
+        options.put(BigQuerySinkOptions.TABLE_ID.key(), "test_table");
+        options.put(BigQuerySinkOptions.WRITE_MODE.key(), BigQuerySinkBatchWriter.BATCH);
+        options.put(BigQuerySinkOptions.SCHEMA_EVOLUTION_ENABLED.key(), true);
+        return ReadonlyConfig.fromMap(options);
+    }
+
+    private static BigQuerySinkBatchWriter batchSinkWriter(
+            ReadonlyConfig config, TableSchema tableSchema, BigQueryWriter streamWriter) {
+        BigQuerySinkBatchWriter sinkWriter =
+                new BigQuerySinkBatchWriter(
+                        config,
+                        new BigQuerySerializer(tableSchema.toPhysicalRowDataType(), config),
+                        tableSchema);
+        sinkWriter.streamWriter = streamWriter;
+        return sinkWriter;
     }
 
     private static BigQuery mockBigQueryWithSchema() throws InterruptedException {

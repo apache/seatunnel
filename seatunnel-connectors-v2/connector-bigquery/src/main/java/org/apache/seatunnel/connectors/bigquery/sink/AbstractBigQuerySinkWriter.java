@@ -60,6 +60,7 @@ public abstract class AbstractBigQuerySinkWriter
             TimeUnit.MINUTES.toMillis(5);
     private static final long SCHEMA_PROPAGATION_INITIAL_RETRY_DELAY_MILLIS = 1_000L;
     private static final long SCHEMA_PROPAGATION_MAX_RETRY_DELAY_MILLIS = 10_000L;
+    protected static final long APPEND_RESPONSE_TIMEOUT_SECONDS = 60L;
 
     protected final ReadonlyConfig config;
     protected BigQuerySerializer serializer;
@@ -165,7 +166,7 @@ public abstract class AbstractBigQuerySinkWriter
     protected AppendRowsResponse appendRows(JSONArray dataToSend) throws Exception {
         if (!storageSchemaPropagationPending) {
             ApiFuture<AppendRowsResponse> future = streamWriter.append(dataToSend);
-            return future.get(60, TimeUnit.SECONDS);
+            return future.get(APPEND_RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
         }
 
         long retryDeadline = 0L;
@@ -174,7 +175,8 @@ public abstract class AbstractBigQuerySinkWriter
         while (true) {
             try {
                 ApiFuture<AppendRowsResponse> future = streamWriter.append(dataToSend);
-                AppendRowsResponse response = future.get(60, TimeUnit.SECONDS);
+                AppendRowsResponse response =
+                        future.get(APPEND_RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
                 if (storageSchemaPropagationPending && isSchemaMismatch(response)) {
                     if (retryDeadline == 0L) {
                         retryDeadline =
@@ -264,6 +266,23 @@ public abstract class AbstractBigQuerySinkWriter
     }
 
     /**
+     * Sends the buffered rows and returns only after BigQuery acknowledged every append sent so
+     * far. Called where nothing may be left in flight: before a schema change and, by writers that
+     * report stream offsets, at a checkpoint.
+     */
+    protected void flushAndAwait() {
+        flush();
+    }
+
+    /**
+     * Returns whether the next append is the first one after a schema change, which may have to be
+     * repeated until the Storage Write API accepts the new schema.
+     */
+    protected boolean isStorageSchemaPropagationPending() {
+        return storageSchemaPropagationPending;
+    }
+
+    /**
      * Flushes rows encoded with the old schema, applies the BigQuery DDL, and rebuilds both the row
      * serializer and JSON stream writer before rows with the new schema are accepted.
      */
@@ -289,7 +308,7 @@ public abstract class AbstractBigQuerySinkWriter
                 new BigQuerySerializer(evolvedTableSchema.toPhysicalRowDataType(), config);
 
         ensureStreamWriter();
-        flush();
+        flushAndAwait();
         getSchemaChangeManager().applySchemaChange(event);
         BigQueryWriter evolvedWriter = streamWriter.refreshSchema(client, config);
 
