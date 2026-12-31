@@ -18,7 +18,6 @@
 package org.apache.seatunnel.engine.ipc.channel;
 
 import java.io.IOException;
-import java.util.function.Consumer;
 
 /**
  * One link per handler, shared by all messages on the channel. Continuations always start at the
@@ -26,20 +25,20 @@ import java.util.function.Consumer;
  */
 public final class IpcChannelHandlerContext {
     private final IpcChannelHandler handler;
-    private final Consumer<Throwable> closeChannel;
+    private final IpcChannelPipeline pipeline;
     private final IpcChannelHandlerContext previous;
     private IpcChannelHandlerContext next;
 
     /** Head sentinel. Only real handlers participate in event delivery. */
-    IpcChannelHandlerContext(Consumer<Throwable> closeChannel) {
+    IpcChannelHandlerContext(IpcChannelPipeline pipeline) {
         this.handler = null;
-        this.closeChannel = closeChannel;
+        this.pipeline = pipeline;
         this.previous = null;
     }
 
     private IpcChannelHandlerContext(IpcChannelHandler handler, IpcChannelHandlerContext previous) {
         this.handler = handler;
-        this.closeChannel = previous.closeChannel;
+        this.pipeline = previous.pipeline;
         this.previous = previous;
     }
 
@@ -48,8 +47,14 @@ public final class IpcChannelHandlerContext {
         return next;
     }
 
+    /** @return whether this pipeline has begun delivering its terminal event */
+    public boolean isInactive() {
+        return pipeline.isInactive();
+    }
+
     /**
-     * Continues at the next inbound handler, skipping outbound-only steps.
+     * Continues at the next inbound handler, skipping outbound-only steps. Ignore input buffered
+     * before shutdown once the pipeline has notified handlers to release their state.
      *
      * @param message current or transformed message
      * @param <T> incoming message type
@@ -57,6 +62,9 @@ public final class IpcChannelHandlerContext {
      * @throws Exception if a downstream handler rejects the message
      */
     public <T> void fireChannelRead(T message) throws Exception {
+        if (isInactive()) {
+            return;
+        }
         for (IpcChannelHandlerContext link = next; link != null; link = link.next) {
             if (link.handler instanceof IpcInboundHandler<?>) {
                 IpcInboundHandler<?> receiver = (IpcInboundHandler<?>) link.handler;
@@ -129,6 +137,6 @@ public final class IpcChannelHandlerContext {
      * @param cause failure to propagate to outstanding requests
      */
     public void close(Throwable cause) {
-        closeChannel.accept(cause);
+        pipeline.close(cause);
     }
 }

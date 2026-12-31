@@ -28,13 +28,24 @@ import java.util.function.Consumer;
  * adjacent handler. The chain is immutable once published to the reader and dispatch threads.
  */
 public final class IpcChannelPipeline {
+    private final Consumer<Throwable> closeChannel;
     private final IpcChannelHandlerContext head;
     private IpcChannelHandlerContext tail;
     private boolean initialized;
+    private volatile boolean inactive;
 
     private IpcChannelPipeline(Consumer<Throwable> close) {
-        head = new IpcChannelHandlerContext(close);
+        closeChannel = close;
+        head = new IpcChannelHandlerContext(this);
         tail = head;
+    }
+
+    boolean isInactive() {
+        return inactive;
+    }
+
+    void close(Throwable cause) {
+        closeChannel.accept(cause);
     }
 
     /**
@@ -120,6 +131,9 @@ public final class IpcChannelPipeline {
      * @param cause original reason for shutdown
      */
     public void fireChannelInactive(Throwable cause) {
+        // An inbound handler can close its own connection. Publish the terminal event to every
+        // context before any handler releases its state or returns to a suspended read.
+        inactive = true;
         head.fireChannelInactive(cause);
     }
 }

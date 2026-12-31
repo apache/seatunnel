@@ -71,6 +71,11 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
             remaining -= length;
             if (remaining > 0) {
                 readBoundary(ctx, input);
+                // A priority handler can close the channel synchronously. Some streams still
+                // return buffered bytes after close, so EOF cannot signal that we must stop.
+                if (ctx.isInactive()) {
+                    return;
+                }
             }
         }
         ctx.fireChannelRead(

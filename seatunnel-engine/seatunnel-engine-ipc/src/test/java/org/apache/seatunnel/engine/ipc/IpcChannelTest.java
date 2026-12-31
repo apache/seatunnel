@@ -39,6 +39,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -52,6 +53,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -153,6 +155,46 @@ class IpcChannelTest {
                 assertEquals(
                         List.of(5L, 1L, 3L), List.of(order.take(), order.take(), order.take()));
             }
+        }
+    }
+
+    @Test
+    void closingFromAPriorityHandlerAbandonsTheEnclosingFrame() throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream wire = new DataOutputStream(bytes);
+        new IpcFrameHeader(1, NORMAL, SEGMENT + 1).writeTo(wire);
+        wire.write(new byte[SEGMENT]);
+        wire.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
+        new IpcFrameHeader(2, PRIORITY, 0).writeTo(wire);
+        wire.writeByte(42);
+
+        // ByteArrayInputStream still serves buffered bytes after close. Leaving the tail readable
+        // makes a late delivery deterministic without relying on a race between two threads.
+        ByteArrayInputStream input = new ByteArrayInputStream(bytes.toByteArray());
+        List<Long> delivered = new ArrayList<>();
+        IOException stop = new IOException("endpoint closed during priority delivery");
+        CompletableFuture<Thread> reader = new CompletableFuture<>();
+        CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
+        try (IpcChannel channel =
+                new IpcChannel(
+                        input, OutputStream.nullOutputStream(), SETTINGS, disconnected::complete)) {
+            channel.start(
+                    pipeline ->
+                            pipeline.addLast(
+                                    (ctx, frame) -> {
+                                        reader.complete(Thread.currentThread());
+                                        delivered.add(frame.header.id);
+                                        if (frame.header.type == PRIORITY) {
+                                            ctx.close(stop);
+                                        }
+                                    }));
+            assertSame(stop, disconnected.get(5, TimeUnit.SECONDS));
+            // The disconnect callback runs before control returns to the decoder.
+            Thread thread = reader.get(5, TimeUnit.SECONDS);
+            thread.join(TimeUnit.SECONDS.toMillis(5));
+            assertFalse(thread.isAlive());
+            assertEquals(List.of(2L), delivered);
+            assertEquals(1, input.available());
         }
     }
 
