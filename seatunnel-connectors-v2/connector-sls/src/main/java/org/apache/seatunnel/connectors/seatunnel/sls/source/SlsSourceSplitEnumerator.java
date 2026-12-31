@@ -99,6 +99,8 @@ public class SlsSourceSplitEnumerator
     @Override
     public void open() {
         if (discoveryIntervalMillis > 0) {
+            // Release any scheduler left by a previous open() so repeated opens do not leak it.
+            shutdownDiscovery();
             this.executor =
                     Executors.newScheduledThreadPool(
                             1,
@@ -129,7 +131,24 @@ public class SlsSourceSplitEnumerator
     }
 
     @Override
-    public void close() throws IOException {}
+    public void close() throws IOException {
+        shutdownDiscovery();
+    }
+
+    /**
+     * Cancels the periodic discovery task and shuts down its scheduler. Safe to call multiple times
+     * and when no scheduler was ever created.
+     */
+    private void shutdownDiscovery() {
+        if (scheduledFuture != null) {
+            scheduledFuture.cancel(true);
+            scheduledFuture = null;
+        }
+        if (executor != null) {
+            executor.shutdownNow();
+            executor = null;
+        }
+    }
 
     @Override
     public void addSplitsBack(List<SlsSourceSplit> splits, int subtaskId) {

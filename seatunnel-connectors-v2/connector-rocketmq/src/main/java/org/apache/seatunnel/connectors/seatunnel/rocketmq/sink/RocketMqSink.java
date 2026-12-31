@@ -18,18 +18,17 @@
 package org.apache.seatunnel.connectors.seatunnel.rocketmq.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
-import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSimpleSink;
-import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.common.RocketMqBaseConfiguration;
 import org.apache.seatunnel.connectors.seatunnel.rocketmq.config.RocketMqSinkOptions;
 
 import java.io.IOException;
 import java.util.Optional;
 
-public class RocketMqSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
+public class RocketMqSink implements SeaTunnelSink<SeaTunnelRow, Void, Void, Void> {
 
     private final CatalogTable catalogTable;
     private final ProducerMetadata producerMetadata;
@@ -74,7 +73,7 @@ public class RocketMqSink extends AbstractSimpleSink<SeaTunnelRow, Void> {
     }
 
     @Override
-    public AbstractSinkWriter<SeaTunnelRow, Void> createWriter(SinkWriter.Context context)
+    public SinkWriter<SeaTunnelRow, Void, Void> createWriter(SinkWriter.Context context)
             throws IOException {
         return new RocketMqSinkWriter(producerMetadata, catalogTable.getSeaTunnelRowType());
     }
