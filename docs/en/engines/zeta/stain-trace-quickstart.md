@@ -376,7 +376,7 @@ The analysis tool generates an HTML report including:
 Example job `bounded_fake_to_console_stain_trace.conf` (under
 `seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stain-trace/`):
 - **FakeSource**: Generates 3 records (`row.num = 3`, `split.num = 1`)
-- **Console Sink**: Prints the records
+- **Console Sink**: Receives the 3 records, but the fixture sets `log.print.data = false` so no rows are printed to the log
 - **Sampling rate**: `sample_interval = 1` (sample every row)
 - **Expected traces**: one trace per sampled row; with `sample_interval = 1` all 3 records are traced
 
@@ -394,8 +394,8 @@ Example job `bounded_fake_to_console_stain_trace.conf` (under
 # local trace file writing is disabled and no files are produced.
 grep -A 1 "stain-trace-file-base-path" $SEATUNNEL_HOME/config/seatunnel.yaml
 
-# Under the configured base path, check the job_id directory
-ls -lh <stain-trace-file-base-path>/{job_id}/
+# TraceFileWriter writes under "<stain-trace-file-base-path>/traces/{job_id}/{yyyy-MM-dd}/"
+ls -lh <stain-trace-file-base-path>/traces/{job_id}/
 ```
 
 2. Check permissions:

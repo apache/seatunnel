@@ -376,7 +376,7 @@ open report.html
 示例作业 `bounded_fake_to_console_stain_trace.conf`（位于
 `seatunnel-e2e/seatunnel-engine-e2e/connector-seatunnel-e2e-base/src/test/resources/stain-trace/`）：
 - **FakeSource**：生成 3 条记录（`row.num = 3`、`split.num = 1`）
-- **Console Sink**：打印记录
+- **Console Sink**：接收这 3 条记录，但 fixture 设置了 `log.print.data = false`，日志中不会打印任何行
 - **采样率**：`sample_interval = 1`（每条记录都采样）
 - **预期 Trace 数**：每条被采样的记录一条 trace；`sample_interval = 1` 时 3 条记录全部产生 trace
 
@@ -394,8 +394,8 @@ open report.html
 # 本地 trace 文件写入被禁用，不会生成任何文件。
 grep -A 1 "stain-trace-file-base-path" $SEATUNNEL_HOME/config/seatunnel.yaml
 
-# 在配置的基础路径下检查 job_id 目录
-ls -lh <stain-trace-file-base-path>/{job_id}/
+# TraceFileWriter 写入的目录为 "<stain-trace-file-base-path>/traces/{job_id}/{yyyy-MM-dd}/"
+ls -lh <stain-trace-file-base-path>/traces/{job_id}/
 ```
 
 2. 检查权限：

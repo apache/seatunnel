@@ -108,8 +108,6 @@ If you use SeaTunnel Engine, It automatically integrated the hadoop jar when you
 | escape_char                 | string  | no       | -                           |
 | metalake_type               | string  | no       | gravitino                   |
 | recursive_file_scan         | boolean | no       | true                        |
-| enable_file_split           | boolean | no       | false                       |
-| file_split_size             | long    | no       | 134217728                   |
 | sort_files_by_modification_time | boolean | no       | false                       |
 
 ### host [string]
@@ -670,18 +668,6 @@ Whether to sort files by modification time in descending order. Default is `fals
 When enabled, files will be sorted by their modification time (newest first). This is useful when:
 - Reading files with evolving schemas and you want schema inference to use the latest file
 - You need to process files in chronological order
-
-
-### enable_file_split [boolean]
-
-Turn on the file splitting function, the default is false. It can be selected when the file type is csv, text, json, parquet and non-compressed format.
-
-- `text`/`csv`/`json`: split by `file_split_size` and align to the next `row_delimiter` to avoid breaking records.
-- `parquet`: split by RowGroup (logical split), never breaks a RowGroup.
-
-### file_split_size [long]
-
-File split size, which can be filled in when the enable_file_split parameter is true. The unit is the number of bytes. The default value is the number of bytes of 128MB, which is 134217728.
 
 ### common options
 
