@@ -43,6 +43,16 @@ import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Configuration;
+import org.apache.logging.log4j.core.config.LoggerConfig;
+import org.apache.logging.log4j.core.config.Property;
+import org.apache.logging.log4j.core.layout.PatternLayout;
+
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -53,6 +63,7 @@ import com.hazelcast.map.IMap;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -60,6 +71,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -92,11 +104,24 @@ import java.util.stream.Collectors;
  * </ol>
  *
  * Once the writer is released and acknowledges the final checkpoint late, the acknowledgement must
- * be dropped: the job ends {@code CANCELED} (never {@code FINISHED}), the checkpoint is never
- * recorded completed, the staged commit is never handed to the committer, the finished-job history
- * reports {@code CANCELED} for the job and its pipeline, the pipeline keeps exactly one deployment,
- * and every fixed slot is returned so that a replacement job with the same footprint runs to {@code
- * FINISHED} and commits its own final checkpoint exactly once.
+ * reach the coordinator and be dropped there: the job ends {@code CANCELED} (never {@code
+ * FINISHED}), the checkpoint is never recorded completed, the staged commit is never committed, the
+ * finished-job history reports {@code CANCELED} for the job and its pipeline, the pipeline keeps
+ * exactly one deployment, and every fixed slot is returned so that a replacement job with the same
+ * footprint runs to {@code FINISHED} and commits its own final checkpoint exactly once.
+ *
+ * <p><b>How the late acknowledgement is made real.</b> With an aggregated committer, {@code
+ * SinkFlowLifeCycle#processCheckpointBarrier} hands the staged commit to the committer task group
+ * before it calls {@code runningTask.ack(barrier)}. The cancel tears that task group down while the
+ * writer is parked, so the hand-off fails with a {@code TaskGroupContextNotFoundException} and the
+ * acknowledgement is never sent: the test would pass without the coordinator ever seeing a late
+ * acknowledgement. The fixture sink therefore commits through a task-local {@code SinkCommitter}:
+ * nothing runs between the writer's {@code snapshotState()} returning and the acknowledgement. The
+ * released writer really acknowledges, the coordinator receives the acknowledgement for a
+ * checkpoint it already aborted and skips it in {@code CheckpointCoordinator#acknowledgeTask}, and
+ * the test proves both ends: the writer returned from {@code snapshotState()} without {@code
+ * abortPrepare()} (the failure path of the barrier processing) and the coordinator logged the
+ * skipped acknowledgement of the final checkpoint id.
  *
  * <p><b>Why this is a boundary with real regression risk.</b> The final checkpoint of a batch job
  * is the only checkpoint whose completion flips the pipeline to {@code FINISHED}, and it runs when
@@ -123,7 +148,10 @@ import java.util.stream.Collectors;
  * neither can be read after the fact. The abort is therefore asserted at the moment it must happen
  * (while the writer is still parked), the drain window is sampled on every poll, and the terminal
  * state is then checked for everything a late completion would leave behind: the job status, the
- * staged commit and the deployment count.
+ * staged commit and the deployment count. The coordinator-side drop of the late acknowledgement
+ * leaves no state behind either; it is read from the {@code CheckpointCoordinator} INFO log, which
+ * is captured only after the cancel was accepted, so a skipped acknowledgement of the final
+ * checkpoint id can only be the released writer's.
  */
 @Slf4j
 public class BatchFinalCheckpointCancelIT {
@@ -135,11 +163,12 @@ public class BatchFinalCheckpointCancelIT {
 
     /**
      * Slots one instance of the fixture job needs, derived from {@code PhysicalPlanGenerator}: the
-     * source split enumerator, one task group holding the fused source and sink tasks, and the
-     * sink's aggregated committer task. The node runs a fixed pool of exactly this size, which is
-     * what turns the replacement job into a capacity oracle.
+     * source split enumerator and one task group holding the fused source and sink tasks. The
+     * sink's committer is task-local, so the plan has no committer task group. The node runs a
+     * fixed pool of exactly this size, which is what turns the replacement job into a capacity
+     * oracle.
      */
-    private static final int JOB_SLOT_COUNT = 3;
+    private static final int JOB_SLOT_COUNT = 2;
 
     /** Rows configured in the job conf; the sink must have consumed all of them before the hold. */
     private static final long EXPECTED_ROWS = 50L;
@@ -317,13 +346,41 @@ public class BatchFinalCheckpointCancelIT {
                             });
 
             // ---- Phase 3: the writer acknowledges late; the acknowledgement must be dropped.
-            // The monitor entry of a job is removed when the job turns terminal, so the monitor
-            // cannot be read afterwards: the drain window is sampled on every poll instead, and
-            // the terminal state is checked for everything a late completion would leave behind.
-            FinalCheckpointCancelGate.release(probeKey);
-            JobStatus terminalStatus =
-                    awaitTerminalStatusWithoutCompletedCheckpoint(
-                            checkpointMonitor, coordinatorService, jobId);
+            // The sink's committer is task-local, so nothing runs between snapshotState()
+            // returning and runningTask.ack(barrier): the acknowledgement really travels to the
+            // master. The monitor entry of a job is removed when the job turns terminal, so the
+            // monitor cannot be read afterwards: the drain window is sampled on every poll
+            // instead, and the terminal state is checked for everything a late completion would
+            // leave behind. The coordinator-side drop is read from the CheckpointCoordinator INFO
+            // log, attached only now that the cancel was accepted, so a skipped ack of the final
+            // checkpoint id can only be the released writer's. The sink task group can only report
+            // CANCELED after that ack was processed by the master, so the capture is complete once
+            // the job is terminal.
+            CapturedCoordinatorLogs coordinatorLogs = CapturedCoordinatorLogs.attach();
+            JobStatus terminalStatus;
+            try {
+                FinalCheckpointCancelGate.release(probeKey);
+                terminalStatus =
+                        awaitTerminalStatusWithoutCompletedCheckpoint(
+                                checkpointMonitor, coordinatorService, jobId);
+            } finally {
+                coordinatorLogs.detach();
+            }
+            Assertions.assertEquals(
+                    Collections.singleton(FINAL_CHECKPOINT_ID),
+                    recorder.releasedSnapshotCheckpointIds(),
+                    "the parked writer must return from snapshotState() once the gate opens");
+            Assertions.assertEquals(
+                    0,
+                    recorder.abortPrepareCalls(),
+                    "the released writer must reach runningTask.ack(): abortPrepare() is the "
+                            + "failure path of the barrier processing, which would mean the "
+                            + "acknowledgement was never sent");
+            Assertions.assertTrue(
+                    coordinatorLogs.skippedAcknowledgement(FINAL_CHECKPOINT_ID),
+                    "the late acknowledgement must reach the coordinator, which skips it for the "
+                            + "already aborted final checkpoint; captured: "
+                            + coordinatorLogs.events());
             Assertions.assertEquals(
                     JobStatus.CANCELED,
                     terminalStatus,
@@ -354,10 +411,8 @@ public class BatchFinalCheckpointCancelIT {
                     "the client-visible terminal status must be CANCELED, never FINISHED");
 
             Assertions.assertTrue(
-                    committedRows(recorder.commits()).isEmpty()
-                            && recorder.restoreCommits().isEmpty(),
-                    "the staged commit of the cancelled final checkpoint must never be handed to "
-                            + "the committer: "
+                    committedRows(recorder.commits()).isEmpty(),
+                    "the staged commit of the cancelled final checkpoint must never be committed: "
                             + recorder.commits());
             Assertions.assertEquals(
                     1,
@@ -643,6 +698,67 @@ public class BatchFinalCheckpointCancelIT {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             Assertions.fail("interrupted while cancelling job " + jobId, e);
+        }
+    }
+
+    /**
+     * Captures the INFO events of {@code CheckpointCoordinator} while attached.
+     *
+     * <p>The module logs the engine at WARN, and the coordinator announces a dropped
+     * acknowledgement only through its INFO log, so the logger gets a temporary INFO configuration
+     * for the drain window. The configuration is additive, so the coordinator's INFO events also
+     * reach the console while it is attached.
+     */
+    private static final class CapturedCoordinatorLogs extends AbstractAppender {
+
+        /** Message {@code CheckpointCoordinator#acknowledgeTask} logs for an unknown checkpoint. */
+        private static final String SKIPPED_ACK_MESSAGE = "skip already ack checkpoint id: ";
+
+        private final List<String> events = new CopyOnWriteArrayList<>();
+
+        private CapturedCoordinatorLogs() {
+            super(
+                    "captured-checkpoint-coordinator",
+                    null,
+                    PatternLayout.createDefaultLayout(),
+                    true,
+                    Property.EMPTY_ARRAY);
+        }
+
+        static CapturedCoordinatorLogs attach() {
+            LoggerContext context = (LoggerContext) LogManager.getContext(false);
+            Configuration configuration = context.getConfiguration();
+            CapturedCoordinatorLogs appender = new CapturedCoordinatorLogs();
+            appender.start();
+            configuration.addAppender(appender);
+            LoggerConfig loggerConfig =
+                    new LoggerConfig(CheckpointCoordinator.class.getName(), Level.INFO, true);
+            loggerConfig.addAppender(appender, Level.INFO, null);
+            configuration.addLogger(loggerConfig.getName(), loggerConfig);
+            context.updateLoggers();
+            return appender;
+        }
+
+        void detach() {
+            LoggerContext context = (LoggerContext) LogManager.getContext(false);
+            context.getConfiguration().removeLogger(CheckpointCoordinator.class.getName());
+            context.updateLoggers();
+            stop();
+        }
+
+        @Override
+        public void append(LogEvent event) {
+            events.add(event.getMessage().getFormattedMessage());
+        }
+
+        /** Whether the coordinator logged that it skipped an acknowledgement of the checkpoint. */
+        boolean skippedAcknowledgement(long checkpointId) {
+            String message = SKIPPED_ACK_MESSAGE + checkpointId;
+            return events().stream().anyMatch(event -> event.contains(message));
+        }
+
+        List<String> events() {
+            return new ArrayList<>(events);
         }
     }
 

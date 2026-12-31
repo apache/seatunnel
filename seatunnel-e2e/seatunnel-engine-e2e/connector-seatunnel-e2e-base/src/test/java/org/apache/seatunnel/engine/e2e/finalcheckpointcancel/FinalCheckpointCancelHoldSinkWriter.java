@@ -29,7 +29,9 @@ import java.util.Optional;
 /**
  * Two-phase-commit probe writer: it stages its row counter as commit info for every barrier and
  * parks inside {@code snapshotState()} while its gate is armed, so a checkpoint stays pending after
- * its barrier was prepared and the sink already consumed every row.
+ * its barrier was prepared and the sink already consumed every row. Once the gate opens, the task
+ * acknowledges the barrier: the sink's committer is task-local, so nothing runs between this method
+ * returning and {@code runningTask.ack(barrier)}.
  */
 @Slf4j
 public class FinalCheckpointCancelHoldSinkWriter implements SinkWriter<SeaTunnelRow, String, Long> {
@@ -69,6 +71,7 @@ public class FinalCheckpointCancelHoldSinkWriter implements SinkWriter<SeaTunnel
     public List<Long> snapshotState(long checkpointId) {
         recorder.recordSnapshot(checkpointId, rows);
         FinalCheckpointCancelGate.awaitRelease(probeKey, checkpointId);
+        recorder.recordSnapshotReleased(checkpointId);
         return Collections.singletonList(rows);
     }
 

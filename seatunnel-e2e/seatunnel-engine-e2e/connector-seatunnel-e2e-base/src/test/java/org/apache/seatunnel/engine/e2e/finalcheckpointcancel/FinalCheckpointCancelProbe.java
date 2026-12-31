@@ -18,8 +18,10 @@ package org.apache.seatunnel.engine.e2e.finalcheckpointcancel;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -56,13 +58,12 @@ public final class FinalCheckpointCancelProbe {
         private final AtomicLong writtenRows = new AtomicLong();
         private final List<Long> preparedRows = Collections.synchronizedList(new ArrayList<>());
         private final Map<Long, Long> snapshotRows = new ConcurrentHashMap<>();
+        private final Set<Long> releasedSnapshotCheckpointIds =
+                Collections.synchronizedSet(new HashSet<>());
         private final AtomicInteger abortPrepareCalls = new AtomicInteger();
         private final AtomicInteger closeCalls = new AtomicInteger();
         private final List<List<String>> commits = Collections.synchronizedList(new ArrayList<>());
-        private final List<List<String>> restoreCommits =
-                Collections.synchronizedList(new ArrayList<>());
         private final List<List<String>> aborts = Collections.synchronizedList(new ArrayList<>());
-        private final AtomicInteger committerCloseCalls = new AtomicInteger();
 
         /** Records a {@code createWriter} call, i.e. one deployment of the sink writer. */
         public void recordWriterCreation() {
@@ -104,6 +105,20 @@ public final class FinalCheckpointCancelProbe {
             return new ConcurrentHashMap<>(snapshotRows);
         }
 
+        /** Records that the writer returned from {@code snapshotState} of the given checkpoint. */
+        public void recordSnapshotReleased(long checkpointId) {
+            releasedSnapshotCheckpointIds.add(checkpointId);
+        }
+
+        /**
+         * Checkpoints whose {@code snapshotState} the writer returned from, i.e. the hold ended.
+         */
+        public Set<Long> releasedSnapshotCheckpointIds() {
+            synchronized (releasedSnapshotCheckpointIds) {
+                return new HashSet<>(releasedSnapshotCheckpointIds);
+            }
+        }
+
         public void recordAbortPrepare() {
             abortPrepareCalls.incrementAndGet();
         }
@@ -121,30 +136,19 @@ public final class FinalCheckpointCancelProbe {
             return closeCalls.get();
         }
 
-        /** Records every aggregated commit the committer was asked to perform. */
+        /** Records every commit the committer was asked to perform. */
         public void recordCommit(List<String> aggregatedCommitInfo) {
             commits.add(copy(aggregatedCommitInfo));
         }
 
-        /** Aggregated commit infos the committer was asked to commit, in call order. */
+        /** Commit infos the committer was asked to commit, in call order. */
         public List<List<String>> commits() {
             synchronized (commits) {
                 return new ArrayList<>(commits);
             }
         }
 
-        /** Records an aggregated commit replayed by {@code restoreCommit}. */
-        public void recordRestoreCommit(List<String> aggregatedCommitInfo) {
-            restoreCommits.add(copy(aggregatedCommitInfo));
-        }
-
-        public List<List<String>> restoreCommits() {
-            synchronized (restoreCommits) {
-                return new ArrayList<>(restoreCommits);
-            }
-        }
-
-        /** Records every aggregated abort the committer was asked to perform. */
+        /** Records every abort the committer was asked to perform. */
         public void recordAbort(List<String> aggregatedCommitInfo) {
             aborts.add(copy(aggregatedCommitInfo));
         }
@@ -153,14 +157,6 @@ public final class FinalCheckpointCancelProbe {
             synchronized (aborts) {
                 return new ArrayList<>(aborts);
             }
-        }
-
-        public void recordCommitterClose() {
-            committerCloseCalls.incrementAndGet();
-        }
-
-        public int committerCloseCalls() {
-            return committerCloseCalls.get();
         }
 
         private static List<String> copy(List<String> commitInfo) {

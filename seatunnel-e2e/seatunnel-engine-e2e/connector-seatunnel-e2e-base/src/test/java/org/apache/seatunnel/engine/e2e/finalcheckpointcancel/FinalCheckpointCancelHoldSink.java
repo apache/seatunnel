@@ -18,20 +18,27 @@ package org.apache.seatunnel.engine.e2e.finalcheckpointcancel;
 
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
-import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 
 /**
  * Test-only sink whose writer parks in {@code snapshotState()} while its gate is armed and whose
- * aggregated committer records every commit. The row counter is the only state: it is the writer
+ * task-local committer records every commit. The row counter is the only state: it is the writer
  * state and the commit info, so a commit can be read as "rows this checkpoint would publish".
+ *
+ * <p>The committer is deliberately task-local rather than aggregated. An aggregated committer runs
+ * in its own task group, which the cancel tears down while the writer is parked; the sink task
+ * would then fail its {@code SinkPrepareCommitOperation} hand-off with a {@code
+ * TaskGroupContextNotFoundException} and never reach {@code runningTask.ack(barrier)}. With a
+ * task-local committer nothing runs between {@code snapshotState()} returning and that
+ * acknowledgement, so the late acknowledgement is really sent to the coordinator after the
+ * cancellation.
  */
 public class FinalCheckpointCancelHoldSink
         implements SeaTunnelSink<SeaTunnelRow, Long, String, String> {
@@ -70,18 +77,8 @@ public class FinalCheckpointCancelHoldSink
     }
 
     @Override
-    public Optional<Serializer<String>> getCommitInfoSerializer() {
-        return Optional.of(new RowCountSerializer());
-    }
-
-    @Override
-    public Optional<SinkAggregatedCommitter<String, String>> createAggregatedCommitter() {
-        return Optional.of(new FinalCheckpointCancelAggregatedCommitter(probeKey));
-    }
-
-    @Override
-    public Optional<Serializer<String>> getAggregatedCommitInfoSerializer() {
-        return Optional.of(new RowCountSerializer());
+    public Optional<SinkCommitter<String>> createCommitter() {
+        return Optional.of(new FinalCheckpointCancelCommitter(probeKey));
     }
 
     /** Serializes the writer's row counter as an 8 byte big-endian value. */
@@ -101,22 +98,6 @@ public class FinalCheckpointCancelHoldSink
                                 + (serialized == null ? "null" : serialized.length));
             }
             return ByteBuffer.wrap(serialized).getLong();
-        }
-    }
-
-    /** Serializes commit info, the decimal row counter, as plain UTF-8 text. */
-    static final class RowCountSerializer implements Serializer<String> {
-        @Override
-        public byte[] serialize(String obj) throws IOException {
-            return obj.getBytes(StandardCharsets.UTF_8);
-        }
-
-        @Override
-        public String deserialize(byte[] serialized) throws IOException {
-            if (serialized == null) {
-                throw new IOException("A commit info must not be null");
-            }
-            return new String(serialized, StandardCharsets.UTF_8);
         }
     }
 }
