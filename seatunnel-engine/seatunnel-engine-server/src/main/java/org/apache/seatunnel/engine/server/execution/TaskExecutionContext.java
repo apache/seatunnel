@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
 import org.apache.seatunnel.engine.server.execution.gateway.MemberTaskOperationGateway;
 import org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway;
+import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionPolicy;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -42,6 +43,7 @@ public class TaskExecutionContext {
     private final SeaTunnelEngineContext engineContext;
     private final TaskExecutionService taskExecutionService;
     private final TaskOperationGateway operations;
+    private final TaskExecutionPolicy executionPolicy;
 
     public TaskExecutionContext(
             Task task,
@@ -53,30 +55,34 @@ public class TaskExecutionContext {
                 nodeEngine,
                 engineContext,
                 taskExecutionService,
-                new MemberTaskOperationGateway(nodeEngine));
+                new MemberTaskOperationGateway(nodeEngine),
+                TaskExecutionPolicy.UNRESTRICTED);
     }
 
     /**
-     * Binds the task's outbound calls when the execution context is created. The binding stays with
-     * the task when work moves from its execution thread to a timer or a callback.
+     * Binds the gateway and execution policy before the task starts. A callback must keep the
+     * policy of the execution that scheduled it, even if a new task now occupies the same location.
      *
      * @param task task receiving this context
      * @param nodeEngine local member used by the existing member-specific methods
      * @param engineContext owner of the worker's state stores
      * @param taskExecutionService worker service managing the task group
      * @param operations gateway used for task-originated operations
+     * @param executionPolicy controls for this execution, including its lease
      */
     protected TaskExecutionContext(
             Task task,
             NodeEngineImpl nodeEngine,
             SeaTunnelEngineContext engineContext,
             TaskExecutionService taskExecutionService,
-            TaskOperationGateway operations) {
+            TaskOperationGateway operations,
+            TaskExecutionPolicy executionPolicy) {
         this.task = task;
         this.nodeEngine = nodeEngine;
         this.engineContext = engineContext;
         this.taskExecutionService = taskExecutionService;
         this.operations = Objects.requireNonNull(operations, "operations");
+        this.executionPolicy = Objects.requireNonNull(executionPolicy, "executionPolicy");
     }
 
     /**
@@ -87,6 +93,11 @@ public class TaskExecutionContext {
      */
     public TaskOperationGateway getOperations() {
         return operations;
+    }
+
+    /** @return the policy bound to this task execution for its entire lifetime */
+    public TaskExecutionPolicy getExecutionPolicy() {
+        return executionPolicy;
     }
 
     /**

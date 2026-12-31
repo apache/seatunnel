@@ -27,6 +27,9 @@ package org.apache.seatunnel.engine.server.execution.policy;
 @FunctionalInterface
 public interface TaskExecutionLease {
 
+    /** Used by worker threads that do not require an external grant to write. */
+    TaskExecutionLease UNRESTRICTED = () -> {};
+
     /**
      * Waits within the lease's deadline for permission to proceed. Check immediately before each
      * external call. A successful check cannot authorize a later call in the same batch or undo a
