@@ -49,6 +49,7 @@ import org.apache.seatunnel.connectors.doris.util.UnsupportedTypeConverterUtils;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
@@ -61,6 +62,7 @@ import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkState;
@@ -90,7 +92,10 @@ public class DorisSinkWriter
     private DorisSerializer serializer;
     private final CatalogTable catalogTable;
     private final ScheduledExecutorService scheduledExecutorService;
-    private volatile Exception loadException = null;
+    // Sticky terminal load failure shared between the writer thread and the background checkDone
+    // scheduler. The first recorded failure wins atomically via compareAndSet and is never cleared
+    // for the lifetime of this writer instance.
+    private final AtomicReference<Exception> loadException = new AtomicReference<>();
     private TableSchema tableSchema;
     private final TablePath sinkTablePath;
     protected TableSchemaChangeEventDispatcher tableSchemaChanger =
@@ -301,6 +306,7 @@ public class DorisSinkWriter
      */
     @Override
     public List<DorisSinkState> snapshotState(long checkpointId) {
+        checkLoadException();
         checkState(dorisStreamLoad != null);
         startLoad(labelGenerator.generateLabel(checkpointId + 1));
         this.lastCheckpointId = checkpointId;
@@ -310,6 +316,11 @@ public class DorisSinkWriter
     // visible for testing: allows injecting a mocked SchemaChangeManager to avoid real HTTP calls.
     void setSchemaChangeManager(SchemaChangeManager schemaChangeManager) {
         this.schemaChangeManager = schemaChangeManager;
+    }
+
+    // visible for testing
+    Exception getLoadException() {
+        return loadException.get();
     }
 
     /**
@@ -328,22 +339,29 @@ public class DorisSinkWriter
     }
 
     /**
-     * Flushes non-2PC data before closing the scheduler and owned stream-load handles. Existing
-     * exception propagation and cleanup order are retained for both routed and direct-to-BE loads.
+     * Flushes non-2PC data before closing the scheduler and owned stream-load handles. Unchecked
+     * flush failures are wrapped in {@link IOException} so engine task teardown can finish closing
+     * remaining lifecycles while preserving the original failure as the cause.
      */
     @Override
     public void close() throws IOException {
-        if (!dorisSinkConfig.getEnable2PC()) {
-            flush();
-        }
-        if (scheduledExecutorService != null) {
-            scheduledExecutorService.shutdownNow();
-        }
-        if (dorisStreamLoad != null) {
-            dorisStreamLoad.close();
-        }
-        if (controlStreamLoad != null && controlStreamLoad != dorisStreamLoad) {
-            controlStreamLoad.close();
+        DorisStreamLoad dataLoad = dorisStreamLoad;
+        DorisStreamLoad controlLoad = controlStreamLoad != dataLoad ? controlStreamLoad : null;
+        try (Closeable closeControl = controlLoad == null ? null : controlLoad::close;
+                Closeable closeData = dataLoad == null ? null : dataLoad::close;
+                Closeable stopScheduler =
+                        scheduledExecutorService == null
+                                ? null
+                                : scheduledExecutorService::shutdownNow) {
+            if (!dorisSinkConfig.getEnable2PC()) {
+                try {
+                    flush();
+                } catch (RuntimeException e) {
+                    Exception recorded = loadException.get();
+                    Throwable cause = recorded != null ? recorded : e;
+                    throw new IOException(cause.getMessage(), cause);
+                }
+            }
         }
     }
 
@@ -464,15 +482,29 @@ public class DorisSinkWriter
     }
 
     private RespContent flush() throws IOException {
+        checkLoadException();
         // disable exception checker before stop load.
         checkState(dorisStreamLoad != null);
-        RespContent respContent = dorisStreamLoad.stopLoad();
+        RespContent respContent;
+        try {
+            respContent = dorisStreamLoad.stopLoad();
+        } catch (IOException | RuntimeException e) {
+            if (!recordLoadException(e)) {
+                checkLoadException();
+            }
+            throw e;
+        }
         if (respContent != null && !DORIS_SUCCESS_STATUS.contains(respContent.getStatus())) {
             String errMsg =
                     String.format(
                             "stream load error: %s, see more in %s",
                             respContent.getMessage(), respContent.getErrorURL());
-            throw new DorisConnectorException(DorisConnectorErrorCode.STREAM_LOAD_FAILED, errMsg);
+            DorisConnectorException exception =
+                    new DorisConnectorException(DorisConnectorErrorCode.STREAM_LOAD_FAILED, errMsg);
+            if (!recordLoadException(exception)) {
+                checkLoadException();
+            }
+            throw exception;
         }
         return respContent;
     }
@@ -498,19 +530,30 @@ public class DorisSinkWriter
         log.debug("start timer checker, interval {} ms", intervalTime);
         if ((errorMsg = dorisStreamLoad.getLoadFailedMsg()) != null) {
             log.error("stream load finished unexpectedly: {}", errorMsg);
-            loadException =
-                    new DorisConnectorException(
-                            DorisConnectorErrorCode.STREAM_LOAD_FAILED, errorMsg);
             // Stop the scheduler to prevent repeated error logging when downstream is unavailable.
-            // Once loadException is set, write() will throw on the next call via
+            // Once loadException is set, subsequent write/flush/snapshotState calls will throw via
             // checkLoadException().
-            scheduledExecutorService.shutdownNow();
+            recordLoadException(
+                    new DorisConnectorException(
+                            DorisConnectorErrorCode.STREAM_LOAD_FAILED, errorMsg));
         }
     }
 
+    private boolean recordLoadException(Exception exception) {
+        boolean recorded = loadException.compareAndSet(null, exception);
+        if (scheduledExecutorService != null) {
+            scheduledExecutorService.shutdownNow();
+        }
+        return recorded;
+    }
+
     private void checkLoadException() {
-        if (loadException != null) {
-            throw new RuntimeException("error while loading data.", loadException);
+        Exception recorded = loadException.get();
+        if (recorded != null) {
+            if (recorded instanceof RuntimeException) {
+                throw (RuntimeException) recorded;
+            }
+            throw new RuntimeException("error while loading data.", recorded);
         }
     }
 
