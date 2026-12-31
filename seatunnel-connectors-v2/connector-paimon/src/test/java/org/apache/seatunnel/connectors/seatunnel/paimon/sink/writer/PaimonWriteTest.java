@@ -23,6 +23,10 @@ import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SourceEvent;
+import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.PrimaryKey;
@@ -49,7 +53,14 @@ import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonAggreg
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonAggregatedCommitter;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.commit.PaimonCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.paimon.sink.state.PaimonSinkState;
+import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceReader;
+import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceSplitGenerator;
+import org.apache.seatunnel.connectors.seatunnel.paimon.utils.RowTypeConverter;
 
+import org.apache.paimon.catalog.Catalog;
+import org.apache.paimon.catalog.CatalogContext;
+import org.apache.paimon.catalog.CatalogFactory;
+import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.data.BinaryRow;
 import org.apache.paimon.data.InternalRow;
 import org.apache.paimon.index.IndexFileMeta;
@@ -58,19 +69,26 @@ import org.apache.paimon.io.DataFileMeta;
 import org.apache.paimon.io.DataIncrement;
 import org.apache.paimon.io.IndexIncrement;
 import org.apache.paimon.manifest.FileSource;
+import org.apache.paimon.options.Options;
 import org.apache.paimon.reader.RecordReader;
 import org.apache.paimon.reader.RecordReaderIterator;
+import org.apache.paimon.schema.Schema;
 import org.apache.paimon.stats.SimpleStats;
 import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.sink.CommitMessage;
 import org.apache.paimon.table.sink.CommitMessageImpl;
 import org.apache.paimon.table.source.ReadBuilder;
+import org.apache.paimon.types.DataTypes;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Path;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -650,6 +668,183 @@ public class PaimonWriteTest {
             writer.close();
             committer.close();
             paimonCatalog.dropTable(reorderedTablePath, true);
+        }
+    }
+
+    @Test
+    void testSinkWriteCheckpointRestoreAndSourceReaderPreservesTimestampTzPrecision(
+            @TempDir Path tempDir) throws Exception {
+        OffsetDateTime firstMicros =
+                OffsetDateTime.of(2024, 2, 29, 0, 0, 0, 123_456_000, ZoneOffset.UTC);
+        OffsetDateTime firstNanos =
+                OffsetDateTime.of(2024, 2, 29, 0, 0, 0, 123_456_789, ZoneOffset.UTC);
+        OffsetDateTime secondPreEpoch =
+                OffsetDateTime.of(1969, 12, 31, 23, 59, 59, 123_456_000, ZoneOffset.UTC);
+
+        for (String format : Arrays.asList("parquet", "avro")) {
+            int highPrecision = "avro".equals(format) ? 6 : 9;
+            OffsetDateTime firstHighPrecision =
+                    "avro".equals(format)
+                            ? OffsetDateTime.of(2024, 2, 29, 0, 0, 0, 654_321_000, ZoneOffset.UTC)
+                            : firstNanos;
+            String warehouseUri = tempDir.resolve("warehouse_" + format).toUri().toString();
+            String dbName = "ts_recovery_db";
+            String tableName = "ts_ltz_table";
+            TablePath tablePath = TablePath.of(dbName, tableName);
+
+            Options catalogOptions = new Options();
+            catalogOptions.set("warehouse", warehouseUri);
+            try (Catalog nativeCatalog =
+                    CatalogFactory.createCatalog(CatalogContext.create(catalogOptions))) {
+                nativeCatalog.createDatabase(dbName, true);
+                nativeCatalog.createTable(
+                        Identifier.create(dbName, tableName),
+                        Schema.newBuilder()
+                                .column("pk_id", DataTypes.BIGINT().notNull())
+                                .column("ts_micros", DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6))
+                                .column(
+                                        "ts_high_precision",
+                                        DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(highPrecision))
+                                .primaryKey("pk_id")
+                                .option("bucket", "1")
+                                .option("file.format", format)
+                                .build(),
+                        false);
+            }
+
+            Map<String, Object> properties = new HashMap<>();
+            properties.put("warehouse", warehouseUri);
+            properties.put("plugin_name", "Paimon");
+            properties.put("database", dbName);
+            properties.put("table", tableName);
+            ReadonlyConfig config = ReadonlyConfig.fromMap(properties);
+
+            try (PaimonCatalog catalog = PaimonCatalog.loadPaimonCatalog(config)) {
+                catalog.open();
+                CatalogTable catalogTable = catalog.getTable(tablePath);
+                JobContext streamingContext = new JobContext();
+                streamingContext.setJobMode(JobMode.STREAMING);
+
+                PaimonSink initialSink = new PaimonSink(config, catalogTable);
+                initialSink.setJobContext(streamingContext);
+                Serializer<PaimonSinkState> stateSerializer =
+                        initialSink.getWriterStateSerializer().get();
+                List<PaimonSinkState> restoredStates = new ArrayList<>();
+
+                // Write batch 1, checkpoint it, then simulate interruption before committer runs.
+                PaimonSinkWriter initialWriter = initialSink.createWriter(context);
+                try {
+                    initialWriter.write(
+                            new SeaTunnelRow(new Object[] {1L, firstMicros, firstHighPrecision}));
+                    Assertions.assertTrue(initialWriter.prepareCommit(1L).isPresent());
+                    for (PaimonSinkState state : initialWriter.snapshotState(1L)) {
+                        restoredStates.add(
+                                stateSerializer.deserialize(stateSerializer.serialize(state)));
+                    }
+                } finally {
+                    initialWriter.close();
+                }
+
+                // Restore from checkpoint 1 (recommits batch 1), then write and commit batch 2.
+                PaimonSink recoveredSink = new PaimonSink(config, catalogTable);
+                recoveredSink.setJobContext(streamingContext);
+                SinkWriter<SeaTunnelRow, PaimonCommitInfo, PaimonSinkState> recoveredWriter =
+                        recoveredSink.restoreWriter(context, restoredStates);
+                PaimonAggregatedCommitter committer =
+                        (PaimonAggregatedCommitter) recoveredSink.createAggregatedCommitter().get();
+                try {
+                    recoveredWriter.write(
+                            new SeaTunnelRow(new Object[] {2L, secondPreEpoch, null}));
+                    Optional<PaimonCommitInfo> commit2 = recoveredWriter.prepareCommit(2L);
+                    Assertions.assertTrue(commit2.isPresent());
+                    PaimonAggregatedCommitInfo agg2 =
+                            committer.combine(Collections.singletonList(commit2.get()));
+                    Assertions.assertTrue(
+                            committer.commit(Collections.singletonList(agg2)).isEmpty());
+                } finally {
+                    recoveredWriter.close();
+                    committer.close();
+                }
+
+                FileStoreTable table = (FileStoreTable) catalog.getPaimonTable(tablePath);
+                SeaTunnelRowType seaTunnelRowType = RowTypeConverter.convert(table.rowType(), null);
+                ReadBuilder readBuilder = table.newReadBuilder();
+                String tableKey = tablePath.toString();
+                boolean[] noMoreElements = new boolean[] {false};
+                SourceReader.Context readerContext =
+                        new SourceReader.Context() {
+                            @Override
+                            public int getIndexOfSubtask() {
+                                return 0;
+                            }
+
+                            @Override
+                            public Boundedness getBoundedness() {
+                                return Boundedness.BOUNDED;
+                            }
+
+                            @Override
+                            public void signalNoMoreElement() {
+                                noMoreElements[0] = true;
+                            }
+
+                            @Override
+                            public void sendSplitRequest() {}
+
+                            @Override
+                            public void sendSourceEventToEnumerator(SourceEvent sourceEvent) {}
+
+                            @Override
+                            public MetricsContext getMetricsContext() {
+                                return null;
+                            }
+
+                            @Override
+                            public EventListener getEventListener() {
+                                return null;
+                            }
+                        };
+
+                Map<Long, SeaTunnelRow> actualById = new HashMap<>();
+                Collector<SeaTunnelRow> collector =
+                        new Collector<SeaTunnelRow>() {
+                            private final Object lock = new Object();
+
+                            @Override
+                            public void collect(SeaTunnelRow record) {
+                                actualById.put((Long) record.getField(0), record);
+                            }
+
+                            @Override
+                            public Object getCheckpointLock() {
+                                return lock;
+                            }
+                        };
+
+                try (PaimonSourceReader reader =
+                        new PaimonSourceReader(
+                                readerContext,
+                                Collections.singletonMap(tableKey, table),
+                                Collections.singletonMap(tableKey, seaTunnelRowType),
+                                Collections.singletonMap(tableKey, readBuilder))) {
+                    reader.addSplits(
+                            new PaimonSourceSplitGenerator()
+                                    .createSplits(tableKey, readBuilder.newScan().plan()));
+                    reader.handleNoMoreSplits();
+                    while (!noMoreElements[0]) {
+                        reader.pollNext(collector);
+                    }
+                }
+
+                Assertions.assertEquals(2, actualById.size(), "format=" + format);
+                Assertions.assertEquals(
+                        firstMicros, actualById.get(1L).getField(1), "format=" + format);
+                Assertions.assertEquals(
+                        firstHighPrecision, actualById.get(1L).getField(2), "format=" + format);
+                Assertions.assertEquals(
+                        secondPreEpoch, actualById.get(2L).getField(1), "format=" + format);
+                Assertions.assertNull(actualById.get(2L).getField(2), "format=" + format);
+            }
         }
     }
 
