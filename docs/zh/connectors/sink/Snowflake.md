@@ -81,6 +81,9 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | properties                    | Map     | 否       | -       | 额外的 JDBC 连接参数。`properties` 与 `url` 包含相同键时优先级由驱动决定。                                                                                                          |
 | common-options                |         | 否       | -       | Sink 插件通用参数，详见 [Sink 通用选项](../common-options/sink-common-options.md)。                                                                                                |
 | enable_upsert                 | Boolean | 否       | true    | 在 `primary_keys` 已配置且 `generate_sink_sql = true` 时，生成 upsert 语句。Snowflake 方言没有原生 upsert 语句，upsert 通过客户端侧 insert-or-update 实现；若输入无重复主键，可设为 `false` 使用更快的纯插入路径。                                          |
+| is_primary_key_updated        | Boolean | 否       | true    | 客户端侧 insert-or-update 执行更新部分时，是否更新主键列。                                                                                                                                                  |
+| support_upsert_by_insert_only | Boolean | 否       | false   | 在目标表允许的情况下，以纯插入语句执行 upsert。                                                                                                                                                             |
+| upsert_batch_key_ordered      | Boolean | 否       | false   | 标准 upsert 在刷盘前按主键排序，以减少锁顺序死锁；默认关闭，且不会改变自定义 query 的顺序。                                                                                                                                    |
 
 ## 说明
 

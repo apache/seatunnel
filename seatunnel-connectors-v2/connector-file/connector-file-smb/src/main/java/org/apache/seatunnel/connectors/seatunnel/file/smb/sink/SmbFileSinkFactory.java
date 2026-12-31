@@ -71,7 +71,8 @@ public class SmbFileSinkFactory extends BaseMultipleTableFileSinkFactory {
                         FileFormat.CSV,
                         FileBaseSinkOptions.ROW_DELIMITER,
                         FileBaseSinkOptions.TXT_COMPRESS,
-                        FileBaseSinkOptions.ENABLE_HEADER_WRITE)
+                        FileBaseSinkOptions.ENABLE_HEADER_WRITE,
+                        FileBaseSinkOptions.CSV_STRING_QUOTE_MODE)
                 .conditional(
                         FileBaseSinkOptions.FILE_FORMAT_TYPE,
                         FileFormat.JSON,
@@ -93,6 +94,18 @@ public class SmbFileSinkFactory extends BaseMultipleTableFileSinkFactory {
                         FileBaseSinkOptions.XML_USE_ATTR_FORMAT,
                         FileBaseSinkOptions.XML_ROOT_TAG,
                         FileBaseSinkOptions.XML_ROW_TAG)
+                .conditional(
+                        FileBaseSinkOptions.FILE_FORMAT_TYPE,
+                        Arrays.asList(
+                                FileFormat.CANAL_JSON,
+                                FileFormat.DEBEZIUM_JSON,
+                                FileFormat.MAXWELL_JSON),
+                        FileBaseSinkOptions.MERGE_UPDATE_EVENT)
+                .optional(
+                        FileBaseSinkOptions.SHEET_NAME,
+                        FileBaseSinkOptions.SHEET_MAX_ROWS,
+                        FileBaseSinkOptions.MAX_ROWS_IN_MEMORY)
+                .optional(FileBaseSinkOptions.SCHEMA_EVOLUTION_ENABLED)
                 .optional(FileBaseSinkOptions.CUSTOM_FILENAME)
                 .conditional(
                         FileBaseSinkOptions.CUSTOM_FILENAME,

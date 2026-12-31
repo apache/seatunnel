@@ -71,9 +71,12 @@ public class SlotRatioStrategy implements SlotAllocationStrategy {
                                         worker -> calculateSlotUsage(worker, workerAssignedSlots)));
         workerProfile.ifPresent(
                 profile -> {
+                    // With a single eligible worker, min skips the comparator and never
+                    // seeds the counter in calculateSlotUsage. Include its existing slots
+                    // on first insertion so later requests see the same baseline.
                     workerAssignedSlots.merge(
                             profile.getAddress(),
-                            new SlotAssignedProfile(0.0, 1, profile.getAssignedSlots().length),
+                            new SlotAssignedProfile(0.0, profile.getAssignedSlots().length + 1, 0),
                             (oldVal, newVal) ->
                                     new SlotAssignedProfile(
                                             0.0,

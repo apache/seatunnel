@@ -157,7 +157,7 @@ public class FakeDataRandomUtils {
         double v = RandomUtils.nextDouble(fakeConfig.getDoubleMin(), fakeConfig.getDoubleMax());
         return column.getScale() == null
                 ? v
-                : new BigDecimal(v).setScale(column.getScale(), RoundingMode.HALF_UP).floatValue();
+                : new BigDecimal(v).setScale(column.getScale(), RoundingMode.HALF_UP).doubleValue();
     }
 
     public LocalDate randomLocalDate(Column column) {
