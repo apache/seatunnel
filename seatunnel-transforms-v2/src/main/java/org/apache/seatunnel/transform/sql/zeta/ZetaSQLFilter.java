@@ -262,7 +262,8 @@ public class ZetaSQLFilter {
         return Pair.of(leftVal, rightVal);
     }
 
-    boolean equalsToExpr(Pair<Object, Object> pair) {
+    /** Compares two values like the {@code =} operator. The result is false if either is NULL. */
+    public static boolean equalsToExpr(Pair<Object, Object> pair) {
         Object leftVal = pair.getLeft();
         Object rightVal = pair.getRight();
         if (leftVal == null || rightVal == null) {

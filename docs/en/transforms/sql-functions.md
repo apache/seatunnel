@@ -1337,7 +1337,7 @@ IFNULL(A, B)
 
 ```NULLIF(aValue, bValue) -> type(aValue) | NULL```
 
-Returns NULL if 'a' is equal to 'b', otherwise 'a'.
+Returns NULL if 'a' is equal to 'b', otherwise 'a'. Numbers of different types are compared by value, so `NULLIF(bigint_col, 0)` returns NULL for 0.
 
 Example:
 

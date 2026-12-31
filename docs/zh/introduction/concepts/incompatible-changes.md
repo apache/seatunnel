@@ -657,6 +657,13 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
     元素。声明的输出类型、输入类型转换、null 处理和浮点排序规则保持不变。
   - **迁移指南**：不需要迁移配置或状态。请检查依赖旧舍入结果的下游预期值。
 
+### SQL Transform：NULLIF 按数值比较数字
+
+- **影响范围**：`seatunnel-transforms-v2`，`Sql` 转换（`ZETA` 和 `INTERNAL`）。
+- **变更说明**：此前 `NULLIF` 不会将不同类型的数字视为相等，因此 `NULLIF(bigint_col, 0)` 返回 0。现在当 `=` 运算符判断两个值相等时，也会返回 NULL。
+- **影响**：`NULLIF` 可能在之前返回数字的情况下返回 NULL，例如 BIGINT、DECIMAL 和 DOUBLE 列与 `0` 比较时。
+- **迁移指南**：无需修改配置。如果目标列不接受 NULL，请使用 `IFNULL(NULLIF(...), default)`，或移除 `NULLIF`。
+
 ### Redis 认证
 
 - Redis Source 和 Sink 现在会在 `SINGLE` 和 `CLUSTER` 模式下以非空白的 `user` 指定的用户认证。

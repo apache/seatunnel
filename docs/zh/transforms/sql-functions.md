@@ -1335,7 +1335,7 @@ IFNULL(A, B)
 
 ```NULLIF(aValue, bValue) -> type(aValue) | NULL```
 
-如果 'a' 等于 'b'，则返回 NULL，否则返回 'a'。
+如果 'a' 等于 'b'，则返回 NULL，否则返回 'a'。不同类型的数字按数值比较，因此 `NULLIF(bigint_col, 0)` 在值为 0 时返回 NULL。
 
 示例:
 

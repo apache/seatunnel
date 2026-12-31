@@ -742,6 +742,13 @@ If you project a timestamp as a string in the source query and keep it a `STRING
   affect results when mixed with non-finite elements. Normalized output elements
   remain float, and random-projection arithmetic is unaffected.
 
+### SQL Transform: NULLIF compares numbers by value
+
+- **Affected component**: `seatunnel-transforms-v2`, `Sql` transform (`ZETA` and `INTERNAL`).
+- **Description**: `NULLIF` did not treat numbers of different types as equal, so `NULLIF(bigint_col, 0)` returned 0. It now also returns NULL when the `=` operator says that the two values are equal.
+- **Impact**: `NULLIF` can return NULL where it returned a number before, for example for BIGINT, DECIMAL and DOUBLE columns compared with `0`.
+- **Migration Guide**: No configuration change is needed. If a sink column does not accept NULL, use `IFNULL(NULLIF(...), default)` or remove `NULLIF`.
+
 ### SQL ARRAY_MAX and ARRAY_MIN Precision
 
 - **Behavior correction: exact integral and DECIMAL array extrema**
