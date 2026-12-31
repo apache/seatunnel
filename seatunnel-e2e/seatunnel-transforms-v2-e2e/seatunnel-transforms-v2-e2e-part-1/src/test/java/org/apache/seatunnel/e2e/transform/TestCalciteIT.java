@@ -50,6 +50,14 @@ public class TestCalciteIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testCalciteNested(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result =
+                container.executeJob("/calcite_transform/calcite_nested.conf");
+        Assertions.assertEquals(0, result.getExitCode());
+    }
+
+    @TestTemplate
     public void testCalciteMaskUdf(TestContainer container)
             throws IOException, InterruptedException {
         Container.ExecResult result =

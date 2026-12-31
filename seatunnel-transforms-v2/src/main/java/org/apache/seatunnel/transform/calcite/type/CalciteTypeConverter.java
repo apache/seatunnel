@@ -91,12 +91,12 @@ public final class CalciteTypeConverter {
             case ARRAY:
                 ArrayType<?, ?> arrayType = (ArrayType<?, ?>) seaTunnelType;
                 SeaTunnelDataType<?> elementType = arrayType.getElementType();
-                RelDataType calciteElementType = toCalciteType(factory, elementType);
+                RelDataType calciteElementType = toNullableCalciteType(factory, elementType);
                 return factory.createArrayType(calciteElementType, -1);
             case MAP:
                 MapType<?, ?> mapType = (MapType<?, ?>) seaTunnelType;
-                RelDataType keyType = toCalciteType(factory, mapType.getKeyType());
-                RelDataType valueType = toCalciteType(factory, mapType.getValueType());
+                RelDataType keyType = toNullableCalciteType(factory, mapType.getKeyType());
+                RelDataType valueType = toNullableCalciteType(factory, mapType.getValueType());
                 return factory.createMapType(keyType, valueType);
             case ROW:
                 SeaTunnelRowType rowType = (SeaTunnelRowType) seaTunnelType;
@@ -104,7 +104,7 @@ public final class CalciteTypeConverter {
                 List<RelDataType> fieldTypes = new ArrayList<>();
                 for (int i = 0; i < rowType.getTotalFields(); i++) {
                     fieldNames.add(rowType.getFieldName(i));
-                    fieldTypes.add(toCalciteType(factory, rowType.getFieldType(i)));
+                    fieldTypes.add(toNullableCalciteType(factory, rowType.getFieldType(i)));
                 }
                 return factory.createStructType(fieldTypes, fieldNames);
             case MULTIPLE_ROW:
@@ -120,6 +120,11 @@ public final class CalciteTypeConverter {
                         TransformCommonErrorCode.EXPRESSION_EXECUTE_ERROR,
                         "Unsupported SeaTunnel type for Calcite mapping: " + sqlType);
         }
+    }
+
+    private static RelDataType toNullableCalciteType(
+            RelDataTypeFactory factory, SeaTunnelDataType<?> seaTunnelType) {
+        return factory.createTypeWithNullability(toCalciteType(factory, seaTunnelType), true);
     }
 
     /**

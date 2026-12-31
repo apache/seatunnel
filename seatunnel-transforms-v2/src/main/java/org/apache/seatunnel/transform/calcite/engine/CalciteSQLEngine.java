@@ -140,7 +140,8 @@ public class CalciteSQLEngine implements AutoCloseable {
                             EnumerableRel.Prefer.ARRAY);
 
             outputRowType =
-                    new OutputRowTypeDeriver(inputRowType).derive(validated, validatedRowType);
+                    new OutputRowTypeDeriver(inputRowType, typeFactory)
+                            .derive(validated, validatedRowType);
 
             log.info("Calcite SQL engine initialized successfully for table '{}'", tableName);
         } catch (TransformException e) {
@@ -169,12 +170,12 @@ public class CalciteSQLEngine implements AutoCloseable {
         try (CalciteUdfContext.Scope ignored =
                 CalciteUdfContext.enter(inputRow.getTableId(), inputRow.getRowKind())) {
             for (Object rawRow : bindable.bind(dataContext)) {
-                Object[] row;
-                if (rawRow instanceof Object[]) {
-                    row = (Object[]) rawRow;
-                } else {
-                    row = new Object[] {rawRow};
-                }
+                // For a single column Calcite returns the bare value, and a ROW value is an
+                // Object[] as well.
+                Object[] row =
+                        outputRowType.getTotalFields() == 1
+                                ? new Object[] {rawRow}
+                                : (Object[]) rawRow;
                 results.add(toSeaTunnelRow(row, inputRow));
             }
         } catch (Exception e) {

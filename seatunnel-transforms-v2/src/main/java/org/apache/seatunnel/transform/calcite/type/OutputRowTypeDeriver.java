@@ -18,6 +18,7 @@
 package org.apache.seatunnel.transform.calcite.type;
 
 import org.apache.seatunnel.shade.org.apache.calcite.rel.type.RelDataType;
+import org.apache.seatunnel.shade.org.apache.calcite.rel.type.RelDataTypeFactory;
 import org.apache.seatunnel.shade.org.apache.calcite.rel.type.RelDataTypeField;
 import org.apache.seatunnel.shade.org.apache.calcite.sql.SqlCall;
 import org.apache.seatunnel.shade.org.apache.calcite.sql.SqlIdentifier;
@@ -35,9 +36,11 @@ import java.util.List;
 public final class OutputRowTypeDeriver {
 
     private final SeaTunnelRowType inputRowType;
+    private final RelDataTypeFactory typeFactory;
 
-    public OutputRowTypeDeriver(SeaTunnelRowType inputRowType) {
+    public OutputRowTypeDeriver(SeaTunnelRowType inputRowType, RelDataTypeFactory typeFactory) {
         this.inputRowType = inputRowType;
+        this.typeFactory = typeFactory;
     }
 
     /**
@@ -59,8 +62,7 @@ public final class OutputRowTypeDeriver {
             if (aligned) {
                 types[i] = inferProjectedType(selectList.get(i), defaultType);
             } else {
-                SeaTunnelDataType<?> inputFieldType = findInputFieldType(names[i]);
-                types[i] = inputFieldType != null ? inputFieldType : defaultType;
+                types[i] = findInputFieldType(names[i], defaultType);
             }
         }
         return new SeaTunnelRowType(names, types);
@@ -74,9 +76,8 @@ public final class OutputRowTypeDeriver {
             if (identifier.isStar() && inputRowType.getTotalFields() == 1) {
                 return inputRowType.getFieldType(0);
             }
-            SeaTunnelDataType<?> inputFieldType =
-                    findInputFieldType(identifier.names.get(identifier.names.size() - 1));
-            return inputFieldType != null ? inputFieldType : defaultType;
+            return findInputFieldType(
+                    identifier.names.get(identifier.names.size() - 1), defaultType);
         }
         if (node instanceof SqlCall) {
             SqlCall call = (SqlCall) node;
@@ -98,13 +99,22 @@ public final class OutputRowTypeDeriver {
         return node;
     }
 
-    private SeaTunnelDataType<?> findInputFieldType(String fieldName) {
+    /**
+     * Returns the type of the input column with this name, or {@code defaultType} if the name
+     * belongs to another value, such as a field of a ROW column or an UNNEST alias.
+     */
+    private SeaTunnelDataType<?> findInputFieldType(
+            String fieldName, SeaTunnelDataType<?> defaultType) {
         for (int i = 0; i < inputRowType.getTotalFields(); i++) {
             if (inputRowType.getFieldName(i).equalsIgnoreCase(fieldName)) {
-                return inputRowType.getFieldType(i);
+                SeaTunnelDataType<?> inputFieldType = inputRowType.getFieldType(i);
+                SeaTunnelDataType<?> mappedType =
+                        CalciteTypeConverter.toSeaTunnelType(
+                                CalciteTypeConverter.toCalciteType(typeFactory, inputFieldType));
+                return mappedType.equals(defaultType) ? inputFieldType : defaultType;
             }
         }
-        return null;
+        return defaultType;
     }
 
     private static boolean isVectorReturningFunction(SqlCall call) {
