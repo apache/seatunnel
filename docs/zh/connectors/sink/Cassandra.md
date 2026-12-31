@@ -123,6 +123,7 @@ Sink 插件通用参数，详情请参考 [Sink 常用选项](../common-options/
 - 连接器底层使用 Cassandra Java Driver；认证相关参数与 Driver 保持一致。注意：`consistency_level` 当前
   仅被接受、不会应用到写入语句；如需调整写入一致性级别，请调整集群/客户端的 Driver 默认配置。
 - `batch_type = "UNLOGGED"` 是常见默认值；当正确性优先于吞吐时使用 `LOGGED`，counter 表使用 `COUNTER`。
+- `decimal` 列可以写入 `DECIMAL` 和 `DOUBLE` 字段，`blob` 列可以写入 `BYTES` 和 `ARRAY<TINYINT>` 字段。
 
 ## 任务示例
 

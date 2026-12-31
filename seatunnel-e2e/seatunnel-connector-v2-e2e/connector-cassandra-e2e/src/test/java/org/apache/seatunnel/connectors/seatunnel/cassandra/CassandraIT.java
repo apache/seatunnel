@@ -112,6 +112,7 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
     private static final String CASSANDRA_JOB_CONFIG = "/cassandra_to_cassandra.conf";
     private static final String CASSANDRA_MULTI_TABLE_JOB_CONFIG =
             "/cassandra_multitable_source.conf";
+    private static final String DECIMAL_BYTES_JOB_CONFIG = "/fake_decimal_bytes_to_cassandra.conf";
     private static final String NULL_PRIMARY_KEY_JOB_CONFIG =
             "/fake_null_primary_key_to_cassandra.conf";
     private static final String OVERSIZED_ROW_JOB_CONFIG = "/fake_oversized_row_to_cassandra.conf";
@@ -477,6 +478,30 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                     output.contains(expected.getValue()), "async_write = " + expected.getKey());
             Assertions.assertNull(getRow());
         }
+    }
+
+    @TestTemplate
+    public void testDecimalAndBytesFieldsAreWritten(TestContainer container) throws Exception {
+        Container.ExecResult execResult = container.executeJob(DECIMAL_BYTES_JOB_CONFIG);
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+        Row row =
+                session.execute(
+                                SimpleStatement.builder(
+                                                "select c_decimal, c_blob from "
+                                                        + SINK_TABLE
+                                                        + " where id = 1")
+                                        .setKeyspace(KEYSPACE)
+                                        .build())
+                        .one();
+        Assertions.assertNotNull(row, "the sink row must exist");
+        Assertions.assertEquals(
+                0,
+                new BigDecimal("12345678901234567890.1234567890")
+                        .compareTo(row.getBigDecimal("c_decimal")));
+        Assertions.assertEquals(
+                ByteBuffer.wrap("hello".getBytes(StandardCharsets.UTF_8)),
+                row.getByteBuffer("c_blob"));
+        clearSinkTable();
     }
 
     @TestTemplate
