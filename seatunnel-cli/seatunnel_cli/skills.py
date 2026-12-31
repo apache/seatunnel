@@ -255,7 +255,7 @@ def _collect_required_options(
 
     result: list[dict] = []
     for opt in meta.get("required", []):
-        if opt.get("rule_type") != "absolutely_required":
+        if opt.get("rule_type") != "absolutely_required" or opt.get("default") is not None:
             continue
         key = opt.get("key", "")
         if not key:
