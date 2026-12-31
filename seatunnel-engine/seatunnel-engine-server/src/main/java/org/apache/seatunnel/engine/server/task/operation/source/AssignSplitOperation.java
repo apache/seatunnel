@@ -20,11 +20,11 @@ package org.apache.seatunnel.engine.server.task.operation.source;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -54,13 +54,13 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends WorkerTask
 
     @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
+        TaskOperationService service = getService();
         RetryUtils.retryWithException(
                 () -> {
                     SourceSeaTunnelTask<?, SplitT> task =
-                            server.getTaskExecutionService().getTask(taskID);
+                            service.getTaskExecutionService().getTask(taskID);
                     ClassLoader taskClassLoader =
-                            server.getTaskExecutionService()
+                            service.getTaskExecutionService()
                                     .getExecutionContext(taskID.getTaskGroupLocation())
                                     .getClassLoader(task.getTaskID());
                     ClassLoader mainClassLoader = Thread.currentThread().getContextClassLoader();
@@ -82,7 +82,7 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends WorkerTask
                         true,
                         exception ->
                                 exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskID.getTaskGroupLocation()),
+                                        && !service.taskIsEnded(taskID.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
     }
 

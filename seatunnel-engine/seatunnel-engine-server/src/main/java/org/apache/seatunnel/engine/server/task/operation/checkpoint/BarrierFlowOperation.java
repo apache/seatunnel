@@ -19,13 +19,13 @@ package org.apache.seatunnel.engine.server.task.operation.checkpoint;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -70,11 +70,11 @@ public class BarrierFlowOperation extends TaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
+        TaskOperationService service = getService();
         RetryUtils.retryWithException(
                 () -> {
                     Task task =
-                            server.getTaskExecutionService()
+                            service.getTaskExecutionService()
                                     .getExecutionContext(taskLocation.getTaskGroupLocation())
                                     .getTaskGroup()
                                     .getTask(taskLocation.getTaskID());
@@ -103,7 +103,8 @@ public class BarrierFlowOperation extends TaskOperation {
                         true,
                         exception ->
                                 exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskLocation.getTaskGroupLocation()),
+                                        && !service.taskIsEnded(
+                                                taskLocation.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
     }
 }

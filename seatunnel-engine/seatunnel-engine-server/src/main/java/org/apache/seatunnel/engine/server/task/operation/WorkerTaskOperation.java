@@ -45,11 +45,14 @@ public abstract class WorkerTaskOperation extends TracingOperation
      */
     public abstract TaskLocation getTargetTaskLocation();
 
-    /** Routes the original invocation while the trace installed by {@link #run()} is active. */
+    /**
+     * Routes the original invocation through the bound {@link TaskOperationService} while the trace
+     * installed by {@link #run()} is active.
+     */
     @Override
     protected final void dispatch() throws Exception {
-        SeaTunnelServer server = getService();
-        server.getTaskExecutionService().executeOperation(this);
+        TaskOperationService service = getService();
+        service.getTaskExecutionService().executeOperation(this);
     }
 
     @Override

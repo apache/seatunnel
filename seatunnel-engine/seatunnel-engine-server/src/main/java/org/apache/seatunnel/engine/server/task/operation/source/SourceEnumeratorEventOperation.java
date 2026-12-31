@@ -21,11 +21,11 @@ import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 
 /**
  * For {@link org.apache.seatunnel.api.source.SourceSplitEnumerator} send event to the {@link
@@ -46,13 +46,13 @@ public class SourceEnumeratorEventOperation extends SourceEventOperation {
 
     @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
+        TaskOperationService service = getService();
         RetryUtils.retryWithException(
                 () -> {
                     SourceSeaTunnelTask<?, ?> task =
-                            server.getTaskExecutionService().getTask(taskLocation);
+                            service.getTaskExecutionService().getTask(taskLocation);
                     ClassLoader classLoader =
-                            server.getTaskExecutionService()
+                            service.getTaskExecutionService()
                                     .getExecutionContext(taskLocation.getTaskGroupLocation())
                                     .getClassLoader(task.getTaskID());
                     SourceEvent sourceEvent =
@@ -65,7 +65,8 @@ public class SourceEnumeratorEventOperation extends SourceEventOperation {
                         true,
                         exception ->
                                 exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskLocation.getTaskGroupLocation()),
+                                        && !service.taskIsEnded(
+                                                taskLocation.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
     }
 }

@@ -19,11 +19,11 @@ package org.apache.seatunnel.engine.server.task.operation.checkpoint;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -49,11 +49,11 @@ public class CloseRequestOperation extends WorkerTaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
+        TaskOperationService service = getService();
         RetryUtils.retryWithException(
                 () -> {
                     SourceSeaTunnelTask<?, ?> task =
-                            server.getTaskExecutionService().getTask(readerLocation);
+                            service.getTaskExecutionService().getTask(readerLocation);
                     task.close();
                     return null;
                 },
@@ -62,7 +62,7 @@ public class CloseRequestOperation extends WorkerTaskOperation {
                         true,
                         exception ->
                                 exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(
+                                        && !service.taskIsEnded(
                                                 readerLocation.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
     }

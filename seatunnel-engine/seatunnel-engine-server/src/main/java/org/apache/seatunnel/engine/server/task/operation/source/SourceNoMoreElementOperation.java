@@ -19,11 +19,11 @@ package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
+import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -51,17 +51,17 @@ public class SourceNoMoreElementOperation extends WorkerTaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
+        TaskOperationService service = getService();
         RetryUtils.retryWithException(
                 () -> {
                     ClassLoader classLoader =
-                            server.getTaskExecutionService()
+                            service.getTaskExecutionService()
                                     .getExecutionContext(enumeratorTaskID.getTaskGroupLocation())
                                     .getClassLoader(enumeratorTaskID.getTaskID());
                     ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
                     Thread.currentThread().setContextClassLoader(classLoader);
                     SourceSplitEnumeratorTask<?> task =
-                            server.getTaskExecutionService().getTask(enumeratorTaskID);
+                            service.getTaskExecutionService().getTask(enumeratorTaskID);
                     task.readerFinished(currentTaskID);
                     Thread.currentThread().setContextClassLoader(oldClassLoader);
                     return null;
@@ -71,7 +71,7 @@ public class SourceNoMoreElementOperation extends WorkerTaskOperation {
                         true,
                         exception ->
                                 exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(
+                                        && !service.taskIsEnded(
                                                 enumeratorTaskID.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
     }

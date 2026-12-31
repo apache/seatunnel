@@ -44,6 +44,7 @@ import org.apache.seatunnel.engine.server.rest.service.BaseService;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 import org.apache.seatunnel.engine.server.telemetry.log.TaskLogManagerService;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ThreadPoolStatus;
 
@@ -73,7 +74,10 @@ import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public class SeaTunnelServer
-        implements ManagedService, MembershipAwareService, LiveOperationsTracker {
+        implements ManagedService,
+                MembershipAwareService,
+                LiveOperationsTracker,
+                TaskOperationService {
 
     static {
         // Load DriverManager first to avoid deadlock between DriverManager's
@@ -413,11 +417,7 @@ public class SeaTunnelServer
         }
     }
 
-    /**
-     * return whether task is end
-     *
-     * @param taskGroupLocation taskGroupLocation
-     */
+    @Override
     public boolean taskIsEnded(@NonNull TaskGroupLocation taskGroupLocation) {
         IMap<Object, Object> runningJobState =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);

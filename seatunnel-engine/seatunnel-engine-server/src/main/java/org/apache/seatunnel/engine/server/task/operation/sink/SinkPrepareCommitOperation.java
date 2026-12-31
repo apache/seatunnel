@@ -17,11 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation.sink;
 
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
+import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
@@ -54,11 +54,6 @@ public class SinkPrepareCommitOperation<CommitInfoT> extends BarrierFlowOperatio
     }
 
     @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
-    }
-
-    @Override
     public int getFactoryId() {
         return TaskDataSerializerHook.FACTORY_ID;
     }
@@ -70,8 +65,8 @@ public class SinkPrepareCommitOperation<CommitInfoT> extends BarrierFlowOperatio
 
     @Override
     public void runInternal() throws Exception {
-        TaskExecutionService taskExecutionService =
-                ((SeaTunnelServer) getService()).getTaskExecutionService();
+        TaskOperationService service = getService();
+        TaskExecutionService taskExecutionService = service.getTaskExecutionService();
         SinkAggregatedCommitterTask<CommitInfoT, ?> committerTask =
                 taskExecutionService.getTask(taskLocation);
         ClassLoader taskClassLoader =

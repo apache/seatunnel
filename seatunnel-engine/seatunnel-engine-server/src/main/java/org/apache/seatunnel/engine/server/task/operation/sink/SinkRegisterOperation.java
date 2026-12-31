@@ -20,12 +20,12 @@ package org.apache.seatunnel.engine.server.task.operation.sink;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
+import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.cluster.Address;
@@ -61,9 +61,9 @@ public class SinkRegisterOperation extends WorkerTaskOperation {
      */
     @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
+        TaskOperationService service = getService();
         Address readerAddress = getCallerAddress();
-        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        TaskExecutionService taskExecutionService = service.getTaskExecutionService();
         RetryUtils.retryWithException(
                 () -> {
                     SinkAggregatedCommitterTask<?, ?> task = getCommitterTask(taskExecutionService);
