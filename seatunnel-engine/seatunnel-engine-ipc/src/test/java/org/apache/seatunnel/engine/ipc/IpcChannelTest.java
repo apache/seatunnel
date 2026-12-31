@@ -1,0 +1,351 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.ipc;
+
+import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
+import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
+import org.apache.seatunnel.engine.ipc.channel.IpcDuplexHandler;
+import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
+import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
+import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@Timeout(15)
+class IpcChannelTest {
+    private static final int NORMAL = 231;
+    private static final int PRIORITY = 17;
+    private static final int SEGMENT = 16;
+    private static final IpcSettings SETTINGS =
+            new IpcSettings(SEGMENT, 64, 2, 64, type -> type == PRIORITY);
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 15, 16, 17, 32, 63, 64})
+    void frameEndsAtItsLastByteEvenOnASegmentBoundary(int size) throws Exception {
+        byte[] payload = new byte[size];
+        Arrays.fill(payload, (byte) 0xff);
+        BlockingQueue<byte[]> received = new ArrayBlockingQueue<>(2);
+        try (PipedInputStream input = new PipedInputStream();
+                IpcChannel channel =
+                        new IpcChannel(
+                                input, new PipedOutputStream(input), SETTINGS, cause -> {})) {
+            channel.start(
+                    pipeline ->
+                            pipeline.addLast(
+                                    (ctx, frame) -> received.add(frame.payload.readAllBytes())));
+            channel.write(
+                    new OutboundFrame(
+                            1,
+                            NORMAL,
+                            out -> {
+                                for (byte value : payload) {
+                                    out.write(value);
+                                }
+                            }));
+            channel.write(new OutboundFrame(2, NORMAL, out -> {}));
+            assertArrayEquals(payload, received.poll(5, TimeUnit.SECONDS));
+            assertArrayEquals(new byte[0], received.poll(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void aFullNormalQueueStillAdmitsAPriorityFrameAtTheNextBoundary() throws Exception {
+        // Hold the first full segment so the writer cannot race ahead of either submission.
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        byte[] large = new byte[64];
+        Arrays.fill(large, (byte) 42);
+        BlockingQueue<Long> order = new ArrayBlockingQueue<>(3);
+        CompletableFuture<byte[]> result = new CompletableFuture<>();
+        try (PipedInputStream input = new PipedInputStream()) {
+            PipedOutputStream output =
+                    new PipedOutputStream(input) {
+                        @Override
+                        public void write(byte[] bytes, int offset, int length) throws IOException {
+                            if (length == SEGMENT) {
+                                entered.countDown();
+                                try {
+                                    if (!resume.await(5, TimeUnit.SECONDS)) {
+                                        throw new IOException("Segment was never released");
+                                    }
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                    throw new IOException(e);
+                                }
+                            }
+                            super.write(bytes, offset, length);
+                        }
+                    };
+            try (IpcChannel channel =
+                    new IpcChannel(input, output, SETTINGS, result::completeExceptionally)) {
+                channel.start(
+                        pipeline ->
+                                pipeline.addLast(
+                                        (ctx, frame) -> {
+                                            order.add(frame.header.id);
+                                            if (frame.header.id == 1) {
+                                                result.complete(frame.payload.readAllBytes());
+                                            }
+                                        }));
+                channel.write(new OutboundFrame(1, NORMAL, out -> out.write(large)));
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                try {
+                    // The active frame holds every byte. An empty frame still fits one remaining
+                    // slot.
+                    assertThrows(
+                            RejectedExecutionException.class,
+                            () -> channel.write(new OutboundFrame(2, NORMAL, out -> out.write(1))));
+                    channel.write(new OutboundFrame(3, NORMAL, out -> {}));
+                    assertThrows(
+                            RejectedExecutionException.class,
+                            () -> channel.write(new OutboundFrame(4, NORMAL, out -> {})));
+                    channel.write(new OutboundFrame(5, PRIORITY, out -> out.write(7)));
+                } finally {
+                    resume.countDown();
+                }
+                assertArrayEquals(large, result.get(5, TimeUnit.SECONDS));
+                assertEquals(
+                        List.of(5L, 1L, 3L), List.of(order.take(), order.take(), order.take()));
+            }
+        }
+    }
+
+    @Test
+    void failedEncodingReturnsBytesAndSlotsWithoutWritingPartialFrames() throws Exception {
+        CompletableFuture<Long> received = new CompletableFuture<>();
+        try (PipedInputStream input = new PipedInputStream();
+                IpcChannel channel =
+                        new IpcChannel(
+                                input,
+                                new PipedOutputStream(input),
+                                SETTINGS,
+                                received::completeExceptionally)) {
+            channel.start(
+                    pipeline ->
+                            pipeline.addLast((ctx, frame) -> received.complete(frame.header.id)));
+            IOException failure = new IOException("codec failed");
+            for (int i = 0; i < 3; i++) {
+                assertSame(
+                        failure,
+                        assertThrows(
+                                IOException.class,
+                                () ->
+                                        channel.write(
+                                                new OutboundFrame(
+                                                        1,
+                                                        NORMAL,
+                                                        out -> {
+                                                            out.write(new byte[64]);
+                                                            throw failure;
+                                                        }))));
+            }
+            assertThrows(
+                    IOException.class,
+                    () ->
+                            channel.write(
+                                    new OutboundFrame(
+                                            2, PRIORITY, out -> out.write(new byte[17]))));
+            assertThrows(
+                    IOException.class,
+                    () ->
+                            channel.write(
+                                    new OutboundFrame(3, NORMAL, out -> out.write(new byte[65]))));
+            channel.write(new OutboundFrame(4, NORMAL, out -> out.write(new byte[64])));
+            assertEquals(4L, received.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void versionOneUsesNetworkByteOrderAndAnUnsignedType() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        new IpcFrameHeader(0x0102030405060708L, 231, 257).writeTo(new DataOutputStream(bytes));
+        assertArrayEquals(
+                new byte[] {
+                    0x53, 0x54, 0x49, 0x50, 1, (byte) 231, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 1, 1
+                },
+                bytes.toByteArray());
+    }
+
+    private enum Fault {
+        OVERSIZED,
+        INVALID_MARKER,
+        INTERLEAVED_NORMAL,
+        NESTED_SEGMENTS,
+        TRUNCATED,
+        BAD_MAGIC,
+        BAD_VERSION
+    }
+
+    @ParameterizedTest
+    @EnumSource(Fault.class)
+    void invalidFramesStopTheReaderBeforeDelivery(Fault fault) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream wire = new DataOutputStream(bytes);
+        new IpcFrameHeader(1, NORMAL, fault == Fault.OVERSIZED ? 65 : 17).writeTo(wire);
+        wire.write(new byte[SEGMENT]);
+        if (fault == Fault.INVALID_MARKER) {
+            wire.writeByte(99);
+        } else if (fault == Fault.INTERLEAVED_NORMAL || fault == Fault.NESTED_SEGMENTS) {
+            wire.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
+            // A normal frame cannot interrupt. A priority frame cannot itself span segments.
+            boolean normal = fault == Fault.INTERLEAVED_NORMAL;
+            new IpcFrameHeader(2, normal ? NORMAL : PRIORITY, normal ? 0 : 17).writeTo(wire);
+        } else {
+            wire.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
+        }
+        byte[] encoded = bytes.toByteArray();
+        if (fault == Fault.BAD_MAGIC) {
+            encoded[0] = 0;
+        } else if (fault == Fault.BAD_VERSION) {
+            encoded[4] = 2;
+        }
+        AtomicInteger deliveries = new AtomicInteger();
+        CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
+        try (IpcChannel channel =
+                new IpcChannel(
+                        new ByteArrayInputStream(encoded),
+                        OutputStream.nullOutputStream(),
+                        SETTINGS,
+                        disconnected::complete)) {
+            channel.start(
+                    pipeline -> pipeline.addLast((ctx, frame) -> deliveries.incrementAndGet()));
+            Throwable cause = disconnected.get(5, TimeUnit.SECONDS);
+            assertInstanceOf(IOException.class, cause);
+            // Invalid headers must fail at validation, before reading the missing payload byte.
+            assertEquals(fault == Fault.TRUNCATED, cause instanceof EOFException);
+            assertEquals(0, deliveries.get());
+        }
+    }
+
+    @Test
+    void writesTravelBackwardsAndReadsResumeAtTheNextHandler() throws Exception {
+        AtomicReference<IpcChannelPipeline> pipeline = new AtomicReference<>();
+        CompletableFuture<Integer> decoded = new CompletableFuture<>();
+        try (PipedInputStream input = new PipedInputStream();
+                IpcChannel channel =
+                        new IpcChannel(
+                                input,
+                                new PipedOutputStream(input),
+                                SETTINGS,
+                                decoded::completeExceptionally)) {
+            channel.start(
+                    handlers -> {
+                        pipeline.set(handlers);
+                        handlers.addLast(
+                                new IpcDuplexHandler<InboundFrame, Integer>() {
+                                    @Override
+                                    public Class<InboundFrame> inboundType() {
+                                        return InboundFrame.class;
+                                    }
+
+                                    @Override
+                                    public void channelRead(
+                                            IpcChannelHandlerContext ctx, InboundFrame frame)
+                                            throws Exception {
+                                        ctx.fireChannelRead(frame.payload.read());
+                                    }
+
+                                    @Override
+                                    public Class<Integer> outboundType() {
+                                        return Integer.class;
+                                    }
+
+                                    @Override
+                                    public void write(IpcChannelHandlerContext ctx, Integer number)
+                                            throws Exception {
+                                        ctx.write(
+                                                new OutboundFrame(
+                                                        1, NORMAL, out -> out.write(number + 1)));
+                                    }
+                                });
+                        handlers.addLast(
+                                new IpcInboundHandler<Integer>() {
+                                    @Override
+                                    public Class<Integer> inboundType() {
+                                        return Integer.class;
+                                    }
+
+                                    @Override
+                                    public void channelRead(
+                                            IpcChannelHandlerContext ctx, Integer number) {
+                                        decoded.complete(number);
+                                    }
+                                });
+                    });
+            assertThrows(
+                    IllegalStateException.class, () -> pipeline.get().addLast((ctx, frame) -> {}));
+            channel.write(41);
+            assertEquals(42, decoded.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void writerFailureAndExplicitClosePublishOnlyTheFirstCause() throws Exception {
+        IOException failure = new IOException("broken pipe");
+        BlockingQueue<Throwable> causes = new ArrayBlockingQueue<>(3);
+        OutputStream output =
+                new OutputStream() {
+                    @Override
+                    public void write(int value) throws IOException {
+                        throw failure;
+                    }
+                };
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                IpcChannel channel = new IpcChannel(input, output, SETTINGS, causes::add)) {
+            channel.start(handlers -> {});
+            channel.write(new OutboundFrame(1, NORMAL, out -> {}));
+            assertSame(failure, causes.poll(5, TimeUnit.SECONDS));
+            channel.close();
+            assertThrows(IOException.class, () -> channel.write(1));
+            assertThrows(IllegalStateException.class, () -> channel.start(handlers -> {}));
+            assertTrue(causes.isEmpty());
+        }
+    }
+}

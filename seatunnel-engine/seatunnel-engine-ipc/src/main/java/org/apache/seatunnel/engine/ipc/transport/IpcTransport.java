@@ -1,0 +1,123 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.ipc.transport;
+
+import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
+import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
+import org.apache.seatunnel.engine.ipc.codec.EncodedFrame;
+
+import java.io.Closeable;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Objects;
+
+/**
+ * Connects an already open stream pair to a pipeline. One reader decodes incoming frames and one
+ * writer drains the two outbound queues. The owner creates the underlying connection.
+ */
+public final class IpcTransport implements IpcOutboundHandler<EncodedFrame> {
+    private final DataInputStream input;
+    private final OutputStream output;
+    private final IpcWriter writer;
+    private Thread readerThread;
+    private Thread writerThread;
+    private volatile boolean closed;
+
+    /**
+     * Takes ownership of the two streams, including shutdown before activation.
+     *
+     * @param input blocking input whose close unblocks a pending read
+     * @param output output whose close unblocks a pending write
+     */
+    public IpcTransport(InputStream input, OutputStream output) {
+        this.input = new DataInputStream(Objects.requireNonNull(input, "input"));
+        this.output = Objects.requireNonNull(output, "output");
+        writer = new IpcWriter(output);
+    }
+
+    @Override
+    public Class<EncodedFrame> outboundType() {
+        return EncodedFrame.class;
+    }
+
+    @Override
+    public void channelActive(IpcChannelHandlerContext ctx) {
+        ctx.fireChannelActive();
+        if (closed) {
+            return;
+        }
+        readerThread = daemon(() -> read(ctx), "ipc-reader");
+        writerThread = daemon(() -> writer.drain(ctx::close), "ipc-writer");
+        writerThread.start();
+        readerThread.start();
+    }
+
+    private void read(IpcChannelHandlerContext ctx) {
+        try {
+            while (!closed) {
+                ctx.fireChannelRead(input);
+            }
+        } catch (Throwable failure) {
+            ctx.close(failure);
+        }
+    }
+
+    @Override
+    public void write(IpcChannelHandlerContext ctx, EncodedFrame frame) throws IOException {
+        writer.enqueue(frame);
+    }
+
+    /**
+     * Stops queue admission first, then wakes both sides of the transport. Close failures are
+     * attached to the original cause so they cannot hide the event that broke the connection.
+     *
+     * @param cause first close cause selected by the channel
+     */
+    public void close(Throwable cause) {
+        closed = true;
+        writer.close();
+        interrupt(readerThread);
+        interrupt(writerThread);
+        close(input, cause);
+        close(output, cause);
+    }
+
+    private static void close(Closeable stream, Throwable cause) {
+        try {
+            stream.close();
+        } catch (IOException | RuntimeException failure) {
+            if (failure != cause) {
+                cause.addSuppressed(failure);
+            }
+        }
+    }
+
+    private static void interrupt(Thread thread) {
+        if (thread != null && thread != Thread.currentThread()) {
+            thread.interrupt();
+        }
+    }
+
+    private static Thread daemon(Runnable action, String name) {
+        Thread thread = new Thread(action, name);
+        thread.setDaemon(true);
+        return thread;
+    }
+}

@@ -1,0 +1,125 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.ipc.channel;
+
+import java.util.Objects;
+import java.util.function.Consumer;
+
+/**
+ * Ordered, bidirectional chain of handlers for one connection.
+ *
+ * <p>Reads start at the transport and advance towards the endpoint. Writes start at the tail and
+ * travel in reverse order. A handler can consume an event or use its context to continue from the
+ * adjacent handler. The chain is immutable once published to the reader and dispatch threads.
+ */
+public final class IpcChannelPipeline {
+    private final IpcChannelHandlerContext head;
+    private IpcChannelHandlerContext tail;
+    private boolean initialized;
+
+    private IpcChannelPipeline(Consumer<Throwable> close) {
+        head = new IpcChannelHandlerContext(close);
+        tail = head;
+    }
+
+    /**
+     * Builds the chain and freezes registration before the first event is delivered.
+     *
+     * @param close callback that closes the owning connection on fatal failure
+     * @param initializer installs common and endpoint-specific steps in read order
+     * @return initialized pipeline for one connection
+     */
+    public static IpcChannelPipeline initialize(
+            Consumer<Throwable> close, IpcChannelInitializer initializer) {
+        IpcChannelPipeline pipeline =
+                new IpcChannelPipeline(Objects.requireNonNull(close, "close"));
+        try {
+            initializer.initChannel(pipeline);
+        } finally {
+            pipeline.initialized = true;
+        }
+        return pipeline;
+    }
+
+    /**
+     * Appends a handler during initialization. Duplex handlers participate in both directions.
+     *
+     * @param handler instance owned by this connection
+     * @return this pipeline for ordered registration
+     * @throws IllegalStateException if the pipeline has already been published
+     */
+    public IpcChannelPipeline addLast(IpcChannelHandler handler) {
+        checkInitializing();
+        tail = tail.append(Objects.requireNonNull(handler));
+        return this;
+    }
+
+    /**
+     * Adds a handler for decoded frames. It can consume a frame or forward it to the next step.
+     *
+     * @param handler frame consumer or filter
+     * @return this pipeline for ordered registration
+     */
+    public IpcChannelPipeline addLast(IpcFrameHandler handler) {
+        return addLast((IpcChannelHandler) handler);
+    }
+
+    private void checkInitializing() {
+        if (initialized) {
+            throw new IllegalStateException("IPC pipeline is already initialized");
+        }
+    }
+
+    /**
+     * Starts an inbound event at the head. A handler forwarding an existing event uses its context
+     * instead.
+     *
+     * @param message first input value
+     * @param <T> input type
+     * @throws Exception if no handler consumes the input or a handler fails
+     */
+    public <T> void fireChannelRead(T message) throws Exception {
+        head.fireChannelRead(message);
+    }
+
+    /**
+     * Starts an outbound event at the tail. A handler forwarding a value writes through its context
+     * to avoid starting the same transformation again.
+     *
+     * @param message application value or frame
+     * @param <T> output type
+     * @throws Exception if encoding or admission fails
+     */
+    public <T> void write(T message) throws Exception {
+        tail.writeFromHere(message);
+    }
+
+    /** Activates the installed handlers before enabling reads. */
+    public void fireChannelActive() {
+        head.fireChannelActive();
+    }
+
+    /**
+     * Propagates the first close cause so handlers can release their connection-local state.
+     *
+     * @param cause original reason for shutdown
+     */
+    public void fireChannelInactive(Throwable cause) {
+        head.fireChannelInactive(cause);
+    }
+}

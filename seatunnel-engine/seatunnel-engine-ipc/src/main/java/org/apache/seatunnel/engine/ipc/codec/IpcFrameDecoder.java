@@ -1,0 +1,105 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.ipc.codec;
+
+import org.apache.seatunnel.engine.ipc.IpcSettings;
+import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
+import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
+import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
+import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
+
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.SequenceInputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Reassembles one frame on the channel reader. At most one ordinary message and one single-segment
+ * priority message are being decoded at a time. The reader delivers each complete frame before
+ * reading another, so it cannot accumulate a backlog of decoded payloads.
+ */
+public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream> {
+    private final IpcSettings settings;
+
+    /** @param settings local framing limits and classification agreed with the peer */
+    public IpcFrameDecoder(IpcSettings settings) {
+        this.settings = settings;
+    }
+
+    @Override
+    public Class<DataInputStream> inboundType() {
+        return DataInputStream.class;
+    }
+
+    @Override
+    public void channelRead(IpcChannelHandlerContext ctx, DataInputStream input) throws Exception {
+        IpcFrameHeader header = IpcFrameHeader.readFrom(input, settings.maxMessageBytes);
+        if (header.length <= settings.segmentBytes) {
+            ctx.fireChannelRead(new InboundFrame(header, readSegment(input, header.length)));
+            return;
+        }
+        if (settings.trafficClass(header.type) == TrafficClass.PRIORITY) {
+            throw new IOException("Priority payload exceeds one IPC segment");
+        }
+
+        // Allocate only as segments arrive. A short control frame can be delivered before the
+        // remainder of the large frame has arrived or been allocated.
+        List<ByteArrayInputStream> segments = new ArrayList<>();
+        int remaining = header.length;
+        while (remaining > 0) {
+            int length = Math.min(remaining, settings.segmentBytes);
+            segments.add(readSegment(input, length));
+            remaining -= length;
+            if (remaining > 0) {
+                readBoundary(ctx, input);
+            }
+        }
+        ctx.fireChannelRead(
+                new InboundFrame(
+                        header, new SequenceInputStream(Collections.enumeration(segments))));
+    }
+
+    private static ByteArrayInputStream readSegment(DataInputStream input, int length)
+            throws IOException {
+        byte[] bytes = new byte[length];
+        input.readFully(bytes);
+        return new ByteArrayInputStream(bytes);
+    }
+
+    private void readBoundary(IpcChannelHandlerContext ctx, DataInputStream input)
+            throws Exception {
+        int marker = input.readUnsignedByte();
+        if (marker == IpcFrameHeader.CONTINUE_PAYLOAD) {
+            return;
+        }
+        if (marker != IpcFrameHeader.INTERLEAVED_FRAME) {
+            throw new IOException("Invalid IPC segment marker " + marker);
+        }
+        // Read a single segment directly. Recursing into channelRead would allow nested frames
+        // to defeat both the memory bound and the ordering of normal messages.
+        IpcFrameHeader header = IpcFrameHeader.readFrom(input, settings.segmentBytes);
+        if (settings.trafficClass(header.type) != TrafficClass.PRIORITY) {
+            throw new IOException("Unexpected interleaved IPC type " + header.type);
+        }
+        ctx.fireChannelRead(new InboundFrame(header, readSegment(input, header.length)));
+    }
+}

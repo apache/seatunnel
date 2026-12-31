@@ -47,6 +47,28 @@ Run only the `ProtoStuffSerializer` benchmarks:
 java -jar seatunnel-benchmarks/target/benchmarks.jar ProtoStuffSerializerBenchmark
 ```
 
+### IPC over process pipes
+
+Each JMH thread starts one peer JVM per trial. The peer checksums each payload and sends back
+the frame ID and CRC32. A sample ends only after the sender verifies the receipt.
+
+```bash
+java -jar seatunnel-benchmarks/target/benchmarks.jar 'IpcBenchmark\.' \
+  -t 1 -f 1 -wi 1 -i 2 -w 500ms -r 500ms -foe true
+```
+
+- `roundTrip` sends 1 KiB, 64 KiB and 1 MiB payloads by default.
+- `priorityIdle` measures a small probe on an otherwise idle connection.
+- `priorityDuringTransfer` pauses a 1 MiB or 16 MiB transfer before its first full segment.
+  The timed call enqueues the probe, releases the writer and waits for the probe receipt.
+  The probe must arrive first. Teardown verifies the full transfer before the next sample.
+
+Use `-p segmentKiB=16,64` to compare insertion intervals. Keep the segment smaller than the
+competing transfer. The short run above checks the setup. Use longer runs and multiple forks
+for performance comparisons.
+
+### Connector and pipeline benchmarks
+
 Run only the `IncrementalSourceRecordEmitter` benchmark.
 
 ```bash
