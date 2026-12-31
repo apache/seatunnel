@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.serializable;
 import org.apache.seatunnel.engine.common.serializeable.SeaTunnelFactoryIdConstant;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ConfirmSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetOverviewOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetPendingJobsOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.GetWorkerResourcesOperation;
@@ -68,6 +69,8 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
     // Separate ID preserves the legacy slot request wire format for ordinary workers.
     public static final int REQUEST_PROCESS_SLOT_TYPE = 14;
 
+    public static final int CONFIRM_PROCESS_SLOT_TYPE = 15;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_RESOURCE_DATA_SERIALIZER_FACTORY,
@@ -92,6 +95,8 @@ public class ResourceDataSerializerHook implements DataSerializerHook {
                     return new WorkerHeartbeatOperation();
                 case REQUEST_PROCESS_SLOT_TYPE:
                     return new RequestSlotOperation(0, null, "");
+                case CONFIRM_PROCESS_SLOT_TYPE:
+                    return new ConfirmSlotOperation();
                 case REQUEST_SLOT_TYPE:
                     return new RequestSlotOperation();
                 case RELEASE_SLOT_TYPE:

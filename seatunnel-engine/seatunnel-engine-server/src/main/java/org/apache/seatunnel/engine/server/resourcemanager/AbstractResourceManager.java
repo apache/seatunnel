@@ -29,12 +29,15 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Ra
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ConfirmSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -91,6 +94,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
 
     private final FixedSlotReservations fixedSlotReservations = new FixedSlotReservations();
+    private final ProcessSlotRequests processSlots;
 
     /**
      * Refresh round opened by the caller for one resource pre-apply round. Handlers created on the
@@ -110,6 +114,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
         this.registerWorker = new ConcurrentHashMap<>();
         this.nodeEngine = nodeEngine;
         this.engineConfig = engineConfig;
+        Member local = nodeEngine == null ? null : nodeEngine.getLocalMember();
+        processSlots = new ProcessSlotRequests(local == null ? null : local.getUuid());
         this.mode = engineConfig.getMode();
 
         switch (engineConfig.getSlotServiceConfig().getAllocateStrategy()) {
@@ -329,6 +335,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + "Node Address: "
                         + event.getMember().getAddress());
         Address workerAddress = event.getMember().getAddress();
+        processSlots.workerRemoved(event.getMember().getUuid());
         // A delayed removal must not evict a replacement already registered at this address.
         WorkerProfile remaining =
                 registerWorker.computeIfPresent(
@@ -629,6 +636,37 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, address));
     }
 
+    ProcessSlotRequests processSlots() {
+        return processSlots;
+    }
+
+    /** A grant is usable only after the Worker acknowledges this exact assignment. */
+    CompletableFuture<SlotAndWorkerProfile> confirmProcessSlot(
+            long jobId, Address address, String requestId, SlotAndWorkerProfile reply) {
+        SlotProfile slot = reply == null ? null : reply.getSlotProfile();
+        if (slot == null) {
+            return CompletableFuture.completedFuture(reply);
+        }
+        WorkerProfile snapshot = reply.getWorkerProfile();
+        if (!acceptsSnapshot(snapshot)) {
+            return CompletableFuture.completedFuture(new SlotAndWorkerProfile(snapshot, null));
+        }
+        if (slot.getOwnerJobID() != jobId
+                || !address.equals(slot.getWorker())
+                || !requestId.equals(SlotRequestId.fromAllocation(slot.getSequence()))) {
+            CompletableFuture<SlotAndWorkerProfile> failed = new CompletableFuture<>();
+            failed.completeExceptionally(
+                    new IllegalStateException("Mismatched process slot grant"));
+            return failed;
+        }
+        return this.<Boolean>sendToMember(new ConfirmSlotOperation(slot), address)
+                .thenApply(
+                        confirmed ->
+                                Boolean.TRUE.equals(confirmed)
+                                        ? reply
+                                        : new SlotAndWorkerProfile(snapshot, null));
+    }
+
     void recordRequestSlotOperationSuccess(long elapsedMillis) {
         updateRequestSlotOperationLatency(elapsedMillis);
         requestSlotOperationSuccessCount.incrementAndGet();
@@ -681,6 +719,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public CompletableFuture<Void> releaseResource(long jobId, SlotProfile profile) {
+        // A lost release reply leaves the exact grant eligible for the next heartbeat.
+        processSlots.released(jobId, profile);
         if (nodeEngine.getClusterService().getMember(profile.getWorker()) != null) {
             CompletableFuture<WorkerProfile> future =
                     sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
@@ -762,6 +802,36 @@ public abstract class AbstractResourceManager implements ResourceManager {
             sendToMember(new ResetResourceOperation(), address).join();
         }
         publishWorkerProfile(workerProfile);
+        if (workerProfile.supportsProcessAdmission()
+                && workerProfile.getAssignedSlots() != null
+                && registerWorker.get(address) == workerProfile
+                && isRunning
+                && nodeEngine != null
+                && addressOfCurrentMasterIsLocal()) {
+            for (SlotProfile orphan : processSlots.claimOrphans(workerProfile)) {
+                try {
+                    releaseResource(orphan.getOwnerJobID(), orphan)
+                            .whenComplete((unused, error) -> finishOrphanRelease(orphan, error));
+                } catch (RuntimeException error) {
+                    finishOrphanRelease(orphan, error);
+                }
+            }
+        }
+    }
+
+    private boolean addressOfCurrentMasterIsLocal() {
+        return nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress());
+    }
+
+    private void finishOrphanRelease(SlotProfile slot, Throwable error) {
+        processSlots.releaseFinished(slot);
+        if (error != null) {
+            log.warn(
+                    "Could not reclaim process slot {} on {}",
+                    slot.getSequence(),
+                    slot.getWorker(),
+                    error);
+        }
     }
 
     /**

@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -60,6 +61,11 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
+        var issuer = SlotRequestId.issuer(requestId);
+        if (issuer != null && !ConfirmSlotOperation.currentIssuer(this, issuer)) {
+            result = new SlotAndWorkerProfile(server.getSlotService().getWorkerProfile(), null);
+            return;
+        }
         result =
                 requestId == null
                         ? server.getSlotService().requestSlot(jobID, resourceProfile)

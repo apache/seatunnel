@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Sl
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 
@@ -67,7 +68,7 @@ public class ResourceRequestHandler {
     private final long jobId;
     private final JobRunIdentity run;
     // A handler is scoped to one pre-application attempt. Each index is a distinct allocation.
-    private final String requestPrefix = UUID.randomUUID().toString();
+    private final String requestPrefix;
 
     private final List<ResourceProfile> resourceProfile;
 
@@ -160,6 +161,7 @@ public class ResourceRequestHandler {
             long maxRetryBackoffMillis,
             JobRunIdentity run) {
         this.run = run;
+        this.requestPrefix = resourceManager.processSlots().prefix(UUID.randomUUID().toString());
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
         this.jobId = jobId;
@@ -239,6 +241,7 @@ public class ResourceRequestHandler {
         }
         if (resourceManager.tryCommitSlotAllocation(
                 () -> completionStarted.compareAndSet(false, true))) {
+            resourceManager.processSlots().finish(requestPrefix, slots);
             if (!completableFuture.complete(slots)) {
                 releaseOrphanedSlots();
             }
@@ -495,6 +498,7 @@ public class ResourceRequestHandler {
         if (!completionStarted.compareAndSet(false, true)) {
             return;
         }
+        resourceManager.processSlots().finish(requestPrefix, resultSlotProfiles.values());
         try {
             releaseAllResourceInternal(extraSlots, false)
                     .whenComplete((ignored, releaseError) -> finishRollback(error, releaseError));
@@ -539,17 +543,27 @@ public class ResourceRequestHandler {
         long invocationStartNanos = System.nanoTime();
         CompletableFuture<SlotAndWorkerProfile> future;
         try {
+            String requestId =
+                    workerProfile.supportsProcessAdmission() ? requestPrefix + ":" + index : null;
+            if (requestId != null) {
+                resourceManager.processSlots().begin(requestPrefix);
+            }
             future =
                     Objects.requireNonNull(
                             resourceManager.sendToMember(
-                                    new RequestSlotOperation(
-                                            jobId,
-                                            r,
-                                            workerProfile.supportsProcessAdmission()
-                                                    ? requestPrefix + ":" + index
-                                                    : null,
-                                            run),
+                                    new RequestSlotOperation(jobId, r, requestId, run),
                                     workerProfile.getAddress()));
+            if (SlotRequestId.issuer(requestId) != null) {
+                future =
+                        new CompletableFuture<>(
+                                future.thenCompose(
+                                        reply ->
+                                                resourceManager.confirmProcessSlot(
+                                                        jobId,
+                                                        workerProfile.getAddress(),
+                                                        requestId,
+                                                        reply)));
+            }
         } catch (Throwable error) {
             future = new CompletableFuture<>();
             future.completeExceptionally(error);

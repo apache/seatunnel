@@ -42,6 +42,11 @@ public interface SlotService {
         return requestSlot(jobID, resourceProfile, requestId);
     }
 
+    /** Records receipt of an exact live process grant before the coordinator can use it. */
+    default boolean confirmSlot(SlotProfile slotProfile) {
+        return false;
+    }
+
     SlotContext getSlotContext(SlotProfile slotProfile);
 
     /** Return the original local assignment or null after it has been released. */

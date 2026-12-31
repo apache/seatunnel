@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
@@ -26,12 +27,14 @@ import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ConfirmSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
@@ -377,21 +380,45 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
         current.recordProcessUsage(0, 0, nodeEngine.getLocalMember().getUuid().toString(), 1, 0);
         current.setDynamicSlot(true);
         current.setUnassignedSlots(new SlotProfile[0]);
-        SlotProfile grant = new SlotProfile(address, 1, new ResourceProfile(), "current");
+        AtomicReference<SlotProfile> grant = new AtomicReference<>();
+        AtomicInteger confirmations = new AtomicInteger();
         AtomicInteger requests = new AtomicInteger();
         StandaloneResourceManager manager =
                 new StandaloneResourceManager(nodeEngine, new EngineConfig()) {
                     @Override
                     protected <E> CompletableFuture<E> sendToMember(
                             Operation operation, Address worker) {
-                        SlotAndWorkerProfile reply =
-                                requests.getAndIncrement() == 0
-                                        ? new SlotAndWorkerProfile(
-                                                old,
-                                                new SlotProfile(
-                                                        address, 1, new ResourceProfile(), "old"))
-                                        : new SlotAndWorkerProfile(current, grant);
-                        return CompletableFuture.completedFuture((E) reply);
+                        if (operation instanceof ConfirmSlotOperation) {
+                            confirmations.incrementAndGet();
+                            Assertions.assertSame(
+                                    grant.get(),
+                                    ReflectionUtils.getField(operation, "slot").orElseThrow());
+                            return CompletableFuture.completedFuture((E) Boolean.TRUE);
+                        }
+                        if (requests.getAndIncrement() == 0) {
+                            return CompletableFuture.completedFuture(
+                                    (E)
+                                            new SlotAndWorkerProfile(
+                                                    old,
+                                                    new SlotProfile(
+                                                            address,
+                                                            1,
+                                                            new ResourceProfile(),
+                                                            "old")));
+                        }
+                        String requestId =
+                                (String)
+                                        ReflectionUtils.getField(operation, "requestId")
+                                                .orElseThrow();
+                        String sequence =
+                                SlotRequestId.allocation(
+                                        nodeEngine.getLocalMember().getUuid(), requestId);
+                        SlotProfile currentGrant =
+                                new SlotProfile(address, 1, new ResourceProfile(), sequence);
+                        currentGrant.assign(jobId, sequence);
+                        grant.set(currentGrant);
+                        return CompletableFuture.completedFuture(
+                                (E) new SlotAndWorkerProfile(current, currentGrant));
                     }
                 };
         manager.registerWorker.put(address, current);
@@ -399,10 +426,11 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
         when(event.getMember().getAddress()).thenReturn(address);
         when(event.getMember().getUuid()).thenReturn(oldId);
         try {
-            Assertions.assertSame(
-                    grant,
+            SlotProfile applied =
                     manager.applyResource(jobId, new ResourceProfile(), Collections.emptyMap())
-                            .get(5, TimeUnit.SECONDS));
+                            .get(5, TimeUnit.SECONDS);
+            Assertions.assertSame(grant.get(), applied);
+            Assertions.assertEquals(1, confirmations.get());
             Assertions.assertEquals(2, requests.get());
             Assertions.assertSame(current, manager.registerWorker.get(address));
             manager.memberRemoved(event);

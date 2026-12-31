@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -53,6 +54,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -88,7 +90,18 @@ public class DefaultSlotService implements SlotService {
     // receives a fresh sequence so a delayed release cannot free the new slot.
     private final Map<String, SlotProfile> processRequests = new HashMap<>();
     // A reply lost before the coordinator records ownership has no normal release callback.
-    private final Map<String, Long> unclaimed = new HashMap<>();
+    private final Map<String, UnclaimedSlot> unclaimed = new HashMap<>();
+
+    private static final class UnclaimedSlot {
+        final UUID issuer;
+        long since = System.nanoTime();
+        boolean confirmed;
+
+        UnclaimedSlot(UUID issuer) {
+            this.issuer = issuer;
+        }
+    }
+
     private static final long RECONCILE_AFTER = TimeUnit.MINUTES.toNanos(10);
     private Map<String, SlotContext> contexts;
     private String slotServiceSequence;
@@ -157,9 +170,9 @@ public class DefaultSlotService implements SlotService {
                             LOGGER.warning("Failed to reconcile unclaimed process slots", failure);
                         }
                     },
-                    1,
-                    1,
-                    TimeUnit.MINUTES);
+                    DEFAULT_HEARTBEAT_TIMEOUT,
+                    DEFAULT_HEARTBEAT_TIMEOUT,
+                    TimeUnit.MILLISECONDS);
         }
         AtomicInteger systemLoadSendCountDown = new AtomicInteger(SYSTEM_LOAD_SEND_INTERVAL);
         scheduledExecutorService.scheduleAtFixedRate(
@@ -213,10 +226,21 @@ public class DefaultSlotService implements SlotService {
         Map<String, Long> expired = new HashMap<>();
         Set<Long> jobs = new HashSet<>();
         synchronized (this) {
+            for (SlotProfile slot : new ArrayList<>(assignedSlots.values())) {
+                UnclaimedSlot pending = unclaimed.get(slot.getSequence());
+                // A coordinator must confirm at the Worker before it can publish ownership.
+                // A departed issuer therefore cannot have published an unconfirmed grant.
+                if (pending != null
+                        && !pending.confirmed
+                        && pending.issuer != null
+                        && nodeEngine.getClusterService().getMember(pending.issuer) == null) {
+                    releaseSlot(slot.getOwnerJobID(), slot);
+                }
+            }
             unclaimed.forEach(
-                    (sequence, since) -> {
-                        if (now - since >= RECONCILE_AFTER) {
-                            expired.put(sequence, since);
+                    (sequence, pending) -> {
+                        if (now - pending.since >= RECONCILE_AFTER) {
+                            expired.put(sequence, pending.since);
                         }
                     });
             if (!expired.isEmpty()) {
@@ -250,10 +274,10 @@ public class DefaultSlotService implements SlotService {
         synchronized (this) {
             for (SlotProfile slot : new ArrayList<>(assignedSlots.values())) {
                 String sequence = slot.getSequence();
-                if (expired.containsKey(sequence)
-                        && unclaimed.remove(sequence, expired.get(sequence))) {
+                UnclaimedSlot pending = unclaimed.get(sequence);
+                if (pending != null && Objects.equals(expired.get(sequence), pending.since)) {
                     if (owned.contains(sequence)) {
-                        unclaimed.put(sequence, now);
+                        pending.since = now;
                     } else {
                         releaseSlot(slot.getOwnerJobID(), slot);
                     }
@@ -315,7 +339,7 @@ public class DefaultSlotService implements SlotService {
             // A fixed slot can return to the same job after release, so every assignment needs a
             // new identity instead of reusing the worker-service sequence.
             String sequence =
-                    SlotProfile.newAllocationSequence(nodeEngine.getLocalMember().getUuid());
+                    SlotRequestId.allocation(nodeEngine.getLocalMember().getUuid(), requestId);
             if (admission != null && !admission.reserve(jobId, run, sequence)) {
                 return new SlotAndWorkerProfile(getWorkerProfile(), null);
             }
@@ -331,7 +355,7 @@ public class DefaultSlotService implements SlotService {
             profile.assign(jobId, sequence);
             if (admission != null && requestId != null) {
                 processRequests.put(requestId, profile);
-                unclaimed.put(sequence, System.nanoTime());
+                unclaimed.put(sequence, new UnclaimedSlot(SlotRequestId.issuer(requestId)));
             }
             assignedResource.accumulateAndGet(profile.getResourceProfile(), ResourceProfile::merge);
             unassignedResource.accumulateAndGet(
@@ -351,6 +375,21 @@ public class DefaultSlotService implements SlotService {
                         "received slot request, jobID: %d, resource profile: %s, return: %s",
                         jobId, resourceProfile, profile));
         return new SlotAndWorkerProfile(getWorkerProfile(), profile);
+    }
+
+    @Override
+    public synchronized boolean confirmSlot(SlotProfile slot) {
+        SlotProfile assigned = assignedSlots.get(slot.getSlotID());
+        if (!slot.equals(assigned) || slot.getOwnerJobID() != assigned.getOwnerJobID()) {
+            return false;
+        }
+        UnclaimedSlot pending = unclaimed.get(slot.getSequence());
+        if (pending != null) {
+            pending.confirmed = true;
+            // Invalidate any snapshot of an expired provisional grant taken before confirmation.
+            pending.since = System.nanoTime();
+        }
+        return true;
     }
 
     @Override
