@@ -680,6 +680,85 @@ public class ZetaSQLEngineTest {
     }
 
     @Test
+    public void testCaseOnBooleanColumn() {
+        // Rows: paid = true, false, NULL. other = true, NULL, false.
+        assertCaseResults("case paid when true then 'Y' else 'N' end", "Y", "N", "N");
+        assertCaseResults("case paid when false then 'Y' else 'N' end", "N", "Y", "N");
+        assertCaseResults(
+                "case paid when true then 'T' when false then 'F' else 'U' end", "T", "F", "U");
+        assertCaseResults("case paid when other then 'Y' else 'N' end", "Y", "N", "N");
+        assertCaseResults("case paid when (other) then 'Y' else 'N' end", "Y", "N", "N");
+        assertCaseResults("case paid when id > 1 then 'Y' else 'N' end", "N", "N", "N");
+        assertCaseResults("case paid when paid = false then 'Y' else 'N' end", "N", "N", "N");
+        assertCaseResults("case when paid = false then 'Y' else 'N' end", "N", "Y", "N");
+        assertCaseResults(
+                "case cast(paid as boolean) when true then 'Y' else 'N' end", "Y", "N", "N");
+        assertCaseResults("case true when paid then 'Y' else 'N' end", "Y", "N", "N");
+        assertCaseResults("case id when 1 then 'Y' else 'N' end", "Y", "N", "N");
+    }
+
+    @Test
+    public void testNullBooleanConditionIsFalse() {
+        assertCaseResults("case when paid then 'Y' else 'N' end", "Y", "N", "N");
+        assertCaseResults("case when (paid) then 'Y' else 'N' end", "Y", "N", "N");
+        assertCaseResults("case when paid and id > 0 then 'Y' else 'N' end", "Y", "N", "N");
+        assertCaseResults("case when paid or id = 3 then 'Y' else 'N' end", "Y", "N", "Y");
+
+        ZetaSQLEngine engine = new ZetaSQLEngine();
+        engine.init("test", "test", booleanRowType(), "select id from test where paid");
+        SeaTunnelRowType outType = engine.typeMapping(new ArrayList<>());
+        Assertions.assertNull(
+                engine.transformBySQL(new SeaTunnelRow(new Object[] {3, null, false}), outType));
+    }
+
+    @Test
+    public void testCaseOnNumberKeepsAcceptingConditions() {
+        // Not standard SQL, but it has worked here since CASE was added.
+        ZetaSQLEngine engine = new ZetaSQLEngine();
+        engine.init(
+                "test",
+                "test",
+                booleanRowType(),
+                "select case id when id > 1 then 'Y' else 'N' end as v from test");
+        SeaTunnelRowType outType = engine.typeMapping(new ArrayList<>());
+        Object[] expected = {"N", "Y"};
+        for (int id = 1; id <= 2; id++) {
+            SeaTunnelRow row = new SeaTunnelRow(new Object[] {id, true, true});
+            Assertions.assertEquals(
+                    expected[id - 1], engine.transformBySQL(row, outType).get(0).getField(0));
+        }
+    }
+
+    private SeaTunnelRowType booleanRowType() {
+        return new SeaTunnelRowType(
+                new String[] {"id", "paid", "other"},
+                new SeaTunnelDataType[] {
+                    BasicType.INT_TYPE, BasicType.BOOLEAN_TYPE, BasicType.BOOLEAN_TYPE
+                });
+    }
+
+    /** Checks a CASE expression on three rows, and that the Calcite transform agrees. */
+    private void assertCaseResults(String expression, Object... expected) {
+        String sql = "select " + expression + " as v from test";
+        ZetaSQLEngine engine = new ZetaSQLEngine();
+        engine.init("test", "test", booleanRowType(), sql);
+        SeaTunnelRowType outType = engine.typeMapping(new ArrayList<>());
+        CalciteSQLEngine calciteEngine = new CalciteSQLEngine(sql, "test", booleanRowType());
+        calciteEngine.init();
+
+        Object[][] rows = {{1, true, true}, {2, false, null}, {3, null, false}};
+        List<Object> actual = new ArrayList<>();
+        List<Object> calciteActual = new ArrayList<>();
+        for (Object[] fields : rows) {
+            actual.add(engine.transformBySQL(new SeaTunnelRow(fields), outType).get(0).getField(0));
+            calciteActual.add(calciteEngine.execute(new SeaTunnelRow(fields)).get(0).getField(0));
+        }
+        calciteEngine.close();
+        Assertions.assertEquals(Arrays.asList(expected), actual, expression);
+        Assertions.assertEquals(Arrays.asList(expected), calciteActual, "Calcite: " + expression);
+    }
+
+    @Test
     public void testUpperCaseSqlIsUnaffectedByTheDefaultLocale() {
         Locale original = Locale.getDefault();
         try {

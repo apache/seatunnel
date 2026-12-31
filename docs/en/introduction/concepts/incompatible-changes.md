@@ -326,6 +326,13 @@ Remove any manual offset used to compensate for this defect. Existing stored val
   - **Impact**: A nullable MAP column now yields `null` for a row that holds no map, where it previously yielded an empty map. A row that holds a genuinely empty map still yields an empty map, so absent and empty are no longer the same value. A nullable ROW column is now read instead of failing the whole split.
   - **Migration Guide**: Consumers that treated the previous empty map as "no value" need no change. A consumer that assumed every row carries a non-null map must handle `null` for that column.
 
+### SQL Transform: CASE compares a BOOLEAN column with the WHEN value
+
+- **Affected component**: `seatunnel-transforms-v2`, `Sql` transform (`ZETA` and `INTERNAL`).
+- **Description**: `CASE paid WHEN true THEN ...` took the branch for every row, also when `paid` was false or NULL. It now takes the branch only when `paid` equals the WHEN value. A NULL BOOLEAN column used as a condition, such as `CASE WHEN paid THEN ...` or `WHERE paid`, is now treated as false instead of failing with a `NullPointerException`.
+- **Impact**: Rows where the BOOLEAN column is false or NULL can get another CASE result than before.
+- **Migration Guide**: Check data written by jobs that use `CASE` on a BOOLEAN column. A condition after WHEN, such as `CASE paid WHEN paid = false THEN ...`, is now also compared with `paid`. Write it as `CASE WHEN paid = false THEN ...`.
+
 ### Zeta SQL: FORMATDATETIME uses a fixed English locale
 
 - **Behavior change: the output of `FORMATDATETIME` no longer follows the worker's default locale**

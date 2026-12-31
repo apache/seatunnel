@@ -276,6 +276,13 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **影响**：可空的 MAP 列在该行没有 Map 时现在返回 `null`，此前返回空 Map。确实存放空 Map 的行仍然返回空 Map，因此“不存在”和“为空”不再是同一个值。可空的 ROW 列现在可以正常读取，而不会使整个分片失败。
   - **迁移指南**：此前把空 Map 当作“无值”处理的下游无需改动。如果下游假定每行都有非空的 Map，则需要处理该列为 `null` 的情况。
 
+### SQL Transform：CASE 会将 BOOLEAN 列与 WHEN 的值进行比较
+
+- **影响范围**：`seatunnel-transforms-v2`，`Sql` 转换（`ZETA` 和 `INTERNAL`）。
+- **变更说明**：此前 `CASE paid WHEN true THEN ...` 对每一行都会选择该分支，即使 `paid` 为 false 或 NULL。现在仅当 `paid` 等于 WHEN 的值时才选择该分支。当值为 NULL 的 BOOLEAN 列作为条件时，例如 `CASE WHEN paid THEN ...` 或 `WHERE paid`，现在视为 false，不再抛出 `NullPointerException`。
+- **影响**：BOOLEAN 列为 false 或 NULL 的行，`CASE` 的结果可能与之前不同。
+- **迁移指南**：请检查对 BOOLEAN 列使用 `CASE` 的作业已写入的数据。WHEN 后的条件，例如 `CASE paid WHEN paid = false THEN ...`，现在也会与 `paid` 进行比较，请改写为 `CASE WHEN paid = false THEN ...`。
+
 ### Zeta SQL：FORMATDATETIME 固定使用英文语言环境
 
 - **行为变更：`FORMATDATETIME` 的输出不再跟随工作节点的默认语言环境**

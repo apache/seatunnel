@@ -469,14 +469,13 @@ public class ZetaSQLFunction {
     public Object executeCaseExpr(CaseExpression caseExpression, Object[] inputFields) {
         Expression switchExpr = caseExpression.getSwitchExpression();
         Object switchValue = switchExpr == null ? null : computeForValue(switchExpr, inputFields);
+        // In `case paid when true`, true is a value to compare with, not a condition.
+        boolean isBooleanSwitch = switchExpr != null && zetaSQLFilter.isConditionExpr(switchExpr);
         for (WhenClause whenClause : caseExpression.getWhenClauses()) {
             Expression whenExpression = whenClause.getWhenExpression();
-            final Object when =
-                    zetaSQLFilter.isConditionExpr(whenExpression)
-                            ? zetaSQLFilter.executeFilter(whenExpression, inputFields)
-                            : computeForValue(whenExpression, inputFields);
+            final Object when = computeWhenValue(whenExpression, inputFields);
             // match: case [column] when column1 compare other, add by javalover123
-            if (when instanceof Boolean && (boolean) when) {
+            if (!isBooleanSwitch && when instanceof Boolean && (boolean) when) {
                 return computeForValue(whenClause.getThenExpression(), inputFields);
             } else if (zetaSQLFilter.equalsToExpr(Pair.of(switchValue, when))) {
                 return computeForValue(whenClause.getThenExpression(), inputFields);
@@ -484,6 +483,23 @@ public class ZetaSQLFunction {
         }
         final Expression elseExpression = caseExpression.getElseExpression();
         return elseExpression == null ? null : computeForValue(elseExpression, inputFields);
+    }
+
+    /**
+     * Computes a WHEN expression. A column or function is read as a value, because the filter turns
+     * NULL into false and {@code case paid when other} must not match false with NULL.
+     */
+    private Object computeWhenValue(Expression whenExpression, Object[] inputFields) {
+        Expression unwrapped = whenExpression;
+        while (unwrapped instanceof Parenthesis) {
+            unwrapped = ((Parenthesis) unwrapped).getExpression();
+        }
+        if (unwrapped instanceof Column
+                || unwrapped instanceof Function
+                || !zetaSQLFilter.isConditionExpr(unwrapped)) {
+            return computeForValue(unwrapped, inputFields);
+        }
+        return zetaSQLFilter.executeFilter(unwrapped, inputFields);
     }
 
     public Object executeFunctionExpr(

@@ -119,7 +119,8 @@ public class ZetaSQLFilter {
             return parenthesisExpr((Parenthesis) whereExpr, inputFields);
         }
         if (whereExpr instanceof Column) {
-            return (boolean) zetaSQLFunction.computeForValue(whereExpr, inputFields);
+            Boolean value = (Boolean) zetaSQLFunction.computeForValue(whereExpr, inputFields);
+            return value != null && value;
         }
         throw new TransformException(
                 CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
