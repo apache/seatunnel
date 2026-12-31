@@ -731,13 +731,13 @@ TRUNC(N, 2)
 
 ### TRIM_SCALE
 
-```TRIM_SCALE(numeric) -> NUMERIC (same type)```
+```TRIM_SCALE(numeric) -> STRING```
 
-通过删除尾数部分的零来降低值的刻度（小数位数），并调整小数位数。
+移除数值小数部分末尾的零，并将结果以普通十进制字符串返回。例如，`DECIMAL(10,4)` 类型的值 `123.4500` 会返回字符串 `'123.45'`；输入为 `NULL` 时返回 `NULL`。
 
 示例:
 
-TRIM_SCALE(N)
+TRIM_SCALE(123.4500) -- 返回 '123.45'
 
 ## Time and Date Functions
 

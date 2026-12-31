@@ -735,13 +735,13 @@ TRUNC(N, 2)
 
 ### TRIM_SCALE
 
-```TRIM_SCALE(numeric) -> NUMERIC (same type)```
+```TRIM_SCALE(numeric) -> STRING```
 
-Reduce the scale of a number by removing trailing zeroes. The scale is adjusted accordingly.
+Removes trailing fractional zeros from a numeric value and returns the result as a plain decimal string. For example, a `DECIMAL(10,4)` value of `123.4500` produces the string `'123.45'`. A `NULL` input returns `NULL`.
 
 Example:
 
-TRIM_SCALE(N)
+TRIM_SCALE(123.4500) -- returns '123.45'
 
 ## Time and Date Functions
 
