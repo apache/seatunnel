@@ -33,15 +33,15 @@ SeaTunnel 的多表同步旨在:
 ```hocon
 source {
   MySQL-CDC {
-    # 捕获数据库中的所有表
+    # Capture all tables in database
     database-name = "my_db"
-    table-name = ".*" # 正则表达式: 所有表
+    table-name = ".*" # Regex: all tables
   }
 }
 
 sink {
-  Jdbc {
-    # 写入 PostgreSQL
+  JDBC {
+    # Write to PostgreSQL
     url = "jdbc:postgresql://..."
   }
 }
@@ -51,13 +51,13 @@ sink {
 ```hocon
 source {
   MySQL-CDC {
-    table-name = "order_.*|user_.*|product_.*" # 多个表模式
+    table-name = "order_.*|user_.*|product_.*" # Multiple table patterns
   }
 }
 
 sink {
   Elasticsearch {
-    # 每张表对应不同的索引
+    # Different indices per table
   }
 }
 ```
@@ -77,7 +77,27 @@ TablePath 由三段信息组成:
 - **可稳定序列化**: 能被序列化为唯一字符串(例如 `db.schema.table`)并在链路上传播
 - **可逆**: 能从字符串/结构化字段反解析回 TablePath
 
+```java
+public class TablePath implements Serializable {
+    private final String databaseName;
+    private final String schemaName;
+    private final String tableName;
+
+    // Unique string representation
+    public String getFullName() {
+        return String.join(".", databaseName, schemaName, tableName);
+    }
+}
+```
+
 **示例**:
+
+```java
+TablePath orderTable = TablePath.of("my_db", "public", "orders");
+TablePath userTable = TablePath.of("my_db", "public", "users");
+```
+
+对应的表路径:
 
 - my_db.public.orders
 - my_db.public.users
@@ -92,6 +112,18 @@ TablePath 由三段信息组成:
 
 路由侧通过 tableId 还原出 TablePath，再决定写入到哪个目标表/索引。
 
+```java
+public class SeaTunnelRow {
+    private final String tableId; // TablePath serialized
+    private final SeaTunnelRowKind rowKind; // INSERT, UPDATE, DELETE
+    private final Object[] fields;
+
+    public TablePath getTablePath() {
+        return TablePath.deserialize(tableId);
+    }
+}
+```
+
 ### 2.3 SinkIdentifier
 
 目标端写入器的唯一标识符(表 + 副本索引)。
@@ -99,6 +131,16 @@ TablePath 由三段信息组成:
 SinkIdentifier 的作用是把“写入目标”精确到:
 - **表标识**: TablePath/TableIdentifier
 - **副本索引**: index(用于同一张表的多 writer 副本并行写入)
+
+```java
+public class SinkIdentifier implements Serializable {
+    private final TableIdentifier tableIdentifier;
+    private final int index; // Replica index
+
+    // For multi-table: one identifier per table per replica
+    // Example: (orders, 0), (orders, 1), (users, 0), (users, 1)
+}
+```
 
 示例:
 - (orders, 0), (orders, 1)
@@ -119,6 +161,22 @@ SinkIdentifier 的作用是把“写入目标”精确到:
 ### 4.1 结构
 
 MultiTableSink 是一个“按表路由 + 可多副本并行写入”的 Sink:
+
+```java
+public class MultiTableSink<IN, StateT, CommitInfoT, AggregatedCommitInfoT>
+    implements SeaTunnelSink<IN, StateT, CommitInfoT, AggregatedCommitInfoT> {
+
+    // Underlying sinks (one per table)
+    private final Map<TablePath, SeaTunnelSink> sinks;
+
+    // Number of writer replicas per table
+    private final int replicaNum;
+
+    // Input catalog tables
+    private final List<CatalogTable> catalogTables;
+}
+```
+
 - 内部维护 **TablePath → SeaTunnelSink** 的映射(每张表一个底层 sink)
 - 通过 **replicaNum** 为每张表创建多个 writer 副本以提升写入吞吐
 - 依赖 catalogTables 提供各表 schema 信息(用于写入/类型转换/DDL 处理)
@@ -133,6 +191,74 @@ MultiTableSink 是一个“按表路由 + 可多副本并行写入”的 Sink:
 
 注意：记录并非在 `write()` 中同步写入底层 writer，而是先入队、再由工作线程异步写出。队列下标即副本下标。
 
+下面的代码保留了真实的类名、字段名和方法名，便于与
+`seatunnel-api/src/main/java/org/apache/seatunnel/api/sink/multitablesink/MultiTableSinkWriter.java`
+对照阅读。它做了**简化**：schema 变更短路、隔离检查、重试与异常包装等逻辑均已省略，并非源码的完整拷贝。
+
+```java
+public class MultiTableSinkWriter
+        implements SinkWriter<SeaTunnelRow, MultiTableCommitInfo, MultiTableState>,
+                SupportSchemaEvolutionSinkWriter {
+
+    // Sub-writers, keyed by (table identifier, replica index)
+    private final Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> sinkWriters;
+
+    // Primary-key field index per table id. An empty Optional means "table has no
+    // primary key"; a missing key means "no sub-writer is registered for this table".
+    private final ConcurrentMap<String, Optional<Integer>> sinkPrimaryKeys;
+
+    // One queue per writer thread. The queue index is the replica index.
+    private final List<BlockingQueue<MultiTableWriterRunnable.QueueElement>> blockingQueues;
+
+    // Sub-writers grouped by queue index; each runnable owns exactly one group
+    private final List<ConcurrentMap<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>>>
+            sinkWritersWithIndex;
+
+    private final List<MultiTableWriterRunnable> runnable;
+    private final Random random = new Random();
+    private final MultiTableFailurePolicy failurePolicy;
+
+    @Override
+    public void write(SeaTunnelRow element) throws IOException {
+        ensureQueueWorkersSubmitted();
+        subSinkErrorCheck();
+
+        // 1. Rows carry the table id, not a TablePath
+        String tableId = element.getTableId();
+        Optional<Integer> primaryKey = tableId == null ? null : sinkPrimaryKeys.get(tableId);
+
+        if ((primaryKey == null && sinkPrimaryKeys.size() == 1)
+                || (primaryKey != null && !primaryKey.isPresent())) {
+            // 2a. No primary key to route on: spread rows across queues.
+            //     No per-key ordering guarantee.
+            int index = random.nextInt(blockingQueues.size());
+            offerRowElement(index, element);
+
+        } else if (primaryKey == null) {
+            // 2b. No sub-writer registered for this table. Quarantine it and keep the
+            //     other tables running, or fail the job, per the failure policy.
+            if (failurePolicy.continueOtherTables()) {
+                handleTableFailure(tableId, MultiTableFailurePhase.RUNTIME_WRITE, ...);
+                return;
+            }
+            throw new RuntimeException("multi table sink can not write table: " + tableId);
+
+        } else {
+            // 2c. Primary key present: route by its hash so equal keys always reach the
+            //     same queue, which is what preserves per-key ordering.
+            Object object = element.getField(primaryKey.get());
+            int index = 0;
+            if (object != null) {
+                // Clear the sign bit rather than using Math.abs: Math.abs(Integer.MIN_VALUE)
+                // returns Integer.MIN_VALUE unchanged, which would yield a negative index.
+                index = (object.hashCode() & Integer.MAX_VALUE) % blockingQueues.size();
+            }
+            offerRowElement(index, element);
+        }
+    }
+}
+```
+
 副本选择需要兼顾两类诉求:
 - **顺序性/一致落点**: 对同一主键（或唯一键）相关的记录尽量路由到同一副本，降低乱序与写入冲突风险
 - **吞吐量**: 在不破坏顺序性要求的前提下，尽量分散写入压力
@@ -144,7 +270,8 @@ MultiTableSink 是一个“按表路由 + 可多副本并行写入”的 Sink:
 
 这意味着“是否按 rowKind（INSERT/UPDATE/DELETE）切换策略”不是该实现的默认行为；如果需要按 rowKind 细分策略，应以 connector/实现代码为准。
 
-在 checkpoint 边界（两者都先调用 `checkQueueRemain()` 排空队列）:
+因为记录是先入队再异步写出，checkpoint 相关方法必须先排空队列：`prepareCommit(long)` 与 `snapshotState(long)` 都以 `checkQueueRemain()` 开头，随后在持有对应 `MultiTableWriterRunnable` 锁的情况下对每个子 writer 调用相应方法；两者真实的方法体以并行任务提交、按表重试与失败策略处理为主，此处不再完整展示。
+
 - prepareCommit: 汇总所有表/所有副本的 CommitInfo，并打包为多表级提交信息
 - snapshotState: 快照所有 writer 状态；恢复时必须能通过 SinkIdentifier 将状态路由回正确的(表,副本)
 
@@ -155,10 +282,52 @@ MultiTableSink 是一个“按表路由 + 可多副本并行写入”的 Sink:
 2. 对每个表调用对应的 SinkCommitter.commit(tableCommitInfos)
 3. 汇总失败列表并按框架约定触发重试/回滚
 
+```java
+public class MultiTableSinkCommitter<CommitInfoT>
+    implements SinkCommitter<CommitInfoT> {
+
+    // Committers per table
+    private final Map<TablePath, SinkCommitter<CommitInfoT>> committers;
+
+    @Override
+    public List<CommitInfoT> commit(List<CommitInfoT> commitInfos) throws IOException {
+        List<CommitInfoT> failed = new ArrayList<>();
+
+        // Group commit infos by table
+        Map<TablePath, List<CommitInfoT>> groupedInfos = groupByTable(commitInfos);
+
+        // Commit per table
+        for (Map.Entry<TablePath, List<CommitInfoT>> entry : groupedInfos.entrySet()) {
+            TablePath tablePath = entry.getKey();
+            List<CommitInfoT> tableCommitInfos = entry.getValue();
+
+            SinkCommitter<CommitInfoT> committer = committers.get(tablePath);
+
+            // Commit for this table
+            List<CommitInfoT> tableFailed = committer.commit(tableCommitInfos);
+            failed.addAll(tableFailed);
+        }
+
+        return failed;
+    }
+
+    private Map<TablePath, List<CommitInfoT>> groupByTable(List<CommitInfoT> commitInfos) {
+        Map<TablePath, List<CommitInfoT>> grouped = new HashMap<>();
+
+        for (CommitInfoT commitInfo : commitInfos) {
+            TablePath tablePath = extractTablePath(commitInfo);
+            grouped.computeIfAbsent(tablePath, k -> new ArrayList<>()).add(commitInfo);
+        }
+
+        return grouped;
+    }
+}
+```
+
 注意事项:
 - commit 必须幂等(可能被重试)
 - 单表提交失败的处理策略需要明确：是整体失败(保守)还是允许部分表推进(取决于端到端一致性要求)
- - abort/回滚相关的触发点与语义在不同执行引擎中可能不同，不能在文档层面假设一定会对每个子 sink 执行 abort；务必保证整体可重试、commit 幂等
+- abort/回滚相关的触发点与语义在不同执行引擎中可能不同，不能在文档层面假设一定会对每个子 sink 执行 abort；务必保证整体可重试、commit 幂等
 
 ## 5. 副本机制
 
@@ -177,11 +346,11 @@ MultiTableSink 是一个“按表路由 + 可多副本并行写入”的 Sink:
 
 ```hocon
 sink {
-  Jdbc {
+  JDBC {
     url = "..."
 
-    # 多表配置
-    multi_table_sink_replica = 4 # 写入器副本数（对所有表生效）
+    # Multi-table configuration
+    multi_table_sink_replica = 4 # replicas per table (applies to all tables)
   }
 }
 ```
@@ -191,11 +360,14 @@ sink {
 两种策略都在 `[0, blockingQueues.size())` 范围内选择队列下标，完整分支结构参见
 `MultiTableSinkWriter.write(SeaTunnelRow)`。
 
-**基于主键哈希（稳定路由）**:
+**基于主键哈希（稳定路由）** — 同一个键始终落到同一个队列，这正是为该键保序的关键:
+
+```java
+int index = (object.hashCode() & Integer.MAX_VALUE) % blockingQueues.size();
+```
 
 要点:
 - 以主键（或业务唯一键）做哈希，将同一键稳定映射到同一副本
-- 当前实现: $replica = (hash(pk) \mathbin{\&} \mathrm{Integer.MAX\_VALUE}) \bmod replicaNum$
 
 :::note
 
@@ -207,19 +379,33 @@ sink {
 
 :::
 
-**随机（无主键兜底）**:
+**随机（无主键兜底）** — 分散负载，但不提供稳定的路由保证:
+
+```java
+int index = random.nextInt(blockingQueues.size());
+```
 
 要点:
 - 当记录缺少主键字段信息时，无法提供稳定落点
-- 使用 `Random.nextInt(blockingQueues.size())` 在副本间扩散压力，但不保证同一键的顺序性
-- 不使用 `System.nanoTime() % replicaNum` 之类的写法：`nanoTime()` 可能为负，会产生负下标，原因与上面哈希需要掩码相同
+- 使用 `random.nextInt(bound)` 在副本间扩散压力，但不使用 `System.nanoTime() % n` 之类由时间推导的写法：`System.nanoTime()` 可能为负，会产生负下标，原因与上面哈希需要掩码相同
 
 ## 6. 多表中的模式管理
 
 ### 6.1 独立模式
 
-
 每张表维护自己的 CatalogTable/Schema:
+
+```java
+public class MultiTableSink {
+    // Schema per table
+    private final Map<TablePath, CatalogTable> catalogTables;
+
+    public CatalogTable getCatalogTable(TablePath tablePath) {
+        return catalogTables.get(tablePath);
+    }
+}
+```
+
 - 运行时根据 TablePath 查询对应的 schema，用于类型转换与写入
 - 不同表之间 schema 互不影响，避免“全局 schema”导致的兼容性冲突
 
@@ -234,41 +420,69 @@ sink {
 注意：模式变更并非直接遍历各副本 writer 同步调用，而是与普通行记录共用同一条队列路径，
 以此保证变更与行记录之间的相对顺序。
 
+下面的代码保留了真实的类名与方法名（做了简化，省略失败收集与入队后的错误复查）:
+
+```java
+public class MultiTableSinkWriter implements SupportSchemaEvolutionSinkWriter {
+
+    @Override
+    public void applySchemaChange(SchemaChangeEvent event) throws IOException {
+        subSinkErrorCheck();
+
+        // Events for tables this writer does not serve return immediately,
+        // without waking the queue workers.
+        if (!hasSourceMatchedWriter(event)) {
+            return;
+        }
+
+        ensureQueueWorkersSubmitted();
+        subSinkErrorCheck();
+        enqueueSchemaChangeBarrier(event);
+    }
+
+    private void enqueueSchemaChangeBarrier(SchemaChangeEvent event) throws IOException {
+        // One barrier shared by all workers; it releases once every worker has arrived.
+        SchemaChangeBarrier barrier =
+                new SchemaChangeBarrier(
+                        event,
+                        runnable.size(),
+                        e -> dispatchSchemaChangeToTargets(e, schemaChangeFailures));
+
+        for (BlockingQueue<MultiTableWriterRunnable.QueueElement> queue : blockingQueues) {
+            offerQueueElement(queue, MultiTableWriterRunnable.schemaChangeRequest(barrier));
+        }
+    }
+}
+```
+
 ## 7. 数据流示例
 
 ### 7.1 完整流水线
 
 ```mermaid
 flowchart TD
-    source["MySQL CDC 数据源<br/>从 100 张表捕获变更<br/>每行携带 TablePath"]
+    source["MySQL CDC Source<br/>Capture changes from many tables<br/>Tag each row with TablePath"]
     row["SeaTunnelRow<br/>tableId = my_db.public.orders<br/>fields = [1, order-001, 99.99]"]
-    writer["MultiTableSinkWriter<br/>提取 TablePath<br/>选择副本（主键哈希或随机）<br/>路由到正确写入器"]
-
-    subgraph tables["按表拆分的写入器副本"]
-        direction LR
-        orders["orders<br/>写入器 0 / 1 / 2 / 3"]
-        users["users<br/>写入器 0 / 1"]
-        products["products<br/>写入器 0 / 1"]
-    end
-
-    sink["PostgreSQL 目标表<br/>orders / users / products"]
+    writer["MultiTableSinkWriter<br/>Extract TablePath<br/>Select replica by hash or random<br/>Route to the correct writer"]
+    orders["orders writers<br/>Writer 0 / 1 / 2 / 3"]
+    users["users writers<br/>Writer 0 / 1"]
+    products["products writers<br/>Writer 0 / 1"]
+    pgOrders["PostgreSQL orders"]
+    pgUsers["PostgreSQL users"]
+    pgProducts["PostgreSQL products"]
 
     source --> row --> writer
-    writer --> orders
-    writer --> users
-    writer --> products
-    orders --> sink
-    users --> sink
-    products --> sink
+    writer --> orders --> pgOrders
+    writer --> users --> pgUsers
+    writer --> products --> pgProducts
 
     classDef layerBlue fill:#0f1d33,stroke:#5db8e2,stroke-width:2px,color:#f8fbff;
     classDef layerCyan fill:#0c2530,stroke:#2dd4bf,stroke-width:2px,color:#f8fbff;
     classDef layerPurple fill:#1f1a34,stroke:#8d7cf6,stroke-width:2px,color:#f8fbff;
 
     class source,row layerBlue;
-    class writer layerCyan;
-    class orders,users,products,sink layerPurple;
-    style tables fill:#081425,stroke:#5db8e2,stroke-width:1.5px,color:#f8fbff;
+    class writer,orders,users,products layerCyan;
+    class pgOrders,pgUsers,pgProducts layerPurple;
     linkStyle default stroke:#5db8e2,stroke-width:2px;
 ```
 
@@ -278,21 +492,21 @@ flowchart TD
 sequenceDiagram
     participant Source as MySQL CDC
     participant Writer as MultiTableSinkWriter
-    participant OrderWriter as Order 写入器 (副本 0)
-    participant UserWriter as User 写入器 (副本 0)
+    participant OrderWriter as Order Writer (Replica 0)
+    participant UserWriter as User Writer (Replica 0)
     participant PG as PostgreSQL
 
     Source->>Writer: Row(tableId="orders", data=[...])
     Writer->>Writer: Extract TablePath("orders")
-    Writer->>Writer: Select replica (pk-hash / random) → 0
+    Writer->>Writer: Select replica (hash) → 0
     Writer->>OrderWriter: write(row)
-    OrderWriter->>PG: write
+    OrderWriter->>PG: INSERT INTO orders ...
 
     Source->>Writer: Row(tableId="users", data=[...])
     Writer->>Writer: Extract TablePath("users")
-    Writer->>Writer: Select replica (pk-hash / random) → 0
+    Writer->>Writer: Select replica (hash) → 0
     Writer->>UserWriter: write(row)
-    UserWriter->>PG: write
+    UserWriter->>PG: INSERT INTO users ...
 ```
 
 ### 7.3 检查点流程
@@ -301,19 +515,19 @@ sequenceDiagram
 sequenceDiagram
     participant CP as CheckpointCoordinator
     participant Writer as MultiTableSinkWriter
-    participant W1 as Order 写入器 0
-    participant W2 as Order 写入器 1
-    participant W3 as User 写入器 0
+    participant W1 as Order Writer 0
+    participant W2 as Order Writer 1
+    participant W3 as User Writer 0
 
     CP->>Writer: triggerBarrier(checkpointId)
 
-    Writer->>W1: prepareCommit()
+    Writer->>W1: prepareCommit(checkpointId)
     W1-->>Writer: CommitInfo(orders, replica=0)
 
-    Writer->>W2: prepareCommit()
+    Writer->>W2: prepareCommit(checkpointId)
     W2-->>Writer: CommitInfo(orders, replica=1)
 
-    Writer->>W3: prepareCommit()
+    Writer->>W3: prepareCommit(checkpointId)
     W3-->>Writer: CommitInfo(users, replica=0)
 
     Writer->>CP: ACK([CommitInfo1, CommitInfo2, CommitInfo3])
@@ -324,22 +538,50 @@ sequenceDiagram
 ### 8.1 副本大小设置
 
 **经验法则**:
-```
-replicaNum = ceil(表写入速率 / 单个写入器吞吐量)
+使用以下容量估算方法:
 
-示例:
-  orders: 10,000 写入/秒
-  单个写入器: 2,500 写入/秒
-  replicaNum = ceil(10,000 / 2,500) = 4
-```
+- `replicaNum = ceil(表写入速率 / 单个写入器吞吐量)`
+- 示例: 若 `orders` 的写入速率为 `10,000 写入/秒`，单个写入器可承受 `2,500 写入/秒`，则选择 `replicaNum = 4`
 
 ### 8.2 表特定副本
+
+```java
+// Future enhancement: different replicas per table
+Map<TablePath, Integer> replicaConfig = Map.of(
+    TablePath.of("orders"), 4,      // High-throughput table
+    TablePath.of("users"), 2,       // Medium-throughput
+    TablePath.of("config"), 1       // Low-throughput
+);
+```
 
 优化思路:
 - 不同表的写入速率差异很大时，理想情况下应允许按表配置不同的副本数
 - 但在当前实现中，`multi_table_sink_replica` 是对所有表生效的全局配置；如果需要“按表覆盖”，需要 connector/框架层提供额外能力
 
 ### 8.3 批量写入
+
+```java
+public class MultiTableSinkWriter {
+    private final Map<SinkIdentifier, List<SeaTunnelRow>> buffers;
+    private static final int BATCH_SIZE = 1000;
+
+    @Override
+    public void write(SeaTunnelRow row) {
+        SinkIdentifier identifier = selectWriter(row);
+
+        List<SeaTunnelRow> buffer = buffers.computeIfAbsent(
+            identifier,
+            k -> new ArrayList<>()
+        );
+
+        buffer.add(row);
+
+        if (buffer.size() >= BATCH_SIZE) {
+            flushBuffer(identifier, buffer);
+        }
+    }
+}
+```
 
 优化思路:
 - 为每个 (TablePath, replicaIndex) 维护独立缓冲区，避免不同表/不同副本相互干扰
@@ -350,62 +592,67 @@ replicaNum = ceil(表写入速率 / 单个写入器吞吐量)
 
 ### 9.1 关键指标
 
-多表场景下建议至少具备以下维度的可观测性（具体指标命名以 connector/引擎实现为准）：
+**按表指标**:
+- `table.{tableName}.records_written`: 每张表写入的记录数
+- `table.{tableName}.bytes_written`: 每张表写入的字节数
+- `table.{tableName}.write_latency`: 每张表的写入延迟
 
-- 按 `tableId` 维度的写入条数/字节数/延迟
-- 按（表，副本）维度的写入分布与队列堆积情况（用于判断是否存在热点）
-- 全局维度的表数量、writer 数量、整体吞吐与失败重试次数
+**按副本指标**:
+- `table.{tableName}.replica.{index}.records`: 每个副本写入的记录数
+- `table.{tableName}.replica.{index}.utilization`: 副本利用率
+
+**全局指标**:
+- `multitable.tables.total`: 表总数
+- `multitable.writers.total`: writer 总数（表数 × 副本数）
+- `multitable.throughput`: 聚合吞吐量
 
 ### 9.2 监控仪表板
 
 ```
-多表作业: mysql-to-postgres
+Multi-Table Job: mysql-to-postgres
 
-表: 100
-写入器: 250 (平均每张表 2.5 个副本)
-吞吐量: 50,000 记录/秒
+Tables: 100
+Writers: 250 (avg 2.5 replicas per table)
+Throughput: 50,000 records/sec
 
-按吞吐量排名的表:
-  1. orders: 15,000 记录/秒 (4 个副本)
-  2. events: 10,000 记录/秒 (4 个副本)
-  3. users: 5,000 记录/秒 (2 个副本)
+Top Tables by Throughput:
+  1. orders: 15,000 rec/sec (4 replicas)
+  2. events: 10,000 rec/sec (4 replicas)
+  3. users: 5,000 rec/sec (2 replicas)
   ...
 
-副本分布:
+Replica Distribution:
   orders:
-    副本 0: 3,750 记录/秒 (25%)
-    副本 1: 3,800 记录/秒 (25.3%)
-    副本 2: 3,700 记录/秒 (24.7%)
-    副本 3: 3,750 记录/秒 (25%)
+    Replica 0: 3,750 rec/sec (25%)
+    Replica 1: 3,800 rec/sec (25.3%)
+    Replica 2: 3,700 rec/sec (24.7%)
+    Replica 3: 3,750 rec/sec (25%)
 ```
 
 ## 10. 最佳实践
 
 ### 10.1 表选择
 
-**使用正则表达式模式**:
-```hocon
-source {
-  MySQL-CDC {
-    # 包含特定模式
-    table-name = "order_.*|user_.*"
-  }
-}
-```
+表的包含/排除模式由具体 connector 决定，支持的配置项名称与格式请参考对应 Source connector 的文档。
 
 ### 10.2 副本配置
 
 **保守开始**:
 ```hocon
 sink {
-  Jdbc {
-    # 从 1 个副本开始,如果出现瓶颈则增加
+  JDBC {
+    # Start with 1 replica, increase if bottleneck
     multi_table_sink_replica = 1
   }
 }
 ```
 
 **监控和调优**:
+```bash
+# Check if single replica is bottleneck
+# If write latency high → increase replicas
+multi_table_sink_replica = 2  # Double capacity
+```
 
 如果单副本写入成为瓶颈（例如写入延迟持续升高、队列堆积明显），可逐步增加 `multi_table_sink_replica` 并结合目标端能力评估收益。
 
@@ -413,7 +660,7 @@ sink {
 
 **预创建目标表**:
 ```sql
--- 更好: 预创建所有目标表
+-- Better: pre-create all target tables
 CREATE TABLE orders (...);
 CREATE TABLE users (...);
 CREATE TABLE products (...);
@@ -422,19 +669,21 @@ CREATE TABLE products (...);
 **谨慎启用自动创建**:
 ```hocon
 sink {
-  Jdbc {
-    # 作业启动阶段：若表不存在则创建（用于首次建表）
-    schema_save_mode = "CREATE_SCHEMA_WHEN_NOT_EXIST"
-
-    # 说明：运行时 schema 变更由 CDC source 的 `schema-changes.enabled` 控制；
-    # 是否能自动应用新增/删除列等变更取决于 JDBC 方言与目标端能力。
+  JDBC {
+    # Auto-create missing tables
+    schema-evolution {
+      enabled = true
+      auto-create-table = true
+    }
   }
 }
 ```
 
 ### 10.4 异常表隔离
 
-对于多表任务，可以在 `env` 中开启框架级异常表隔离：
+错误容忍与重试策略通常由具体 connector 决定。除非相关配置项由你所使用的 connector 定义，否则请不要依赖未经文档说明的 `multi-table.*` 配置项。
+
+SeaTunnel 同时为多表作业提供了框架级的失败策略，可在 `env` 中开启:
 
 ```hocon
 env {
@@ -444,11 +693,11 @@ env {
 }
 ```
 
-启用后：
+当 `failure_policy` 设置为 `CONTINUE_OTHER_TABLES` 时:
 
-- 启动阶段的表发现、sink 初始化、save mode 处理，以及 `MultiTableSink` 运行期写入失败，会按表打印 `table`、`phase`、`plugin`、`exception`、`reason`
+- 启动阶段的表发现、sink 初始化、save mode 处理，以及 `MultiTableSink` 运行期写入失败，会按表记录并打印 `table`、`phase`、`plugin`、`exception` 与汇总后的 `reason`
 - 健康表继续运行，异常表被隔离，不再拖垮其余表
-- Batch 作业只要出现失败表，最终状态仍为 `FAILED`
+- Batch 作业只要有表被隔离，最终状态仍为 `FAILED`
 - Streaming 作业只要还有健康表，会继续保持运行
 
 该配置不处理共享故障，例如 source 连接中断、checkpoint 协调失败、插件加载失败或 OOM；这类异常仍会导致整个作业失败。
@@ -473,18 +722,18 @@ env {
 
 **高吞吐表**：
 ```hocon
-# 方案一：为热点表拆分独立作业
-job-1 { source { table-name = "orders" } } # 独立作业
+# Option 1: Separate job for hot tables
+job-1 { source { table-name = "orders" } } # Dedicated job
 
-job-2 { source { table-name = "user_.*|product_.*" } } # 其余表
+job-2 { source { table-name = "user_.*|product_.*" } } # Rest
 ```
 
 **内存优化**：
 ```hocon
-# 减小每个写入器的缓冲区
+# Reduce buffer size per writer
 sink {
   JDBC {
-    batch-size = 500 # 更小的批次
+    batch-size = 500 # Smaller batches
   }
 }
 ```
@@ -499,7 +748,7 @@ sink {
 ### 12.2 自适应副本
 
 ```java
-// 根据吞吐量自动调整副本数
+// Auto-adjust replicas based on throughput
 if (table.getWriteRate() > threshold) {
     increaseReplicas(table);
 } else if (table.getWriteRate() < lowThreshold) {

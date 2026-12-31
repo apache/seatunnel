@@ -87,7 +87,7 @@ The following table lists the field data type mapping from MongoDB BSON type to 
 | ObjectId          | STRING              |
 | String            | STRING              |
 | Boolean           | BOOLEAN             |
-| Binary            | BINARY              |
+| Binary            | BYTES               |
 | Int32             | INTEGER             |
 | Int64             | BIGINT              |
 | Double            | DOUBLE              |
