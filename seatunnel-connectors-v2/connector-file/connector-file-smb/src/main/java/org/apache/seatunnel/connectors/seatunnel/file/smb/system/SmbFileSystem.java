@@ -127,16 +127,44 @@ public class SmbFileSystem extends FileSystem implements StreamingFileSystem {
         return uri;
     }
 
+    /**
+     * Opens a new SMB connection, authenticates a session, and connects the configured share.
+     * Ownership of {@code connection}, {@code session}, and {@code diskShare} transfers to the
+     * returned {@link SmbConnection} on success; on any failure before return, already-acquired
+     * resources are closed in reverse order.
+     */
     SmbConnection openConnection() throws IOException {
+        Connection connection = null;
+        Session session = null;
+        DiskShare diskShare = null;
         try {
-            Connection connection = client.connect(host, port);
+            connection = client.connect(host, port);
             AuthenticationContext ac =
                     new AuthenticationContext(user, password.toCharArray(), domain);
-            Session session = connection.authenticate(ac);
-            DiskShare diskShare = (DiskShare) session.connectShare(share);
+            session = connection.authenticate(ac);
+            diskShare = (DiskShare) session.connectShare(share);
             return new SmbConnection(connection, session, diskShare);
         } catch (Exception e) {
+            closeOnConnectionFailure(e, diskShare, session, connection);
             throw new IOException("Failed to connect to SMB share: " + share, e);
+        }
+    }
+
+    private static void closeOnConnectionFailure(
+            Exception failure, DiskShare diskShare, Session session, Connection connection) {
+        closeResourceOnFailure(failure, diskShare);
+        closeResourceOnFailure(failure, session);
+        closeResourceOnFailure(failure, connection);
+    }
+
+    private static void closeResourceOnFailure(Exception failure, AutoCloseable resource) {
+        if (resource == null) {
+            return;
+        }
+        try {
+            resource.close();
+        } catch (Exception closeException) {
+            failure.addSuppressed(closeException);
         }
     }
 
