@@ -79,6 +79,10 @@ native 模式中的 message ID 只能作为 **broker 侧的重复缓解提示**�
 | include_row_kind_header | boolean | 否 | true |
 | common-options | - | 否 | - |
 
+### url [string]
+
+NATS 服务地址，例如 `nats://127.0.0.1:4222`。不能为空或仅包含空白字符。
+
 ### 认证规则
 
 - 配置 `username` 时必须同时配置 `password`，或者只配置 `token`。

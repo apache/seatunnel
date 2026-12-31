@@ -18,6 +18,8 @@
 package org.apache.seatunnel.connectors.seatunnel.natsjetstream.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.ConfigValidator;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
@@ -33,8 +35,11 @@ import org.apache.seatunnel.connectors.seatunnel.natsjetstream.exception.NatsJet
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +53,42 @@ class NatsJetStreamSinkFactoryTest {
         Assertions.assertNotNull(factory.optionRule());
         Assertions.assertEquals(
                 NatsJetStreamSinkOptions.CONNECTOR_IDENTITY, factory.factoryIdentifier());
+    }
+
+    @Test
+    void optionRuleAcceptsNonBlankUrl() {
+        ReadonlyConfig config =
+                ReadonlyConfig.fromMap(
+                        Collections.singletonMap(
+                                NatsJetStreamSinkOptions.URL.key(), "nats://127.0.0.1:4222"));
+
+        Assertions.assertDoesNotThrow(
+                () -> ConfigValidator.of(config).validate(factory.optionRule()));
+    }
+
+    @Test
+    void optionRuleRejectsMissingUrl() {
+        ReadonlyConfig config = ReadonlyConfig.fromMap(Collections.emptyMap());
+
+        OptionValidationException exception =
+                Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () -> ConfigValidator.of(config).validate(factory.optionRule()));
+        Assertions.assertTrue(exception.getMessage().contains(NatsJetStreamSinkOptions.URL.key()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "\t", " \t\r\n "})
+    void optionRuleRejectsBlankUrl(String url) {
+        ReadonlyConfig config =
+                ReadonlyConfig.fromMap(
+                        Collections.singletonMap(NatsJetStreamSinkOptions.URL.key(), url));
+
+        OptionValidationException exception =
+                Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () -> ConfigValidator.of(config).validate(factory.optionRule()));
+        Assertions.assertTrue(exception.getMessage().contains(NatsJetStreamSinkOptions.URL.key()));
     }
 
     @Test

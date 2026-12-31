@@ -79,6 +79,10 @@ If the stream does not exist, JetStream is disabled, or the subject is not bound
 | include_row_kind_header | boolean | no | true |
 | common-options | - | no | - |
 
+### url [string]
+
+NATS server address, for example `nats://127.0.0.1:4222`. Must not be empty or whitespace-only.
+
 ### Authentication rules
 
 - Configure `username` and `password` together, or configure `token`.
