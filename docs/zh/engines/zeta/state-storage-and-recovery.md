@@ -134,6 +134,14 @@ $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore-with-checkpoint <jo
 才会被保留；默认值为 `false`，取消时会删除 Checkpoint 数据，之后无法再从 Checkpoint 恢复。
 参见 [Checkpoint 保留与清理](#checkpoint-保留与清理)。
 
+### 恢复准备失败的可见性
+
+流水线因故障或取消而重新部署前，引擎会先重置流水线并初始化其 CheckpointCoordinator。若恢复准备
+失败（例如从状态 IMap 读取持久化的 ready-to-close 状态失败），流水线会以 `FAILED` 结束；如果流水线
+已收到取消请求，则以 `CANCELED` 结束。失败原因会记录在流水线及其 CheckpointCoordinator 上，且
+CheckpointCoordinator 保持关闭状态、不再进行 Checkpoint。两种情况下，引擎都不会重新部署流水线，
+也不会让它在 Checkpoint 被静默禁用的情况下继续处于 `RUNNING`。重新提交作业前，应先修复底层状态存储问题。
+
 ### Savepoint 路径结构
 
 Savepoint 是保存点类型的 Checkpoint：它写入上文配置的同一个 Checkpoint 存储中，位于所属作业的目录下

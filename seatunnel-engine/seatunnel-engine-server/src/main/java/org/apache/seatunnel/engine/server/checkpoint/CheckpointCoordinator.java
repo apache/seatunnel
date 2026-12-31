@@ -727,58 +727,96 @@ public class CheckpointCoordinator {
         LOG.info("received restore CheckpointCoordinator with alreadyStarted: {}", alreadyStarted);
         errorByPhysicalVertex = new AtomicReference<>();
         checkpointCoordinatorFuture = new CompletableFuture<>();
-        updateStatus(CheckpointCoordinatorStatus.RUNNING);
+        try {
+            updateStatus(CheckpointCoordinatorStatus.RUNNING);
 
-        Set<TaskLocation> restoredReadyToClose = loadReadyToCloseStartingTask();
+            Set<TaskLocation> restoredReadyToClose = loadReadyToCloseStartingTask();
 
-        cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
-        shutdown = false;
+            cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+            shutdown = false;
 
-        if (restoredReadyToClose != null && !restoredReadyToClose.isEmpty()) {
-            readyToCloseStartingTask.addAll(restoredReadyToClose);
-            LOG.info(
-                    "Restored readyToCloseStartingTask, restored count: {}, "
-                            + "total starting subtasks: {}, job id: {}, pipeline id: {}",
-                    readyToCloseStartingTask.size(),
-                    plan.getStartingSubtasks().size(),
-                    jobId,
-                    pipelineId);
-        }
-
-        if (alreadyStarted) {
-            // SubPlan accepts FINISHED physical groups only for unbounded readers while every
-            // coordinator is RUNNING. Rebuild their idle-close bookkeeping before triggering a
-            // checkpoint: those groups no longer run and cannot acknowledge another barrier.
-            // This is a second read of the execution state after SubPlan's decision. A group that
-            // turns FINISHED between the two reads is treated as closed as well; a running
-            // pipeline only finishes an unbounded reader group through the idle-close handshake.
-            Set<TaskGroupLocation> finishedGroups =
-                    plan.getPipelineSubtasks().stream()
-                            .map(TaskLocation::getTaskGroupLocation)
-                            .distinct()
-                            .filter(
-                                    group ->
-                                            ExecutionState.FINISHED.equals(
-                                                    runningJobStateIMap.get(group)))
-                            .collect(Collectors.toSet());
-            plan.getPipelineSubtasks().stream()
-                    .filter(task -> finishedGroups.contains(task.getTaskGroupLocation()))
-                    .forEach(closedIdleTask::add);
-            isAllTaskReady.set(true);
-            // Finished groups still receive CheckpointFinishedOperation here: the hosting worker
-            // resolves them through its finishedExecutionContexts fallback. If that worker is
-            // gone, the send fails and the error path restarts the pipeline as before.
-            if (!notifyCompleted(latestCompletedCheckpoint)) {
-                return;
+            if (restoredReadyToClose != null && !restoredReadyToClose.isEmpty()) {
+                readyToCloseStartingTask.addAll(restoredReadyToClose);
+                LOG.info(
+                        "Restored readyToCloseStartingTask, restored count: {}, "
+                                + "total starting subtasks: {}, job id: {}, pipeline id: {}",
+                        readyToCloseStartingTask.size(),
+                        plan.getStartingSubtasks().size(),
+                        jobId,
+                        pipelineId);
             }
-            if (readyToCloseStartingTask.size() == plan.getStartingSubtasks().size()) {
-                // All sources already finished before failover; complete the job now.
-                tryTriggerPendingCheckpoint(CheckpointType.COMPLETED_POINT_TYPE);
+
+            if (alreadyStarted) {
+                // SubPlan accepts FINISHED physical groups only for unbounded readers while every
+                // coordinator is RUNNING. Rebuild their idle-close bookkeeping before triggering a
+                // checkpoint: those groups no longer run and cannot acknowledge another barrier.
+                // This is a second read of the execution state after SubPlan's decision. A group
+                // that turns FINISHED between the two reads is treated as closed as well; a
+                // running pipeline only finishes an unbounded reader group through the idle-close
+                // handshake.
+                Set<TaskGroupLocation> finishedGroups =
+                        plan.getPipelineSubtasks().stream()
+                                .map(TaskLocation::getTaskGroupLocation)
+                                .distinct()
+                                .filter(
+                                        group ->
+                                                ExecutionState.FINISHED.equals(
+                                                        runningJobStateIMap.get(group)))
+                                .collect(Collectors.toSet());
+                plan.getPipelineSubtasks().stream()
+                        .filter(task -> finishedGroups.contains(task.getTaskGroupLocation()))
+                        .forEach(closedIdleTask::add);
+                isAllTaskReady.set(true);
+                // Finished groups still receive CheckpointFinishedOperation here: the hosting
+                // worker resolves them through its finishedExecutionContexts fallback. If that
+                // worker is gone, the send fails and the error path restarts the pipeline as
+                // before.
+                if (!notifyCompleted(latestCompletedCheckpoint)) {
+                    return;
+                }
+                if (readyToCloseStartingTask.size() == plan.getStartingSubtasks().size()) {
+                    // All sources already finished before failover; complete the job now.
+                    tryTriggerPendingCheckpoint(CheckpointType.COMPLETED_POINT_TYPE);
+                } else {
+                    tryTriggerPendingCheckpoint(CHECKPOINT_TYPE);
+                }
             } else {
-                tryTriggerPendingCheckpoint(CHECKPOINT_TYPE);
+                isAllTaskReady.set(false);
             }
-        } else {
-            isAllTaskReady.set(false);
+        } catch (Throwable e) {
+            LOG.error(
+                    "Failed to restore checkpoint coordinator, job id: {}, pipeline id: {}.",
+                    jobId,
+                    pipelineId,
+                    e);
+            failRestoreCoordinator(e);
+            if (e instanceof RuntimeException) {
+                throw (RuntimeException) e;
+            }
+            if (e instanceof Error) {
+                throw (Error) e;
+            }
+            throw new RuntimeException(e);
+        }
+    }
+
+    private void failRestoreCoordinator(Throwable e) {
+        errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(e));
+        try {
+            cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
+        } catch (Throwable cleanupError) {
+            LOG.warn(
+                    "Failed to clean checkpoint coordinator after restore failure, job id: {}, "
+                            + "pipeline id: {}.",
+                    jobId,
+                    pipelineId,
+                    cleanupError);
+        } finally {
+            shutdown = true;
+            updateStatus(CheckpointCoordinatorStatus.FAILED);
+            checkpointCoordinatorFuture.complete(
+                    new CheckpointCoordinatorState(
+                            CheckpointCoordinatorStatus.FAILED, errorByPhysicalVertex.get()));
         }
     }
     /**

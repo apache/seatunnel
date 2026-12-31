@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -31,19 +32,26 @@ import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
+import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.e2e.restorewindow.RestoreWindowGate;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.Mockito;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 
 import java.util.Collections;
@@ -51,10 +59,12 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -381,6 +391,225 @@ public class PipelineRestoreCheckpointWindowIT {
                 }
             }
         }
+    }
+
+    /**
+     * A failed checkpoint restore must not redeploy a pipeline; a cancellation requested while the
+     * restore read is in flight must determine the terminal job and pipeline states.
+     */
+    @ParameterizedTest
+    @EnumSource(
+            value = JobStatus.class,
+            names = {"FAILED", "CANCELED"})
+    public void testRestorePreparationFailureDoesNotRedeployPipeline(JobStatus expectedStatus)
+            throws Exception {
+        RestoreWindowGate.reset(HOLD_KEY);
+        RestoreWindowGate.Window gate = RestoreWindowGate.window(HOLD_KEY);
+
+        String clusterName = TestUtils.getClusterName("PipelineRestoreCheckpointWindowIT");
+        SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        seaTunnelConfig.getHazelcastConfig().setClusterName(clusterName);
+        seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+        seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+        seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(4);
+        seaTunnelConfig
+                .getEngineConfig()
+                .getCheckpointConfig()
+                .setCheckpointInterval(CHECKPOINT_INTERVAL_MS);
+        seaTunnelConfig
+                .getEngineConfig()
+                .getCheckpointConfig()
+                .setCheckpointTimeout(TimeUnit.SECONDS.toMillis(60));
+
+        HazelcastInstanceImpl node = null;
+        SeaTunnelClient engineClient = null;
+        CheckpointCoordinator coordinator = null;
+        IMap<Object, Object> originalState = null;
+        CountDownLatch restoreReadEntered = new CountDownLatch(1);
+        CountDownLatch releaseRestoreRead = new CountDownLatch(1);
+        ExecutorService cancellation = Executors.newSingleThreadExecutor();
+        try {
+            node = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
+            CheckpointMonitorService monitor = checkpointMonitor(node);
+
+            Common.setDeployMode(DeployMode.CLIENT);
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName("PipelineRestoreCheckpointWindowIT");
+
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(clusterName);
+            engineClient = new SeaTunnelClient(clientConfig);
+            ClientJobExecutionEnvironment executionEnvironment =
+                    engineClient.createExecutionContext(
+                            TestUtils.getResource(
+                                    "restore-window/stream_fake_to_restore_window_sink.conf"),
+                            jobConfig,
+                            seaTunnelConfig);
+            ClientJobProxy clientJobProxy = executionEnvironment.execute();
+            long jobId = clientJobProxy.getJobId();
+
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(50, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.RUNNING, clientJobProxy.getJobStatus()));
+            awaitCompletedCheckpoint(monitor, jobId, 2L);
+
+            JobMaster jobMaster = liveJobMaster(node, jobId);
+            SubPlan subPlan = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+            coordinator =
+                    jobMaster
+                            .getCheckpointManager()
+                            .getCheckpointCoordinator(subPlan.getPipelineId());
+            Assertions.assertNotNull(coordinator, "the checkpoint coordinator must exist");
+            @SuppressWarnings("unchecked")
+            IMap<Object, Object> currentState =
+                    (IMap<Object, Object>)
+                            ReflectionUtils.getField(coordinator, "runningJobStateIMap")
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "runningJobStateIMap field not found"));
+            originalState = currentState;
+            @SuppressWarnings("unchecked")
+            IMap<Object, Object> spiedState = Mockito.spy(currentState);
+            String readyToCloseKey = coordinator.getReadyToCloseImapKey();
+            AtomicBoolean injected = new AtomicBoolean(false);
+            Mockito.doAnswer(
+                            invocation -> {
+                                if (injected.compareAndSet(false, true)) {
+                                    if (expectedStatus == JobStatus.CANCELED) {
+                                        restoreReadEntered.countDown();
+                                        Assertions.assertTrue(
+                                                releaseRestoreRead.await(30, TimeUnit.SECONDS),
+                                                "the test did not release the restore read");
+                                    }
+                                    throw new IllegalStateException(
+                                            "injected ready-to-close IMap read failure");
+                                }
+                                return invocation.callRealMethod();
+                            })
+                    .when(spiedState)
+                    .get(readyToCloseKey);
+            ReflectionUtils.setField(coordinator, "runningJobStateIMap", spiedState);
+
+            int writersBeforeFailure = gate.writerCreations();
+            gate.armNextWriteFailure();
+            Future<?> cancelRequest = null;
+            if (expectedStatus == JobStatus.CANCELED) {
+                Assertions.assertTrue(
+                        restoreReadEntered.await(15, TimeUnit.SECONDS),
+                        "restore did not reach the ready-to-close read");
+                cancelRequest = cancellation.submit(clientJobProxy::cancelJob);
+                Awaitility.await()
+                        .atMost(10, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        Boolean.TRUE.equals(
+                                                ReflectionUtils.getField(subPlan, "cancelRequested")
+                                                        .orElseThrow()));
+                releaseRestoreRead.countDown();
+            }
+
+            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(30);
+            boolean leftRunning = false;
+            JobStatus lastStatus = clientJobProxy.getJobStatus();
+            while (System.currentTimeMillis() < deadline && !lastStatus.isEndState()) {
+                lastStatus = clientJobProxy.getJobStatus();
+                if (lastStatus != JobStatus.RUNNING) {
+                    leftRunning = true;
+                }
+                if (leftRunning && lastStatus == JobStatus.RUNNING) {
+                    Assertions.fail(
+                            "the pipeline returned to RUNNING after restore preparation failed, "
+                                    + "injected="
+                                    + injected.get()
+                                    + ", restoreCalls="
+                                    + gate.restoreCalls()
+                                    + ", checkpoints="
+                                    + pipeline(monitor, jobId));
+                }
+                Thread.sleep(50L);
+            }
+
+            Assertions.assertTrue(
+                    injected.get(),
+                    "the restore-preparation IMap read failure was not consumed, status="
+                            + lastStatus
+                            + ", restoreCalls="
+                            + gate.restoreCalls());
+            Assertions.assertEquals(expectedStatus, clientJobProxy.getJobStatus());
+            Assertions.assertEquals(
+                    expectedStatus == JobStatus.CANCELED
+                            ? PipelineStatus.CANCELED
+                            : PipelineStatus.FAILED,
+                    subPlan.getPipelineState());
+            if (cancelRequest != null) {
+                cancelRequest.get(5, TimeUnit.SECONDS);
+            }
+            Assertions.assertEquals(0, gate.restoreCalls());
+            Assertions.assertEquals(
+                    writersBeforeFailure,
+                    gate.writerCreations(),
+                    "a failed restore preparation must not deploy a new writer");
+            Assertions.assertTrue(
+                    coordinator.waitCheckpointCoordinatorComplete().isDone(),
+                    "the coordinator future must complete on restore preparation failure");
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED,
+                    coordinator
+                            .waitCheckpointCoordinatorComplete()
+                            .get(5, TimeUnit.SECONDS)
+                            .getCheckpointCoordinatorStatus());
+        } finally {
+            releaseRestoreRead.countDown();
+            cancellation.shutdownNow();
+            if (coordinator != null && originalState != null) {
+                ReflectionUtils.setField(coordinator, "runningJobStateIMap", originalState);
+            }
+            gate.disarmWriteFailure();
+            gate.releaseRestore();
+            try {
+                if (engineClient != null) {
+                    engineClient.close();
+                }
+            } finally {
+                try {
+                    if (node != null) {
+                        node.shutdown();
+                    }
+                } finally {
+                    RestoreWindowGate.reset(HOLD_KEY);
+                }
+            }
+        }
+    }
+
+    private static void awaitCompletedCheckpoint(
+            CheckpointMonitorService monitor, long jobId, long minimumId)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(60);
+        while (System.currentTimeMillis() < deadline) {
+            PipelineCheckpointOverview current = pipeline(monitor, jobId);
+            if (current != null
+                    && current.getLatestCompleted() != null
+                    && current.getLatestCompleted().getCheckpointId() >= minimumId) {
+                return;
+            }
+            Thread.sleep(20L);
+        }
+        throw new AssertionError(
+                "no completed checkpoint appeared within 60s, overview="
+                        + pipeline(monitor, jobId));
+    }
+
+    private static JobMaster liveJobMaster(HazelcastInstanceImpl node, long jobId) {
+        SeaTunnelServer server = node.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
+        Assertions.assertNotNull(jobMaster, "the job master must exist while the job is running");
+        return jobMaster;
     }
 
     /**
