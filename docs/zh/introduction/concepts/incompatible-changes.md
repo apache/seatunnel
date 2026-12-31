@@ -4,6 +4,32 @@
 
 ## dev
 
+### Tablestore 源的作业结束条件与故障恢复
+
+`BATCH` 现在使用 `BaseData`，并等待 Tablestore 确认全量读取完成后再结束作业。恢复时会重新扫描未读完的表。
+`STREAMING` 会从检查点保存的时间戳开始重放增量记录。两种模式都可能产生重复记录。
+表的 Stream 日志保留时长至少要覆盖从重放时间戳到恢复时刻的间隔，并额外预留 5 分钟，否则恢复可能失败。
+
+升级前请先完成批作业。如果旧版检查点遗漏了正在读取的分片，请重新启动全量读取并与目标端数据核对。
+仅靠全量读取无法还原已更新或删除的行的历史变更。详见 [Tablestore 故障恢复](../../connectors/source/Tablestore.md#故障恢复)。
+
+### 脏数据收集器配置与扩展 SPI
+
+以下变化针对 #10502 引入的开发版脏数据 API。
+
+- `log` 收集器会拒绝未知配置项、null 值、不支持的 `log_level` 或 `log_payload`，以及未配置正数 `threshold` 的 `fail_on_threshold = true`。请删除未知配置项和 null 覆盖值，`log_level` 使用 `ERROR`、`WARN`、`INFO` 或 `DEBUG`，`log_payload` 使用 `false`、`fields` 或 `full`。如需在收集到第一条记录时失败，设置 `threshold = 1`；仅配置收集器不会校验记录。
+- `include_stack_trace` 默认值改为 `false`。需要异常诊断时请显式开启；当 `mask_fields` 非空时，自由文本诊断信息会被脱敏，异常仅输出类名，即使开启堆栈也不会输出异常消息。
+- 致命阈值异常改为直接抛出 `DirtyRecordThresholdExceededException`，不再使用嵌套的 `RuntimeException`。Flink 将其包装为 `SuppressRestartsException`，避免重启循环；Spark 重试仍由 `spark.task.maxFailures` 控制。请同步调整自定义异常处理。
+- 移除 `DirtyRecordCollector.init(Config, CatalogTable)` 和 `checkThreshold()`。请实现 `init(Config)`，在收集方法内执行自定义阈值检查，并使用收集方法接收的 `CatalogTable` 获取记录元数据。
+- 移除接收环境配置、Sink 配置和表元数据的六参数 `DefaultSinkWriterContext` 构造方法。请在规划阶段解析收集器，再传入四参数构造方法 `(subtask, parallelism, eventListener, collector)`。策略对象必须可序列化，Worker 资源应延迟创建；规划端和 Worker 的每个实例分别拥有自己的资源，并通过 `close()` 释放。
+
+### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
+
+- **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。
+- **影响**：已有 Sink 如果配置了非 UTC 的 `zone_id`，同一个 `LocalDateTime` 可能写为不同的纪元毫秒值。例如，配置 `zone_id = "Asia/Shanghai"` 时，`1970-01-01T08:00:00` 现在写为 `0`，此前为 `28800000`。未配置 `zone_id` 时，转换仍使用 UTC，客户端保留原有默认时区。Source 的 `BIGINT` 值、`BIGINT` 和数字 `STRING` 类型的时间戳键，以及 IoTDB 中已有的数据均保持不变。
+- **夏令时安全处理**：Source 转换为 `TIMESTAMP` 时，如果得到的本地时间存在多个有效偏移量，会报错。Sink 转换时，如果本地时间存在多个有效偏移量（重叠）或没有有效偏移量（空缺），也会报错，不会静默选择偏移量或调整时间。此规则影响两个连接器以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。例如，`America/New_York` 会将 `2024-11-03T05:30:00Z` 和 `2024-11-03T06:30:00Z` 都映射为本地时间 `2024-11-03T01:30:00`，经过 `LocalDateTime` 后无法区分原始时间点。已有作业遇到这些值时，现在会明确失败，避免写入错误的时间点。
+- **迁移指南**：对于无歧义本地时间，请在 Source 和 Sink 两端配置相同的 `zone_id`。需要在夏令时切换期间保留每一个时间点时，请在整个作业中将树模型时间键或表模型 TIME 键保持为 `BIGINT` 纪元毫秒值，或在两端都配置 `zone_id = "UTC"`。如需保留表模型 TIMESTAMP FIELD 列的时间点和目标类型，请在两端使用 UTC；数字时间戳键的支持不适用于这类 FIELD 列。如需保留原有 Sink 时间戳转换结果，请将 Sink 的 `zone_id` 设置为 `"UTC"`；这也会改变原先非 UTC 的客户端会话时区，需要检查会话和查询行为。改用预期的本地时区时，请移除此前为补偿 UTC 转换而添加的时间偏移，例如为 `Asia/Shanghai` 减去八小时。本次变更不会重写已有数据；如需修正此前发生偏移的数据，请另行处理。
+
 ### Paimon source：稳定的分片标识
 
 Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表示来分配 reader。
@@ -11,7 +37,6 @@ Paimon source 改用已有生成 ID，而非底层 Paimon split 的字符串表�
 配置项和序列化分片字段不变，但 split ID 与哈希计算出的 reader 归属会改变。
 同一作业内不要混用新旧 connector。升级前先完成有界作业；有状态作业应单独验证
 checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求独立枚举的分片计划顺序一致。
-
 
 ### HTTP Source 空响应与多行响应的分页
 
@@ -51,6 +76,19 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 关闭 HBase 客户端定时刷新（默认行为）时，checkpoint 刷新会等待 region server 接受数据。依赖 checkpoint 刷新的作业应保持定时刷新关闭。`wal_write = false` 仍不能防止 region server 崩溃导致的数据丢失。
 无需迁移配置或 checkpoint 格式。
 
+### MongoDB 和 MongoDB CDC Source 拒绝将无效的 BSON `Double` 值转换为整数
+
+以下两种转换此前会产生错误的整数值，现在都会导致批量和 CDC 作业在源端读取时失败。
+
+| BSON `Double` 值 | 目标类型 | 原转换结果 |
+| --- | --- | --- |
+| `NaN` | `INT` 或 `BIGINT` | `0` |
+| `2^63`（`9223372036854775808`） | `BIGINT` | `9223372036854775807` |
+
+两个 Source 都会将有限小数向零截断。`BIGINT` 的有效范围为 `[-2^63, 2^63)`。
+
+升级前，请检查映射为 `INT` 或 `BIGINT` 的字段。如果作业需要整数，请先在 MongoDB 中修正非有限值和超出目标类型范围的值。要保留原值，请在 Source 的 schema 中将字段映射为 `DOUBLE`，例如 `schema.fields.quantity = "double"`。如果 CDC 作业读取多个集合，请修改 `tables_configs` 中对应集合的 schema。
+
 ### MongoDB Sink：未配置的缓冲与重试选项使用文档中的默认值
 
 - **行为变更：未设置 `buffer-flush.*` 或 `retry.*` 选项的非事务 MongoDB Sink 会按批写入，并重试失败的写入**
@@ -67,11 +105,15 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 `--allowNonRestoredState` 不是安全迁移方案：保留源端位点但丢弃 schema 进度或等待行，
 可能导致数据丢失或使用错误表结构解释数据。
 
-请保留旧任务构件和可恢复的 savepoint 用于回滚。建议规划受控切换：向独立目标执行新的全量快照，
-校验表结构和数据后再切换消费者。复用已有目标时必须显式对账并协调目标结构；
-不要简单丢弃状态后从最新源端位点继续。
+请保留旧任务构件以及升级前创建的、可恢复的 savepoint 用于回滚。升级到本版本时，仍支持从旧版
+keyed 协议生成的 checkpoint（包括 v0 Split 封装与旧版 7 个 `SchemaOperator` 状态）恢复；但本版本
+写入的新快照会清空那 7 个旧版状态并仅将按表协议状态写入 `schemaEvolutionProtocolState`，因此本版本
+生成的 checkpoint 和 savepoint 只能由本版本或更新版本恢复，回滚到旧版二进制必须使用升级前创建的
+savepoint。建议规划受控切换：向独立目标执行新的全量快照，校验表结构和数据后再切换消费者。复用已有目标时
+必须显式对账并协调目标结构；不要简单丢弃状态后从最新源端位点继续。
 
-增量读取并行度必须为一。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
+增量读取并行度必须为一，且必须开启 Flink checkpointing（启用 schema evolution 的 Flink 流式作业若关闭
+checkpointing，会在启动构图阶段直接报错）。Sink 仍支持表间并行，但每张源表只分配给一个 Flink Sink 子任务。
 连接器要求及共享物理目标表的限制见 [Flink 路由与故障恢复](../configuration/schema-evolution.md#flink-路由与故障恢复)。
 
 ### Http Sink：`array_mode = true` 时每行作为 JSON 对象发送
@@ -102,6 +144,16 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
 - **迁移方式**：无需修改配置。以前在丢失数据行的情况下仍成功结束的作业，现在会失败；请修正被 Cassandra 拒绝的行或表，例如超过其
   mutation 大小上限的值。恢复后的作业可能会再次写入上次 checkpoint 之后的行。
 
+### RocketMQ Sink：无法发送的消息会导致作业失败
+
+- **影响范围**：使用 RocketMQ Sink 且 `producer.send.sync = false`（默认值）的作业。
+- **行为变化**：RocketMQ 未接受的消息以前只会记录日志，作业会在缺少该消息的情况下正常结束。现在 Sink 在每次 checkpoint
+  以及关闭时，都会等待此前发送的消息得到响应；发送失败的消息会使作业失败，错误码为 `ROCKETMQ-05`。每个 writer 最多有 1000
+  条消息同时等待响应，因此读取较快的 Source 不再触发发送超时。`FLUSH_DISK_TIMEOUT`、`FLUSH_SLAVE_TIMEOUT` 和
+  `SLAVE_NOT_AVAILABLE` 响应（仅在 Broker 使用同步刷盘或同步复制时出现）也视为发送失败。
+- **迁移方式**：无需修改配置。以前在丢失消息的情况下仍成功结束的作业，现在会失败；请根据 RocketMQ 返回的错误处理原因，例如消息超过
+  `max.message.size`。恢复后的作业可能会再次发送上次 checkpoint 之后的消息。
+
 ### Doris Source：`case_sensitive = false` 现在会将单表 `database`/`table` 转为小写
 
 - **行为变更：单表 Doris Source 配置 `case_sensitive = false` 时，`database` 与 `table` 名称按小写解析**
@@ -115,6 +167,13 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
   - **描述**：Lance Sink 创建数据集时，会把 `BIGINT` 列声明为 Arrow `int32`，并用 `Number.intValue()` 写入每个值，因此超出有符号 32 位范围的值会被静默回绕。例如 `3000000000` 被存为 `-1294967296`，毫秒时间戳 `1739586083123` 被存为 `124328243`。现在 Sink 以及 Catalog 的 `createTable` 都把 `BIGINT` 声明为 `int64`，值按原样存储。
   - **影响**：本版本创建的数据集中该列为 `int64`，而早期版本创建的是 `int32`。已经存在的数据集保留原有的列类型，因为 Sink 会按已有的 schema 写入，所以其中的 `int32` 列仍会回绕较大的值。
   - **迁移指南**：无需修改配置。如果下游按 `int32` 读取这些列，请改为读取 `int64`。若要在早期版本创建的数据集中存储较大的值，请重新创建数据集，并从数据源重新写入数据。
+
+### JDBC Sink：`field_ide` 在任何语言环境下按相同规则转换大小写
+
+- **行为变更：`field_ide` 不再跟随工作节点的默认语言环境**
+  - **描述**：JDBC Sink 此前使用 JVM 默认语言环境解析 `field_ide` 并转换标识符大小写。在土耳其语或阿塞拜疆语默认语言环境下，`i` 和 `I` 会转换为带点的 `İ` 和不带点的 `ı`：`UPPERCASE` 会把 `user_id` 转为 `USER_İD`，`LOWERCASE` 会把 `USER_ID` 转为 `user_ıd`，而未设置 `field_ide` 或设置为 `ORIGINAL` 的 Sink 会在创建 writer 时失败，报错 `No enum constant ...FieldIdeEnum.ORİGİNAL`。现在这两处转换都使用 `Locale.ROOT`。
+  - **影响**：仅影响默认语言环境为土耳其语或阿塞拜疆语的工作节点。在这些节点上，`UPPERCASE` 和 `LOWERCASE` 现在分别生成 `USER_ID` 和 `user_id`，而此前生成 `USER_İD` 和 `user_ıd`；未设置 `field_ide` 或设置为 `ORIGINAL` 的 Sink 现在可以正常启动。其他默认语言环境的工作节点不受影响。
+  - **迁移指南**：无需修改配置。在这类节点上，如果 Sink 因 `field_ide` 创建或写入了名称中含有 `İ` 或 `ı` 的表或列，请在升级前将其重命名为 ASCII 拼写，否则 Sink 会访问不同的名称。
 
 ### Databend：BINARY 和 VARBINARY 列按字节读取和写入
 
@@ -188,6 +247,14 @@ checkpoint/savepoint 恢复及扩缩容，再执行升级。此修改仍要求�
   - **描述**：GraphQL 服务通常用 HTTP 200 加 `errors` 数组来表示查询或 mutation 被拒绝。Sink 此前只检查状态码，状态码不是 200 时也只记录日志，因此被拒绝的 mutation 会被丢弃，作业照常结束。Source 会把这样的响应当作数据读取，因此被拒绝的查询不会产生任何行。现在两者都会失败，并在错误信息中带上服务端返回的错误；状态码不是 200 时 Sink 也会失败。日期和时间字段现在以 ISO 8601 字符串发送；此前在 Java 11 上会被发送为嵌套的 JSON 对象，在 Java 17 上写入会失败。未配置 `variables` 时，现在发送空对象，而不是服务端会拒绝的字符串 `"{}"`；此前未配置 `variables` 的 Sink 每一行都会失败。
   - **影响**：请求被服务端拒绝的作业现在会失败，而不是在缺少数据的情况下正常结束。这也包括同时带有 `data` 和非空 `errors` 数组的 Source 响应：此前会被读取为数据行，出错的字段为 `null`；现在作业会失败，且没有选项可以恢复以前的行为。在流式 HTTP 查询模式下，只要有一次轮询的响应带有错误，任务现在就会失败；此前这次轮询不产生数据，轮询继续进行。订阅模式不受影响。
   - **迁移指南**：无需修改配置。如果作业开始失败，请根据错误信息查看服务端拒绝的内容，并修正查询、mutation、变量类型或服务端的权限。例如，对于 PostgreSQL 的 `double precision` 列，Hasura 期望的类型是 `float8` 而不是 `Float`。
+
+### GraphQL Sink 保留 mutation 变量中的显式空值
+
+此前，Sink 会省略值为 `null` 的变量和嵌套输入字段。现在，Sink 会将这些值作为 JSON `null` 发送。设置 `valueCover = true` 时，已配置的变量值仍优先于输入行中的同名字段。
+
+例如，mutation 声明了 `$name: String = "guest"`，输入行中 `name = null` 时，服务端此前会使用默认值 `"guest"`，现在解析器会收到 `null`。如果变量声明为非空类型，如 `$name: String! = "guest"`，服务端会拒绝显式传入的 `null`，导致作业失败。
+
+要使用服务端默认值，请保留 mutation 中的变量声明，同时从 Sink 输入列和 `variables` 配置中移除 `name`。例如，输入包含 `id` 和 `name` 时，在 Sink 前添加 `Filter { exclude_fields = ["name"] }`，即可让每行都使用默认值。
 
 ### Lance Sink：TIMESTAMP 值保留微秒
 
@@ -306,6 +373,12 @@ MySQL JDBC Sink 现在直接绑定 SeaTunnel `TIMESTAMP`（`LocalDateTime`），
   - **描述**：使用 `file_format_type = "xml"` 时，此前 DATE、TIME 和 TIMESTAMP 直接用 Java `toString()` 写出，忽略 `date_format`、`datetime_format` 和 `time_format`。时间戳会写成 `2026-01-02T10:13:45.123`，秒为 0 时写成 `2026-01-02T10:13`，同一个文件里可能混有多种格式，无法用同一个 `datetime_format` 读回。现在会按配置的格式输出，与 CSV、Text、Excel 写入器一致。
   - **影响**：使用默认配置时，时间戳写成 `yyyy-MM-dd HH:mm:ss`（`T` 改为空格，丢弃小数秒），时间写成 `HH:mm:ss`。依赖原 ISO 格式的下游需要调整。
   - **迁移指南**：如需保留 ISO 格式，请在 Sink 上配置 `datetime_format`，例如 `YYYY_MM_DD_HH_MM_SS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss`），或使用 `YYYY_MM_DD_HH_MM_SS_SSS_ISO8601`（`yyyy-MM-dd'T'HH:mm:ss.SSS`）保留毫秒，并在读取时为 Source 配置对应的 `datetime_format`。
+
+### CSV 文件 Sink 为 ARRAY、MAP 和 ROW 列加引号
+
+- **影响范围**：`file_format_type = "csv"` 的文件 Sink。
+- **变更说明**：ARRAY、MAP 或 ROW 的值包含字段分隔符、引号或换行符时，现在会加引号，值中的引号会写成两个。此前这些值按原样写出，读取文件时其后的列会错位。其他值以及 `csv_string_quote_mode = "NONE"` 不变。
+- **迁移建议**：无需修改配置。直接按分隔符拆分行而不解析引号的工具，需要改用 CSV 解析器读取这些列。升级前写出的文件读取行为不变；如需修正受影响的行，请重新写出。
 
 ### 条件选项规则按 AND 优先于 OR 的顺序求值
 
@@ -505,6 +578,25 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   并使用 `schema_save_mode = "ERROR_WHEN_SCHEMA_NOT_EXIST"` 保留该表结构。不要对手动定义的目标表使用
   `RECREATE_SCHEMA`。任意指定索引前缀长度可能拒绝前缀相同但完整值不同的源主键，因此无法保持原有主键语义。
 
+### Helm Chart：默认关闭 Zeta REST API v1
+
+- **行为变更：Kubernetes Helm chart 不再默认开启未鉴权的 Zeta REST API v1**
+  - **影响组件**：Helm chart `deploy/kubernetes/seatunnel`（`conf/hazelcast-master.yaml`、
+    `conf/hazelcast-worker.yaml`、`values.yaml`）
+  - **描述**：此前 chart 将 `hazelcast.network.rest-api.enabled` 设为 `true`，在 Hazelcast 成员端口（5801）上
+    无鉴权地暴露了已废弃的 Zeta REST API v1（包括 `submit-job`、`stop-job`、`encrypt-config`、日志和线程
+    dump）。现在该项为 `false`，与独立部署的 `config/hazelcast.yaml` 默认值和 v1 文档保持一致。默认的
+    Prometheus Pod 注解也从 `5801`（`/hazelcast/rest/instance/metrics`）改为指向 `8080` 上的 REST API v2 /
+    Jetty 监听（`/metrics`），两者返回相同的采样数据。
+  - **影响**：通过 5801 端口调用 REST API v1 的部署必须切换到 8080 端口的 REST API v2。直接抓取
+    `5801/hazelcast/rest/instance/metrics`（而非通过 Pod 注解）的 Prometheus 配置必须把目标改为
+    `8080/metrics`。通过 Hazelcast 客户端协议提交作业以及 8080 上的 REST API v2 不受影响。由于 ConfigMap 使用
+    `subPath` 挂载且 Deployment 没有配置校验和注解，运行中的 Pod 在重启前会继续使用旧设置，因此在
+    `helm upgrade` 之后请重启 master/worker Pod。
+  - **迁移指南**：使用 8080 端口上的 REST API v2（chart 文档中的接口）。如果确实需要 Zeta REST API v1，请在自定义
+    ConfigMap（`existingConfigMap`）中设置 `rest-api.enabled: true`，并通过 `NetworkPolicy` 限制成员端口
+    （5801）的访问。升级后重启 Pod 以应用新配置。
+
 ### 作业事件 HTTP 上报
 
 - **行为变更：不再跟随 HTTP 重定向**
@@ -548,25 +640,6 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   配置项、类型、模式和状态格式均不变。空输入和实际零向量的处理方式不变。
   未增加非有限输入的校验或清理策略；修正有限中间结果也可能影响与非有限元素混合时的结果。
   归一化输出元素仍为 float，随机投影运算不受影响。
-
-### Helm Chart：默认关闭 Zeta REST API v1
-
-- **行为变更：Kubernetes Helm chart 不再默认开启未鉴权的 Zeta REST API v1**
-  - **影响组件**：Helm chart `deploy/kubernetes/seatunnel`（`conf/hazelcast-master.yaml`、
-    `conf/hazelcast-worker.yaml`、`values.yaml`）
-  - **描述**：此前 chart 将 `hazelcast.network.rest-api.enabled` 设为 `true`，在 Hazelcast 成员端口（5801）上
-    无鉴权地暴露了已废弃的 Zeta REST API v1（包括 `submit-job`、`stop-job`、`encrypt-config`、日志和线程
-    dump）。现在该项为 `false`，与独立部署的 `config/hazelcast.yaml` 默认值和 v1 文档保持一致。默认的
-    Prometheus Pod 注解也从 `5801`（`/hazelcast/rest/instance/metrics`）改为指向 `8080` 上的 REST API v2 /
-    Jetty 监听（`/metrics`），两者返回相同的采样数据。
-  - **影响**：通过 5801 端口调用 REST API v1 的部署必须切换到 8080 端口的 REST API v2。直接抓取
-    `5801/hazelcast/rest/instance/metrics`（而非通过 Pod 注解）的 Prometheus 配置必须把目标改为
-    `8080/metrics`。通过 Hazelcast 客户端协议提交作业以及 8080 上的 REST API v2 不受影响。由于 ConfigMap 使用
-    `subPath` 挂载且 Deployment 没有配置校验和注解，运行中的 Pod 在重启前会继续使用旧设置，因此在
-    `helm upgrade` 之后请重启 master/worker Pod。
-  - **迁移指南**：使用 8080 端口上的 REST API v2（chart 文档中的接口）。如果确实需要 Zeta REST API v1，请在自定义
-    ConfigMap（`existingConfigMap`）中设置 `rest-api.enabled: true`，并通过 `NetworkPolicy` 限制成员端口
-    （5801）的访问。升级后重启 Pod 以应用新配置。
 
 ### SQL ARRAY_MAX 和 ARRAY_MIN 精度
 
@@ -636,8 +709,11 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   `vector.dimension` 和 `binary.vector.dimension` 必须 > 0；`row.num`、`split.read-interval`、`map.size`、
   `array.size`、`bytes.length` 和 `string.length` 必须 >= 0；`tinyint.min/max`、`smallint.min/max`、
   `int.min/max`、`bigint.min/max`、`float.min/max`、`double.min/max` 和 `vector.float.min/max`
-  必须满足 min <= max。注意 `row.num = 0`（空 Source）仍然有效。此前设置了无效值且成功运行的现有作业，
+  必须满足 `min <= max`。注意 `row.num = 0`（空 Source）仍然有效。此前设置了无效值且成功运行的现有作业，
   将在启动时快速抛出校验错误并失败。
+- FakeSource 现在会在生成数据前拒绝 `tinyint.template`（`[-128, 127]`）和 `smallint.template`（`[-32768, 32767]`）中的 `null` 或越界值。
+  在 `template` 模式下，空列表 `[]` 也会触发校验异常。显式指定或默认使用 `range` 模式时，空列表仍按配置的范围生成数据。
+  升级时，请移除模板并使用 `range` 模式，或提供非空整数列表，确保每个值都在对应的闭区间内。
 
 ### SQL 数值条件的精度
 
@@ -659,6 +735,13 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
     因此在 CAST 之前或之后取负可能产生不同结果；
     `FLOAT`/`DOUBLE` 输入使用 `HALF_UP`，且无法恢复浮点求值时已丢失的精度。
     示例与限制见[数值比较](../../transforms/sql.md#数值比较)。无需更改配置、输出结构或状态格式。
+
+### SQL Transform：涉及 NULL 的条件遵循标准 SQL
+
+- **影响范围**：`seatunnel-transforms-v2`，`Sql` 转换（`ZETA` 和 `INTERNAL`）。
+- **变更说明**：只有一侧为 NULL 时，`<>` 和 `!=` 不再保留该行。列表中包含 NULL 时，`NOT IN` 不再保留该行，`IN` 也不再将 NULL 与列表中的 NULL 视为匹配。这些比较在标准 SQL 中的结果是未知。
+- **影响**：`WHERE` 保留的行可能减少，`CASE WHEN`、`IF` 和 `MULTI_IF` 可能选择另一个分支。例如，`WHERE status <> 'deleted'` 不再返回 `status` 为 NULL 的行。
+- **迁移指南**：如需保留这些行，请添加 `OR status IS NULL`。请从 `NOT IN` 列表中移除 NULL。参见[条件中的 NULL](../../transforms/sql.md#条件中的-null)。无需修改配置。
 
 ### DataValidator 数组长度
 
@@ -728,6 +811,19 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
 
 ### 引擎行为变更
 
+- **行为变更：来源作业尚未结束时，REST 恢复请求会被拒绝**
+  - **受影响组件**：`seatunnel-engine-server`，REST v2 `POST /submit-job`、`POST /submit-job/upload` 和
+    `POST /submit-jobs`，包括显式 `restoreMode=CHECKPOINT|SAVEPOINT` 和旧版
+    `isStartWithSavePoint=true` 的 savepoint 恢复请求。
+  - **说明**：提交时会在 Master 上查询来源作业状态。已知来源仍处于 `RUNNING`、`DOING_SAVEPOINT`、
+    `CANCELING` 等未结束状态时，返回 HTTP `400`。未知来源 ID 仍按原流程查找 checkpoint，非数字来源 ID
+    则返回 HTTP `400`。原有请求格式继续支持：savepoint 恢复省略 `restoreSourceJobId` 时仍可使用
+    `jobId` 作为来源，包括使用旧版参数的请求。
+  - **影响**：针对仍在运行的作业提交恢复请求的脚本或客户端，现在会收到 `400` 而不是一个新作业。从已完成、
+    失败、已取消或 savepoint 停止的作业恢复的行为与之前一致。
+  - **迁移指南**：先停止来源作业，例如通过 `POST /stop-job`（savepoint 恢复使用 `isStopWithSavePoint: true`，
+    checkpoint 恢复使用普通停止），等待作业进入结束状态后再重试恢复请求。(#13008)
+
 - **文件型 IMap 存储：启动时自动重映射 WAL 文件中的旧版作业模型类名**
   - **受影响组件**：`seatunnel-engine/seatunnel-engine-storage/imap-storage-plugins/imap-storage-file`
   - **描述**：SeaTunnel 3.0 将作业状态模型类（`JobStatus`、`JobResult`、`JobStatusData`）从 `org.apache.seatunnel.engine.core.job.*` 迁移到了 `org.apache.seatunnel.engine.common.job.*`（#9689）。迁移之前版本写入的 WAL 文件仍记录旧的完整类名，在当前发行版上回放会抛出 `ClassNotFoundException`。文件型 IMap 存储现在在读取 WAL 条目时会自动将这三个旧类名重写到当前位置，无需任何配置变更。
@@ -759,6 +855,13 @@ DuckDB Sink 自动建表时，精度为 0、3、6、9 的 SeaTunnel `TIMESTAMP` 
   - **迁移指南**：改为匹配新文案，或按前后生命周期事件判断，而不要匹配具体字符串。
 
 ### 依赖升级
+
+### HTTP Source：二进制 POST 请求参数
+
+- 当 `format = binary`、`method = POST` 且 `keep_params_as_form = false` 时，`params` 现在会作为 URL 查询参数发送，与 text/JSON 请求保持一致。此前，设置 `body` 时这些参数会丢失，未设置 `body` 时则会被作为表单字段发送。
+- 如果接口依赖原先的表单提交行为，请显式设置 `keep_params_as_form = true`。配置项名称和默认值均未改变。
+- 当 `keep_params_as_form = true` 且表单 `Content-Type` 带有参数（例如 `application/x-www-form-urlencoded; charset=UTF-8`）时，合并后的请求体 map 此前被序列化为 JSON，现在改为使用声明的字符集发送 URL 编码的表单字段，未声明字符集时使用 UTF-8。该变化影响返回 text/JSON 和 binary 响应的 POST 请求。
+- 如果接口需要原始 JSON 请求体，请设置 `Content-Type = application/json` 和 `keep_params_as_form = false`，并在 `body` 中提供预期的 JSON。此前从 `params` 合并的字段需要直接写入该 JSON 请求体，因为此时 `params` 会作为 URL 查询参数发送。
 
 ### HTTP 二进制分片大小校验
 
