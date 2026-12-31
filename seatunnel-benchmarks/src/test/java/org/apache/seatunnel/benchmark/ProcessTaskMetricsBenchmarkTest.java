@@ -52,9 +52,11 @@ class ProcessTaskMetricsBenchmarkTest {
                         received.putAll(metrics);
                     }
                 };
-        benchmark.setUp();
+        ProcessTaskMetricsBenchmark.Serialization serialization =
+                new ProcessTaskMetricsBenchmark.Serialization();
+        serialization.setUp();
         try {
-            TaskMetricsReport report = benchmark.terminalMetricsPayload(group);
+            TaskMetricsReport report = benchmark.terminalMetricsPayload(serialization, group);
             TaskGroupLocation first = new TaskGroupLocation(1L, 1, 1L);
             Assertions.assertEquals(Map.of(first, 1000L), report.getExecutions());
             Assertions.assertEquals(2, report.getMetrics().size());
@@ -68,7 +70,8 @@ class ProcessTaskMetricsBenchmarkTest {
                             .counter(MetricNames.SOURCE_RECEIVED_COUNT)
                             .getCount());
 
-            ReportMetricsOperation operation = benchmark.workerMetricsOperation(worker);
+            ReportMetricsOperation operation =
+                    benchmark.workerMetricsOperation(serialization, worker);
             operation.setService(server);
             operation.run();
             Assertions.assertEquals(6, received.size());
@@ -76,7 +79,7 @@ class ProcessTaskMetricsBenchmarkTest {
             Assertions.assertEquals(
                     3000L, received.get(last).counter(MetricNames.SINK_WRITE_COUNT).getCount());
         } finally {
-            benchmark.tearDown();
+            serialization.tearDown();
         }
     }
 }

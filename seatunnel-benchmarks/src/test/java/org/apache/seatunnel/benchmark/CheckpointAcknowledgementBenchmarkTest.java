@@ -28,14 +28,16 @@ class CheckpointAcknowledgementBenchmarkTest {
             throws ReflectiveOperationException {
         for (int readers : new int[] {1, 64, 1024}) {
             CheckpointAcknowledgementBenchmark benchmark = new CheckpointAcknowledgementBenchmark();
-            benchmark.parallelism = readers;
-            benchmark.setUp();
+            CheckpointAcknowledgementBenchmark.CheckpointState state =
+                    new CheckpointAcknowledgementBenchmark.CheckpointState();
+            state.parallelism = readers;
+            state.setUp();
             long expected = (long) readers * readers + (long) readers * (readers + 1) / 2;
             for (int run = 0; run < 2; run++) {
-                benchmark.prepareCheckpoint();
-                assertThrows(IllegalStateException.class, benchmark::verifyCheckpoint);
-                assertEquals(expected, benchmark.aggregateAcknowledgements());
-                benchmark.verifyCheckpoint();
+                state.prepareCheckpoint();
+                assertThrows(IllegalStateException.class, state::verifyCheckpoint);
+                assertEquals(expected, benchmark.aggregateAcknowledgements(state));
+                state.verifyCheckpoint();
             }
         }
     }

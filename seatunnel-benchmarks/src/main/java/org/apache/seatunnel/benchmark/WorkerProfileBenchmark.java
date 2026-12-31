@@ -28,7 +28,9 @@ import org.openjdk.jmh.annotations.Level;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Param;
+import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.runner.Runner;
@@ -62,59 +64,74 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class WorkerProfileBenchmark extends BenchmarkBase {
 
-    @Param({"16", "64", "256"})
-    int slotCount;
+    @Benchmark
+    public WorkerProfile snapshot(ProfileState state) {
+        return state.snapshot();
+    }
 
-    @Param({"1", "8"})
-    int activeJobs;
+    @Benchmark
+    public Data serialize(ProfileState state) {
+        return state.serialize();
+    }
 
-    private final ProcessWorkerFixture worker = new ProcessWorkerFixture();
-    private SlotService slots;
-    private SerializationService serializer;
-    private WorkerProfile profile;
-    private Data encoded;
+    @Benchmark
+    public WorkerProfile deserialize(ProfileState state) {
+        return state.deserialize();
+    }
 
-    @Setup(Level.Trial)
-    public void setUp() throws Exception {
-        if (slotCount % 2 != 0 || activeJobs > slotCount / 2) {
-            throw new IllegalArgumentException("Half the slots must cover all active jobs");
+    @State(Scope.Thread)
+    public static class ProfileState {
+        @Param({"16", "64", "256"})
+        int slotCount;
+
+        @Param({"1", "8"})
+        int activeJobs;
+
+        private final ProcessWorkerFixture worker = new ProcessWorkerFixture();
+        private SlotService slots;
+        private SerializationService serializer;
+        private WorkerProfile profile;
+        private Data encoded;
+
+        @Setup(Level.Trial)
+        public void setUp() throws Exception {
+            if (slotCount % 2 != 0 || activeJobs > slotCount / 2) {
+                throw new IllegalArgumentException("Half the slots must cover all active jobs");
+            }
+            worker.start(slotCount, activeJobs);
+            worker.reserve(slotCount / 2);
+            slots = worker.slots();
+            serializer = worker.server().getNodeEngine().getSerializationService();
+            profile = snapshot();
+            encoded = serialize();
+            WorkerProfile copy = deserialize();
+            if (!Arrays.equals(profile.getAssignedSlots(), copy.getAssignedSlots())
+                    || !Arrays.equals(profile.getUnassignedSlots(), copy.getUnassignedSlots())
+                    || !profile.getAttributes().equals(copy.getAttributes())
+                    || !profile.processSummary().equals(copy.processSummary())
+                    || !copy.accepts(activeJobs, 128)
+                    || copy.accepts(activeJobs, 64)
+                    || copy.accepts(activeJobs + 1L)) {
+                throw new IllegalStateException("Worker snapshot lost slot or admission state");
+            }
         }
-        worker.start(slotCount, activeJobs);
-        worker.reserve(slotCount / 2);
-        slots = worker.slots();
-        serializer = worker.server().getNodeEngine().getSerializationService();
-        profile = snapshot();
-        encoded = serialize();
-        WorkerProfile copy = deserialize();
-        if (!Arrays.equals(profile.getAssignedSlots(), copy.getAssignedSlots())
-                || !Arrays.equals(profile.getUnassignedSlots(), copy.getUnassignedSlots())
-                || !profile.getAttributes().equals(copy.getAttributes())
-                || !profile.processSummary().equals(copy.processSummary())
-                || !copy.accepts(activeJobs, 128)
-                || copy.accepts(activeJobs, 64)
-                || copy.accepts(activeJobs + 1L)) {
-            throw new IllegalStateException("Worker snapshot lost slot or admission state");
+
+        private WorkerProfile snapshot() {
+            return slots.getWorkerProfile();
         }
-    }
 
-    @Benchmark
-    public WorkerProfile snapshot() {
-        return slots.getWorkerProfile();
-    }
+        private Data serialize() {
+            return serializer.toData(profile);
+        }
 
-    @Benchmark
-    public Data serialize() {
-        return serializer.toData(profile);
-    }
+        private WorkerProfile deserialize() {
+            return serializer.toObject(encoded);
+        }
 
-    @Benchmark
-    public WorkerProfile deserialize() {
-        return serializer.toObject(encoded);
-    }
-
-    @TearDown(Level.Trial)
-    public void tearDown() throws Exception {
-        worker.close();
+        @TearDown(Level.Trial)
+        public void tearDown() throws Exception {
+            worker.close();
+        }
     }
 
     public static void main(String[] args) throws RunnerException, CommandLineOptionException {

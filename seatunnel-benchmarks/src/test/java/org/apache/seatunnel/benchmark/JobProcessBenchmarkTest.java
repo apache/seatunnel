@@ -20,15 +20,21 @@ package org.apache.seatunnel.benchmark;
 import org.apache.seatunnel.benchmark.process.JobProcessIpcFixture;
 import org.apache.seatunnel.benchmark.process.JobProcessIpcFixture.CheckpointFormat;
 import org.apache.seatunnel.benchmark.process.JobProcessIpcFixture.Payload;
-import org.apache.seatunnel.benchmark.process.ProcessAdmissionFixture;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
+import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Threads;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
@@ -38,21 +44,49 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JobProcessBenchmarkTest {
-    @Test
-    void shouldMeasureAverageTimeWithTheStandardForkSettings() {
-        for (Class<?> benchmark :
-                List.of(JobProcessIpcBenchmark.class, ProcessAdmissionBenchmark.class)) {
-            assertEquals(1, benchmark.getAnnotation(Threads.class).value());
-            assertArrayEquals(
-                    new Mode[] {Mode.AverageTime},
-                    benchmark.getAnnotation(BenchmarkMode.class).value());
-            assertEquals(
-                    TimeUnit.NANOSECONDS, benchmark.getAnnotation(OutputTimeUnit.class).value());
-            Fork fork = benchmark.getAnnotation(Fork.class);
-            assertEquals(3, fork.value());
-            assertArrayEquals(
-                    SeaTunnelPipelineBenchmark.class.getAnnotation(Fork.class).jvmArgsAppend(),
-                    fork.jvmArgsAppend());
+    static List<Class<?>> benchmarks() {
+        return List.of(
+                CheckpointAcknowledgementBenchmark.class,
+                JobProcessIpcBenchmark.class,
+                PipelineSlotLookupBenchmark.class,
+                ProcessAdmissionBenchmark.class,
+                ProcessDeploymentBenchmark.class,
+                ProcessOwnershipBenchmark.class,
+                ProcessSlotGrantBenchmark.class,
+                ProcessSlotReleaseBenchmark.class,
+                ProcessTaskMetricsBenchmark.class,
+                WorkerProfileBenchmark.class);
+    }
+
+    @ParameterizedTest
+    @MethodSource("benchmarks")
+    void shouldMeasureAverageTimeWithTheStandardForkSettings(Class<?> benchmark) {
+        assertEquals(1, benchmark.getAnnotation(Threads.class).value());
+        assertArrayEquals(
+                new Mode[] {Mode.AverageTime},
+                benchmark.getAnnotation(BenchmarkMode.class).value());
+        assertEquals(TimeUnit.NANOSECONDS, benchmark.getAnnotation(OutputTimeUnit.class).value());
+        Fork fork = benchmark.getAnnotation(Fork.class);
+        assertEquals(3, fork.value());
+        assertArrayEquals(
+                SeaTunnelPipelineBenchmark.class.getAnnotation(Fork.class).jvmArgsAppend(),
+                fork.jvmArgsAppend());
+    }
+
+    @ParameterizedTest
+    @MethodSource("benchmarks")
+    void benchmarkMethodsReceiveTheirFixturesThroughJmhStateParameters(Class<?> benchmark) {
+        assertTrue(
+                Arrays.stream(benchmark.getDeclaredFields())
+                        .allMatch(field -> Modifier.isStatic(field.getModifiers())),
+                () -> benchmark.getSimpleName() + " must keep fixtures in JMH state parameters");
+        for (Method method : benchmark.getDeclaredMethods()) {
+            if (method.isAnnotationPresent(Benchmark.class)) {
+                assertTrue(
+                        Arrays.stream(method.getParameterTypes())
+                                .anyMatch(type -> type.isAnnotationPresent(State.class)),
+                        method::toString);
+            }
         }
     }
 
@@ -77,10 +111,14 @@ class JobProcessBenchmarkTest {
 
     @Test
     void admissionKeepsTheSameNumberOfJobsBetweenCalls() {
-        ProcessAdmissionFixture fixture = new ProcessAdmissionFixture(3);
+        ProcessAdmissionBenchmark benchmark = new ProcessAdmissionBenchmark();
+        ProcessAdmissionBenchmark.AdmissionState state =
+                new ProcessAdmissionBenchmark.AdmissionState();
+        state.activeJobs = 3;
+        state.setUp();
         for (int i = 0; i < 3; i++) {
-            assertTrue(fixture.admitNewJob());
-            assertTrue(fixture.reuseJob());
+            assertTrue(benchmark.processAdmission(state));
+            assertTrue(benchmark.processReuse(state));
         }
     }
 

@@ -32,13 +32,15 @@ class ProcessOwnershipBenchmarkTest {
     @ValueSource(booleans = {false, true})
     void onlyStaleDeploymentsAreRejected(boolean stale) throws Exception {
         ProcessOwnershipBenchmark benchmark = new ProcessOwnershipBenchmark();
-        benchmark.groupCount = 16;
-        benchmark.stale = stale;
+        ProcessOwnershipBenchmark.OwnershipState state =
+                new ProcessOwnershipBenchmark.OwnershipState();
+        state.groupCount = 16;
+        state.stale = stale;
         try {
-            benchmark.setUp();
+            state.setUp();
             for (int round = 0; round < 2; round++) {
-                Map<OwnershipClaim, Byte> results = benchmark.checkOwnership();
-                assertEquals(benchmark.groupCount, results.size());
+                Map<OwnershipClaim, Byte> results = benchmark.checkOwnership(state);
+                assertEquals(state.groupCount, results.size());
                 results.forEach(
                         (claim, status) -> {
                             boolean replaced =
@@ -49,7 +51,7 @@ class ProcessOwnershipBenchmarkTest {
                         });
             }
         } finally {
-            benchmark.tearDown();
+            state.tearDown();
         }
     }
 }

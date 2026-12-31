@@ -28,7 +28,9 @@ import org.openjdk.jmh.annotations.Level;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Param;
+import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.runner.Runner;
@@ -58,30 +60,34 @@ import java.util.concurrent.TimeUnit;
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class ProcessOwnershipBenchmark extends BenchmarkBase {
-    @Param({"16", "64", "256"})
-    int groupCount;
-
-    /** In the mixed batch, every fourth claim comes from a superseded deployment. */
-    @Param({"false", "true"})
-    boolean stale;
-
-    private final ProcessWorkerFixture worker = new ProcessWorkerFixture();
-    private ProcessOwnershipFixture fixture;
-
-    @Setup(Level.Trial)
-    public void setUp() throws Exception {
-        worker.start(groupCount, 1);
-        fixture = new ProcessOwnershipFixture(worker, groupCount, stale);
-    }
 
     @Benchmark
-    public Map<OwnershipClaim, Byte> checkOwnership() {
-        return fixture.check();
+    public Map<OwnershipClaim, Byte> checkOwnership(OwnershipState state) {
+        return state.fixture.check();
     }
 
-    @TearDown(Level.Trial)
-    public void tearDown() throws Exception {
-        worker.close();
+    @State(Scope.Thread)
+    public static class OwnershipState {
+        @Param({"16", "64", "256"})
+        int groupCount;
+
+        /** In the mixed batch, every fourth claim comes from a superseded deployment. */
+        @Param({"false", "true"})
+        boolean stale;
+
+        private final ProcessWorkerFixture worker = new ProcessWorkerFixture();
+        private ProcessOwnershipFixture fixture;
+
+        @Setup(Level.Trial)
+        public void setUp() throws Exception {
+            worker.start(groupCount, 1);
+            fixture = new ProcessOwnershipFixture(worker, groupCount, stale);
+        }
+
+        @TearDown(Level.Trial)
+        public void tearDown() throws Exception {
+            worker.close();
+        }
     }
 
     public static void main(String[] args) throws RunnerException, CommandLineOptionException {

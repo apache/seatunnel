@@ -36,20 +36,21 @@ class ProcessSlotBenchmarkTest {
     @EnumSource(Scenario.class)
     void slotBatchRestoresItsStartingInventory(Scenario scenario) throws Exception {
         ProcessSlotGrantBenchmark benchmark = new ProcessSlotGrantBenchmark();
-        benchmark.batchSize = 4;
-        benchmark.scenario = scenario;
+        ProcessSlotGrantBenchmark.GrantBatch state = new ProcessSlotGrantBenchmark.GrantBatch();
+        state.batchSize = 4;
+        state.scenario = scenario;
         try {
-            benchmark.setUp();
+            state.setUp();
             for (int round = 0; round < 2; round++) {
-                SlotProfile[] slots = benchmark.requestSlotBatch();
+                SlotProfile[] slots = benchmark.requestSlotBatch(state);
                 assertEquals(4, slots.length);
                 for (SlotProfile slot : slots) {
                     assertEquals(scenario == Scenario.ROLLBACK, slot == null);
                 }
-                benchmark.verifyAndReset();
+                state.verifyAndReset();
             }
         } finally {
-            benchmark.tearDown();
+            state.tearDown();
         }
     }
 
@@ -57,30 +58,33 @@ class ProcessSlotBenchmarkTest {
     @ValueSource(booleans = {false, true})
     void lastReleaseHonorsRetainedCallbacksAcrossBatches(boolean retained) throws Throwable {
         ProcessSlotReleaseBenchmark benchmark = new ProcessSlotReleaseBenchmark();
-        benchmark.batchSize = 4;
-        benchmark.retained = retained;
+        ProcessSlotReleaseBenchmark.ReleaseBatch state =
+                new ProcessSlotReleaseBenchmark.ReleaseBatch();
+        state.batchSize = 4;
+        state.retained = retained;
         try {
-            benchmark.setUp();
+            state.setUp();
             for (int round = 0; round < 2; round++) {
-                benchmark.reserveSlots();
-                benchmark.releaseSlotBatch();
-                benchmark.verifyRelease();
+                state.reserveSlots();
+                benchmark.releaseSlotBatch(state);
+                state.verifyRelease();
             }
         } finally {
-            benchmark.tearDown();
+            state.tearDown();
         }
     }
 
     @Test
     void profileRoundTripPreservesWorkerGrantsAndHeapDecisions() throws Exception {
         WorkerProfileBenchmark benchmark = new WorkerProfileBenchmark();
-        benchmark.slotCount = 8;
-        benchmark.activeJobs = 2;
+        WorkerProfileBenchmark.ProfileState state = new WorkerProfileBenchmark.ProfileState();
+        state.slotCount = 8;
+        state.activeJobs = 2;
         try {
-            benchmark.setUp();
-            WorkerProfile original = benchmark.snapshot();
-            WorkerProfile decoded = benchmark.deserialize();
-            assertTrue(benchmark.serialize().totalSize() > 0);
+            state.setUp();
+            WorkerProfile original = benchmark.snapshot(state);
+            WorkerProfile decoded = benchmark.deserialize(state);
+            assertTrue(benchmark.serialize(state).totalSize() > 0);
             assertEquals(4, decoded.getAssignedSlots().length);
             assertEquals(4, decoded.getUnassignedSlots().length);
             assertArrayEquals(original.getAssignedSlots(), decoded.getAssignedSlots());
@@ -89,23 +93,25 @@ class ProcessSlotBenchmarkTest {
             assertFalse(decoded.accepts(2L, 64));
             assertFalse(decoded.accepts(3L));
         } finally {
-            benchmark.tearDown();
+            state.tearDown();
         }
     }
 
     @Test
     void failoverConfirmsTheSameGrantForEveryDeployedGroup() throws Throwable {
         PipelineSlotLookupBenchmark benchmark = new PipelineSlotLookupBenchmark();
-        benchmark.groupCount = 4;
+        PipelineSlotLookupBenchmark.PipelineState state =
+                new PipelineSlotLookupBenchmark.PipelineState();
+        state.groupCount = 4;
         try {
-            benchmark.setUp();
-            SlotProfile[] deployed = benchmark.deploymentSlots().clone();
-            benchmark.verify();
+            state.setUp();
+            SlotProfile[] deployed = benchmark.deploymentSlots(state).clone();
+            state.verify();
             assertEquals(4, deployed.length);
-            assertArrayEquals(deployed, benchmark.failoverSlots());
-            benchmark.verify();
+            assertArrayEquals(deployed, benchmark.failoverSlots(state));
+            state.verify();
         } finally {
-            benchmark.tearDown();
+            state.tearDown();
         }
     }
 }

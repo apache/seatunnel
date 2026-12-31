@@ -26,7 +26,9 @@ import org.openjdk.jmh.annotations.Level;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Param;
+import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.RunnerException;
@@ -59,11 +61,6 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class ProcessAdmissionBenchmark extends BenchmarkBase {
 
-    @Param({"1", "10", "50", "100"})
-    private int activeJobs;
-
-    private ProcessAdmissionFixture fixture;
-
     public static void main(String[] args) throws RunnerException, CommandLineOptionException {
         Options options =
                 new OptionsBuilder()
@@ -75,20 +72,28 @@ public class ProcessAdmissionBenchmark extends BenchmarkBase {
         new Runner(options).run();
     }
 
-    @Setup(Level.Trial)
-    public void setUp() {
-        fixture = new ProcessAdmissionFixture(activeJobs);
-    }
-
     /** Check whether the worker can reserve capacity for one more job. */
     @Benchmark
-    public boolean processAdmission() {
-        return fixture.admitNewJob();
+    public boolean processAdmission(AdmissionState state) {
+        return state.fixture.admitNewJob();
     }
 
     /** Check whether one of the observed jobs can acquire a second slot. */
     @Benchmark
-    public boolean processReuse() {
-        return fixture.reuseJob();
+    public boolean processReuse(AdmissionState state) {
+        return state.fixture.reuseJob();
+    }
+
+    @State(Scope.Thread)
+    public static class AdmissionState {
+        @Param({"1", "10", "50", "100"})
+        int activeJobs;
+
+        private ProcessAdmissionFixture fixture;
+
+        @Setup(Level.Trial)
+        public void setUp() {
+            fixture = new ProcessAdmissionFixture(activeJobs);
+        }
     }
 }

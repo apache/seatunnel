@@ -30,7 +30,9 @@ import org.openjdk.jmh.annotations.Level;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Param;
+import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.runner.Runner;
@@ -60,54 +62,57 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class ProcessSlotReleaseBenchmark extends BenchmarkBase {
 
-    @Param({"16", "64", "256"})
-    int batchSize;
-
-    @Param({"false", "true"})
-    boolean retained;
-
-    private final ProcessWorkerFixture worker = new ProcessWorkerFixture();
-    private RetainedTaskGroups groups;
-    private SlotService slots;
-    private SlotProfile[] grants;
-
-    @Setup(Level.Trial)
-    public void setUp() throws Exception {
-        worker.start(batchSize, 1);
-        slots = worker.slots();
-        if (retained) {
-            groups = new RetainedTaskGroups(worker.server());
-        }
-    }
-
-    @Setup(Level.Invocation)
-    public void reserveSlots() throws Throwable {
-        grants = worker.reserve(batchSize);
-        if (retained) {
-            groups.finish(grants);
-        }
-    }
-
     @Benchmark
-    public void releaseSlotBatch() {
-        for (SlotProfile grant : grants) {
-            slots.releaseSlot(grant.getOwnerJobID(), grant);
+    public void releaseSlotBatch(ReleaseBatch state) {
+        for (SlotProfile grant : state.grants) {
+            state.slots.releaseSlot(grant.getOwnerJobID(), grant);
         }
     }
 
-    @TearDown(Level.Invocation)
-    public void verifyRelease() {
-        WorkerProfile profile = slots.getWorkerProfile();
-        if (profile.getAssignedSlots().length != 0
-                || profile.getUnassignedSlots().length != batchSize
-                || !profile.processSummary().get("reserved").equals(retained ? "1" : "0")) {
-            throw new IllegalStateException("Unexpected slot or process retention");
-        }
-    }
+    @State(Scope.Thread)
+    public static class ReleaseBatch {
+        @Param({"16", "64", "256"})
+        int batchSize;
 
-    @TearDown(Level.Trial)
-    public void tearDown() throws Exception {
-        worker.close();
+        @Param({"false", "true"})
+        boolean retained;
+
+        private final ProcessWorkerFixture worker = new ProcessWorkerFixture();
+        private RetainedTaskGroups groups;
+        private SlotService slots;
+        private SlotProfile[] grants;
+
+        @Setup(Level.Trial)
+        public void setUp() throws Exception {
+            worker.start(batchSize, 1);
+            slots = worker.slots();
+            if (retained) {
+                groups = new RetainedTaskGroups(worker.server());
+            }
+        }
+
+        @Setup(Level.Invocation)
+        public void reserveSlots() throws Throwable {
+            grants = worker.reserve(batchSize);
+            if (retained) {
+                groups.finish(grants);
+            }
+        }
+
+        @TearDown(Level.Invocation)
+        public void verifyRelease() {
+            WorkerProfile profile = slots.getWorkerProfile();
+            if (profile.getAssignedSlots().length != 0
+                    || profile.getUnassignedSlots().length != batchSize
+                    || !profile.processSummary().get("reserved").equals(retained ? "1" : "0")) {
+                throw new IllegalStateException("Unexpected slot or process retention");
+            }
+        }
+
+        @TearDown(Level.Trial)
+        public void tearDown() throws Exception {
+            worker.close();
+        }
     }
 
     public static void main(String[] args) throws RunnerException, CommandLineOptionException {

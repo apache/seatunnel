@@ -76,8 +76,6 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class ProcessTaskMetricsBenchmark extends BenchmarkBase {
 
-    private InternalSerializationService serializer;
-
     public static void main(String[] args) throws RunnerException, CommandLineOptionException {
         Options options =
                 new OptionsBuilder()
@@ -89,18 +87,10 @@ public class ProcessTaskMetricsBenchmark extends BenchmarkBase {
         new Runner(options).run();
     }
 
-    @Setup(Level.Trial)
-    public void setUp() {
-        serializer = new DefaultSerializationServiceBuilder().build();
-    }
-
-    @TearDown(Level.Trial)
-    public void tearDown() {
-        serializer.dispose();
-    }
-
     @Benchmark
-    public TaskMetricsReport terminalMetricsPayload(TerminalGroup group) throws IOException {
+    public TaskMetricsReport terminalMetricsPayload(
+            Serialization serialization, TerminalGroup group) throws IOException {
+        InternalSerializationService serializer = serialization.service;
         try (BufferObjectDataOutput output = serializer.createObjectDataOutput()) {
             new IpcRequest<>(1L, TaskCommands.FINAL_METRICS, group.report).writeTo(output);
             BufferObjectDataInput input = serializer.createObjectDataInput(output.toByteArray());
@@ -109,8 +99,25 @@ public class ProcessTaskMetricsBenchmark extends BenchmarkBase {
     }
 
     @Benchmark
-    public ReportMetricsOperation workerMetricsOperation(WorkerSnapshot worker) {
+    public ReportMetricsOperation workerMetricsOperation(
+            Serialization serialization, WorkerSnapshot worker) {
+        InternalSerializationService serializer = serialization.service;
         return serializer.toObject(serializer.toData(new ReportMetricsOperation(worker.metrics)));
+    }
+
+    @State(Scope.Thread)
+    public static class Serialization {
+        private InternalSerializationService service;
+
+        @Setup(Level.Trial)
+        public void setUp() {
+            service = new DefaultSerializationServiceBuilder().build();
+        }
+
+        @TearDown(Level.Trial)
+        public void tearDown() {
+            service.dispose();
+        }
     }
 
     @State(Scope.Thread)

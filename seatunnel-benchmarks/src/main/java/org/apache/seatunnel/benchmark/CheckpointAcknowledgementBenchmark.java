@@ -26,7 +26,9 @@ import org.openjdk.jmh.annotations.Level;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Param;
+import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.runner.Runner;
@@ -62,10 +64,6 @@ import java.util.concurrent.TimeUnit;
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class CheckpointAcknowledgementBenchmark extends BenchmarkBase {
-    @Param({"1", "64", "1024"})
-    int parallelism;
-
-    private CheckpointAcknowledgementFixture fixture;
 
     public static void main(String[] args) throws RunnerException, CommandLineOptionException {
         Options options =
@@ -78,23 +76,31 @@ public class CheckpointAcknowledgementBenchmark extends BenchmarkBase {
         new Runner(options).run();
     }
 
-    @Setup(Level.Trial)
-    public void setUp() throws ReflectiveOperationException {
-        fixture = new CheckpointAcknowledgementFixture(parallelism);
-    }
-
-    @Setup(Level.Invocation)
-    public void prepareCheckpoint() throws ReflectiveOperationException {
-        fixture.prepareCheckpoint();
-    }
-
     @Benchmark
-    public long aggregateAcknowledgements() {
-        return fixture.aggregateAcknowledgements();
+    public long aggregateAcknowledgements(CheckpointState state) {
+        return state.fixture.aggregateAcknowledgements();
     }
 
-    @TearDown(Level.Invocation)
-    public void verifyCheckpoint() {
-        fixture.verifyCheckpoint();
+    @State(Scope.Thread)
+    public static class CheckpointState {
+        @Param({"1", "64", "1024"})
+        int parallelism;
+
+        private CheckpointAcknowledgementFixture fixture;
+
+        @Setup(Level.Trial)
+        public void setUp() throws ReflectiveOperationException {
+            fixture = new CheckpointAcknowledgementFixture(parallelism);
+        }
+
+        @Setup(Level.Invocation)
+        public void prepareCheckpoint() throws ReflectiveOperationException {
+            fixture.prepareCheckpoint();
+        }
+
+        @TearDown(Level.Invocation)
+        public void verifyCheckpoint() {
+            fixture.verifyCheckpoint();
+        }
     }
 }
