@@ -389,7 +389,17 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
                     // A transaction-conflict retry must keep the executor: its buffer still
                     // holds the records the next attempt replays after the rollback.
                     if (!transactionConflict && shouldRefreshExecutor(sqlExceptions)) {
-                        updateExecutor(true);
+                        Connection replacedConnection = findHealthyReplacementConnection();
+                        if (replacedConnection != null) {
+                            LOG.warn(
+                                    "Shared JDBC connection was already replaced{}; refreshing"
+                                            + " statements on the current healthy connection"
+                                            + " instead of reestablishing it.",
+                                    tableSuffix());
+                            refreshExecutorOnCurrentConnection(replacedConnection);
+                        } else {
+                            updateExecutor(true);
+                        }
                     }
                 } catch (Exception exception) {
                     LOG.error(
@@ -829,6 +839,53 @@ public class JdbcOutputFormat<I, E extends JdbcBatchStatementExecutor<I>> implem
                         : connectionProvider.getConnection();
         jdbcStatementExecutor.prepareStatements(connection);
         executorConnection = connection;
+    }
+
+    /**
+     * In a multi-table pooled sink, multiple writers share one {@link Connection} per queue index.
+     * When one writer replaces a dead shared connection, sibling writers still hold statements
+     * prepared on the old {@code executorConnection} and fail with closed-statement errors. Calling
+     * {@code reestablishConnection()} again would tear down the healthy replacement connection just
+     * established by the sibling, causing a cascading reconnect storm across all tables on the same
+     * queue index.
+     */
+    @Nullable private Connection findHealthyReplacementConnection() {
+        if (executorConnection == null) {
+            return null;
+        }
+        try {
+            Connection current = connectionProvider.getConnection();
+            if (current == null || current == executorConnection) {
+                return null;
+            }
+            if (connectionProvider.isConnectionValid()) {
+                Connection latest = connectionProvider.getConnection();
+                return latest != null && latest != executorConnection ? latest : null;
+            }
+            return null;
+        } catch (Exception e) {
+            LOG.warn(
+                    "Failed to inspect current JDBC connection before reconnect{}; falling back to"
+                            + " reestablishConnection().",
+                    tableSuffix(),
+                    e);
+            return null;
+        }
+    }
+
+    private void refreshExecutorOnCurrentConnection(Connection currentConnection)
+            throws SQLException {
+        try {
+            jdbcStatementExecutor.closeStatements();
+        } catch (SQLException | JdbcConnectorException e) {
+            LOG.warn(
+                    "Close stale JDBC statement failed while refreshing on current shared"
+                            + " connection{}.",
+                    tableSuffix(),
+                    e);
+        }
+        jdbcStatementExecutor.prepareStatements(currentConnection);
+        executorConnection = currentConnection;
     }
 
     private boolean shouldRefreshExecutor(List<SQLException> sqlExceptions) throws SQLException {
