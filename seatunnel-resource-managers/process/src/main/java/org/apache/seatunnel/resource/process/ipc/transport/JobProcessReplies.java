@@ -21,6 +21,7 @@ import org.apache.seatunnel.common.utils.function.SupplierWithException;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.BufferedOutputStream;
 import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -176,11 +177,13 @@ public final class JobProcessReplies {
      * @throws IOException if the reply channel cannot be opened
      */
     public static OutputStream child() throws IOException {
+        // Coalesce the header and small payloads. IpcWriter flushes every frame and each
+        // interleaved reply, so buffering never waits for another request.
         if (WINDOWS) {
-            return connect(System.in);
+            return new BufferedOutputStream(connect(System.in));
         }
         String pipe = Files.isDirectory(Path.of("/proc/self/fd")) ? "/proc/self/fd/3" : "/dev/fd/3";
-        return new FileOutputStream(pipe);
+        return new BufferedOutputStream(new FileOutputStream(pipe));
     }
 
     /**

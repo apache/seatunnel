@@ -51,6 +51,7 @@ import org.mockito.Mockito;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -68,12 +69,14 @@ import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -424,8 +427,9 @@ class JobProcessChannelTest {
                                         });
         try (PipedInputStream fromParent = new PipedInputStream(128 * 1024);
                 PipedInputStream fromChild = new PipedInputStream(128 * 1024);
-                PipedOutputStream toParent =
-                        slowPipe(fromChild, writing, resume, settings.segmentBytes());
+                BufferedOutputStream toParent =
+                        new BufferedOutputStream(
+                                slowPipe(fromChild, writing, resume, settings.segmentBytes()));
                 PipedOutputStream toChild =
                         slowPipe(fromParent, writing, resume, settings.segmentBytes());
                 JobProcessChannel parent =
@@ -848,12 +852,13 @@ class JobProcessChannelTest {
 
     @Test
     void encodingFailuresReturnAdmissionToTheNextRequest() throws Exception {
+        IOException rejected = new IOException("injected encoder error");
         IpcCommand<Long, Long> broken =
                 new IpcCommand<>(
                         IpcMessage.INVOKE,
                         (value, out) -> {
                             out.writeObject(value);
-                            throw new IOException("injected encoder error");
+                            throw rejected;
                         },
                         input -> input.readObject(),
                         Long.class);
@@ -864,17 +869,46 @@ class JobProcessChannelTest {
                         new JobProcessChannel(serializer, input, output, error -> {})) {
             channel.start(handlers -> {});
             for (int i = 0; i < IpcSettings.defaults().maxPending(); i++) {
+                CompletableFuture<Long> call = channel.request(broken, 42L);
+                assertTrue(call.isCompletedExceptionally());
                 ExecutionException failure =
-                        assertThrows(
-                                ExecutionException.class,
-                                () -> channel.request(broken, 42L).get(5, TimeUnit.SECONDS));
-                assertEquals("injected encoder error", failure.getCause().getMessage());
+                        assertThrows(ExecutionException.class, () -> call.get(5, TimeUnit.SECONDS));
+                assertSame(rejected, failure.getCause());
             }
             assertEquals(0, output.size(), "a partial frame must never reach the wire");
             CompletableFuture<Long> next = channel.request(INVOKE, 42L);
             assertFalse(next.isDone());
             peer.close();
             assertThrows(ExecutionException.class, () -> next.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void timeoutClosesTheChannelWithTheOriginalFailureAndReleasesCapacity() throws Exception {
+        EngineConfig config = new EngineConfig();
+        config.getJobProcessIpcConfig().setRequestTimeoutMs(500);
+        config.getJobProcessIpcConfig().setCheckpointByteWaitTimeoutMs(50);
+        IpcSettings settings = IpcSettings.resolve(config, 1L << 30, 1, 1L << 30);
+        AtomicReference<Throwable> disconnected = new AtomicReference<>();
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                JobProcessChannel channel =
+                        new JobProcessChannel(
+                                serializer,
+                                input,
+                                OutputStream.nullOutputStream(),
+                                disconnected::set,
+                                settings)) {
+            channel.start(handlers -> {});
+            CompletableFuture<Long> call = channel.request(INVOKE, 42L);
+            ExecutionException failure =
+                    assertThrows(ExecutionException.class, () -> call.get(5, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof TimeoutException);
+            Awaitility.await().atMost(5, TimeUnit.SECONDS).until(() -> disconnected.get() != null);
+            assertSame(failure.getCause(), disconnected.get());
+            assertEquals(0, channel.pendingRequests());
+            assertEquals(0, channel.outboundBytes());
+            assertTrue(channel.request(TaskCommands.LEASE).isCompletedExceptionally());
         }
     }
 

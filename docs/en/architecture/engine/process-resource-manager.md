@@ -217,7 +217,7 @@ The first slot reserves an IPC budget before a child exists. Each channel gets a
 
 Each endpoint budgets for both directions. Each direction includes the ordinary, checkpoint and control byte windows, a dedicated 64 KiB renewal window and one extra maximum-sized message for encoding or decoding. If the configured total exceeds the allowance, `IpcSettings` scales down the three configurable windows and the message limit together. The renewal window stays fixed. The effective message limit must reach 1 MiB. These limits account for serialized data. Deserialized objects also need heap space.
 
-The encoder charges each window as it writes. Split assignments and restored splits share checkpoint capacity. Only checkpoint traffic can wait for byte capacity. A deadline bounds the wait. The encoder serializes one checkpoint at a time so two partially encoded messages cannot block each other. The decoder reserves bytes before allocating a payload and releases them when the handler closes the frame.
+The encoder charges each window as it writes. Split assignments and restored splits share checkpoint capacity. Only checkpoint traffic can wait for byte capacity. A deadline bounds the wait. The encoder serializes one checkpoint at a time so two partially encoded messages cannot block each other. The encoder keeps full segments instead of copying the whole checkpoint when the buffer grows. The decoder reserves the full message size up front, allocates one segment at a time, and reads the segments as a single stream. The handler releases the reservation when it closes the frame.
 
 ### Frame format
 

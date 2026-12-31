@@ -26,9 +26,15 @@ import org.apache.seatunnel.resource.process.ipc.protocol.IpcMessage;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcReply;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
+import com.hazelcast.internal.serialization.impl.ObjectDataInputStream;
 
+import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.SequenceInputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.Semaphore;
 
 /** Decode one frame on the reader thread. readFully handles fragmented pipe writes. */
@@ -89,17 +95,30 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
             throw new IOException("IPC inbound byte limit exceeded");
         }
         try {
-            byte[] payload = new byte[header.length];
-            for (int offset = 0; offset < header.length; ) {
-                if (offset != 0) {
+            int segmentSize = settings.segmentBytes();
+            if (header.length <= segmentSize) {
+                byte[] payload = new byte[header.length];
+                input.readFully(payload);
+                return new InboundFrame(
+                        header, serializer.createObjectDataInput(payload), inboundBytes);
+            }
+
+            // The first renewal can pass before the rest of a large checkpoint is allocated.
+            List<ByteArrayInputStream> segments = new ArrayList<>();
+            int remaining = header.length;
+            while (remaining > 0) {
+                byte[] segment = new byte[Math.min(remaining, segmentSize)];
+                input.readFully(segment);
+                segments.add(new ByteArrayInputStream(segment));
+                remaining -= segment.length;
+                if (remaining > 0) {
                     readBoundary(input, ctx);
                 }
-                int length = Math.min(header.length - offset, settings.segmentBytes());
-                input.readFully(payload, offset, length);
-                offset += length;
             }
+            SequenceInputStream payload =
+                    new SequenceInputStream(Collections.enumeration(segments));
             return new InboundFrame(
-                    header, serializer.createObjectDataInput(payload), inboundBytes);
+                    header, new ObjectDataInputStream(payload, serializer), inboundBytes);
         } catch (IOException | RuntimeException | Error failure) {
             inboundBytes.release(header.length);
             throw failure;

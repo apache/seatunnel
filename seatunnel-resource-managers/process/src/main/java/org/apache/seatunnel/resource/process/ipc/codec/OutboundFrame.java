@@ -22,16 +22,20 @@ import org.apache.seatunnel.resource.process.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcMessage;
 import org.apache.seatunnel.resource.process.ipc.protocol.TrafficClass;
 
-import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.function.IntPredicate;
 import java.util.function.Supplier;
 
 /** Reserve bytes before growing the buffer. A reply returns them as soon as it is flushed. */
-public final class OutboundFrame extends ByteArrayOutputStream {
+public final class OutboundFrame extends OutputStream {
     private final IpcSettings settings;
     private final int limit;
     private final long id;
@@ -39,6 +43,10 @@ public final class OutboundFrame extends ByteArrayOutputStream {
     private final TrafficClass traffic;
     private final IntPredicate acquire;
     private final Semaphore budget;
+    // One encoder owns the frame until it is handed to the writer. Only large frames need a list.
+    private byte[] buffer = new byte[32];
+    private List<byte[]> fullSegments;
+    private int position;
     private int charged;
 
     OutboundFrame(
@@ -63,7 +71,7 @@ public final class OutboundFrame extends ByteArrayOutputStream {
     }
 
     public boolean isSmallReply() {
-        return type.isReply() && count <= settings.segmentBytes();
+        return type.isReply() && fullSegments == null;
     }
 
     /** Write a standalone frame with no other messages between its segments. */
@@ -77,15 +85,14 @@ public final class OutboundFrame extends ByteArrayOutputStream {
      */
     public void writeFrameTo(DataOutputStream output, Supplier<OutboundFrame> interleaved)
             throws IOException {
-        new IpcFrameHeader(id, type, count, settings.maxMessageBytes()).writeTo(output);
-        for (int offset = 0; offset < count; ) {
-            if (offset != 0) {
+        new IpcFrameHeader(id, type, size(), settings.maxMessageBytes()).writeTo(output);
+        if (fullSegments != null) {
+            for (byte[] segment : fullSegments) {
+                output.write(segment);
                 writeBoundary(output, interleaved.get());
             }
-            int length = Math.min(count - offset, settings.segmentBytes());
-            output.write(buf, offset, length);
-            offset += length;
         }
+        output.write(buffer, 0, position);
     }
 
     /** The inserted frame fits in one segment and never introduces another boundary. */
@@ -119,23 +126,56 @@ public final class OutboundFrame extends ByteArrayOutputStream {
         budget.release(charged);
     }
 
-    @Override
-    public synchronized void write(int value) {
-        reserve(1);
-        super.write(value);
+    int size() {
+        return charged;
     }
 
     @Override
-    public synchronized void write(byte[] bytes, int offset, int length) {
+    public void write(int value) {
+        reserve(1);
+        ensureSpace(1);
+        buffer[position++] = (byte) value;
+    }
+
+    @Override
+    public void write(byte[] bytes, int offset, int length) {
+        Objects.checkFromIndexSize(offset, length, bytes.length);
         reserve(length);
-        super.write(bytes, offset, length);
+        while (length > 0) {
+            ensureSpace(length);
+            int chunk = Math.min(length, buffer.length - position);
+            System.arraycopy(bytes, offset, buffer, position, chunk);
+            offset += chunk;
+            position += chunk;
+            length -= chunk;
+        }
+    }
+
+    /**
+     * Grow only the first segment. Seal full wire segments instead of copying the entire
+     * checkpoint.
+     */
+    private void ensureSpace(int additional) {
+        int segmentSize = settings.segmentBytes();
+        if (position == segmentSize) {
+            if (fullSegments == null) {
+                fullSegments = new ArrayList<>();
+            }
+            fullSegments.add(buffer);
+            buffer = new byte[segmentSize];
+            position = 0;
+        } else if (buffer.length < segmentSize && additional > buffer.length - position) {
+            int capacity =
+                    Math.min(segmentSize, Math.max(buffer.length * 2, position + additional));
+            buffer = Arrays.copyOf(buffer, capacity);
+        }
     }
 
     private void reserve(int additional) {
-        if (additional > limit - count) {
+        if (additional > limit - charged) {
             throw new IllegalStateException("Job IPC outbound byte limit exceeded");
         }
-        // Reserve before ByteArrayOutputStream grows, including concurrent encoders.
+        // Reserve before allocating any segments, including concurrent encoders.
         if (!acquire.test(additional)) {
             throw new RejectedExecutionException("Job IPC outbound byte budget saturated");
         }

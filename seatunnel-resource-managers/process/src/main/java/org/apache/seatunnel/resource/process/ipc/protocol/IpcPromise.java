@@ -26,10 +26,11 @@ import java.util.function.Function;
 
 /**
  * A pending RPC holding only its reply contract, independent of the serialized request payload.
+ * Internal accounting uses JDK completion stages. Only the caller's view needs the engine future.
  *
  * @param <R> successful response type
  */
-public final class IpcPromise<R> extends CompletableFuture<R> {
+public final class IpcPromise<R> extends java.util.concurrent.CompletableFuture<R> {
     private final Class<R> responseType;
 
     IpcPromise(Class<R> responseType) {
@@ -52,9 +53,9 @@ public final class IpcPromise<R> extends CompletableFuture<R> {
      * before the caller can install a callback and needs no handoff.
      */
     public CompletableFuture<R> view() {
-        if (isDone()) {
-            return thenApply(Function.identity());
-        }
-        return whenCompleteAsync((value, failure) -> {}, CompletableFuture.EXECUTOR);
+        return new CompletableFuture<>(
+                isDone()
+                        ? thenApply(Function.identity())
+                        : whenCompleteAsync((value, failure) -> {}, CompletableFuture.EXECUTOR));
     }
 }
