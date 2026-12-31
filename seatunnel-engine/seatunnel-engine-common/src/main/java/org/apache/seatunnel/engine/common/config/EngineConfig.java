@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.CoordinatorServiceConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.common.config.server.JobProcessIpcConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
@@ -78,8 +79,27 @@ public class EngineConfig {
     private int jobProcessMaxConcurrentStarts =
             ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_CONCURRENT_STARTS
                     .defaultValue();
-    private boolean workerLoadEnabled =
-            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_ENABLED.defaultValue();
+    private final JobProcessIpcConfig jobProcessIpcConfig = new JobProcessIpcConfig();
+    private int workerLoadSampleIntervalMs =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_SAMPLE_INTERVAL_MS
+                    .defaultValue();
+    private int workerLoadMaxSampleAgeMs =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_SAMPLE_AGE_MS
+                    .defaultValue();
+    private int workerLoadMaxGcTimeMs =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_GC_TIME_MS.defaultValue();
+    private int workerLoadOverloadSamples =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_OVERLOAD_SAMPLES
+                    .defaultValue();
+    private int workerLoadRecoverySamples =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_RECOVERY_SAMPLES
+                    .defaultValue();
+    private double workerLoadMaxIpcPendingRatio =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_IPC_PENDING_RATIO
+                    .defaultValue();
+    private double workerLoadMaxIpcByteUsage =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_IPC_BYTE_USAGE
+                    .defaultValue();
     private double workerLoadMaxSystemCpuUsage =
             ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_SYSTEM_CPU_USAGE
                     .defaultValue();

@@ -45,8 +45,7 @@ import java.util.concurrent.TimeUnit;
 public final class WorkerLoadProtection {
 
     private static final long MIB = 1024L * 1024;
-    // Three missed five-second heartbeats invalidate the load sample.
-    private static final long MAX_AGE = TimeUnit.SECONDS.toNanos(15);
+    private final long maxAge;
 
     private final EngineConfig config;
     private final GlobalMemory memory;
@@ -70,11 +69,14 @@ public final class WorkerLoadProtection {
     public WorkerLoadProtection(EngineConfig config, Object publicationLock) {
         this.publicationLock = publicationLock;
         this.config = config;
-        this.memory =
-                config.isWorkerLoadEnabled() ? new SystemInfo().getHardware().getMemory() : null;
-        // A slot reservation precedes deployment. Charge the largest allowed job once per JVM.
-        this.perProcess =
-                Math.max(config.getJobProcessMemoryMb(), config.jobProcessHeapLimitMb()) * MIB;
+        this.memory = new SystemInfo().getHardware().getMemory();
+        this.maxAge = TimeUnit.MILLISECONDS.toNanos(config.getWorkerLoadMaxSampleAgeMs());
+        this.perProcess = config.getJobProcessMemoryMb() * MIB;
+    }
+
+    /** Charge the full cgroup limit or the actual child heap when running without a cgroup. */
+    public long reservationBytes(int heapMb) {
+        return perProcess == 0 ? heapMb * MIB : perProcess;
     }
 
     /** Aggregate budgets use full per-process cgroup limits, never heap or free slot counts. */
@@ -82,6 +84,15 @@ public final class WorkerLoadProtection {
         int totalMemory = config.getJobProcessTotalMemoryMb();
         int totalCpu = config.getJobProcessTotalCpuMillis();
         int limit = config.getJobProcessLimit();
+        config.jobProcessHeapLimitMb();
+        if (config.getWorkerLoadSampleIntervalMs() <= 0
+                || config.getWorkerLoadMaxSampleAgeMs() <= config.getWorkerLoadSampleIntervalMs()
+                || config.getWorkerLoadMaxGcTimeMs() <= 0
+                || config.getWorkerLoadOverloadSamples() <= 0
+                || config.getWorkerLoadRecoverySamples() <= 0) {
+            throw new IllegalArgumentException(
+                    "worker-load-protection requires positive intervals and counts, with max-sample-age-ms greater than sample-interval-ms");
+        }
         if (totalMemory < 0
                 || totalCpu < 0
                 || config.getJobProcessMaxConcurrentStarts() < 0
@@ -107,7 +118,9 @@ public final class WorkerLoadProtection {
                     config.getWorkerLoadMaxSystemCpuUsage(),
                     config.getWorkerLoadMaxSystemMemoryUsage(),
                     config.getWorkerLoadMaxJvmHeapUsage(),
-                    config.getWorkerLoadMaxDiskUsage()
+                    config.getWorkerLoadMaxDiskUsage(),
+                    config.getWorkerLoadMaxIpcPendingRatio(),
+                    config.getWorkerLoadMaxIpcByteUsage()
                 }) {
             if (!(value > 0 && value <= 1)) {
                 throw new IllegalArgumentException("Worker load thresholds must be in (0, 1]");
@@ -239,7 +252,8 @@ public final class WorkerLoadProtection {
                             .mapToLong(GarbageCollectorMXBean::getCollectionTime)
                             .filter(time -> time > 0)
                             .sum();
-            boolean gcPressure = lastGcMillis >= 0 && gc - lastGcMillis >= 1000;
+            boolean gcPressure =
+                    lastGcMillis >= 0 && gc - lastGcMillis >= config.getWorkerLoadMaxGcTimeMs();
             lastGcMillis = gc;
             update(
                     Math.max(quotaLoad, Math.max(cpu, processCpu)),
@@ -299,7 +313,7 @@ public final class WorkerLoadProtection {
     }
 
     /**
-     * Memory exhaustion is immediate. Three hot CPU/heap samples pause admission and six healthy
+     * Memory exhaustion is immediate. Consecutive hot CPU/heap samples pause admission and healthy
      * samples below the lower thresholds restore it. GC time is per sample interval.
      */
     void update(
@@ -350,9 +364,9 @@ public final class WorkerLoadProtection {
             pressure = "disk usage";
         } else if (gcPressure) {
             pressure = "worker GC";
-        } else if (high >= 3) {
+        } else if (high >= config.getWorkerLoadOverloadSamples()) {
             pressure = cpu > cpuLimit ? "CPU load" : "worker heap";
-        } else if (low >= 6) {
+        } else if (low >= config.getWorkerLoadRecoverySamples()) {
             pressure = null;
         }
         if (!Objects.equals(previous, pressure)) {
@@ -377,39 +391,33 @@ public final class WorkerLoadProtection {
 
     public SystemLoadInfo systemLoad() {
         LoadSample view = latest;
-        return view == null || System.nanoTime() - view.timestamp > MAX_AGE
+        return view == null || System.nanoTime() - view.timestamp > maxAge
                 ? null
                 : new SystemLoadInfo(view.used, view.cpu);
     }
 
     public String busy() {
-        if (!config.isWorkerLoadEnabled()) {
-            return null;
-        }
         LoadSample view = latest;
-        if (view == null || System.nanoTime() - view.timestamp > MAX_AGE) {
+        if (view == null || System.nanoTime() - view.timestamp > maxAge) {
             return "load sample missing or stale";
         }
         return view.available < 0 ? "minimum available memory" : view.reason;
     }
 
-    /**
-     * In soft mode heap is only a lower bound for a new JVM. In hard mode charge the unused portion
-     * of all outstanding budgets against actual free memory, including pending launches.
-     */
-    public long remaining(int jobs, int unsampled, long credit) {
-        if (!config.isWorkerLoadEnabled()) {
-            return Integer.MAX_VALUE;
-        }
+    /** Available bytes before outstanding grants. Never use stale samples to authorize a launch. */
+    public long availableBytes() {
         LoadSample view = latest;
-        if (view == null
-                || view.unsafeToStart
-                || System.nanoTime() - view.timestamp > MAX_AGE
-                || view.available < 0) {
-            return -1;
+        return view == null || view.unsafeToStart || System.nanoTime() - view.timestamp > maxAge
+                ? -1
+                : view.available;
+    }
+
+    /** A fresh sample already includes running JVMs. For cgroups reserve the unused portion too. */
+    public long pendingBytes(int heapMb, long readyAt, Path leaf) {
+        if (perProcess > 0) {
+            return perProcess - usage(leaf);
         }
-        int count = config.getJobProcessMemoryMb() == 0 ? unsampled : jobs;
-        return (view.available + credit) / perProcess - count;
+        return readyAt == 0 || !observed(readyAt) ? reservationBytes(heapMb) : 0;
     }
 
     public long usage(Path leaf) {

@@ -151,6 +151,9 @@ public class JobMaster {
 
     private long initializationTimestamp;
 
+    // Zero leaves the choice of the job JVM heap to the selected worker.
+    private int requestedHeapMb;
+
     private LogicalDag logicalDag;
 
     private volatile JobDAGInfo jobDAGInfo;
@@ -247,6 +250,8 @@ public class JobMaster {
         this.masterFailoverRestore = restart;
         jobImmutableInformation =
                 nodeEngine.getSerializationService().toObject(jobImmutableInformationData);
+        requestedHeapMb =
+                ResourceUtils.requestedProcessHeapMb(jobImmutableInformation.getJobConfig());
         jobCheckpointConfig =
                 createJobCheckpointConfig(
                         engineConfig.getCheckpointConfig(), jobImmutableInformation.getJobConfig());
@@ -702,7 +707,10 @@ public class JobMaster {
                                 preApplyResourceFutures.put(
                                         location,
                                         ResourceUtils.applyResourceForTask(
-                                                resourceManager, vertex, subPlan.getTags()));
+                                                resourceManager,
+                                                vertex,
+                                                subPlan.getTags(),
+                                                requestedHeapMb));
                             }
                         });
         LOGGER.fine("preApplyResourceFutures size: " + preApplyResourceFutures.size());

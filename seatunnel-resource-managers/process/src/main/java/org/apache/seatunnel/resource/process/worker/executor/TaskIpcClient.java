@@ -56,9 +56,13 @@ final class TaskIpcClient implements TaskOperationGateway {
         this.stores = new TaskStateStores(channel);
     }
 
+    int maxMessageBytes() {
+        return channel.settings().maxMessageBytes();
+    }
+
     /** Installs the child's command handlers before lease renewal and task execution begin. */
     public void start(TaskExecutorEndpoint executor) {
-        channel.start(new TaskExecutorChannelInitializer(executor));
+        channel.start(new TaskExecutorChannelInitializer(executor, channel.settings()));
     }
 
     /**

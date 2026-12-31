@@ -213,6 +213,38 @@ java -jar seatunnel-benchmarks/target/benchmarks.jar \
 研究负载的影响时，每轮只改变一个参数。跨版本对比时，选择器、参数、线程数、JDK 和
 JVM 设置应保持一致。
 
+### 作业进程 IPC 与准入
+
+`JobProcessIpcBenchmark` 用 JMH fork 模拟执行端，启动另一个 JVM 模拟 Worker。
+两个 JVM 的最大堆均为 2 GiB，通过生产环境的 IPC 通道和传输层通信，使用模拟处理器。
+进程启动、握手和数据生成在计时前完成。数据请求的耗时包含序列化、传输和对端计算 CRC32。
+
+```bash
+JAR=seatunnel-benchmarks/target/benchmarks.jar
+java -jar "$JAR" 'JobProcessIpcBenchmark.ipc(RoundTrip|NestedCall)$' \
+  -t 8 -p messageBytes=1024,65536 -bm sample -tu us -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.(checkpointTransfer|leaseDuringCheckpoint)$' \
+  -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -foe true
+java -jar "$JAR" ProcessAdmissionBenchmark -p activeJobs=1,10,50,100 -foe true
+```
+
+| 方法 | 单次操作的测量范围 |
+| --- | --- |
+| `ipcRoundTrip` | 多个线程共享一个通道，每次发送 `messageBytes` 字节并接收校验值。 |
+| `ipcNestedCall` | 对端通过同一通道反向发起一次调用，收到回调结果后再返回外层响应。 |
+| `checkpointTransfer` | 发送一次 Checkpoint 数据并等待校验值。ops/s 乘以 `checkpointMiB` 即为有效数据吞吐量（MiB/s）。 |
+| `leaseDuringCheckpoint` | 在 Checkpoint 首段后排入续约请求，测量从发起续约到收到确认的延迟（µs）。 |
+| `processAdmission` / `processReuse` | 测量 Worker 判断是否接纳新作业或为已有作业复用进程的耗时（ns）。 |
+
+去掉 `-bm sample -tu us` 可测量 RPC 吞吐量。Checkpoint 场景固定使用 `-t 1`，数据量应大于一个分段。
+为了稳定复现竞争，基准会在写出第一个完整分段前暂停写线程，等待续约请求入队后再放行。
+续约计时结束后，基准会等待 Checkpoint 传输完成并校验结果。
+`segmentKiB` 对应两端的 `segment-size-kb` 配置。调整时应同时对比续约 p99 和数据吞吐量。
+测试范围不含存储与集群协调。
+
+`ProcessAdmissionBenchmark` 在计时前准备好 `activeJobs` 个已有作业并采样一次 Worker 负载。
+每次判断都基于相同的预留资源和 128 MiB 堆申请，不启动作业 JVM。准入被拒或 IPC 响应校验失败会使测试失败。
+
 ## 性能诊断与对比
 
 ### PR 对比

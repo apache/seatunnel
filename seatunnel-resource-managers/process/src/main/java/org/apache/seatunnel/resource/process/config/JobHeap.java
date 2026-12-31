@@ -20,24 +20,18 @@ package org.apache.seatunnel.resource.process.config;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 
-import java.util.Map;
-
 /** Resolves the requested heap once per job on the worker that will host the executor. */
 public final class JobHeap {
     private JobHeap() {}
 
-    /** Rejects invalid and excessive per-job requests before any process is created. */
-    public static int resolve(EngineConfig config, Map<String, Object> options) {
-        String key = EnvCommonOptions.JOB_PROCESS_HEAP_MB.key();
-        if (!options.containsKey(key)) {
+    /**
+     * Zero denotes an omitted request. Only the destination worker knows its default and ceiling.
+     */
+    public static int resolve(EngineConfig config, int requested) {
+        if (requested == 0) {
             return config.getJobProcessHeapMb();
         }
-        int requested;
-        try {
-            requested = Integer.parseInt(String.valueOf(options.get(key)));
-        } catch (NumberFormatException invalid) {
-            throw new IllegalArgumentException(key + " must be an integer in MiB", invalid);
-        }
+        String key = EnvCommonOptions.JOB_PROCESS_HEAP_MB.key();
         int limit = config.jobProcessHeapLimitMb();
         if (requested <= 0 || requested > limit) {
             throw new IllegalArgumentException(

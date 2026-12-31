@@ -108,8 +108,7 @@ public class YamlSeaTunnelDomConfigProcessorTest {
                         + WorkerServerConfigOptions.WORKER_LOAD_PROTECTION.key()
                         + ":\n"
                         + "      "
-                        + WorkerServerConfigOptions.WORKER_LOAD_ENABLED.key()
-                        + ": true\n"
+                        + "sample-interval-ms: 2500\n"
                         + "      "
                         + WorkerServerConfigOptions.WORKER_LOAD_MAX_SYSTEM_CPU_USAGE.key()
                         + ": 0.71\n"
@@ -124,7 +123,9 @@ public class YamlSeaTunnelDomConfigProcessorTest {
                         + ": 0.84\n"
                         + "      "
                         + WorkerServerConfigOptions.WORKER_LOAD_MIN_AVAILABLE_MEMORY_MB.key()
-                        + ": 128\n";
+                        + ": 128\n"
+                        + "    job-process-ipc:\n      max-pending-requests: 512\n      heap-ratio: 0.4\n"
+                        + "    job-process-flow-control:\n      max-concurrent-split-requests: 5\n";
         EngineConfig config =
                 new YamlSeaTunnelConfigBuilder(
                                 new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
@@ -137,7 +138,11 @@ public class YamlSeaTunnelDomConfigProcessorTest {
         assertEquals(2000, config.getJobProcessTotalCpuMillis());
         assertEquals(4096, config.getJobProcessTotalMemoryMb());
         assertEquals(2, config.getJobProcessMaxConcurrentStarts());
-        assertEquals(true, config.isWorkerLoadEnabled());
+        assertEquals(2500, config.getWorkerLoadSampleIntervalMs());
+        assertEquals(512, config.getJobProcessIpcConfig().getMaxPendingRequests());
+        assertEquals(0.4, config.getJobProcessIpcConfig().getHeapRatio());
+        assertEquals(5, config.getJobProcessIpcConfig().getMaxConcurrentSplitRequests());
+        assertEquals(16, config.getJobProcessIpcConfig().getMaxConcurrentBarriers());
         assertEquals(0.71, config.getWorkerLoadMaxSystemCpuUsage());
         assertEquals(0.72, config.getWorkerLoadMaxSystemMemoryUsage());
         assertEquals(0.73, config.getWorkerLoadMaxJvmHeapUsage());

@@ -24,6 +24,8 @@ import org.apache.seatunnel.resource.process.admission.SamplingTrigger;
 import org.apache.seatunnel.resource.process.admission.WorkerLoadProtection;
 import org.apache.seatunnel.resource.process.client.JobProcessCgroup;
 import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
+import org.apache.seatunnel.resource.process.ipc.JobProcessChannel;
 
 import java.nio.file.Path;
 import java.util.HashSet;
@@ -41,6 +43,9 @@ final class ProcessAdmission {
     private final EngineConfig config;
     private final WorkerLoadProtection load;
     private final int limit;
+    private final long workerHeap = Runtime.getRuntime().maxMemory();
+    private final long ipcPool;
+    private final IpcSettings defaultIpc;
     private final Optional<JobProcessCgroup> groups;
     private final String member;
     private long sequence;
@@ -51,6 +56,8 @@ final class ProcessAdmission {
         this.config = config;
         this.member = member;
         this.limit = WorkerLoadProtection.capacity(config);
+        this.ipcPool = (long) (workerHeap * config.getJobProcessIpcConfig().getHeapRatio());
+        this.defaultIpc = resolveIpc(config.getJobProcessHeapMb());
         this.load = new WorkerLoadProtection(config, publicationLock);
         this.groups = JobProcessCgroup.from(config);
     }
@@ -64,13 +71,16 @@ final class ProcessAdmission {
         if (trigger == SamplingTrigger.HEARTBEAT) {
             groups.ifPresent(JobProcessCgroup::retryCleanup);
         }
-        if (config.isWorkerLoadEnabled()) {
-            load.sample(leaves(), trigger);
-        }
+        load.sample(leaves(), trigger);
     }
 
-    boolean needsSampling() {
-        return groups.isPresent() || config.isWorkerLoadEnabled();
+    /** Every allocation owns at most one fixed share of the worker pool until removal. */
+    IpcSettings settings(int heapMb) {
+        return heapMb == config.getJobProcessHeapMb() ? defaultIpc : resolveIpc(heapMb);
+    }
+
+    private IpcSettings resolveIpc(int heapMb) {
+        return IpcSettings.resolve(config, workerHeap, limit, (long) heapMb << 20);
     }
 
     private Map<Long, Path> leaves() {
@@ -82,50 +92,92 @@ final class ProcessAdmission {
     }
 
     /** Existing jobs may reuse their JVM when only the cold-start budget is exhausted. */
-    boolean accept(Map<Long, JobAllocation> jobs, long jobId) {
+    boolean accept(Map<Long, JobAllocation> jobs, long jobId, int heapMb) {
         Map<Long, Path> leaves = leaves();
         JobAllocation current = jobs.get(jobId);
-        boolean allowed = pressure(jobs) == null;
-        if (current == null) {
-            allowed &= capacity(jobs, leaves).available() > 0;
-        } else {
-            allowed &= reusable(current, leaves);
+        if (pressure() == null) {
+            if (current != null) {
+                if (current.heapMb == heapMb
+                        && !congested(current)
+                        && canReserve(current, leaves)) {
+                    return true;
+                }
+            } else if (!backlog(jobs) && capacity(jobs, leaves, heapMb).available() > 0) {
+                return true;
+            }
         }
-        if (!allowed) {
-            rejected++;
+        rejected++;
+        return false;
+    }
+
+    /** Fresh starts pause on any backed-up channel. Healthy siblings can keep using their JVM. */
+    private boolean backlog(Map<Long, JobAllocation> jobs) {
+        for (JobAllocation job : jobs.values()) {
+            if (congested(job)) {
+                return true;
+            }
         }
-        return allowed;
+        return false;
+    }
+
+    private boolean congested(JobAllocation job) {
+        TaskExecutorProcess process = job.process;
+        return process != null && process.getChannel().underPressure();
     }
 
     /** Refresh the advertised decision and diagnostics together under the allocation lock. */
     void describe(Map<Long, JobAllocation> jobs, WorkerProfile profile) {
         Map<Long, Path> leaves = leaves();
-        String reason = pressure(jobs);
+        String reason = pressure();
         Set<Long> reusable = new HashSet<>();
-        int free = 0;
-        if (reason == null) {
-            for (JobAllocation job : jobs.values()) {
-                if (reusable(job, leaves)) {
-                    reusable.add(job.id);
-                }
+        long reserved = 0, inbound = 0, outbound = 0;
+        int pending = 0;
+        boolean backlog = false;
+        for (JobAllocation job : jobs.values()) {
+            reserved += job.ipc.chargeBytes();
+            TaskExecutorProcess process = job.process;
+            if (process != null) {
+                JobProcessChannel channel = process.getChannel();
+                inbound += channel.inboundBytes();
+                outbound += channel.outboundBytes();
+                pending += channel.pendingRequests();
             }
-            ProcessCapacity capacity = capacity(jobs, leaves);
-            free = capacity.available();
-            reason = capacity.reason();
+            if (congested(job)) {
+                backlog = true;
+            } else if (reason == null && canReserve(job, leaves)) {
+                reusable.add(job.id);
+            }
         }
-        profile.setProcessCapacity(free, jobs.keySet(), reusable, reason);
+        if (reason == null && backlog) {
+            reason = "IPC backlog";
+        }
+        ProcessCapacity capacity = capacity(jobs, leaves, config.getJobProcessHeapMb());
+        boolean paused = reason != null;
+        profile.setProcessCapacity(
+                paused ? 0 : capacity.available(),
+                jobs.keySet(),
+                reusable,
+                paused ? reason : capacity.reason());
+        profile.recordProcessMemory(
+                config.getJobProcessHeapMb(),
+                config.jobProcessHeapLimitMb(),
+                config.getJobProcessMemoryMb(),
+                capacity.remainingBytes(),
+                paused ? 0 : capacity.availableStarts());
+        for (JobAllocation job : jobs.values()) {
+            profile.recordProcessHeap(job.id, job.heapMb);
+        }
+        profile.recordProcessIpc(ipcPool, reserved, inbound, outbound, pending);
         profile.recordProcessUsage(
                 jobs.size(), rejected, member, ++sequence, load.sampleAgeMillis());
-        if (config.isWorkerLoadEnabled()) {
-            profile.setSystemLoadInfo(load.systemLoad());
-        }
+        profile.setSystemLoadInfo(load.systemLoad());
     }
 
-    private boolean reusable(JobAllocation job, Map<Long, Path> leaves) {
+    private boolean canReserve(JobAllocation job, Map<Long, Path> leaves) {
         return job.canReserve() && !load.full(leaves.get(job.id));
     }
 
-    private String pressure(Map<Long, JobAllocation> jobs) {
+    private String pressure() {
         if (groups.isPresent()) {
             if (groups.get().cleanupPending()) {
                 return "job process cleanup failed";
@@ -134,22 +186,15 @@ final class ProcessAdmission {
                 return "prior job cgroups still populated";
             }
         }
-        if (config.isWorkerLoadEnabled()) {
-            long slow = slowRenewal;
-            if (slow != 0 && System.nanoTime() - slow < TimeUnit.SECONDS.toNanos(15)) {
-                return "slow ownership renewal";
-            }
-            for (JobAllocation job : jobs.values()) {
-                TaskExecutorProcess process = job.process;
-                if (process != null && process.getChannel().underPressure()) {
-                    return "IPC backlog";
-                }
-            }
+        long slow = slowRenewal;
+        if (slow != 0 && System.nanoTime() - slow < TimeUnit.SECONDS.toNanos(15)) {
+            return "slow ownership renewal";
         }
         return load.busy();
     }
 
-    private ProcessCapacity capacity(Map<Long, JobAllocation> jobs, Map<Long, Path> leaves) {
+    private ProcessCapacity capacity(
+            Map<Long, JobAllocation> jobs, Map<Long, Path> leaves, int heapMb) {
         int pending = 0;
         for (JobAllocation job : jobs.values()) {
             if (job.readyAt == 0) {
@@ -158,15 +203,19 @@ final class ProcessAdmission {
         }
         int starts = config.getJobProcessMaxConcurrentStarts();
         int concurrent = starts == 0 ? Integer.MAX_VALUE : starts - pending;
-        return new ProcessCapacity(limit - jobs.size(), concurrent, remaining(jobs, leaves, false));
+        return new ProcessCapacity(
+                limit - jobs.size(),
+                concurrent,
+                remaining(jobs, leaves, false),
+                load.reservationBytes(heapMb));
     }
 
     /** Count only approved starts at fork time so a drop in memory can still admit one job. */
     void approveLaunch(Map<Long, JobAllocation> jobs, JobAllocation job) {
         if (!job.isCurrent()
                 || jobs.get(job.id) != job
-                || pressure(jobs) != null
-                || remaining(jobs, leaves(), true) <= 0) {
+                || pressure() != null
+                || remaining(jobs, leaves(), true) < load.reservationBytes(job.heapMb)) {
             throw new IllegalStateException("Worker unable to start executor for job " + job.id);
         }
         job.launchApproved = true;
@@ -174,20 +223,12 @@ final class ProcessAdmission {
 
     private long remaining(
             Map<Long, JobAllocation> jobs, Map<Long, Path> leaves, boolean committedOnly) {
-        int charged = 0;
-        int unsampled = 0;
-        long credit = 0;
+        long remaining = load.availableBytes();
         for (JobAllocation job : jobs.values()) {
-            if (committedOnly && !job.launchApproved) {
-                continue;
+            if (!committedOnly || job.launchApproved) {
+                remaining -= load.pendingBytes(job.heapMb, job.readyAt, leaves.get(job.id));
             }
-            charged++;
-            long ready = job.readyAt;
-            if (ready == 0 || !load.observed(ready)) {
-                unsampled++;
-            }
-            credit += load.usage(leaves.get(job.id));
         }
-        return load.remaining(charged, unsampled, credit);
+        return remaining;
     }
 }

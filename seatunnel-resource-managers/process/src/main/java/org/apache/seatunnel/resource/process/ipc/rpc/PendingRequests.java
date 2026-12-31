@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.resource.process.ipc.rpc;
 
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcDuplexHandler;
 import org.apache.seatunnel.resource.process.ipc.protocol.InboundFrame;
@@ -55,11 +56,15 @@ public final class PendingRequests implements IpcDuplexHandler<InboundFrame, Ipc
         return IpcEnvelope.class;
     }
 
-    public static final int MAX_PENDING = 256;
-    static final int RESERVED_CONTROL_PENDING = 8;
-    public static final int RESERVED_CHECKPOINT_PENDING = 64;
-    static final int MAX_ORDINARY_PENDING =
-            MAX_PENDING - RESERVED_CONTROL_PENDING - RESERVED_CHECKPOINT_PENDING;
+    private final IpcSettings settings;
+    private final int maxOrdinary;
+    private final int normalAndCheckpoint;
+
+    public PendingRequests(IpcSettings settings) {
+        this.settings = settings;
+        this.normalAndCheckpoint = settings.maxPending() - settings.reservedControl();
+        this.maxOrdinary = normalAndCheckpoint - settings.reservedCheckpoint();
+    }
 
     private final Map<Long, IpcPromise<?>> pending = new HashMap<>();
     private int ordinaryPending;
@@ -68,8 +73,14 @@ public final class PendingRequests implements IpcDuplexHandler<InboundFrame, Ipc
     /** A sustained backlog can pause new allocations without blocking renewal or cancellation. */
     public boolean underPressure() {
         synchronized (pending) {
-            return ordinaryPending >= MAX_ORDINARY_PENDING * 3 / 4
-                    || pending.size() >= MAX_PENDING * 3 / 4;
+            return ordinaryPending >= maxOrdinary * settings.pendingRatio()
+                    || pending.size() >= settings.maxPending() * settings.pendingRatio();
+        }
+    }
+
+    public int size() {
+        synchronized (pending) {
+            return pending.size();
         }
     }
 
@@ -91,7 +102,7 @@ public final class PendingRequests implements IpcDuplexHandler<InboundFrame, Ipc
             }
             // A timed-out deployment cannot be allowed to outlive its reservation.
             request.completion()
-                    .orTimeout(60, TimeUnit.SECONDS)
+                    .orTimeout(settings.requestTimeoutMs(), TimeUnit.MILLISECONDS)
                     .whenComplete(
                             (value, failure) -> {
                                 if (failure instanceof TimeoutException) {
@@ -185,23 +196,20 @@ public final class PendingRequests implements IpcDuplexHandler<InboundFrame, Ipc
     private boolean canAdmitLocked(TrafficClass trafficClass) {
         int total = pending.size();
         if (trafficClass == TrafficClass.LEASE) {
-            return total < MAX_PENDING;
+            return total < settings.maxPending();
         }
-        if (total >= MAX_PENDING - 1) {
+        if (total >= settings.maxPending() - 1) {
             return false;
         }
         switch (trafficClass) {
             case CONTROL:
                 return true;
             case CHECKPOINT:
-                // Guarantee RESERVED_CHECKPOINT_PENDING slots even when ordinary and control
-                // budgets are full, while allowing checkpoint bursts up to
-                // MAX_PENDING - RESERVED_CONTROL_PENDING when ordinary traffic is idle.
-                return checkpointPending < RESERVED_CHECKPOINT_PENDING
-                        || total < MAX_PENDING - RESERVED_CONTROL_PENDING;
+                // Checkpoints can also use idle ordinary capacity.
+                return checkpointPending < settings.reservedCheckpoint()
+                        || total < normalAndCheckpoint;
             default:
-                return ordinaryPending < MAX_ORDINARY_PENDING
-                        && total < MAX_PENDING - RESERVED_CONTROL_PENDING;
+                return ordinaryPending < maxOrdinary && total < normalAndCheckpoint;
         }
     }
 

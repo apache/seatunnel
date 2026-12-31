@@ -61,7 +61,8 @@ final class ExecutorTaskService extends TaskExecutionService {
                         config.getEngineConfig().isClassloaderCacheMode(), null),
                 "job-" + ProcessHandle.current().pid());
         this.serializer = serializer;
-        this.stateTransfers = new TaskRestoreLimiter(Runtime.getRuntime().maxMemory());
+        this.stateTransfers =
+                new TaskRestoreLimiter(Runtime.getRuntime().maxMemory(), client.maxMessageBytes());
         this.policy =
                 new TaskExecutionPolicy(
                         stateTransfers::tryAcquire,

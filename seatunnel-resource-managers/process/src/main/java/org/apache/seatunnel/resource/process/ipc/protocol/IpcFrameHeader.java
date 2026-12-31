@@ -26,7 +26,8 @@ import java.io.IOException;
  *
  * <p>The transport writes the four-byte STIP magic, version byte, message code byte, eight-byte
  * request ID and four-byte payload length in network byte order. The length counts only the payload
- * bytes. A marker separates consecutive 64 KiB segments and may introduce an interleaved frame.
+ * bytes. A marker separates consecutive segments of the configured size and may introduce an
+ * interleaved frame.
  */
 public final class IpcFrameHeader {
     private static final int MAGIC = 0x53544950; // STIP
@@ -42,7 +43,12 @@ public final class IpcFrameHeader {
     public final int length;
 
     public IpcFrameHeader(long requestId, IpcMessage type, int length) throws IOException {
-        if (requestId <= 0 || length < 0 || length > MAX_PAYLOAD) {
+        this(requestId, type, length, MAX_PAYLOAD);
+    }
+
+    public IpcFrameHeader(long requestId, IpcMessage type, int length, int maxMessageBytes)
+            throws IOException {
+        if (requestId <= 0 || length < 0 || length > maxMessageBytes) {
             throw new IOException(
                     "Invalid IPC header for "
                             + type
@@ -78,6 +84,10 @@ public final class IpcFrameHeader {
      * @throws IOException if the header is truncated, unsupported or outside the payload limit
      */
     public static IpcFrameHeader readFrom(DataInput input) throws IOException {
+        return readFrom(input, MAX_PAYLOAD);
+    }
+
+    public static IpcFrameHeader readFrom(DataInput input, int maxMessageBytes) throws IOException {
         if (input.readInt() != MAGIC) {
             throw new IOException("Invalid IPC magic");
         }
@@ -86,6 +96,6 @@ public final class IpcFrameHeader {
             throw new IOException("Unsupported IPC protocol version " + version);
         }
         IpcMessage type = IpcMessage.fromCode(input.readUnsignedByte());
-        return new IpcFrameHeader(input.readLong(), type, input.readInt());
+        return new IpcFrameHeader(input.readLong(), type, input.readInt(), maxMessageBytes);
     }
 }

@@ -27,13 +27,12 @@ import org.apache.seatunnel.engine.server.task.operation.source.RequestSplitOper
 import org.apache.seatunnel.engine.server.task.operation.source.RestoredSplitOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceNoMoreElementOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcOutboundHandler;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcEnvelope;
-import org.apache.seatunnel.resource.process.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcMessage;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcRequest;
-import org.apache.seatunnel.resource.process.ipc.rpc.PendingRequests;
 import org.apache.seatunnel.resource.process.task.message.OperationCall;
 
 import java.util.concurrent.CompletionException;
@@ -52,29 +51,27 @@ public final class TaskFlowControlHandler implements IpcOutboundHandler<IpcEnvel
         return IpcEnvelope.class;
     }
 
-    private final Semaphore checkpointCallbacks =
-            new Semaphore(PendingRequests.RESERVED_CHECKPOINT_PENDING);
-    // Each end of the pipe bounds its own fan-out. Even when all three windows are full,
-    // four of the 32 handlers remain available for nested assignments and reader callbacks.
-    private final Semaphore splitRequests = new Semaphore(8, true);
-    private static final int MAX_BARRIER_CALLS = 16;
-    private static final long BYTES_PER_BARRIER = 3L * IpcFrameHeader.MAX_PAYLOAD;
+    private final Semaphore checkpointCallbacks;
+    private final Semaphore splitRequests;
     private final Semaphore barriers;
-    // Bound concurrent reader closes, but leave the nested CloseIdleReaderOperation free
-    // to reach the master while the outer SourceNoMoreElementOperation holds a permit.
-    // Readiness must not wait for a split permit held until the enumerator opens.
-    private final Semaphore lifecycle = new Semaphore(4, true);
+    private final Semaphore lifecycle;
+
+    public TaskFlowControlHandler(long heapBytes) {
+        this(heapBytes, IpcSettings.defaults());
+    }
 
     /**
-     * Limit barrier fan-out before readers allocate checkpoint state. The serialized frame, the
-     * reader's snapshot and the nested acknowledgement can coexist on the child heap. Both local
-     * and remote enumerators must respect the destination's budget.
-     *
-     * @param heapBytes maximum heap of the job JVM served by this channel
+     * The child JVM may report a slightly smaller heap than requested. Respect its actual heap and
+     * the worker's precomputed limit. A snapshot can also hold a frame and a nested reply.
      */
-    public TaskFlowControlHandler(long heapBytes) {
-        long concurrent = Math.max(1, Math.min(MAX_BARRIER_CALLS, heapBytes / BYTES_PER_BARRIER));
-        this.barriers = new Semaphore((int) concurrent, true);
+    public TaskFlowControlHandler(long heapBytes, IpcSettings settings) {
+        long heapSlots = Math.max(1, heapBytes / (3L * settings.maxMessageBytes()));
+        this.barriers =
+                new Semaphore((int) Math.min(settings.barrierConcurrency(), heapSlots), true);
+        this.checkpointCallbacks = new Semaphore(settings.callbackConcurrency());
+        this.splitRequests = new Semaphore(settings.splitConcurrency(), true);
+        // Readiness cannot wait for a split permit held until the enumerator opens.
+        this.lifecycle = new Semaphore(settings.lifecycleConcurrency(), true);
     }
 
     /**

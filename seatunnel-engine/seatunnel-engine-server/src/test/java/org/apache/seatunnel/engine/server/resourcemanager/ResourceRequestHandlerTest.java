@@ -162,6 +162,49 @@ class ResourceRequestHandlerTest {
         assertEquals(2, resourceManager.releaseAttempts.get(2).get());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void retryPreservesTheJobHeapWithoutChargingEachSlot(boolean dynamic) throws Exception {
+        Address address = new Address("localhost", 5801);
+        SlotProfile granted = slot(address, 1);
+        WorkerProfile worker =
+                workers(address, dynamic ? new SlotProfile[0] : new SlotProfile[] {granted})
+                        .get(address);
+        worker.setDynamicSlot(dynamic);
+        worker.setProcessCapacity(0, Set.of(), Set.of());
+        worker.recordProcessMemory(4096, 16384, 0, 2048L << 20, 1);
+        AtomicInteger attempts = new AtomicInteger();
+        AbstractResourceManager manager =
+                new AbstractResourceManager(null, isolatedEngineConfig()) {
+                    @Override
+                    CompletableFuture<SlotAndWorkerProfile> requestSlot(
+                            long jobId,
+                            ResourceProfile resources,
+                            WorkerProfile candidate,
+                            int requestedHeapMb) {
+                        assertEquals(2048, requestedHeapMb);
+                        assertEquals(0, resources.getHeapMemory().getBytes());
+                        return CompletableFuture.completedFuture(
+                                new SlotAndWorkerProfile(
+                                        candidate,
+                                        attempts.getAndIncrement() == 0 ? null : granted));
+                    }
+
+                    @Override
+                    public void heartbeat(WorkerProfile profile) {}
+                };
+        try {
+            manager.getRegisterWorker().put(address, worker);
+            assertEquals(
+                    granted,
+                    manager.applyResource(99L, new ResourceProfile(), null, 2048)
+                            .get(10, TimeUnit.SECONDS));
+            assertEquals(2, attempts.get());
+        } finally {
+            manager.close();
+        }
+    }
+
     @Test
     void retryPreservesOriginalRequestIndexes() throws Exception {
         Address workerAddress = new Address("localhost", 5801);
@@ -321,7 +364,10 @@ class ResourceRequestHandlerTest {
                 new AbstractResourceManager(null, new EngineConfig()) {
                     @Override
                     CompletableFuture<SlotAndWorkerProfile> requestSlot(
-                            long jobId, ResourceProfile resources, WorkerProfile worker) {
+                            long jobId,
+                            ResourceProfile resources,
+                            WorkerProfile worker,
+                            int requestedHeapMb) {
                         return CompletableFuture.completedFuture(
                                 new SlotAndWorkerProfile(replacement, null));
                     }
@@ -2112,7 +2158,8 @@ class ResourceRequestHandlerTest {
                     public CompletableFuture<List<SlotProfile>> applyResources(
                             long jobId,
                             List<ResourceProfile> resourceProfiles,
-                            Map<String, String> tagFilter) {
+                            Map<String, String> tagFilter,
+                            int requestedHeapMb) {
                         return CompletableFuture.completedFuture(Collections.emptyList());
                     }
                 };
@@ -2618,7 +2665,10 @@ class ResourceRequestHandlerTest {
 
         @Override
         public CompletableFuture<List<SlotProfile>> applyResources(
-                long jobId, List<ResourceProfile> resourceProfiles, Map<String, String> tagFilter) {
+                long jobId,
+                List<ResourceProfile> resourceProfiles,
+                Map<String, String> tagFilter,
+                int requestedHeapMb) {
             dynamicRequestIssued.countDown();
             if (resourceProfiles.isEmpty()) {
                 CompletableFuture<List<SlotProfile>> failed = new CompletableFuture<>();

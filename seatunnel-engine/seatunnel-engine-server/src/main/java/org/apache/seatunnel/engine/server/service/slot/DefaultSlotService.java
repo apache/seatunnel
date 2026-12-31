@@ -163,9 +163,15 @@ public class DefaultSlotService implements SlotService {
     }
 
     @Override
-    public synchronized SlotAndWorkerProfile requestSlot(
+    public SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile, String sequence) {
-        SlotProfile slot = allocateSlot(jobId, resourceProfile, sequence);
+        return requestSlot(jobId, resourceProfile, sequence, 0);
+    }
+
+    @Override
+    public synchronized SlotAndWorkerProfile requestSlot(
+            long jobId, ResourceProfile resourceProfile, String sequence, int requestedHeapMb) {
+        SlotProfile slot = allocateSlot(jobId, resourceProfile, sequence, requestedHeapMb);
         LOGGER.fine(
                 String.format(
                         "received slot request, jobID: %d, resource profile: %s, return: %s",
@@ -180,7 +186,7 @@ public class DefaultSlotService implements SlotService {
      * @return the granted slot, or null when the request cannot be satisfied
      */
     protected SlotProfile allocateSlot(
-            long jobId, ResourceProfile resourceProfile, String sequence) {
+            long jobId, ResourceProfile resourceProfile, String sequence, int requestedHeapMb) {
         initStatus = false;
         SlotProfile profile = selectBestMatchSlot(resourceProfile, sequence);
         if (profile != null) {

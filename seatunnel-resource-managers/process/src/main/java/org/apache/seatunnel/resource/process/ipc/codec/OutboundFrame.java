@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.resource.process.ipc.codec;
 
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcMessage;
 import org.apache.seatunnel.resource.process.ipc.protocol.TrafficClass;
@@ -31,6 +32,8 @@ import java.util.function.Supplier;
 
 /** Reserve bytes before growing the buffer. A reply returns them as soon as it is flushed. */
 public final class OutboundFrame extends ByteArrayOutputStream {
+    private final IpcSettings settings;
+    private final int limit;
     private final long id;
     private final IpcMessage type;
     private final TrafficClass traffic;
@@ -43,7 +46,10 @@ public final class OutboundFrame extends ByteArrayOutputStream {
             IpcMessage type,
             TrafficClass traffic,
             IntPredicate acquire,
-            Semaphore budget) {
+            Semaphore budget,
+            IpcSettings settings) {
+        this.settings = settings;
+        this.limit = settings.frameLimit(traffic);
         this.id = id;
         this.type = type;
         this.traffic = traffic;
@@ -57,7 +63,7 @@ public final class OutboundFrame extends ByteArrayOutputStream {
     }
 
     public boolean isSmallReply() {
-        return type.isReply() && count <= IpcFrameHeader.SEGMENT_BYTES;
+        return type.isReply() && count <= settings.segmentBytes();
     }
 
     /** Write a standalone frame with no other messages between its segments. */
@@ -71,12 +77,14 @@ public final class OutboundFrame extends ByteArrayOutputStream {
      */
     public void writeFrameTo(DataOutputStream output, Supplier<OutboundFrame> interleaved)
             throws IOException {
-        new IpcFrameHeader(id, type, count).writeTo(output);
-        for (int offset = 0; offset < count; offset += IpcFrameHeader.SEGMENT_BYTES) {
+        new IpcFrameHeader(id, type, count, settings.maxMessageBytes()).writeTo(output);
+        for (int offset = 0; offset < count; ) {
             if (offset != 0) {
                 writeBoundary(output, interleaved.get());
             }
-            output.write(buf, offset, Math.min(count - offset, IpcFrameHeader.SEGMENT_BYTES));
+            int length = Math.min(count - offset, settings.segmentBytes());
+            output.write(buf, offset, length);
+            offset += length;
         }
     }
 
@@ -124,7 +132,7 @@ public final class OutboundFrame extends ByteArrayOutputStream {
     }
 
     private void reserve(int additional) {
-        if (additional > traffic.maxBytes - count) {
+        if (additional > limit - count) {
             throw new IllegalStateException("Job IPC outbound byte limit exceeded");
         }
         // Reserve before ByteArrayOutputStream grows, including concurrent encoders.

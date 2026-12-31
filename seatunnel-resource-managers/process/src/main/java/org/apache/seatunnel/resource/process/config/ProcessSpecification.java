@@ -19,6 +19,7 @@ package org.apache.seatunnel.resource.process.config;
 
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.resource.process.client.JobProcessCgroup;
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -30,13 +31,21 @@ import java.util.Optional;
 @EqualsAndHashCode(callSuper = true)
 public final class ProcessSpecification extends WorkerSpecification {
     private final long jobId;
+    private final IpcSettings ipc;
     private final long haltMillis;
     private final Optional<JobProcessCgroup> groups;
 
     public ProcessSpecification(
-            long jobId, int heapMb, int slots, long haltMillis, Optional<JobProcessCgroup> groups) {
+            long jobId,
+            int heapMb,
+            int slots,
+            long haltMillis,
+            Optional<JobProcessCgroup> groups,
+            IpcSettings ipc) {
+
         super(heapMb, Runtime.getRuntime().availableProcessors(), Math.max(1, slots));
         this.jobId = jobId;
+        this.ipc = ipc;
         this.haltMillis = haltMillis;
         this.groups = groups;
     }

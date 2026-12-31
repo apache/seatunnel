@@ -45,7 +45,28 @@ Slots determine how many task groups the worker can accept. The `job-process-lim
 | A releases its last slot with a finished task group still retained | 1 | 2 | A1, B1 |
 | A's last context is cleaned and A1 exits | 1 | 1 | B1 |
 
-While both reservations are in use, the master skips worker 1 for job C. Jobs A and B can still obtain additional matching slots up to `job-process-max-slots`. The master checks both fixed and dynamic slots, and the worker checks again before granting a slot. Each child's heap limit defaults to `job-process-heap-mb`. Allocating more slots to the same job does not increase its heap limit.
+While both reservations are in use, the master skips worker 1 for job C. Jobs A and B can still obtain matching slots up to `job-process-max-slots` if their JVMs can accept more work.
+
+### Admission and reuse
+
+`JobMaster` reads `job.process.heap.mb` from the submitted job. It includes the requested heap in sequenced slot requests to process workers. Thread workers keep their original request format. If the job omits the heap, the worker supplies its `job-process-heap-mb` default. The worker enforces its `job-process-max-heap-mb` ceiling and fixes the heap for the lifetime of the allocation.
+
+`WorkerProfile` reports available starts and remaining bytes separately. A worker with too little memory for another default JVM can still fit a smaller request. The master checks both fixed and dynamic slots against the latest profile. `ProcessAdmission` makes the final decision on the worker.
+
+| Stage | Worker decision |
+| --- | --- |
+| First slot on this worker | Reserve capacity for one JVM, a startup permit, memory and a share of the parent's IPC budget. Aggregate cgroup CPU and memory quotas can lower the effective process limit. |
+| First deployment | Refresh memory and check the reservation again before launching. The first successful `DEPLOY` frees the startup permit. |
+| More slots for this job | Reuse the allocation with the same heap. Check the per-job slot limit, process health, cgroup usage and channel pressure. |
+| Last slot released | Retain the reservation while finished tasks still need callbacks. For a running JVM, reclaim capacity after exit. |
+
+Without a job cgroup, a 2 GiB request under a 16 GiB ceiling reserves 2 GiB until a sample taken after the first successful deployment reflects the running JVM. With a cgroup, the worker reserves the full per-process memory limit and deducts usage already counted in the sample.
+
+### Load protection
+
+`WorkerLoadProtection` samples the OS and cgroups outside the allocation lock. Missing or stale samples, memory or disk pressure, and excessive GC time pause grants immediately. CPU and worker heap pressure require consecutive high samples. Recovery requires consecutive healthy samples below lower thresholds. This pauses new grants while running tasks continue.
+
+When a channel reaches its pending request or byte usage threshold, the worker stops admitting new jobs and granting more slots to the affected job. Other healthy jobs can reuse their JVMs. The worker reports the reason, sample age, reserved IPC bytes, actual byte counts and pending requests in `processAdmission`.
 
 ## 2. Runtime architecture
 
@@ -108,17 +129,16 @@ Tasks send operations through `TaskOperationGateway`. Members use `MemberTaskOpe
 
 ```mermaid
 sequenceDiagram
-    participant C as Client
     participant M as Master
     participant W as Parent worker
     participant R as ProcessResourceManager
     participant D as Driver / ProcessWatch
     participant J as Child JVM
-    C->>M: Submit job
-    W-->>M: Heartbeat with slots and per-job capacity
+    M->>M: Read the job's heap request on submission
+    W-->>M: Slots, starts, remaining memory and reusable jobs
     M->>M: Filter eligible workers for this job
-    M->>W: Request slot
-    W->>R: Reserve by job ID and slot sequence
+    M->>W: Request slot with sequence and requested heap
+    W->>R: Reserve or reuse capacity for this job
     alt Capacity exhausted
         R-->>W: Reject reservation
         W-->>M: No available slot
@@ -127,7 +147,8 @@ sequenceDiagram
         M->>W: Deploy task group
         W->>R: Validate sequence and execution ID
         opt First deployment here for this job
-            R->>D: requestWorker
+            R->>R: Refresh memory and confirm the grant
+            R->>D: requestWorker with heap and IPC limits
             D->>J: Launch JVM and observe exit
             R->>J: READY verifies the job ID
             J-->>R: Confirm readiness
@@ -172,10 +193,10 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 - **ProcessWatch** observes OS exit events and checks leases renewed by the child over IPC. The parent terminates a child whose lease expires. The driver reports unexpected exits through `onWorkerTerminated`. Only unfinished groups in that process are affected.
 - **Recovery** remains with the master. It uses the retry policy and available checkpoints to decide when to redeploy. Recovery requests slots again.
 - **Worker shutdown** cancels outstanding requests, releases known processes, stops the watch and drains late launches. A child that loses its parent exits on IPC disconnect or lease renewal failure.
-- **Restore concurrency** is limited to one data task per 256 MiB of maximum child heap, with a minimum of one and a maximum of eight. Tasks stay in INIT until a permit is available, before requesting state from the master. Success, failure and cancellation release the permit. Enumerators and committers initialize independently.
+- **Restore concurrency** depends on the effective IPC message limit. `TaskRestoreLimiter` grants one permit per four maximum-sized messages that fit in the child heap, bounded to 1–8 permits. Tasks wait in INIT before requesting state. Success, failure or cancellation releases the permit. Enumerators and committers initialize independently.
 - **Cooperative cancellation** interrupts only calls that still belong to that deployment. A late cancellation cannot follow the shared thread into its next task.
 - **Failure cleanup** starts with a FAILING report. The parent preserves the first error and waits for a terminal report. If connector cleanup exceeds 30 seconds, the parent rejects the next lease renewal. It reclaims capacity after process exit and reports the original error.
-- **Reader snapshots** use a separate budget from restores. The child acquires a permit before allocating reader state, with one permit per 256 MiB of heap, a minimum of one and a maximum of eight. Cancellation interrupts queued work. A running snapshot holds its permit until it exits. IPC also limits ordinary barriers in flight to one per 192 MiB, up to 16, with independent handling for nested commit callbacks.
+- **Reader snapshots** have a separate pool with the same permit count. The child acquires a permit before allocating state. Cancellation interrupts queued work. Running snapshots release their permits on exit.
 - **Final checkpoint handover** applies only to pipelines assigned at least one slot on a process worker. The master records the execution IDs, barrier timestamp and commit phase. Thread-only pipelines, regular checkpoints and savepoints keep their existing storage and notification paths. The child validates the barrier with its parent through `FINAL_BARRIER` before preparing a transaction. A new master can accept a confirmed checkpoint for the same executions and wait for delayed terminal reports. If the sink may have committed and the outcome is unknown, the job fails without an automatic retry. Check the external sink before restarting.
 - **Cancellation during master failover** retains `CANCELING`. The new master resumes cancellation and releases the existing slots without requesting another grant.
 - **Final metrics** cover just the completing group. They use the control lane before the terminal status. The parent ignores older samples for that execution and flushes the counters to the master before the job moves to history.
@@ -185,7 +206,18 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 
 The `ipc` package handles framing, transport, the channel pipeline and RPC correlation. Its sibling `worker` handles cluster calls and reports on the parent. The `worker.executor` subpackage starts the child runtime and executes its tasks. Both endpoints use `task` for commands, messages, routing and flow control. Ordinary members execute operations directly. In process mode only operations targeting a child go through `TaskIpcAdapter`.
 
-Each child JVM shares one duplex connection with its parent worker. During bootstrap the worker sends task settings over the child's standard input. Both endpoints then use the same framing for requests and replies. Unix uses a dedicated file descriptor for the return stream. Windows uses an authenticated loopback connection. Ordinary logs stay out of the binary stream.
+Each child JVM has one duplex connection to its parent. During bootstrap the parent sends task settings and the resolved `IpcSettings` over standard input. Both codecs start with the same limits. Unix uses a dedicated file descriptor for the return stream. Windows uses an authenticated loopback connection. Ordinary logs stay out of the binary stream.
+
+### Channel memory budget
+
+The first slot reserves an IPC budget before a child exists. Each channel gets at most the smaller of two amounts.
+
+- Parent share = parent maximum heap × `heap-ratio` / effective process limit.
+- Child share = resolved child heap × `child-heap-ratio`.
+
+Each endpoint budgets for both directions. Each direction includes the ordinary, checkpoint and control byte windows, a dedicated 64 KiB renewal window and one extra maximum-sized message for encoding or decoding. If the configured total exceeds the allowance, `IpcSettings` scales down the three configurable windows and the message limit together. The renewal window stays fixed. The effective message limit must reach 1 MiB. These limits account for serialized data. Deserialized objects also need heap space.
+
+The encoder charges each window as it writes. Split assignments and restored splits share checkpoint capacity. Only checkpoint traffic can wait for byte capacity. A deadline bounds the wait. The encoder serializes one checkpoint at a time so two partially encoded messages cannot block each other. The decoder reserves bytes before allocating a payload and releases them when the handler closes the frame.
 
 ### Frame format
 
@@ -197,12 +229,12 @@ Every frame has an 18-byte header with multibyte integers in network byte order.
 | 4 | 1 | Version | Always `1` |
 | 5 | 1 | Type | Request code or reply code `RESPONSE`, `FAILURE` or `BUSY` |
 | 6 | 8 | Request ID | Positive ID assigned by the sender and echoed by the peer |
-| 14 | 4 | Length | Logical payload size from 0 to 64 MiB |
+| 14 | 4 | Length | Logical payload size from 0 to the effective message limit |
 | 18 | Variable | Payload | Serialized arguments or reply data |
 
-Both endpoints use `Length` to determine where to split the payload. Payloads up to 64 KiB have no markers. Larger payloads use 64 KiB segments with a one-byte marker between segments. A `0` continues the payload immediately. A `1` tells the reader to process one complete frame with up to 64 KiB of data before continuing. `Length` excludes markers and inserted frames.
+Both endpoints split the payload by `Length` and `segment-size-kb` (64 KiB by default). Only payloads spanning multiple segments need markers. A one-byte `0` continues the payload. A `1` tells the reader to process one complete frame that fits in one segment before continuing. `Length` excludes markers and inserted frames.
 
-Renewals and their replies have first priority at each boundary. A small reply can also pass to unblock a nested call. Other requests keep their original order. To fit in one segment, failure diagnostics longer than 16,384 UTF-16 code units are shortened at a code point boundary and marked with `...`.
+Renewals and their replies have first priority at each boundary. A small reply can also pass to unblock a nested call. Other requests keep their original order. The dispatcher truncates long failure diagnostics at a code point boundary so that the reply fits in one segment.
 
 Each endpoint generates its own request IDs to match individual RPCs with their replies. The master assigns execution IDs to distinguish attempts of the same task group. An invalid header closes the connection and fails outstanding calls.
 
@@ -243,7 +275,7 @@ The sender and the handler share an `IpcCommand<T, R>` from `TaskCommands`. Each
 | `ENDED` | `TaskGroupLocation` | `Boolean` | Parent worker |
 | `LEASE` | `Void` | `Boolean` | Parent worker |
 
-A child handling a split assignment can make a nested call to the worker. The reader matches replies directly while task calls, checkpoint callbacks, control messages and lease renewals run on separate executors. Only `BUSY` guarantees that the application handler never started. Neither a `FAILURE` reply nor a timeout establishes that an operation is safe to retry.
+Only `BUSY` guarantees that the application handler never started. Neither a `FAILURE` reply nor a timeout establishes that an operation is safe to retry.
 
 ## 6. Why IPC dispatch uses separate executors
 
@@ -263,7 +295,7 @@ sequenceDiagram
     T-->>W: RESPONSE 12
 ```
 
-Each endpoint uses one reader and one serial writer. The reader matches replies by ID and passes new requests to `IpcDispatcher`. Caller callbacks run outside the reader so a slow callback cannot block incoming replies. Both endpoints use the same dispatch policy. Threads start on demand. The limits below apply to one endpoint.
+Each endpoint uses one reader and one serial writer. The reader matches replies by ID and passes new requests to `IpcDispatcher`. Caller callbacks run outside the reader. The table shows per-endpoint defaults. The checkpoint and control queues follow `max-pending-requests`.
 
 | Requests | Maximum threads | Queue capacity | Purpose |
 | --- | ---: | ---: | --- |
@@ -272,7 +304,9 @@ Each endpoint uses one reader and one serial writer. The reader matches replies 
 | Cancellation, shutdown and status reports | 1 | 256 | Allow cancellation while task calls block |
 | Leases | 1 | 4 | Check ownership even when control requests queue up |
 
-Each endpoint allows up to 256 outstanding requests. Ordinary traffic can use 184, leaving 64 for checkpoints and 8 for control and renewal. The last of these 8 is reserved for a renewal. Cancelling the caller's future leaves the request charged until a reply arrives or the connection closes. Size the parent for all concurrent child connections.
+`TaskFlowControlHandler` limits split requests, lifecycle calls, barriers and checkpoint callbacks **before** they occupy pending request slots. The worker reduces barrier concurrency to leave threads for nested calls. The child heap also bounds concurrency to one barrier per three maximum-sized messages, with a minimum of one. Nested commit callbacks bypass the barrier permit.
+
+By default, an endpoint allows 256 outstanding requests. Ordinary traffic can use 184, leaving 64 for checkpoints and 8 for control and renewal. The last slot is reserved for renewal. Cancelling the caller's future leaves the request charged until a reply arrives or the connection closes. Nested calls use a shorter timeout so a handler can return a failure before the outer request times out. An expired IPC request closes the channel.
 
 ## 7. Write ownership after a worker pause
 
@@ -293,4 +327,5 @@ For multi-table sinks, a queued row can outlive the producer's grant. The consum
 
 - [Resource management](resource-management.md)
 - [Deployment and capacity settings](../../engines/zeta/process-resource-manager.md)
+- [IPC and admission benchmarks](../../engines/zeta/benchmark.md#job-process-ipc-and-admission)
 - [Separated cluster deployment](../../engines/zeta/separated-cluster-deployment.md)

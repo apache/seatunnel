@@ -20,6 +20,7 @@ package org.apache.seatunnel.resource.process.worker.executor;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.resource.process.client.JobProcessCgroup;
 import org.apache.seatunnel.resource.process.config.ProcessConfig;
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.resource.process.ipc.transport.JobProcessReplies;
 import org.apache.seatunnel.resource.process.lease.JobProcessLease;
@@ -54,7 +55,12 @@ public final class TaskExecutorMain {
         InternalSerializationService serializer =
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
         JobProcessChannel channel =
-                new JobProcessChannel(serializer, requests, replies, failure -> terminate.run());
+                new JobProcessChannel(
+                        serializer,
+                        requests,
+                        replies,
+                        failure -> terminate.run(),
+                        IpcSettings.read(requests));
         JobProcessLease lease = JobProcessLease.create(haltMillis, terminate);
         TaskExecutor executor = new TaskExecutor(jobId, config, serializer, channel, lease);
         executor.run();

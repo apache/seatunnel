@@ -246,8 +246,22 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<SlotProfile> applyResource(
             long jobId, ResourceProfile resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        return applyResource(jobId, resourceProfile, tagFilter, 0);
+    }
+
+    @Override
+    public CompletableFuture<SlotProfile> applyResource(
+            long jobId,
+            ResourceProfile resourceProfile,
+            Map<String, String> tagFilter,
+            int requestedHeapMb)
+            throws NoEnoughResourceException {
         CompletableFuture<SlotProfile> completableFuture = new CompletableFuture<>();
-        applyResources(jobId, Collections.singletonList(resourceProfile), tagFilter)
+        applyResources(
+                        jobId,
+                        Collections.singletonList(resourceProfile),
+                        tagFilter,
+                        requestedHeapMb)
                 .whenComplete(
                         (profile, error) -> {
                             try {
@@ -333,6 +347,16 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        return applyResources(jobId, resourceProfile, tagFilter, 0);
+    }
+
+    /** Keep the same job heap on fallback, including after provisioning another worker. */
+    CompletableFuture<List<SlotProfile>> applyResources(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            int requestedHeapMb)
+            throws NoEnoughResourceException {
         waitingWorkerRegister();
         Map<String, String> frozenTagFilter = copyTagFilter(tagFilter);
         Predicate<WorkerProfile> filter = workerFilter(frozenTagFilter);
@@ -350,7 +374,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         registerWorker,
                         this,
                         slotAllocationStrategy,
-                        filter)
+                        filter,
+                        requestedHeapMb)
                 .request(frozenTagFilter);
     }
 
@@ -606,12 +631,13 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     /** Dispatch through the tracker before the worker can publish the grant in a heartbeat. */
     CompletableFuture<SlotAndWorkerProfile> requestSlot(
-            long jobId, ResourceProfile resources, WorkerProfile worker) {
+            long jobId, ResourceProfile resources, WorkerProfile worker, int requestedHeapMb) {
         return slotRequestTracker.request(
                 worker,
                 sequence ->
                         sendToMember(
-                                new RequestSlotOperation(jobId, resources, sequence),
+                                new RequestSlotOperation(
+                                        jobId, resources, sequence, requestedHeapMb),
                                 worker.getAddress()));
     }
 

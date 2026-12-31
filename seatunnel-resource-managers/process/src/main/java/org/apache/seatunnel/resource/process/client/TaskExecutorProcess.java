@@ -21,6 +21,7 @@ import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceIDRetrievable;
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.resource.process.task.TaskCommands;
 
@@ -61,7 +62,8 @@ public final class TaskExecutorProcess implements ResourceIDRetrievable {
                 serializer,
                 replies,
                 Runtime.getRuntime().maxMemory(),
-                ProcessWatch.observeExit(process));
+                ProcessWatch.observeExit(process),
+                IpcSettings.defaults());
     }
 
     TaskExecutorProcess(
@@ -69,13 +71,18 @@ public final class TaskExecutorProcess implements ResourceIDRetrievable {
             InternalSerializationService serializer,
             SupplierWithException<InputStream, IOException> replies,
             long heapBytes,
-            CompletableFuture<Void> terminated) {
+            CompletableFuture<Void> terminated,
+            IpcSettings settings) {
         this.heapBytes = heapBytes;
         this.terminated = terminated;
         this.process = process;
         this.channel =
                 new JobProcessChannel(
-                        serializer, replies, process.getOutputStream(), this::disconnected);
+                        serializer,
+                        replies,
+                        process.getOutputStream(),
+                        this::disconnected,
+                        settings);
         this.id = new ResourceID("pid-" + process.pid());
     }
 

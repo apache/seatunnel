@@ -17,7 +17,11 @@
 
 package org.apache.seatunnel.engine.server.dag.physical;
 
+import org.apache.seatunnel.api.configuration.Options;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
+import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -128,12 +132,45 @@ public class ResourceUtils {
                         });
     }
 
+    /** Resolve a job's explicit request once, leaving the default and ceiling to the worker. */
+    public static int requestedProcessHeapMb(JobConfig job) {
+        String key = EnvCommonOptions.JOB_PROCESS_HEAP_MB.key();
+        // Read flat and nested keys without allowing numeric coercion to truncate fractional MiB.
+        String value =
+                ReadonlyConfig.fromMap(job.getEnvOptions())
+                        .get(Options.key(key).stringType().noDefaultValue());
+        if (value == null) {
+            return 0;
+        }
+        int requested;
+        try {
+            requested = Integer.parseInt(value);
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException(key + " must be an integer in MiB", invalid);
+        }
+        if (requested <= 0) {
+            throw new IllegalArgumentException(key + " must be positive");
+        }
+        return requested;
+    }
+
     public static CompletableFuture<SlotProfile> applyResourceForTask(
             ResourceManager resourceManager, PhysicalVertex task, Map<String, String> tags) {
-        // TODO custom resource size
+        return applyResourceForTask(resourceManager, task, tags, 0);
+    }
+
+    /** The job JVM heap is shared across task groups and never added to slot resources. */
+    public static CompletableFuture<SlotProfile> applyResourceForTask(
+            ResourceManager resourceManager,
+            PhysicalVertex task,
+            Map<String, String> tags,
+            int requestedHeapMb) {
         try {
             return resourceManager.applyResource(
-                    task.getTaskGroupLocation().getJobId(), new ResourceProfile(), tags);
+                    task.getTaskGroupLocation().getJobId(),
+                    new ResourceProfile(),
+                    tags,
+                    requestedHeapMb);
         } catch (NoEnoughResourceException e) {
             LOGGER.severe(
                     String.format(

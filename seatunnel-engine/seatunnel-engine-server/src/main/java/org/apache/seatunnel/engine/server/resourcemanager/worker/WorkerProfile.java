@@ -55,6 +55,18 @@ public class WorkerProfile implements IdentifiedDataSerializable {
     private static final String RESERVED = PROCESS + "reserved";
     private static final String REJECTED = PROCESS + "rejected";
 
+    private static final String JOB_HEAP = PROCESS + "heap.";
+    private static final String DEFAULT_HEAP = PROCESS + "defaultHeapMb";
+    private static final String MAX_HEAP = PROCESS + "maxHeapMb";
+    private static final String CGROUP_MEMORY = PROCESS + "cgroupMemoryMb";
+    private static final String REMAINING_MEMORY = PROCESS + "remainingMemoryBytes";
+    private static final String AVAILABLE_STARTS = PROCESS + "availableStarts";
+    private static final String IPC_BUDGET = PROCESS + "ipcBudgetBytes";
+    private static final String IPC_RESERVED = PROCESS + "ipcReservedBytes";
+    private static final String IPC_INBOUND = PROCESS + "ipcInboundBytes";
+    private static final String IPC_OUTBOUND = PROCESS + "ipcOutboundBytes";
+    private static final String IPC_PENDING = PROCESS + "ipcPendingRequests";
+
     @Getter(AccessLevel.NONE)
     @Setter(AccessLevel.NONE)
     private Map<String, String> admission;
@@ -143,11 +155,75 @@ public class WorkerProfile implements IdentifiedDataSerializable {
      * through the existing slot selection logic.
      */
     public boolean accepts(long jobId) {
+        return accepts(jobId, 0);
+    }
+
+    /**
+     * A worker reporting no room for a default JVM may still admit a smaller heap. Reusing an
+     * existing allocation does not consume another startup or memory reservation.
+     */
+    public boolean accepts(long jobId, int requestedHeapMb) {
         if (admission == null) {
             return true;
         }
         String local = admission.get(PROCESS + jobId);
-        return local != null ? Boolean.parseBoolean(local) : !"0".equals(admission.get(AVAILABLE));
+        if (local != null) {
+            if (!Boolean.parseBoolean(local)) {
+                return false;
+            }
+            String heap = admission.get(JOB_HEAP + jobId);
+            // Profiles without per-job heaps only advertise whether this job can be reused.
+            return heap == null
+                    || (requestedHeapMb == 0
+                            ? heap.equals(admission.get(DEFAULT_HEAP))
+                            : requestedHeapMb == Integer.parseInt(heap));
+        }
+        if (requestedHeapMb == 0 || !admission.containsKey(MAX_HEAP)) {
+            return !"0".equals(admission.get(AVAILABLE));
+        }
+        if (requestedHeapMb < 0
+                || requestedHeapMb > Integer.parseInt(admission.get(MAX_HEAP))
+                || Integer.parseInt(admission.get(AVAILABLE_STARTS)) <= 0) {
+            return false;
+        }
+        int chargeMb = Math.max(requestedHeapMb, Integer.parseInt(admission.get(CGROUP_MEMORY)));
+        return (long) chargeMb * 1024 * 1024 <= Long.parseLong(admission.get(REMAINING_MEMORY));
+    }
+
+    /**
+     * Publish the remaining bytes separately from the number of default JVMs. The start count
+     * reflects non-memory constraints, including load protection and IPC reservations.
+     */
+    public void recordProcessMemory(
+            int defaultHeapMb,
+            int maxHeapMb,
+            int cgroupMb,
+            long remainingBytes,
+            int availableStarts) {
+        admission.put(DEFAULT_HEAP, Integer.toString(defaultHeapMb));
+        admission.put(MAX_HEAP, Integer.toString(maxHeapMb));
+        admission.put(CGROUP_MEMORY, Integer.toString(cgroupMb));
+        admission.put(REMAINING_MEMORY, Long.toString(remainingBytes));
+        admission.put(AVAILABLE_STARTS, Integer.toString(availableStarts));
+    }
+
+    /** A running job can only reuse the heap reserved on its first grant. */
+    public void recordProcessHeap(long jobId, int heapMb) {
+        admission.put(JOB_HEAP + jobId, Integer.toString(heapMb));
+    }
+
+    /** IPC reservations and byte counters are worker totals, independent of scheduling tags. */
+    public void recordProcessIpc(
+            long budgetBytes,
+            long reservedBytes,
+            long inboundBytes,
+            long outboundBytes,
+            int pendingRequests) {
+        admission.put(IPC_BUDGET, Long.toString(budgetBytes));
+        admission.put(IPC_RESERVED, Long.toString(reservedBytes));
+        admission.put(IPC_INBOUND, Long.toString(inboundBytes));
+        admission.put(IPC_OUTBOUND, Long.toString(outboundBytes));
+        admission.put(IPC_PENDING, Integer.toString(pendingRequests));
     }
 
     public void recordProcessUsage(
@@ -199,7 +275,23 @@ public class WorkerProfile implements IdentifiedDataSerializable {
         Map<String, String> result = new HashMap<>();
         for (String key :
                 new String[] {
-                    AVAILABLE, RESERVED, REJECTED, REASON, INSTANCE, SEQUENCE, SAMPLE_AGE
+                    AVAILABLE,
+                    RESERVED,
+                    REJECTED,
+                    REASON,
+                    INSTANCE,
+                    SEQUENCE,
+                    SAMPLE_AGE,
+                    DEFAULT_HEAP,
+                    MAX_HEAP,
+                    CGROUP_MEMORY,
+                    REMAINING_MEMORY,
+                    AVAILABLE_STARTS,
+                    IPC_BUDGET,
+                    IPC_RESERVED,
+                    IPC_INBOUND,
+                    IPC_OUTBOUND,
+                    IPC_PENDING
                 }) {
             if (admission.containsKey(key)) {
                 result.put(key.substring(PROCESS.length()), admission.get(key));

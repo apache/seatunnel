@@ -28,9 +28,6 @@ import java.io.IOException;
  * @param <R> successful command result or failure diagnostics
  */
 public final class IpcReply<R> implements IpcEnvelope {
-    // Leave room for UTF-8 expansion, the string envelope and the truncation marker.
-    private static final int MAX_FAILURE_CHARS = IpcFrameHeader.SEGMENT_BYTES / 4;
-
     public final long id;
     public final IpcMessage type;
     public final R result;
@@ -60,10 +57,12 @@ public final class IpcReply<R> implements IpcEnvelope {
     }
 
     /** Keep a remote failure deliverable in one segment, even on the renewal budget. */
-    public static IpcReply<String> failure(InboundFrame request, Exception cause) {
+    public static IpcReply<String> failure(InboundFrame request, Exception cause, int maxBytes) {
+        // Leave room for UTF-8 expansion, the string envelope and the truncation marker.
+        int maxChars = maxBytes / 4;
         String message = cause.toString();
-        if (message.length() > MAX_FAILURE_CHARS) {
-            int end = MAX_FAILURE_CHARS;
+        if (message.length() > maxChars) {
+            int end = maxChars;
             if (Character.isHighSurrogate(message.charAt(end - 1))) {
                 end--;
             }

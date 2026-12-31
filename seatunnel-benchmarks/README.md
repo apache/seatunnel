@@ -90,6 +90,24 @@ The default uses a mixed 20-column row covering booleans, integers, floating-poi
 strings, binary, temporal and NULL values. It measures both conversion directions (2 cases).
 Override the row width with `-p columns=40`.
 
+## Run job process IPC and admission benchmarks
+
+```bash
+JAR=seatunnel-benchmarks/target/benchmarks.jar
+java -jar "$JAR" 'JobProcessIpcBenchmark.ipc(RoundTrip|NestedCall)$' \
+  -t 8 -p messageBytes=1024,65536 -bm sample -tu us -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.(checkpointTransfer|leaseDuringCheckpoint)$' \
+  -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -foe true
+java -jar "$JAR" ProcessAdmissionBenchmark -p activeJobs=1,10,50,100 -foe true
+```
+
+IPC uses two JVMs with 2 GiB maximum heap each and the worker's production transport.
+The RPC examples sample latency on one shared channel. Omit `-bm sample -tu us` for throughput.
+Keep `-t 1` for checkpoint runs so each timed lease competes with exactly one upload.
+Compare lease p99 alongside checkpoint MiB/s. Admission measures the decision to accept a new
+job or reuse an existing allocation, excluding process startup. See the
+[measurement details](../docs/en/engines/zeta/benchmark.md#job-process-ipc-and-admission).
+
 ## Run Zeta full-pipeline benchmarks
 
 ```bash

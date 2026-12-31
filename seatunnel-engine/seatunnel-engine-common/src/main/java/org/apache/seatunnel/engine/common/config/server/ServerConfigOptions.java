@@ -576,12 +576,43 @@ public class ServerConfigOptions {
                         .withDescription(
                                 "Maximum reserved or starting job JVMs. Zero uses the process limit.");
 
-        public static final Option<Boolean> WORKER_LOAD_ENABLED =
-                Options.key("enabled")
-                        .booleanType()
-                        .defaultValue(false)
-                        .withDescription("Pause new process-mode allocations under worker load.");
-
+        public static final Option<Integer> WORKER_LOAD_SAMPLE_INTERVAL_MS =
+                Options.key("sample-interval-ms")
+                        .intType()
+                        .defaultValue(5000)
+                        .withDescription("Worker load sampling period in milliseconds.");
+        public static final Option<Integer> WORKER_LOAD_MAX_SAMPLE_AGE_MS =
+                Options.key("max-sample-age-ms")
+                        .intType()
+                        .defaultValue(15000)
+                        .withDescription("Maximum age of a usable load sample in milliseconds.");
+        public static final Option<Integer> WORKER_LOAD_MAX_GC_TIME_MS =
+                Options.key("max-gc-time-ms")
+                        .intType()
+                        .defaultValue(1000)
+                        .withDescription(
+                                "Cumulative worker GC milliseconds in one sample interval that pause grants.");
+        public static final Option<Integer> WORKER_LOAD_OVERLOAD_SAMPLES =
+                Options.key("overload-samples")
+                        .intType()
+                        .defaultValue(3)
+                        .withDescription(
+                                "Consecutive high CPU or JVM heap samples that pause grants.");
+        public static final Option<Integer> WORKER_LOAD_RECOVERY_SAMPLES =
+                Options.key("recovery-samples")
+                        .intType()
+                        .defaultValue(6)
+                        .withDescription("Healthy samples required to resume grants.");
+        public static final Option<Double> WORKER_LOAD_MAX_IPC_PENDING_RATIO =
+                Options.key("max-ipc-pending-ratio")
+                        .doubleType()
+                        .defaultValue(0.75)
+                        .withDescription("Channel pending request threshold for pausing new work.");
+        public static final Option<Double> WORKER_LOAD_MAX_IPC_BYTE_USAGE =
+                Options.key("max-ipc-byte-usage")
+                        .doubleType()
+                        .defaultValue(0.75)
+                        .withDescription("Channel byte window threshold for pausing new work.");
         public static final Option<Double> WORKER_LOAD_MAX_SYSTEM_CPU_USAGE =
                 Options.key("max-system-cpu-usage")
                         .doubleType()

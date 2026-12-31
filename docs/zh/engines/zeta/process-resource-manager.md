@@ -45,13 +45,15 @@ seatunnel:
 
 示例中，每个 Worker 最多接纳三个作业，其中最多两个可以同时等待启动。每个作业在本机最多占四个 slot。即使第一个作业占满四个 slot，它也只使用一个 JVM。规划容量时，还要为父 Worker、所有子 JVM 的堆外内存、线程栈和操作系统留出空间。
 
-可以在作业配置中请求不同的堆上限。以下作业在每个参与执行的 Worker 上申请 256 MiB 的子 JVM 堆。请求必须为正整数，超过目标 Worker 的上限会导致部署失败。
+可以在作业配置中请求不同的堆上限。以下作业在每个参与执行的 Worker 上申请 256 MiB 的子 JVM 堆。请求必须为正整数。Master 申请 Slot 时携带该值，跳过上限不足的 Worker。Worker 复核申请，未指定时采用本机默认值。
 
 ```hocon
 env {
   job.process.heap.mb = 256
 }
 ```
+
+例如，Worker 允许的最大堆为 16 GiB，作业申请 2 GiB，则首次分配按 2 GiB 预留启动内存。同一作业追加 Slot 复用原有堆和 IPC 额度，不能中途改堆。首次部署成功并取得新样本后，Worker 按实测可用内存判断后续启动。启用 cgroup 后，按整个进程的硬限制预留，并扣除采样已计入的实际用量。
 
 ## Linux cgroup v2 硬限制
 
@@ -69,26 +71,82 @@ job-process-total-memory-mb: 3072
 - `job-process-total-cpu-millis` 和 `job-process-total-memory-mb` 默认为 0，分别表示不限制该项总预算。设置预算需要启用单进程硬限制。每项预算除以对应单进程限制后向下取整，再与 `job-process-limit` 取最小值，结果至少为 1。示例中 CPU 预算只能容纳两个子进程。
 - Worker 在启动 JVM 前创建独立的叶节点，进程退出后回收。子 JVM 沿用 Worker 的操作系统账号，请使用可信的连接器。
 
+## IPC 与并发调优
+
+以下三组配置均位于 `seatunnel.engine`，仅对进程模式生效。可只写需要调整的项。修改后重启 Worker。
+
+```yaml
+job-process-ipc:
+  segment-size-kb: 128
+job-process-flow-control:
+  max-concurrent-barriers: 8
+worker-load-protection:
+  min-available-memory-mb: 1024
+```
+
+每个通道的预算取两者中较小值，即 `父 JVM 最大堆 × heap-ratio / 有效进程数上限` 和 `子 JVM 申请堆 × child-heap-ratio`。Worker 在分配首个 Slot 时预留，直至该作业释放进程名额。双向窗口和每个方向的一份编解码缓冲超出预算时，按比例缩小三个窗口和消息上限，每个方向单独保留 64 KiB 用于续约。
+
+例如，父堆 4 GiB、进程上限 2、子堆 512 MiB，默认通道预算为 384 MiB，单条 Checkpoint 消息约可用 54.8 MiB。消息还须能放入所属窗口。分段不会绕过整条消息的限制。缩放后消息上限不足 1 MiB 时拒绝该配置或申请。预算不覆盖反序列化对象和堆外内存。
+
+### `job-process-ipc`
+
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `heap-ratio` | `0.5` | 父 JVM 最大堆中供所有通道共用的比例 |
+| `child-heap-ratio` | `0.75` | 按子 JVM 申请堆大小计算的通道预算比例 |
+| `max-message-size-mb` | `64` | 缩放前单条序列化消息的上限，单位 MiB |
+| `segment-size-kb` | `64` | 分段大小，单位 KiB，范围 1–1024。分段越小，插入续约消息的机会越多 |
+| `ordinary-inflight-mb` | `32` | 普通请求发送窗口，单位 MiB |
+| `checkpoint-inflight-mb` | `64` | Checkpoint 发送窗口，单位 MiB |
+| `control-inflight-mb` | `64` | 控制消息发送窗口，单位 MiB |
+| `max-pending-requests` | `256` | 单端未完成请求上限，最多 65536，须大于两类预留之和 |
+| `reserved-control-requests` | `8` | 控制调用预留数，至少 2 |
+| `reserved-checkpoint-requests` | `64` | Checkpoint 预留数，至少 1 |
+| `request-timeout-ms` | `60000` | RPC 超时。嵌套调用提前超时，默认 55 秒 |
+| `checkpoint-byte-wait-timeout-ms` | `5000` | 等待 Checkpoint 字节额度的时长，须小于嵌套调用超时 |
+| `handler-threads` | `32` | 通用请求处理线程数 |
+| `checkpoint-handler-threads` | `16` | Checkpoint 专用处理线程数 |
+
+### `job-process-flow-control`
+
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `max-concurrent-split-requests` | `8` | Reader 并发申请 Split 的上限 |
+| `max-concurrent-barriers` | `16` | 并发 Barrier 调用上限，同时受子进程堆和剩余线程数限制 |
+| `max-concurrent-checkpoint-callbacks` | `64` | Checkpoint 并发回调上限，同时受预留请求数限制 |
+| `max-concurrent-lifecycle-requests` | `4` | 生命周期操作的独立并发额度 |
+| `reserved-nested-handlers` | `4` | 通用线程中为嵌套调用保留的数量 |
+
+所有并发数必须为正。`handler-threads` 减去 Split、生命周期和嵌套调用的额度后，至少还要有一个线程可处理 Barrier。调整前后可用 [IPC 与准入基准](./benchmark.md#作业进程-ipc-与准入) 对比吞吐与续约尾延迟。
+
 ## 负载保护与排查
 
-在 `seatunnel.engine` 下配置 `worker-load-protection`。以下为默认值。将 `enabled` 改为 `true` 即可启用。
+进程模式自动启用负载保护。使用早期实验配置的用户需移除 `worker-load-protection.enabled`。以下是默认值。
 
 ```yaml
 worker-load-protection:
-  enabled: false
+  sample-interval-ms: 5000
+  max-sample-age-ms: 15000
   max-system-cpu-usage: 0.8
   max-system-memory-usage: 0.8
   max-jvm-heap-usage: 0.8
   max-disk-usage: 0.9
   min-available-memory-mb: 0
+  max-gc-time-ms: 1000
+  overload-samples: 3
+  recovery-samples: 6
+  max-ipc-pending-ratio: 0.75
+  max-ipc-byte-usage: 0.75
 ```
 
-使用率阈值取值范围为 `(0, 1]`。`min-available-memory-mb` 是分配后需要保留的非负可用内存量。内存、磁盘或 GC 压力会暂停分配。CPU 或 Worker 堆连续三次采样超限会暂停分配，连续六次回到安全范围才解除压力状态。已运行的作业可以继续执行。
+比例范围为 `(0, 1]`，采样间隔必须小于样本有效期。无有效样本、内存或磁盘超限、单周期 GC 累计达到阈值时，暂停分配。CPU 或父堆连续 `overload-samples` 次过高也会暂停分配，连续 `recovery-samples` 次恢复健康后解除。`min-available-memory-mb` 指分配后需保留的空闲内存。
 
-有空闲 slot 的作业也可能排队。通过 REST API v2 的 `GET /resource/workers` 查看 Worker 的 `processAdmission`。
+任一通道的未完成请求或字节用量达到阈值时，暂停启动新 JVM 和向该作业分配更多 Slot。健康作业仍可复用已有 JVM。保护机制不会终止正在运行的任务。
 
-- `reserved` 和 `available` 表示已占用的名额和还可接纳的新作业数。现有作业可以继续复用自己的 JVM，前提是负载和 slot 上限允许。
-- `rejected` 为累计拒绝次数。`reason` 标明当前限制，例如进程数、启动并发、负载或旧进程清理。启用采样时，`sampleAgeMillis` 表示距最近一次有效采样的毫秒数。
-- `workerId` 和 `sequence` 标识 Worker 实例及其上报顺序。Master 据此忽略旧实例或乱序返回的快照。
+通过 REST API v2 `GET /resource/workers` 查看 `processAdmission`。
+
+- `available` 按默认堆估算，`availableStarts` 为不考虑启动内存时的名额。结合 `remainingMemoryBytes`、`defaultHeapMb`、`maxHeapMb` 和 `cgroupMemoryMb`，可以判断更小的申请能否通过。
+- `ipcBudgetBytes` 和 `ipcReservedBytes` 为 Worker 的 IPC 总预算和预留量。`ipcInboundBytes`、`ipcOutboundBytes`、`ipcPendingRequests` 是当前占用量。
+- `reserved` 为已占用的进程名额，`rejected` 为累计拒绝数，`reason` 和 `sampleAgeMillis` 用于查看限制原因和样本年龄。Master 根据 `workerId` 与 `sequence` 忽略过期快照。
 
 更多配置见[分离模式集群部署](./separated-cluster-deployment.md)。

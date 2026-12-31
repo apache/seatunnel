@@ -99,8 +99,15 @@ public final class ProcessLauncher {
                 bootstrap.writeUTF(assigned.get().toString());
             }
             ProcessConfig.writeSettings(config, bootstrap);
+            spec.getIpc().write(bootstrap);
+            bootstrap.flush();
             return new TaskExecutorProcess(
-                    process, serializer, replies, spec.getMemoryMb() * 1024L * 1024L, terminated);
+                    process,
+                    serializer,
+                    replies,
+                    spec.getMemoryMb() * 1024L * 1024L,
+                    terminated,
+                    spec.getIpc());
         } catch (IOException | RuntimeException | Error failure) {
             try {
                 process.destroyForcibly();

@@ -63,6 +63,10 @@ public interface SlotService {
      */
     SlotAndWorkerProfile requestSlot(long jobId, ResourceProfile resourceProfile, String sequence);
 
+    /** Requested job JVM heap in MiB, or zero to inherit the worker default. */
+    SlotAndWorkerProfile requestSlot(
+            long jobId, ResourceProfile resourceProfile, String sequence, int requestedHeapMb);
+
     /**
      * Resolves the execution context for task deployment.
      *

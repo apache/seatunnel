@@ -51,7 +51,8 @@ final class WorkerOperationHandler {
         if (!TaskOperationRouting.permitsMasterOperation(masterOperation, jobId)) {
             throw new IOException("Unsupported master operation for job " + jobId);
         }
-        return gateway.sendToMaster(masterOperation).get(55, TimeUnit.SECONDS);
+        return gateway.sendToMaster(masterOperation)
+                .get(channel.settings().nestedTimeoutMs(), TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -69,8 +70,9 @@ final class WorkerOperationHandler {
         // would pin one generic operation thread per nested call.
         if (localAddress.equals(member)) {
             return channel.request(TaskOperationRouting.workerCommand(operation), call)
-                    .get(55, TimeUnit.SECONDS);
+                    .get(channel.settings().nestedTimeoutMs(), TimeUnit.MILLISECONDS);
         }
-        return gateway.sendToMember(operation, member).get(55, TimeUnit.SECONDS);
+        return gateway.sendToMember(operation, member)
+                .get(channel.settings().nestedTimeoutMs(), TimeUnit.MILLISECONDS);
     }
 }

@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.resource.process.worker.executor;
 
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelInitializer;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.resource.process.task.TaskCommands;
@@ -26,8 +27,10 @@ import org.apache.seatunnel.resource.process.task.message.OperationCall;
 /** Decode the worker protocol at the boundary and pass typed commands to the executor. */
 final class TaskExecutorChannelInitializer implements IpcChannelInitializer {
     private final TaskExecutorEndpoint executor;
+    private final IpcSettings settings;
 
-    TaskExecutorChannelInitializer(TaskExecutorEndpoint executor) {
+    TaskExecutorChannelInitializer(TaskExecutorEndpoint executor, IpcSettings settings) {
+        this.settings = settings;
         this.executor = executor;
     }
 
@@ -39,7 +42,7 @@ final class TaskExecutorChannelInitializer implements IpcChannelInitializer {
      */
     @Override
     public void initChannel(IpcChannelPipeline pipeline) {
-        pipeline.addLast(new TaskFlowControlHandler(Runtime.getRuntime().maxMemory()))
+        pipeline.addLast(new TaskFlowControlHandler(Runtime.getRuntime().maxMemory(), settings))
                 .addLast(TaskCommands.READY, executor::initialize)
                 .addLast(TaskCommands.DEPLOY, executor::deploy)
                 .addLast(TaskCommands.INVOKE, this::invoke)

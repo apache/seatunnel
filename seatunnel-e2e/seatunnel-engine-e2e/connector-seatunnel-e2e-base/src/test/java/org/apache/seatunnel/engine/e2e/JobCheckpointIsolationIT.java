@@ -1703,9 +1703,7 @@ public class JobCheckpointIsolationIT {
                         "    "
                                 + WorkerServerConfigOptions.JOB_PROCESS_MAX_CONCURRENT_STARTS.key()
                                 + ": 0",
-                        "    " + WorkerServerConfigOptions.JOB_PROCESS_MAX_SLOTS.key() + ": 0",
-                        "    " + WorkerServerConfigOptions.WORKER_LOAD_PROTECTION.key() + ":",
-                        "      " + WorkerServerConfigOptions.WORKER_LOAD_ENABLED.key() + ": false");
+                        "    " + WorkerServerConfigOptions.JOB_PROCESS_MAX_SLOTS.key() + ": 0");
         return configureCluster(
                 cluster,
                 new YamlSeaTunnelConfigBuilder(

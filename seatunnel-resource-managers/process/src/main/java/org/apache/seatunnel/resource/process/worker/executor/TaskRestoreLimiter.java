@@ -29,13 +29,16 @@ import java.util.concurrent.Semaphore;
  */
 final class TaskRestoreLimiter {
     private static final int MAX_CONCURRENT_RESTORES = 8;
-    private static final long BYTES_PER_RESTORE = 4L * IpcFrameHeader.MAX_PAYLOAD;
     private final Semaphore permits;
     private final Semaphore snapshots;
 
     TaskRestoreLimiter(long heapBytes) {
+        this(heapBytes, IpcFrameHeader.MAX_PAYLOAD);
+    }
+
+    TaskRestoreLimiter(long heapBytes, int messageBytes) {
         long capacity =
-                Math.max(1, Math.min(MAX_CONCURRENT_RESTORES, heapBytes / BYTES_PER_RESTORE));
+                Math.max(1, Math.min(MAX_CONCURRENT_RESTORES, heapBytes / (4L * messageBytes)));
         this.permits = new Semaphore((int) capacity);
         this.snapshots = new Semaphore((int) capacity, true);
     }

@@ -47,13 +47,31 @@ import java.util.function.Consumer;
  */
 public final class JobProcessChannel implements AutoCloseable {
     private final IpcTransport transport;
-    private final InternalSerializationService serializer;
+    private final IpcSettings settings;
+    private final IpcFrameEncoder encoder;
+    private final IpcFrameDecoder decoder;
     private final Consumer<Throwable> disconnected;
-    private final PendingRequests requests = new PendingRequests();
+    private final PendingRequests requests;
 
     /** Returns a local pressure signal without sending another request to a busy child. */
     public boolean underPressure() {
-        return requests.underPressure();
+        return requests.underPressure() || encoder.underPressure() || decoder.underPressure();
+    }
+
+    public IpcSettings settings() {
+        return settings;
+    }
+
+    public int pendingRequests() {
+        return requests.size();
+    }
+
+    public int inboundBytes() {
+        return decoder.usedBytes();
+    }
+
+    public int outboundBytes() {
+        return encoder.usedBytes();
     }
 
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -69,7 +87,16 @@ public final class JobProcessChannel implements AutoCloseable {
             InputStream input,
             OutputStream output,
             Consumer<Throwable> disconnected) {
-        this(serializer, () -> input, output, disconnected);
+        this(serializer, input, output, disconnected, IpcSettings.defaults());
+    }
+
+    public JobProcessChannel(
+            InternalSerializationService serializer,
+            InputStream input,
+            OutputStream output,
+            Consumer<Throwable> disconnected,
+            IpcSettings settings) {
+        this(serializer, () -> input, output, disconnected, settings);
     }
 
     /**
@@ -86,8 +113,20 @@ public final class JobProcessChannel implements AutoCloseable {
             SupplierWithException<InputStream, IOException> openInput,
             OutputStream output,
             Consumer<Throwable> disconnected) {
-        this.serializer = serializer;
-        this.transport = new IpcTransport(openInput, output, PendingRequests.MAX_PENDING);
+        this(serializer, openInput, output, disconnected, IpcSettings.defaults());
+    }
+
+    public JobProcessChannel(
+            InternalSerializationService serializer,
+            SupplierWithException<InputStream, IOException> openInput,
+            OutputStream output,
+            Consumer<Throwable> disconnected,
+            IpcSettings settings) {
+        this.settings = settings;
+        this.requests = new PendingRequests(settings);
+        this.encoder = new IpcFrameEncoder(serializer, settings);
+        this.decoder = new IpcFrameDecoder(serializer, settings);
+        this.transport = new IpcTransport(openInput, output, settings.maxPending());
         this.disconnected = disconnected;
     }
 
@@ -107,10 +146,10 @@ public final class JobProcessChannel implements AutoCloseable {
                         this::fail,
                         handlers -> {
                             handlers.addLast(transport)
-                                    .addLast(new IpcFrameDecoder(serializer))
-                                    .addLast(new IpcFrameEncoder(serializer))
+                                    .addLast(decoder)
+                                    .addLast(encoder)
                                     .addLast(requests)
-                                    .addLast(new IpcDispatcher());
+                                    .addLast(new IpcDispatcher(settings));
                             endpoint.initChannel(handlers);
                         });
         pipeline.fireChannelActive();

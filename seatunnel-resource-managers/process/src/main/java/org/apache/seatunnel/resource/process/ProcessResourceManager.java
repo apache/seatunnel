@@ -18,12 +18,9 @@
 package org.apache.seatunnel.resource.process;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
-import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
-import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -141,9 +138,10 @@ final class ProcessResourceManager
                     ioExecutor,
                     () -> nodeEngine.getMasterAddress().toString());
             ownership.start(mainThreadExecutor);
-            if (admission.needsSampling()) {
-                mainThreadExecutor.scheduleWithFixedDelay(this::sampleLoad, 0, 5, TimeUnit.SECONDS);
-            }
+            admission.sample(SamplingTrigger.HEARTBEAT);
+            int interval = engineConfig.getWorkerLoadSampleIntervalMs();
+            mainThreadExecutor.scheduleWithFixedDelay(
+                    this::sampleLoad, interval, interval, TimeUnit.MILLISECONDS);
             initialized = true;
         } catch (Exception failure) {
             try {
@@ -184,32 +182,19 @@ final class ProcessResourceManager
         }
     }
 
-    /** Read job settings and refresh host memory without holding the worker allocation lock. */
+    /** Recheck free memory outside the allocation lock. The grant already owns its channel. */
     private ProcessSpecification specification(JobAllocation job) {
-        EngineConfig config = getEngineConfig();
-        JobInfo running =
-                nodeEngine
-                        .getHazelcastInstance()
-                        .<Long, JobInfo>getMap(Constant.IMAP_RUNNING_JOB_INFO)
-                        .get(job.id);
-        int heapMb = config.getJobProcessHeapMb();
-        if (running != null) {
-            JobImmutableInformation info =
-                    nodeEngine
-                            .getSerializationService()
-                            .toObject(running.getJobImmutableInformation());
-            heapMb = JobHeap.resolve(config, info.getJobConfig().getEnvOptions());
-        }
         admission.sample(SamplingTrigger.LAUNCH);
         synchronized (this) {
             admission.approveLaunch(jobs, job);
         }
         return new ProcessSpecification(
                 job.id,
-                heapMb,
-                config.getSlotServiceConfig().getSlotNum(),
+                job.heapMb,
+                engineConfig.getSlotServiceConfig().getSlotNum(),
                 ownership.haltMillis(),
-                admission.groups());
+                admission.groups(),
+                job.ipc);
     }
 
     /**
@@ -271,21 +256,39 @@ final class ProcessResourceManager
      * Charges one process reservation for the first slot of a job. Additional slots are subject to
      * the per-job limit and share the same eventual process.
      */
-    synchronized boolean reserveSlot(long jobId, String sequence) {
+    boolean reserveSlot(long jobId, String sequence) {
+        return reserveSlot(jobId, sequence, 0);
+    }
+
+    synchronized boolean reserveSlot(long jobId, String sequence, int requestedHeapMb) {
         if (!initialized || closed) {
             return false;
         }
-        if (!admission.accept(jobs, jobId)) {
+        int heapMb = JobHeap.resolve(engineConfig, requestedHeapMb);
+        if (!admission.accept(jobs, jobId, heapMb)) {
             return false;
         }
         JobAllocation job = jobs.get(jobId);
         if (job == null) {
             job =
                     new JobAllocation(
-                            jobId, getEngineConfig().getJobProcessMaxSlots(), reports, ownership);
+                            jobId,
+                            getEngineConfig().getJobProcessMaxSlots(),
+                            reports,
+                            ownership,
+                            heapMb,
+                            admission.settings(heapMb));
             jobs.put(jobId, job);
         }
         return job.reserveSlot(sequence);
+    }
+
+    /**
+     * Validate the immutable part of a replay without rechecking transient load or charging twice.
+     */
+    synchronized boolean matchesHeap(long jobId, int requestedHeapMb) {
+        JobAllocation job = jobs.get(jobId);
+        return job != null && job.heapMb == JobHeap.resolve(engineConfig, requestedHeapMb);
     }
 
     private synchronized JobAllocation lookup(long jobId) {

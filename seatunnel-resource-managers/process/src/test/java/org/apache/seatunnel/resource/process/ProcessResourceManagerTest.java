@@ -56,15 +56,19 @@ import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkRegisterOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.CloseIdleReaderOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
+import org.apache.seatunnel.resource.process.admission.SamplingTrigger;
 import org.apache.seatunnel.resource.process.client.ProcessWatch;
 import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
 import org.apache.seatunnel.resource.process.task.TaskCommands;
 import org.apache.seatunnel.resource.process.task.TaskOperationRouting;
 import org.apache.seatunnel.resource.process.task.message.TaskMetricsReport;
+import org.apache.seatunnel.resource.process.worker.TaskIpcAdapter;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.impl.MemberImpl;
@@ -108,6 +112,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -316,7 +322,6 @@ class ProcessResourceManagerTest {
     void loadHeartbeatUsesTheAdmissionSampleInsteadOfTheParentHeap() throws Exception {
         SeaTunnelServer server = workerServer();
         EngineConfig config = server.getSeaTunnelConfig().getEngineConfig();
-        config.setWorkerLoadEnabled(true);
         ProcessResourceManager manager = mock(ProcessResourceManager.class);
         when(manager.getEngineConfig()).thenReturn(config);
         ProcessSlotService slots =
@@ -338,11 +343,6 @@ class ProcessResourceManagerTest {
         assertNull(slots.getWorkerProfileWithSystemLoad().getSystemLoadInfo());
         verify(slots, never()).getMemPercentage();
         verify(slots, never()).getCpuPercentage();
-
-        config.setWorkerLoadEnabled(false);
-        assertEquals(
-                new SystemLoadInfo(0.1, 0.2),
-                slots.getWorkerProfileWithSystemLoad().getSystemLoadInfo());
     }
 
     @Test
@@ -380,6 +380,9 @@ class ProcessResourceManagerTest {
                     assertThrows(
                             IllegalStateException.class,
                             () -> slots.requestSlot(2L, request, "original"));
+                    assertThrows(
+                            IllegalStateException.class,
+                            () -> slots.requestSlot(1L, request, "original", 128));
                     denied = slots.requestSlot(2L, request);
                     assertEquals(sequence + 3, snapshotSequence(denied.getWorkerProfile()));
                 }
@@ -434,6 +437,82 @@ class ProcessResourceManagerTest {
             assertTrue(manager.reserveSlot(2, "third"));
             verify(driver, never()).requestWorker(any());
         }
+    }
+
+    @Test
+    void eachJobChargesItsResolvedHeapAndIpcOnceUntilTheLastRelease() throws Exception {
+        SeaTunnelServer server = workerServer();
+        EngineConfig config = server.getSeaTunnelConfig().getEngineConfig();
+        config.setJobProcessMaxHeapMb(16384);
+        config.setJobProcessLimit(2);
+        config.setWorkerLoadSampleIntervalMs(60000);
+        config.setWorkerLoadMaxSampleAgeMs(120000);
+        WorkerProfile profile = new WorkerProfile();
+        try (ProcessResourceManager manager =
+                new ProcessResourceManager(
+                        server, mock(ResourceManagerDriver.class), event -> {})) {
+            manager.init();
+            manager.describe(profile);
+            long available = Long.parseLong(profile.processSummary().get("remainingMemoryBytes"));
+            assertThrows(
+                    IllegalArgumentException.class, () -> manager.reserveSlot(1, "large", 16385));
+            assertTrue(manager.reserveSlot(1, "first", 128));
+            manager.describe(profile);
+            long ipc = Long.parseLong(profile.processSummary().get("ipcReservedBytes"));
+            assertTrue(ipc > 0 && ipc <= (96L << 20));
+            assertTrue(profile.accepts(1, 128));
+            assertFalse(profile.accepts(1, 256));
+            assertFalse(manager.reserveSlot(1, "different", 256));
+            assertTrue(manager.reserveSlot(1, "sibling", 128));
+            manager.releaseSlot(1, "first");
+            manager.describe(profile);
+            assertEquals(
+                    available - (128L << 20),
+                    Long.parseLong(profile.processSummary().get("remainingMemoryBytes")));
+            assertEquals(Long.toString(ipc), profile.processSummary().get("ipcReservedBytes"));
+            manager.releaseSlot(1, "sibling");
+            manager.describe(profile);
+            assertEquals(
+                    Long.toString(available), profile.processSummary().get("remainingMemoryBytes"));
+            assertEquals("0", profile.processSummary().get("ipcReservedBytes"));
+
+            assertTrue(manager.reserveSlot(1, "replacement", 256));
+            manager.releaseSlot(1, "sibling");
+            manager.describe(profile);
+            assertEquals(
+                    available - (256L << 20),
+                    Long.parseLong(profile.processSummary().get("remainingMemoryBytes")));
+            assertEquals("1", profile.processSummary().get("reserved"));
+        }
+    }
+
+    @Test
+    void ipcBacklogPausesStartsAndOnlyTheCongestedJobUntilDrained() {
+        EngineConfig config = new EngineConfig();
+        config.setJobProcessLimit(3);
+        ProcessAdmission admission = new ProcessAdmission(config, "worker", new Object());
+        admission.sample(SamplingTrigger.HEARTBEAT);
+        int heap = config.getJobProcessHeapMb();
+        JobAllocation slow = new JobAllocation(1, 0, null, null, heap, admission.settings(heap));
+        JobAllocation healthy = new JobAllocation(2, 0, null, null, heap, admission.settings(heap));
+        slow.process = mock(TaskExecutorProcess.class, RETURNS_DEEP_STUBS);
+        when(slow.process.getProcess().isAlive()).thenReturn(true);
+        when(slow.process.getChannel().underPressure()).thenReturn(true);
+        when(slow.process.getChannel().pendingRequests()).thenReturn(200);
+        Map<Long, JobAllocation> jobs = Map.of(1L, slow, 2L, healthy);
+        WorkerProfile profile = new WorkerProfile();
+        admission.describe(jobs, profile);
+        assertEquals("IPC backlog", profile.processSummary().get("reason"));
+        assertEquals("200", profile.processSummary().get("ipcPendingRequests"));
+        assertFalse(profile.accepts(3, 128));
+        assertFalse(admission.accept(jobs, 1, heap));
+        assertTrue(admission.accept(jobs, 2, heap));
+        assertFalse(admission.accept(jobs, 3, 128));
+        when(slow.process.getChannel().underPressure()).thenReturn(false);
+        admission.describe(jobs, profile);
+        assertTrue(profile.accepts(1, heap));
+        assertTrue(profile.accepts(3, 128));
+        assertTrue(admission.accept(jobs, 3, 128));
     }
 
     @Test
@@ -554,7 +633,9 @@ class ProcessResourceManagerTest {
                         1,
                         0,
                         new TaskGroupReports(events::add),
-                        new WorkerOwnership(workerServer(), () -> {}));
+                        new WorkerOwnership(workerServer(), () -> {}),
+                        512,
+                        IpcSettings.defaults());
         assertTrue(job.reserveSlot("old"));
         assertTrue(job.reserveSlot("new"));
         TaskGroupDeployment first = job.claim(new TaskGroupDeployment(deployment(11), "old"));
@@ -612,6 +693,43 @@ class ProcessResourceManagerTest {
     }
 
     @Test
+    void lateCleanupOfFinishedAttemptCannotRemoveTheNewExecution() throws Exception {
+        JobAllocation job =
+                new JobAllocation(
+                        1,
+                        0,
+                        new TaskGroupReports(event -> {}),
+                        new WorkerOwnership(workerServer(), () -> {}),
+                        512,
+                        IpcSettings.defaults());
+        TaskIpcAdapter adapter = mock(TaskIpcAdapter.class);
+        job.ready.complete(adapter);
+        assertTrue(job.reserveSlot("old"));
+        TaskGroupDeployment old = job.claim(new TaskGroupDeployment(deployment(11), "old"));
+        job.complete(old, TaskDeployState.success());
+        job.onStatus(old.id, new TaskExecutionState(old.group, ExecutionState.FINISHED));
+        assertFalse(job.releaseSlot("old"));
+        TaskGroupDeployment replacement = new TaskGroupDeployment(deployment(12), "new");
+        // The new execution starts while the previous CLEAN is waiting for its reply.
+        doAnswer(
+                        call -> {
+                            assertTrue(job.reserveSlot("new"));
+                            job.claim(replacement);
+                            job.complete(replacement, TaskDeployState.success());
+                            return null;
+                        })
+                .when(adapter)
+                .clean(old.group, old.id);
+        assertFalse(job.clean(old.group));
+        assertFalse(job.clean(old.group));
+        assertFalse(job.releaseSlot("old"));
+        assertTrue(job.isActive(replacement.group));
+        job.validate(replacement);
+        verify(adapter).clean(old.group, old.id);
+        verify(adapter, never()).clean(replacement.group, replacement.id);
+    }
+
+    @Test
     void failingCleanupExpiresOnlyItsOwnLeaseAndPreservesTheWriterError() throws Exception {
         BlockingQueue<TaskExecutionState> reports = new LinkedBlockingQueue<>();
         JobAllocation job =
@@ -619,7 +737,9 @@ class ProcessResourceManagerTest {
                         1,
                         0,
                         new TaskGroupReports(reports::add),
-                        new WorkerOwnership(workerServer(), () -> {}));
+                        new WorkerOwnership(workerServer(), () -> {}),
+                        512,
+                        IpcSettings.defaults());
         assertTrue(job.reserveSlot("assigned"));
         TaskGroupDeployment attempt =
                 job.claim(new TaskGroupDeployment(deployment(11), "assigned"));
@@ -665,7 +785,9 @@ class ProcessResourceManagerTest {
                         1,
                         0,
                         new TaskGroupReports(event -> {}),
-                        new WorkerOwnership(workerServer(), () -> {}));
+                        new WorkerOwnership(workerServer(), () -> {}),
+                        512,
+                        IpcSettings.defaults());
         assertTrue(job.reserveSlot("active"));
         assertTrue(job.reserveSlot("reserved"));
         TaskGroupDeployment attempt = job.claim(new TaskGroupDeployment(deployment(11), "active"));
@@ -702,7 +824,7 @@ class ProcessResourceManagerTest {
         when(node.getSerializationService()).thenReturn(serializer);
         BlockingQueue<TaskExecutionState> events = new LinkedBlockingQueue<>();
         ProcessResourceManagerDriver driver =
-                new ProcessResourceManagerDriver(config.getEngineConfig(), serializer, 5801);
+                spy(new ProcessResourceManagerDriver(config.getEngineConfig(), serializer, 5801));
         ProcessResourceManager manager = new ProcessResourceManager(server, driver, events::add);
         WorkerTaskExecutionService tasks = new WorkerTaskExecutionService(server, manager);
         try {
@@ -765,9 +887,24 @@ class ProcessResourceManagerTest {
             manager.releaseSlot(33, "finished");
             assertTrue(retained.isAlive());
             assertFalse(manager.reserveSlot(44, "over-limit"));
+            assertFalse(manager.reserveSlot(33, "wrong-heap", 128));
             manager.clean(finished.getTaskGroupLocation());
             assertFalse(retained.isAlive());
-            assertTrue(manager.reserveSlot(44, "after-clean"));
+            ArgumentCaptor<TaskExecutorProcess> released =
+                    ArgumentCaptor.forClass(TaskExecutorProcess.class);
+            verify(driver, atLeastOnce()).releaseWorker(released.capture());
+            TaskExecutorProcess previous = released.getValue();
+            assertEquals(retained.pid(), previous.getProcess().pid());
+            assertTrue(manager.reserveSlot(33, "replacement", 128));
+            manager.releaseSlot(33, "finished");
+            TaskGroupImmutableInformation replacement = group(serializer, output, 33, 6);
+            replacement.setTaskGroupLocation(finished.getTaskGroupLocation());
+            checkDeployed(manager.deploy(replacement, "replacement"));
+            manager.onWorkerTerminated(previous, "late exit of the previous process");
+            manager.clean(finished.getTaskGroupLocation());
+            assertTrue(manager.isActive(replacement.getTaskGroupLocation()));
+            assertTrue(ProcessHandle.of(pid(output, 6)).orElseThrow().isAlive());
+            assertFalse(manager.reserveSlot(44, "over-limit"));
             manager.close();
             assertFalse(restored.isAlive());
             assertFalse(manager.reserveSlot(33, "after-close"));

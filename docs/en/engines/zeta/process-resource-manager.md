@@ -45,13 +45,15 @@ seatunnel:
 
 The example allows three jobs per worker. At most two can be waiting to start at a time. A job using all four of its allowed slots consumes one JVM. Leave space for the parent worker, off-heap memory and thread stacks in every JVM, and the operating system.
 
-A job can request its own maximum heap in its job configuration. The following job requests 256 MiB on each participating worker. Requests must be positive integers. Deployment fails if the request exceeds the target worker's cap.
+A job can request its own maximum heap in its job configuration. The following job requests 256 MiB on each participating worker. Requests must be positive integers. The master includes the request in process slot allocation and skips workers whose cap is too small. The worker validates it again and supplies its local default when omitted.
 
 ```hocon
 env {
   job.process.heap.mb = 256
 }
 ```
+
+With a 16 GiB worker cap and a 2 GiB request, the first slot reserves 2 GiB for startup. Further slots reuse the same heap and IPC allowance. Changing the heap mid-allocation is rejected. After deployment and a fresh load sample, measured free memory governs later starts. With cgroups, the worker reserves the entire process limit less usage already reflected in the sample.
 
 ## Linux cgroup v2 hard limits
 
@@ -69,26 +71,82 @@ job-process-total-memory-mb: 3072
 - `job-process-total-cpu-millis` and `job-process-total-memory-mb` each default to zero, disabling that budget. Budgets require per-process limits. Divide each enabled budget by its per-process limit and round down. The smallest of these results and `job-process-limit` sets the capacity and must be at least one. In this example the CPU budget allows two JVMs.
 - The worker creates a leaf before starting each JVM and reclaims it on exit. Children share the worker's operating system account. Use trusted connectors.
 
+## Tune IPC and concurrency
+
+The following sections belong under `seatunnel.engine` and apply only to process mode. Set just the options you need and restart the worker.
+
+```yaml
+job-process-ipc:
+  segment-size-kb: 128
+job-process-flow-control:
+  max-concurrent-barriers: 8
+worker-load-protection:
+  min-available-memory-mb: 1024
+```
+
+A channel receives the smaller of `parent maximum heap × heap-ratio / effective process limit` and `requested child heap × child-heap-ratio`. The first slot reserves the allowance until the worker frees the process reservation. If the two directions and one extra codec buffer per direction exceed the allowance, the worker scales all three windows and the message limit together. Each direction retains a separate 64 KiB lease window.
+
+For example, with a 4 GiB parent, two process slots and a 512 MiB child, the default allowance is 384 MiB and a checkpoint message can use about 54.8 MiB. Each message must fit its traffic window even when segmented. A scaled message limit below 1 MiB rejects the configuration or request. The allowance excludes deserialized objects and native memory.
+
+### `job-process-ipc`
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `heap-ratio` | `0.5` | Fraction of the parent heap shared across all process channels |
+| `child-heap-ratio` | `0.75` | Per-channel ceiling as a fraction of the requested child heap |
+| `max-message-size-mb` | `64` | Maximum serialized message size in MiB before scaling |
+| `segment-size-kb` | `64` | Segment size in KiB (1–1024). Smaller segments allow more frequent lease checks |
+| `ordinary-inflight-mb` | `32` | Ordinary outbound window in MiB |
+| `checkpoint-inflight-mb` | `64` | Checkpoint outbound window in MiB |
+| `control-inflight-mb` | `64` | Control outbound window in MiB |
+| `max-pending-requests` | `256` | Outstanding RPCs per endpoint, up to 65536. Must exceed both reserves combined |
+| `reserved-control-requests` | `8` | Reserve at least two requests for control operations |
+| `reserved-checkpoint-requests` | `64` | Reserve at least one request for checkpoints |
+| `request-timeout-ms` | `60000` | RPC timeout. Nested calls expire earlier (55 s by default) |
+| `checkpoint-byte-wait-timeout-ms` | `5000` | Wait for checkpoint byte capacity. Must be shorter than the nested timeout |
+| `handler-threads` | `32` | General request handler threads |
+| `checkpoint-handler-threads` | `16` | Dedicated checkpoint handler threads |
+
+### `job-process-flow-control`
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `max-concurrent-split-requests` | `8` | Concurrent reader requests for splits |
+| `max-concurrent-barriers` | `16` | Barrier calls, also limited by child heap and spare handlers |
+| `max-concurrent-checkpoint-callbacks` | `64` | Callback concurrency, capped by the checkpoint request reserve |
+| `max-concurrent-lifecycle-requests` | `4` | Independent permits for lifecycle operations |
+| `reserved-nested-handlers` | `4` | Leave these general handlers free for nested calls |
+
+Use positive concurrency limits. After reserving split, lifecycle and nested capacity, `handler-threads` must leave at least one thread for barriers. Compare throughput and lease tail latency with the [IPC and admission benchmarks](./benchmark.md#job-process-ipc-and-admission).
+
 ## Load protection and diagnostics
 
-Set `worker-load-protection` under `seatunnel.engine`. The following values are the defaults. Set `enabled` to `true` to turn on load protection.
+Process workers always check load. Remove `worker-load-protection.enabled` if migrating from an earlier experimental configuration. The defaults are shown below.
 
 ```yaml
 worker-load-protection:
-  enabled: false
+  sample-interval-ms: 5000
+  max-sample-age-ms: 15000
   max-system-cpu-usage: 0.8
   max-system-memory-usage: 0.8
   max-jvm-heap-usage: 0.8
   max-disk-usage: 0.9
   min-available-memory-mb: 0
+  max-gc-time-ms: 1000
+  overload-samples: 3
+  recovery-samples: 6
+  max-ipc-pending-ratio: 0.75
+  max-ipc-byte-usage: 0.75
 ```
 
-Usage thresholds must fall in `(0, 1]`. `min-available-memory-mb` reserves a nonnegative amount of free memory after allocation. Memory, disk or GC pressure pauses allocation immediately. CPU or worker heap pressure pauses allocation after three consecutive high samples. Six consecutive healthy samples clear the pressure state. Running jobs can continue.
+Ratios must be in `(0, 1]`. Keep the sample interval shorter than the maximum age. A missing or stale sample, excess memory or disk use, or cumulative GC time reaching the threshold during one interval pauses admission. High CPU or parent heap pauses admission after `overload-samples` consecutive readings. Recovery requires `recovery-samples` healthy readings. `min-available-memory-mb` leaves this much memory free after allocation.
 
-A job may wait even with free slots. Inspect `processAdmission` for the worker in the REST API v2 `GET /resource/workers` response.
+When a channel reaches its pending-request or byte threshold, new JVMs and further slots for the congested job wait. Healthy jobs may reuse their own JVMs. Running tasks continue.
 
-- `reserved` counts occupied reservations. `available` counts new jobs the worker can admit. Existing jobs can reuse their JVM if the load and slot limits allow it.
-- `rejected` counts refusals. `reason` reports a constraint such as process capacity, concurrent starts, load or pending cleanup. When available, `sampleAgeMillis` gives the age of the last valid load sample.
-- `workerId` and `sequence` identify the worker instance and the order of reports. The master ignores replies from earlier instances and stale snapshots.
+Inspect `processAdmission` in REST API v2 `GET /resource/workers`.
+
+- `available` assumes the default heap. `availableStarts` counts starts before the memory check. Compare `remainingMemoryBytes`, `defaultHeapMb`, `maxHeapMb` and `cgroupMemoryMb` to see if a smaller job fits.
+- `ipcBudgetBytes` and `ipcReservedBytes` report the worker's IPC pool and commitments. `ipcInboundBytes`, `ipcOutboundBytes` and `ipcPendingRequests` show current usage.
+- `reserved` counts occupied process slots and `rejected` counts refusals. Check `reason` and `sampleAgeMillis` for the limiting resource and sample age. The master uses `workerId` and `sequence` to discard stale snapshots.
 
 See [separated cluster deployment](./separated-cluster-deployment.md) for other worker settings.

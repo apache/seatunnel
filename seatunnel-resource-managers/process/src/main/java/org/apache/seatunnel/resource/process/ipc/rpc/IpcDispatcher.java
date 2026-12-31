@@ -19,15 +19,18 @@ package org.apache.seatunnel.resource.process.ipc.rpc;
 
 import org.apache.seatunnel.shade.com.google.common.util.concurrent.ThreadFactoryBuilder;
 
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcFrameHandler;
 import org.apache.seatunnel.resource.process.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcLane;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcMessage;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcReply;
+import org.apache.seatunnel.resource.process.ipc.protocol.TrafficClass;
 
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -41,67 +44,45 @@ import java.util.concurrent.TimeUnit;
  * the chain and never queues behind a task.
  */
 public final class IpcDispatcher implements IpcFrameHandler {
-    // Task callbacks can synchronously invoke the peer. Keep both the reader and writer
-    // independent of handlers so a nested checkpoint or split callback can make progress.
-    private final ThreadPoolExecutor handlers =
-            new ThreadPoolExecutor(
-                    0,
-                    32,
-                    30,
-                    TimeUnit.SECONDS,
-                    new SynchronousQueue<>(),
-                    new ThreadFactoryBuilder()
-                            .setDaemon(true)
-                            .setNameFormat("job-ipc-handler-%d")
-                            .build());
-    // Checkpoint completion fans out to every task. Queue the burst separately so callbacks
-    // can still make nested task RPCs and never have to replay a potentially committed write.
-    private final ThreadPoolExecutor checkpoints =
-            new ThreadPoolExecutor(
-                    16,
-                    16,
-                    30,
-                    TimeUnit.SECONDS,
-                    new ArrayBlockingQueue<>(PendingRequests.MAX_PENDING),
-                    new ThreadFactoryBuilder()
-                            .setDaemon(true)
-                            .setNameFormat("job-ipc-checkpoint-%d")
-                            .build());
-    // Cancellation and status reports must still make progress during a burst of task RPCs.
-    private final ThreadPoolExecutor control =
-            new ThreadPoolExecutor(
-                    1,
-                    1,
-                    0,
-                    TimeUnit.SECONDS,
-                    new ArrayBlockingQueue<>(PendingRequests.MAX_PENDING),
-                    new ThreadFactoryBuilder()
-                            .setDaemon(true)
-                            .setNameFormat("job-ipc-control-%d")
-                            .build());
-    // Keep lease renewals isolated from both blocking task RPCs and slow control commands so
-    // saturating either pool cannot falsely expire a healthy job JVM.
-    private final ThreadPoolExecutor lease =
-            new ThreadPoolExecutor(
-                    1,
-                    1,
-                    0,
-                    TimeUnit.SECONDS,
-                    new ArrayBlockingQueue<>(4),
-                    new ThreadFactoryBuilder()
-                            .setDaemon(true)
-                            .setNameFormat("job-ipc-lease-%d")
-                            .build());
+    private final Map<IpcLane, ThreadPoolExecutor> executors;
+    private final int failureLimit;
 
-    private final Map<IpcLane, ThreadPoolExecutor> executors =
-            Map.of(
-                    IpcLane.ORDINARY, handlers,
-                    IpcLane.CHECKPOINT, checkpoints,
-                    IpcLane.CONTROL, control,
-                    IpcLane.LEASE, lease);
+    public IpcDispatcher(IpcSettings settings) {
+        failureLimit = Math.min(settings.frameLimit(TrafficClass.LEASE), settings.controlBytes());
+        int pending = settings.maxPending();
+        // Queue checkpoint fan-out separately. Control and renewal must still progress while
+        // ordinary handlers are blocked in a nested call or callbacks wait on a checkpoint.
+        executors =
+                Map.of(
+                        IpcLane.ORDINARY,
+                                pool(
+                                        "handler",
+                                        0,
+                                        settings.handlerThreads(),
+                                        new SynchronousQueue<>()),
+                        IpcLane.CHECKPOINT,
+                                pool(
+                                        "checkpoint",
+                                        settings.checkpointHandlerThreads(),
+                                        settings.checkpointHandlerThreads(),
+                                        new ArrayBlockingQueue<>(pending)),
+                        IpcLane.CONTROL, pool("control", 1, 1, new ArrayBlockingQueue<>(pending)),
+                        IpcLane.LEASE, pool("lease", 1, 1, new ArrayBlockingQueue<>(4)));
+        executors.get(IpcLane.CHECKPOINT).allowCoreThreadTimeOut(true);
+    }
 
-    public IpcDispatcher() {
-        checkpoints.allowCoreThreadTimeOut(true);
+    private static ThreadPoolExecutor pool(
+            String name, int core, int max, BlockingQueue<Runnable> queue) {
+        return new ThreadPoolExecutor(
+                core,
+                max,
+                30,
+                TimeUnit.SECONDS,
+                queue,
+                new ThreadFactoryBuilder()
+                        .setDaemon(true)
+                        .setNameFormat("job-ipc-" + name + "-%d")
+                        .build());
     }
 
     /**
@@ -143,7 +124,7 @@ public final class IpcDispatcher implements IpcFrameHandler {
                 throw new IllegalStateException("No reply for " + frame.type);
             }
         } catch (Exception failure) {
-            reply = IpcReply.failure(frame, failure);
+            reply = IpcReply.failure(frame, failure, failureLimit);
         }
         try {
             ctx.write(reply);

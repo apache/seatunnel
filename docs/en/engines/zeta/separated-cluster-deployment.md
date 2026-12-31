@@ -497,7 +497,7 @@ seatunnel:
 The master still assigns slots to the parent worker. The first slot for a job reserves capacity and the first task starts a JVM. All task groups of that job on this worker share the JVM. The JVM stops after the last slot is released and any contexts retained for checkpoint callbacks are cleaned. A job spanning multiple workers uses one JVM on each worker. Children communicate through the parent and do not join Hazelcast.
 
 - `job-process-limit` defaults to `1`. It limits concurrent jobs per worker, including reservations and stopping JVMs. The worker can reject another job even when it has free slots.
-- `job-process-heap-mb` defaults to `512` MiB and sets the maximum child heap. Both settings must be positive integers.
+- `job-process-heap-mb` defaults to `512` MiB and sets the default child heap. A job can override it with `job.process.heap.mb` within the worker's `job-process-max-heap-mb` ceiling.
 - `job-process-max-slots` defaults to `0`, which uses the worker's available slots. A positive value caps the number of slots per job on this worker. Reaching the limit never starts a second JVM for that job on this worker.
 
 Budget memory for the parent, all child heaps and native memory. The heap setting does not limit total process memory or CPU. Use trusted connectors because the child runs as the worker OS user.

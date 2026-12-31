@@ -19,6 +19,7 @@ package org.apache.seatunnel.resource.process.client;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.resource.process.config.ProcessSpecification;
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -52,7 +53,14 @@ class JobProcessCgroupTest {
         config.setJobProcessMemoryMb(512);
         JobProcessCgroup groups = JobProcessCgroup.from(config).orElseThrow();
         ProcessSpecification spec =
-                new ProcessSpecification(31L, 192, 1, 15000L, Optional.of(groups));
+                new ProcessSpecification(
+                        31L,
+                        192,
+                        1,
+                        15000L,
+                        Optional.of(groups),
+                        IpcSettings.resolve(
+                                config, Runtime.getRuntime().maxMemory(), 1, 192L << 20));
         InternalSerializationService serializer =
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
         try {

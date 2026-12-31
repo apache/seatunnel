@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.resource.process.ipc.codec;
 
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcOutboundHandler;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcEnvelope;
@@ -44,18 +45,38 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<IpcEnvelope> {
         return IpcEnvelope.class;
     }
 
-    private static final long CHECKPOINT_BYTE_WAIT_MILLIS = 5_000L;
+    private final IpcSettings settings;
     private final InternalSerializationService serializer;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Map<TrafficClass, Semaphore> budgets = new EnumMap<>(TrafficClass.class);
     // A checkpoint may wait for capacity. Never let two partial encodes wait for each other.
     private final Semaphore checkpointEncoder = new Semaphore(1, true);
 
-    public IpcFrameEncoder(InternalSerializationService serializer) {
+    public IpcFrameEncoder(InternalSerializationService serializer, IpcSettings settings) {
+        this.settings = settings;
         this.serializer = serializer;
         for (TrafficClass traffic : TrafficClass.values()) {
-            budgets.put(traffic, new Semaphore(traffic.maxBytes));
+            budgets.put(traffic, new Semaphore(settings.windowBytes(traffic)));
         }
+    }
+
+    /** Outstanding requests retain their charge until the reply arrives. */
+    public int usedBytes() {
+        int used = settings.inboundLimit();
+        for (Semaphore window : budgets.values()) {
+            used -= window.availablePermits();
+        }
+        return used;
+    }
+
+    public boolean underPressure() {
+        for (Map.Entry<TrafficClass, Semaphore> entry : budgets.entrySet()) {
+            int limit = settings.windowBytes(entry.getKey());
+            if (limit - entry.getValue().availablePermits() >= settings.byteRatio() * limit) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -88,7 +109,7 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<IpcEnvelope> {
             } catch (IllegalStateException oversized) {
                 throw new IOException(
                         "Job IPC frame exceeds "
-                                + traffic.maxBytes
+                                + settings.frameLimit(traffic)
                                 + "-byte limit: "
                                 + request.type,
                         oversized);
@@ -134,16 +155,17 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<IpcEnvelope> {
         Semaphore budget = budgets.get(trafficClass);
         boolean checkpoint = trafficClass == TrafficClass.CHECKPOINT;
         long deadline =
-                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CHECKPOINT_BYTE_WAIT_MILLIS);
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(settings.checkpointWaitMs());
         IntPredicate reserveBytes = budget::tryAcquire;
         if (checkpoint) {
             reserveBytes = bytes -> acquireCheckpointBytes(bytes, deadline);
         }
-        OutboundFrame frame = new OutboundFrame(id, command, trafficClass, reserveBytes, budget);
+        OutboundFrame frame =
+                new OutboundFrame(id, command, trafficClass, reserveBytes, budget, settings);
         if (checkpoint) {
             try {
                 if (!checkpointEncoder.tryAcquire(
-                        CHECKPOINT_BYTE_WAIT_MILLIS, TimeUnit.MILLISECONDS)) {
+                        settings.checkpointWaitMs(), TimeUnit.MILLISECONDS)) {
                     throw new IOException("Timed out waiting for checkpoint encoder");
                 }
             } catch (InterruptedException e) {

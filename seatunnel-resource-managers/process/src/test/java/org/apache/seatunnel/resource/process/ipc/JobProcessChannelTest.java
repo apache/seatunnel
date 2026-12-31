@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.resource.process.ipc;
 
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.server.JobProcessIpcConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelHandler;
@@ -34,7 +36,6 @@ import org.apache.seatunnel.resource.process.ipc.protocol.IpcMessage;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcReply;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcRequest;
 import org.apache.seatunnel.resource.process.ipc.rpc.IpcBusyException;
-import org.apache.seatunnel.resource.process.ipc.rpc.PendingRequests;
 import org.apache.seatunnel.resource.process.task.TaskCommands;
 import org.apache.seatunnel.resource.process.task.TaskFlowControlHandler;
 import org.apache.seatunnel.resource.process.task.message.OperationCall;
@@ -389,8 +390,13 @@ class JobProcessChannelTest {
     }
 
     /** Hold both directions inside a large transfer before submitting either renewal. */
-    @Test
-    void renewalsAndTaskFailuresPassLargeTransfersInBothDirections() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {8, 64})
+    void renewalsAndTaskFailuresPassLargeTransfersInBothDirections(int segmentKiB)
+            throws Exception {
+        EngineConfig config = new EngineConfig();
+        config.getJobProcessIpcConfig().setSegmentSizeKb(segmentKiB);
+        IpcSettings settings = IpcSettings.resolve(config, 1L << 30, 1, 512L << 20);
         CountDownLatch writing = new CountDownLatch(2);
         CountDownLatch fail = new CountDownLatch(1);
         String diagnostic =
@@ -418,12 +424,16 @@ class JobProcessChannelTest {
                                         });
         try (PipedInputStream fromParent = new PipedInputStream(128 * 1024);
                 PipedInputStream fromChild = new PipedInputStream(128 * 1024);
-                PipedOutputStream toParent = slowPipe(fromChild, writing, resume);
-                PipedOutputStream toChild = slowPipe(fromParent, writing, resume);
+                PipedOutputStream toParent =
+                        slowPipe(fromChild, writing, resume, settings.segmentBytes());
+                PipedOutputStream toChild =
+                        slowPipe(fromParent, writing, resume, settings.segmentBytes());
                 JobProcessChannel parent =
-                        new JobProcessChannel(serializer, fromChild, toChild, error -> {});
+                        new JobProcessChannel(
+                                serializer, fromChild, toChild, error -> {}, settings);
                 JobProcessChannel child =
-                        new JobProcessChannel(serializer, fromParent, toParent, error -> {})) {
+                        new JobProcessChannel(
+                                serializer, fromParent, toParent, error -> {}, settings)) {
             parent.start(endpoint);
             child.start(endpoint);
             CompletableFuture<Long> task = parent.request(INVOKE, 1L);
@@ -454,7 +464,7 @@ class JobProcessChannelTest {
 
     /** Limit the simulated pipe bandwidth until the renewals complete. */
     private static PipedOutputStream slowPipe(
-            PipedInputStream peer, CountDownLatch writing, CountDownLatch resume)
+            PipedInputStream peer, CountDownLatch writing, CountDownLatch resume, int segmentBytes)
             throws IOException {
         return new PipedOutputStream(peer) {
             private boolean started;
@@ -462,9 +472,9 @@ class JobProcessChannelTest {
             @Override
             public void write(byte[] data, int offset, int length) throws IOException {
                 while (length > 0) {
-                    int count = Math.min(length, 64 * 1024);
+                    int count = Math.min(length, segmentBytes);
                     super.write(data, offset, count);
-                    if (count == 64 * 1024) {
+                    if (count == segmentBytes) {
                         if (!started) {
                             started = true;
                             writing.countDown();
@@ -572,15 +582,140 @@ class JobProcessChannelTest {
     }
 
     @Test
-    void controlBacklogLeavesRoomForOneRenewalWithoutIncreasingTheLimit() throws Exception {
+    void channelPlanFitsBothHeapsAndPreservesNestedCapacityAcrossBootstrap() throws Exception {
+        EngineConfig config = new EngineConfig();
+        JobProcessIpcConfig limits = config.getJobProcessIpcConfig();
+        limits.setSegmentSizeKb(32);
+        limits.setMaxConcurrentSplitRequests(16);
+        limits.setCheckpointInflightMb(128);
+        limits.setMaxPendingRequests(128);
+        limits.setRequestTimeoutMs(120000);
+        IpcSettings workerBound = IpcSettings.resolve(config, 1L << 30, 3, 2L << 30);
+        assertTrue(3 * workerBound.chargeBytes() <= (512L << 20));
+        assertEquals(8, workerBound.barrierConcurrency());
+        assertEquals(16, workerBound.splitConcurrency());
+        assertEquals(115000, workerBound.nestedTimeoutMs());
+        assertEquals(128, workerBound.maxPending());
+        assertTrue(workerBound.maxMessageBytes() < 64 * 1024 * 1024);
+        assertEquals(2 * workerBound.maxMessageBytes(), workerBound.checkpointBytes());
+
+        IpcSettings childBound = IpcSettings.resolve(config, 4L << 30, 1, 128L << 20);
+        assertTrue(childBound.chargeBytes() <= (96L << 20));
+        assertTrue(childBound.chargeBytes() < workerBound.chargeBytes());
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        childBound.write(new DataOutputStream(bytes));
+        assertEquals(childBound, IpcSettings.read(stream(bytes.toByteArray())));
+    }
+
+    @Test
+    void rejectsUnaffordableOrConflictingSettingsBeforeOpeningPipes() {
+        EngineConfig config = new EngineConfig();
+        JobProcessIpcConfig limits = config.getJobProcessIpcConfig();
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> IpcSettings.resolve(config, 1L << 30, 1, 1L << 20));
+        limits.setMaxPendingRequests(72);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> IpcSettings.resolve(config, 1L << 30, 1, 1L << 30));
+        limits.setMaxPendingRequests(256);
+        limits.setMaxConcurrentSplitRequests(24);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> IpcSettings.resolve(config, 1L << 30, 1, 1L << 30));
+        limits.setMaxConcurrentSplitRequests(8);
+        limits.setCheckpointInflightMb(Integer.MAX_VALUE);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> IpcSettings.resolve(config, 1L << 30, 1, 1L << 30));
+    }
+
+    @Test
+    void checkpointWindowAllowsSeveralFramesButStillEnforcesIndividualMessageLimit()
+            throws Exception {
+        EngineConfig config = new EngineConfig();
+        JobProcessIpcConfig limits = config.getJobProcessIpcConfig();
+        limits.setMaxMessageSizeMb(1);
+        limits.setCheckpointInflightMb(2);
+        limits.setCheckpointByteWaitTimeoutMs(25);
+        IpcSettings settings = IpcSettings.resolve(config, 1L << 30, 1, 1L << 30);
+        IpcCommand<byte[], Boolean> checkpoint =
+                IpcCommand.single(IpcMessage.CHECKPOINT_CALLBACK, byte[].class, Boolean.class);
         try (PipedInputStream input = new PipedInputStream();
                 PipedOutputStream peer = new PipedOutputStream(input);
                 JobProcessChannel channel =
                         new JobProcessChannel(
-                                serializer, input, OutputStream.nullOutputStream(), error -> {})) {
+                                serializer,
+                                input,
+                                OutputStream.nullOutputStream(),
+                                error -> {},
+                                settings)) {
             channel.start(handlers -> {});
-            for (int i = 0; i < PendingRequests.MAX_PENDING - 1; i++) {
+            assertTrue(
+                    channel.request(checkpoint, new byte[1024 * 1024 + 1])
+                            .isCompletedExceptionally());
+            assertEquals(0, channel.outboundBytes());
+            byte[] state = new byte[800 * 1024];
+            assertFalse(channel.request(checkpoint, state).isDone());
+            assertFalse(channel.underPressure());
+            assertFalse(channel.request(checkpoint, state).isDone());
+            assertTrue(channel.underPressure());
+            int used = channel.outboundBytes();
+            assertTrue(channel.request(checkpoint, state).isCompletedExceptionally());
+            assertEquals(used, channel.outboundBytes());
+            assertEquals(2, channel.pendingRequests());
+            assertFalse(channel.request(TaskCommands.LEASE).isDone());
+            peer.close();
+            Awaitility.await()
+                    .atMost(5, TimeUnit.SECONDS)
+                    .until(() -> channel.outboundBytes() == 0);
+            assertEquals(0, channel.pendingRequests());
+        }
+    }
+
+    @Test
+    void renewalPayloadMustFitOneSegmentBeforeEnteringTheWriter() throws Exception {
+        EngineConfig config = new EngineConfig();
+        config.getJobProcessIpcConfig().setSegmentSizeKb(1);
+        IpcSettings settings = IpcSettings.resolve(config, 1L << 30, 1, 1L << 30);
+        IpcCommand<byte[], Boolean> oversized =
+                IpcCommand.single(IpcMessage.LEASE, byte[].class, Boolean.class);
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                JobProcessChannel channel =
+                        new JobProcessChannel(
+                                serializer,
+                                input,
+                                OutputStream.nullOutputStream(),
+                                error -> {},
+                                settings)) {
+            channel.start(handlers -> {});
+            assertTrue(channel.request(oversized, new byte[1025]).isCompletedExceptionally());
+            assertEquals(0, channel.outboundBytes());
+            assertEquals(0, channel.pendingRequests());
+            assertFalse(channel.request(TaskCommands.LEASE).isDone());
+        }
+    }
+
+    @Test
+    void controlBacklogLeavesRoomForOneRenewalWithoutIncreasingTheLimit() throws Exception {
+        EngineConfig config = new EngineConfig();
+        config.getJobProcessIpcConfig().setMaxPendingRequests(100);
+        config.setWorkerLoadMaxIpcPendingRatio(0.5);
+        IpcSettings settings = IpcSettings.resolve(config, 1L << 30, 1, 1L << 30);
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                JobProcessChannel channel =
+                        new JobProcessChannel(
+                                serializer,
+                                input,
+                                OutputStream.nullOutputStream(),
+                                error -> {},
+                                settings)) {
+            channel.start(handlers -> {});
+            for (int i = 0; i < settings.maxPending() - 1; i++) {
                 assertFalse(channel.request(CANCEL).isDone());
+                assertEquals(i >= 49, channel.underPressure());
             }
             assertTrue(channel.request(CANCEL).isCompletedExceptionally());
             CompletableFuture<Boolean> renewal = channel.request(TaskCommands.LEASE);
@@ -728,7 +863,7 @@ class JobProcessChannelTest {
                 JobProcessChannel channel =
                         new JobProcessChannel(serializer, input, output, error -> {})) {
             channel.start(handlers -> {});
-            for (int i = 0; i < PendingRequests.MAX_PENDING; i++) {
+            for (int i = 0; i < IpcSettings.defaults().maxPending(); i++) {
                 ExecutionException failure =
                         assertThrows(
                                 ExecutionException.class,
@@ -778,7 +913,7 @@ class JobProcessChannelTest {
                                 failure -> {})) {
             channel.start(handlers -> {});
             List<CompletableFuture<Long>> ordinary = new ArrayList<>();
-            for (int i = 0; i < PendingRequests.MAX_PENDING; i++) {
+            for (int i = 0; i < IpcSettings.defaults().maxPending(); i++) {
                 CompletableFuture<Long> call = channel.request(INVOKE, 42L);
                 if (call.isCompletedExceptionally()) {
                     break;
@@ -786,7 +921,7 @@ class JobProcessChannelTest {
                 ordinary.add(call);
             }
             assertFalse(ordinary.isEmpty());
-            assertTrue(ordinary.size() < PendingRequests.MAX_PENDING);
+            assertTrue(ordinary.size() < IpcSettings.defaults().maxPending());
             assertTrue(ordinary.get(0).cancel(false));
             assertTrue(channel.request(INVOKE, 42L).isCompletedExceptionally());
             CompletableFuture<Void> checkpoint =

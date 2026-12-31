@@ -493,7 +493,7 @@ seatunnel:
 Master 仍将 slot 分配给父 Worker。作业在该 Worker 上获得第一个 slot 时预留容量，部署首个任务时启动子 JVM。同一作业在该 Worker 上的所有任务组共用这个 JVM。最后一个 slot 释放且检查点回调所需的任务上下文清理完毕后，子 JVM 退出。跨多个 Worker 运行的作业在每个 Worker 上各使用一个子 JVM。子进程通过父 Worker 转发通信，不加入 Hazelcast 集群。
 
 - `job-process-limit` 默认为 `1`，限制每个 Worker 的并发作业数。已预留容量和正在退出的 JVM 也计入上限。达到上限时，即使还有空闲 slot，Worker 也会拒绝新作业的资源申请。
-- `job-process-heap-mb` 默认为 `512` MiB，指定子 JVM 的堆上限。进程数和堆上限都必须是正整数。
+- `job-process-heap-mb` 默认为 `512` MiB，指定子 JVM 的默认堆大小。作业可以通过 `job.process.heap.mb` 覆盖该值，申请不得超过 Worker 的 `job-process-max-heap-mb` 上限。
 - `job-process-max-slots` 默认为 `0`，表示只受 Worker 可用 slot 限制。设为正整数可限制每个作业在该 Worker 上占用的 slot 数。达到上限后，该作业在该 Worker 上不会再启动第二个 JVM。
 
 请为父进程、所有子进程的堆和堆外内存预留空间。堆上限无法限制进程总内存或 CPU。子进程使用 Worker 的操作系统账号运行，请使用可信的连接器。

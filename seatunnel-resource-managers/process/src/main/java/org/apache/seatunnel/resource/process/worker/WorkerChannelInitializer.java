@@ -65,7 +65,9 @@ final class WorkerChannelInitializer implements IpcChannelInitializer {
         WorkerStateHandler state =
                 new WorkerStateHandler(jobId, server.getEngineContext().getStateStores());
 
-        pipeline.addLast(new TaskFlowControlHandler(worker.getHeapBytes()))
+        pipeline.addLast(
+                        new TaskFlowControlHandler(
+                                worker.getHeapBytes(), worker.getChannel().settings()))
                 .addLast(this::checkOwner)
                 .addLast(TaskCommands.LEASE, this::renewLease)
                 .addLast(TaskCommands.MASTER, operations::sendToMaster)

@@ -58,24 +58,29 @@ final class ProcessSlotService extends DefaultSlotService {
      * @param jobId requesting job
      * @param requested resources needed by one task group
      * @param sequence unique identity shared by the request and its slot
+     * @param requestedHeapMb requested job heap or zero for this worker's default
      * @return the slot backed by a process reservation, or null if either resource is unavailable
      */
     @Override
-    protected SlotProfile allocateSlot(long jobId, ResourceProfile requested, String sequence) {
+    protected SlotProfile allocateSlot(
+            long jobId, ResourceProfile requested, String sequence, int requestedHeapMb) {
         SlotProfile existing = findAssignment(sequence);
         if (existing != null) {
             if (existing.getOwnerJobID() != jobId) {
                 throw new IllegalStateException("Slot request already belongs to another job");
             }
+            if (!resources.matchesHeap(jobId, requestedHeapMb)) {
+                throw new IllegalStateException("Slot request changed the job heap");
+            }
             return existing;
         }
-        SlotProfile slot = super.allocateSlot(jobId, requested, sequence);
+        SlotProfile slot = super.allocateSlot(jobId, requested, sequence, requestedHeapMb);
         if (slot == null) {
             return null;
         }
         boolean reserved = false;
         try {
-            reserved = resources.reserveSlot(jobId, slot.getSequence());
+            reserved = resources.reserveSlot(jobId, slot.getSequence(), requestedHeapMb);
             return reserved ? slot : null;
         } finally {
             if (!reserved) {
@@ -87,9 +92,7 @@ final class ProcessSlotService extends DefaultSlotService {
     /** Use the admission sample, including its absence when stale, on load-reporting heartbeats. */
     @Override
     protected WorkerProfile getWorkerProfileWithSystemLoad() {
-        return resources.getEngineConfig().isWorkerLoadEnabled()
-                ? getWorkerProfile()
-                : super.getWorkerProfileWithSystemLoad();
+        return getWorkerProfile();
     }
 
     /** Publishes slot counts and process admission from the same assignment boundary. */

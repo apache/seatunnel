@@ -38,6 +38,7 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     private ResourceProfile resourceProfile;
     private long jobID;
     private String sequence;
+    private int requestedHeapMb;
     private SlotAndWorkerProfile result;
 
     public RequestSlotOperation() {
@@ -53,11 +54,18 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     }
 
     public RequestSlotOperation(long jobID, ResourceProfile resourceProfile, String sequence) {
+        this(jobID, resourceProfile, sequence, 0);
+    }
+
+    /** Only a tracked process request carries the heap shared by this job's slots. */
+    public RequestSlotOperation(
+            long jobID, ResourceProfile resourceProfile, String sequence, int requestedHeapMb) {
         this(
                 sequence == null
                         ? ResourceDataSerializerHook.REQUEST_SLOT_TYPE
                         : ResourceDataSerializerHook.REQUEST_SLOT_WITH_SEQUENCE_TYPE);
         this.sequence = sequence;
+        this.requestedHeapMb = sequence == null ? 0 : requestedHeapMb;
         this.resourceProfile = resourceProfile;
         this.jobID = jobID;
     }
@@ -77,7 +85,7 @@ public class RequestSlotOperation extends TracingOperation implements Identified
             result =
                     sequence == null
                             ? slots.requestSlot(jobID, resourceProfile)
-                            : slots.requestSlot(jobID, resourceProfile, sequence);
+                            : slots.requestSlot(jobID, resourceProfile, sequence, requestedHeapMb);
         }
     }
 
@@ -88,6 +96,7 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         out.writeLong(jobID);
         if (sequence != null) {
             out.writeString(sequence);
+            out.writeInt(requestedHeapMb);
         }
     }
 
@@ -103,6 +112,10 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         jobID = in.readLong();
         if (typeId == ResourceDataSerializerHook.REQUEST_SLOT_WITH_SEQUENCE_TYPE) {
             sequence = in.readString();
+            requestedHeapMb = in.readInt();
+            if (requestedHeapMb < 0) {
+                throw new IOException("Negative heap request for job " + jobID);
+            }
             if (sequence == null || sequence.isEmpty()) {
                 throw new IOException("Missing slot request sequence for job " + jobID);
             }

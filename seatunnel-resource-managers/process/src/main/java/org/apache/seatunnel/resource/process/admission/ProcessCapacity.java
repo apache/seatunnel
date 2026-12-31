@@ -23,17 +23,27 @@ import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.Work
 public final class ProcessCapacity {
     private final int processes;
     private final int starts;
-    private final long memory;
+    private final long remainingBytes;
+    private final long requiredBytes;
 
-    public ProcessCapacity(int processes, int starts, long memory) {
+    public ProcessCapacity(int processes, int starts, long remainingBytes, long requiredBytes) {
         this.processes = processes;
         this.starts = starts;
-        this.memory = memory;
+        this.remainingBytes = remainingBytes;
+        this.requiredBytes = requiredBytes;
+    }
+
+    public int availableStarts() {
+        return Math.max(0, Math.min(processes, starts));
+    }
+
+    public long remainingBytes() {
+        return Math.max(0, remainingBytes);
     }
 
     /** Additional jobs that can start concurrently with the current reservations. */
     public int available() {
-        return (int) Math.max(0, Math.min(memory, Math.min(processes, starts)));
+        return (int) Math.min(remainingBytes() / requiredBytes, availableStarts());
     }
 
     /** Returns the first exhausted resource for the worker diagnostic view. */
@@ -44,7 +54,7 @@ public final class ProcessCapacity {
         if (starts <= 0) {
             return WorkerServerConfigOptions.JOB_PROCESS_MAX_CONCURRENT_STARTS.key();
         }
-        if (memory <= 0) {
+        if (remainingBytes < requiredBytes) {
             return "insufficient memory";
         }
         return null;

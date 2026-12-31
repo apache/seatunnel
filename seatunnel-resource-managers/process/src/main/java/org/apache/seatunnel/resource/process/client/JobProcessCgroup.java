@@ -88,15 +88,11 @@ public final class JobProcessCgroup {
                         "Expected a writable cgroup v2 subtree with cpu and memory enabled");
             }
             JobProcessCgroup limits = new JobProcessCgroup(root, cpu, memory);
-            if (config.isWorkerLoadEnabled()
-                    || config.getJobProcessTotalMemoryMb() > 0
-                    || config.getJobProcessTotalCpuMillis() > 0) {
-                try (Stream<Path> entries = Files.list(root)) {
-                    entries.filter(entry -> entry.getFileName().toString().startsWith("seatunnel-"))
-                            .forEach(limits.prior::add);
-                }
-                limits.checkPriorGenerations();
+            try (Stream<Path> entries = Files.list(root)) {
+                entries.filter(entry -> entry.getFileName().toString().startsWith("seatunnel-"))
+                        .forEach(limits.prior::add);
             }
+            limits.checkPriorGenerations();
             return Optional.of(limits);
         } catch (IOException e) {
             throw new IllegalArgumentException(

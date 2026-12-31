@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfi
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageMode;
 import org.apache.seatunnel.engine.common.config.server.CoordinatorServiceConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.common.config.server.JobProcessIpcConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
@@ -246,6 +247,10 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     .key()
                     .equals(name)) {
                 engineConfig.setJobProcessMaxSlots(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.IPC.key().equals(name)) {
+                parseJobProcessIpc(engineConfig.getJobProcessIpcConfig(), node);
+            } else if (JobProcessIpcConfig.FLOW_CONTROL.key().equals(name)) {
+                parseJobProcessFlowControl(engineConfig.getJobProcessIpcConfig(), node);
             } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_PROTECTION
                     .key()
                     .equals(name)) {
@@ -800,10 +805,35 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
     private void parseWorkerLoadProtection(EngineConfig config, Node parent) {
         for (Node node : childElements(parent)) {
             String name = cleanNodeName(node);
-            if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_ENABLED
+            if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_SAMPLE_INTERVAL_MS
                     .key()
                     .equals(name)) {
-                config.setWorkerLoadEnabled(getBooleanValue(getTextContent(node)));
+                config.setWorkerLoadSampleIntervalMs(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_SAMPLE_AGE_MS
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxSampleAgeMs(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_GC_TIME_MS
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxGcTimeMs(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_OVERLOAD_SAMPLES
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadOverloadSamples(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_RECOVERY_SAMPLES
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadRecoverySamples(getIntegerValue(name, getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions
+                    .WORKER_LOAD_MAX_IPC_PENDING_RATIO
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxIpcPendingRatio(Double.parseDouble(getTextContent(node)));
+            } else if (ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_IPC_BYTE_USAGE
+                    .key()
+                    .equals(name)) {
+                config.setWorkerLoadMaxIpcByteUsage(Double.parseDouble(getTextContent(node)));
             } else if (ServerConfigOptions.WorkerServerConfigOptions
                     .WORKER_LOAD_MAX_SYSTEM_CPU_USAGE
                     .key()
@@ -836,6 +866,66 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                                         .key()
                                 + " option "
                                 + name);
+            }
+        }
+    }
+
+    private void parseJobProcessIpc(JobProcessIpcConfig config, Node parent) {
+        for (Node node : childElements(parent)) {
+            String name = cleanNodeName(node);
+            if (JobProcessIpcConfig.HEAP_RATIO.key().equals(name)) {
+                config.setHeapRatio(Double.parseDouble(getTextContent(node)));
+            } else if (JobProcessIpcConfig.CHILD_HEAP_RATIO.key().equals(name)) {
+                config.setChildHeapRatio(Double.parseDouble(getTextContent(node)));
+            } else if (JobProcessIpcConfig.MAX_MESSAGE_SIZE_MB.key().equals(name)) {
+                config.setMaxMessageSizeMb(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.SEGMENT_SIZE_KB.key().equals(name)) {
+                config.setSegmentSizeKb(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.MAX_PENDING_REQUESTS.key().equals(name)) {
+                config.setMaxPendingRequests(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.ORDINARY_INFLIGHT_MB.key().equals(name)) {
+                config.setOrdinaryInflightMb(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.CHECKPOINT_INFLIGHT_MB.key().equals(name)) {
+                config.setCheckpointInflightMb(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.CONTROL_INFLIGHT_MB.key().equals(name)) {
+                config.setControlInflightMb(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.RESERVED_CONTROL_REQUESTS.key().equals(name)) {
+                config.setReservedControlRequests(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.RESERVED_CHECKPOINT_REQUESTS.key().equals(name)) {
+                config.setReservedCheckpointRequests(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.REQUEST_TIMEOUT_MS.key().equals(name)) {
+                config.setRequestTimeoutMs(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.CHECKPOINT_BYTE_WAIT_TIMEOUT_MS.key().equals(name)) {
+                config.setCheckpointByteWaitTimeoutMs(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.HANDLER_THREADS.key().equals(name)) {
+                config.setHandlerThreads(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.CHECKPOINT_HANDLER_THREADS.key().equals(name)) {
+                config.setCheckpointHandlerThreads(getIntegerValue(name, getTextContent(node)));
+            } else {
+                throw new IllegalArgumentException(
+                        "Unknown " + JobProcessIpcConfig.IPC.key() + " option " + name);
+            }
+        }
+    }
+
+    private void parseJobProcessFlowControl(JobProcessIpcConfig config, Node parent) {
+        for (Node node : childElements(parent)) {
+            String name = cleanNodeName(node);
+            if (JobProcessIpcConfig.MAX_CONCURRENT_SPLIT_REQUESTS.key().equals(name)) {
+                config.setMaxConcurrentSplitRequests(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.MAX_CONCURRENT_BARRIERS.key().equals(name)) {
+                config.setMaxConcurrentBarriers(getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.MAX_CONCURRENT_CHECKPOINT_CALLBACKS.key().equals(name)) {
+                config.setMaxConcurrentCheckpointCallbacks(
+                        getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.MAX_CONCURRENT_LIFECYCLE_REQUESTS.key().equals(name)) {
+                config.setMaxConcurrentLifecycleRequests(
+                        getIntegerValue(name, getTextContent(node)));
+            } else if (JobProcessIpcConfig.RESERVED_NESTED_HANDLERS.key().equals(name)) {
+                config.setReservedNestedHandlers(getIntegerValue(name, getTextContent(node)));
+            } else {
+                throw new IllegalArgumentException(
+                        "Unknown " + JobProcessIpcConfig.FLOW_CONTROL.key() + " option " + name);
             }
         }
     }

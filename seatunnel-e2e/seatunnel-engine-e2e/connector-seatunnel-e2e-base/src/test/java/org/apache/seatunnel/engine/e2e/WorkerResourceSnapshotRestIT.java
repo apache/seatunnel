@@ -319,12 +319,13 @@ public class WorkerResourceSnapshotRestIT {
             SlotAndWorkerProfile first =
                     NodeEngineUtil.<SlotAndWorkerProfile>sendOperationToMemberNode(
                                     master.node.getNodeEngine(),
-                                    new RequestSlotOperation(91L, new ResourceProfile(), sequence),
+                                    new RequestSlotOperation(
+                                            91L, new ResourceProfile(), sequence, 192),
                                     owner.getCluster().getLocalMember().getAddress())
                             .get(30, TimeUnit.SECONDS);
             Assertions.assertNotNull(first.getSlotProfile());
             Assertions.assertEquals(sequence, first.getSlotProfile().getSequence());
-            Assertions.assertTrue(first.getWorkerProfile().accepts(91L));
+            Assertions.assertTrue(first.getWorkerProfile().accepts(91L, 192));
             Assertions.assertFalse(first.getWorkerProfile().accepts(92L));
             SeaTunnelServer server =
                     owner.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
@@ -337,13 +338,26 @@ public class WorkerResourceSnapshotRestIT {
             Assertions.assertEquals(
                     WorkerServerConfigOptions.JOB_PROCESS_LIMIT.key(),
                     admission.get("reason").asString());
+            long reserved = Long.parseLong(admission.get("ipcReservedBytes").asString());
+            Assertions.assertTrue(reserved > 0);
+            Assertions.assertTrue(reserved <= (192L << 20));
+            Assertions.assertTrue(
+                    reserved <= Long.parseLong(admission.get("ipcBudgetBytes").asString()));
+            Assertions.assertNull(
+                    server.getSlotService()
+                            .requestSlot(91L, new ResourceProfile(), "conflict", 256)
+                            .getSlotProfile());
             // Occupy the other fixed slot so that the next grant must reuse the first slot ID.
             SlotAndWorkerProfile sibling =
-                    server.getSlotService().requestSlot(91L, new ResourceProfile());
+                    server.getSlotService().requestSlot(91L, new ResourceProfile(), "sibling", 192);
             Assertions.assertNotNull(sibling.getSlotProfile());
+            Assertions.assertEquals(
+                    Long.toString(reserved),
+                    sibling.getWorkerProfile().processSummary().get("ipcReservedBytes"));
             server.getSlotService().releaseSlot(91L, first.getSlotProfile());
             SlotAndWorkerProfile replacement =
-                    server.getSlotService().requestSlot(91L, new ResourceProfile());
+                    server.getSlotService()
+                            .requestSlot(91L, new ResourceProfile(), "replacement", 192);
             Assertions.assertNotNull(replacement.getSlotProfile());
             Assertions.assertEquals(
                     first.getSlotProfile().getSlotID(), replacement.getSlotProfile().getSlotID());
@@ -883,7 +897,6 @@ public class WorkerResourceSnapshotRestIT {
             config.getEngineConfig()
                     .getSlotServiceConfig()
                     .setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
-            config.getEngineConfig().setWorkerLoadEnabled(true);
             config.getEngineConfig().setWorkerLoadMinAvailableMemoryMb(Integer.MAX_VALUE);
             blocked = SeaTunnelServerStarter.createWorkerHazelcastInstance(config);
             String address = blocked.getCluster().getLocalMember().getAddress().toString();

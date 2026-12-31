@@ -17,13 +17,13 @@
 
 package org.apache.seatunnel.resource.process.ipc.codec;
 
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcInboundHandler;
 import org.apache.seatunnel.resource.process.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcMessage;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcReply;
-import org.apache.seatunnel.resource.process.ipc.protocol.TrafficClass;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
 
@@ -39,22 +39,33 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
     }
 
     private final InternalSerializationService serializer;
-    private final Semaphore inboundBytes =
-            new Semaphore(
-                    TrafficClass.ORDINARY.maxBytes
-                            + TrafficClass.CHECKPOINT.maxBytes
-                            + TrafficClass.CONTROL.maxBytes
-                            + TrafficClass.LEASE.maxBytes);
+    private final IpcSettings settings;
+    private final Semaphore inboundBytes;
 
     public IpcFrameDecoder(InternalSerializationService serializer) {
+        this(serializer, IpcSettings.defaults());
+    }
+
+    public IpcFrameDecoder(InternalSerializationService serializer, IpcSettings settings) {
         this.serializer = serializer;
+        this.settings = settings;
+        this.inboundBytes = new Semaphore(settings.inboundLimit());
+    }
+
+    public int usedBytes() {
+        return settings.inboundLimit() - inboundBytes.availablePermits();
+    }
+
+    public boolean underPressure() {
+        return usedBytes() >= settings.inboundLimit() * settings.byteRatio();
     }
 
     /** Decodes exactly one frame on the transport reader and transfers ownership downstream. */
     @Override
     public IpcReply<?> channelRead(IpcChannelHandlerContext ctx, DataInputStream message)
             throws Exception {
-        return ctx.fireChannelRead(read(message, IpcFrameHeader.readFrom(message), ctx));
+        return ctx.fireChannelRead(
+                read(message, IpcFrameHeader.readFrom(message, settings.maxMessageBytes()), ctx));
     }
 
     /**
@@ -68,7 +79,7 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
      * @throws IOException if the frame is malformed, incomplete or exceeds the inbound budget
      */
     public InboundFrame read(DataInputStream input) throws IOException {
-        return read(input, IpcFrameHeader.readFrom(input), null);
+        return read(input, IpcFrameHeader.readFrom(input, settings.maxMessageBytes()), null);
     }
 
     private InboundFrame read(
@@ -79,14 +90,13 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
         }
         try {
             byte[] payload = new byte[header.length];
-            for (int offset = 0; offset < header.length; offset += IpcFrameHeader.SEGMENT_BYTES) {
+            for (int offset = 0; offset < header.length; ) {
                 if (offset != 0) {
                     readBoundary(input, ctx);
                 }
-                input.readFully(
-                        payload,
-                        offset,
-                        Math.min(header.length - offset, IpcFrameHeader.SEGMENT_BYTES));
+                int length = Math.min(header.length - offset, settings.segmentBytes());
+                input.readFully(payload, offset, length);
+                offset += length;
             }
             return new InboundFrame(
                     header, serializer.createObjectDataInput(payload), inboundBytes);
@@ -106,8 +116,8 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
         if (marker != IpcFrameHeader.INTERLEAVED_FRAME || ctx == null) {
             throw new IOException("Invalid IPC segment boundary " + marker);
         }
-        IpcFrameHeader header = IpcFrameHeader.readFrom(input);
-        if (header.length > IpcFrameHeader.SEGMENT_BYTES
+        IpcFrameHeader header = IpcFrameHeader.readFrom(input, settings.maxMessageBytes());
+        if (header.length > settings.segmentBytes()
                 || (header.type != IpcMessage.LEASE && !header.type.isReply())) {
             throw new IOException("Invalid interleaved IPC frame " + header.type);
         }

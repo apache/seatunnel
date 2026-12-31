@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
 import org.apache.seatunnel.resource.process.task.message.TaskMetricsReport;
 import org.apache.seatunnel.resource.process.worker.TaskIpcAdapter;
@@ -50,6 +51,8 @@ import java.util.concurrent.TimeUnit;
 final class JobAllocation implements TaskIpcListener {
     static final Duration CLEANUP_GRACE = Duration.ofSeconds(30);
     final long id;
+    final int heapMb;
+    final IpcSettings ipc;
 
     /**
      * Shared by concurrent deployments. Completed only after the child acknowledges this job's ID,
@@ -82,7 +85,15 @@ final class JobAllocation implements TaskIpcListener {
     private boolean retiring;
     private String cleanupTimeout;
 
-    JobAllocation(long id, int maxSlots, TaskGroupReports reports, WorkerOwnership ownership) {
+    JobAllocation(
+            long id,
+            int maxSlots,
+            TaskGroupReports reports,
+            WorkerOwnership ownership,
+            int heapMb,
+            IpcSettings ipc) {
+        this.heapMb = heapMb;
+        this.ipc = ipc;
         this.ownership = ownership;
         this.id = id;
         this.maxSlots = maxSlots;

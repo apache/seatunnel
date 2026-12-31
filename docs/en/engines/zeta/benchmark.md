@@ -224,6 +224,41 @@ java -jar seatunnel-benchmarks/target/benchmarks.jar \
 Change one workload parameter at a time when exploring its effect. Keep the selector, parameters,
 thread count, JDK, and JVM settings identical when comparing revisions.
 
+### Job Process IPC and Admission
+
+`JobProcessIpcBenchmark` runs the executor side in the JMH fork and starts a peer JVM for the
+worker side. Both have a 2 GiB heap limit. They use the production IPC channel and transport
+with synthetic handlers. Process startup, the handshake and payload generation happen before
+measurement. Each data RPC includes serialization, transfer and a CRC32 check at the peer.
+
+```bash
+JAR=seatunnel-benchmarks/target/benchmarks.jar
+java -jar "$JAR" 'JobProcessIpcBenchmark.ipc(RoundTrip|NestedCall)$' \
+  -t 8 -p messageBytes=1024,65536 -bm sample -tu us -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.(checkpointTransfer|leaseDuringCheckpoint)$' \
+  -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -foe true
+java -jar "$JAR" ProcessAdmissionBenchmark -p activeJobs=1,10,50,100 -foe true
+```
+
+| Method | What one operation measures |
+| --- | --- |
+| `ipcRoundTrip` | Send `messageBytes` and receive its checksum. All caller threads share a channel. |
+| `ipcNestedCall` | The peer sends a callback over the same channel and waits for its reply before returning the outer result. |
+| `checkpointTransfer` | Send a checkpoint payload and wait for its checksum. Multiply ops/s by `checkpointMiB` to obtain payload MiB/s. |
+| `leaseDuringCheckpoint` | Queue a lease behind the first checkpoint segment and time the wait for its acknowledgement in µs. |
+| `processAdmission` / `processReuse` | Time the worker's eligibility check for a new job or an existing job with a free slot in ns. |
+
+Omit `-bm sample -tu us` for RPC throughput. Keep `-t 1` for checkpoint runs and choose a payload
+larger than one segment. To reproduce contention, the benchmark holds the writer just before its
+first full segment, queues the lease and releases the writer. It drains and verifies the checkpoint
+outside the lease timer. The `segmentKiB` parameter maps to `segment-size-kb` on both endpoints.
+Compare renewal p99 with payload MiB/s when tuning this value. These measurements exclude storage
+and cluster coordination.
+
+`ProcessAdmissionBenchmark` prepares `activeJobs` allocations and samples worker load once before
+timing. Each decision uses the same reservations and a 128 MiB heap request. No job JVMs start.
+A rejection or an invalid IPC reply fails the benchmark.
+
 ## Performance Diagnostics and Comparison
 
 ### Compare a PR
