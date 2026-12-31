@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.api.table.factory;
 
+import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
+
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.common.PluginIdentifier;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
@@ -54,12 +56,14 @@ import scala.Tuple2;
 
 import java.io.Serializable;
 import java.net.URL;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -459,7 +463,41 @@ public final class FactoryUtil {
         TableTransformFactoryContext context =
                 new TableTransformFactoryContext(catalogTables, options, classLoader);
         ConfigValidator.of(context.getOptions()).validate(factory.optionRule());
-        return factory.createTransform(context).createTransform();
+        SeaTunnelTransform<?> transform = factory.createTransform(context).createTransform();
+        checkProducedCatalogTables(factoryIdentifier, transform.getProducedCatalogTables());
+        return transform;
+    }
+
+    /**
+     * Rejects a transform output whose field names are blank or repeated. Downstream lookups by
+     * name can only reach the first of two equally named columns, so the job would otherwise fail
+     * at the sink, or silently drop a value, long after the transform produced it. Engines that
+     * create a transform without {@link #createAndPrepareMultiTableTransform} call this directly.
+     */
+    public static void checkProducedCatalogTables(
+            String factoryIdentifier, List<CatalogTable> producedCatalogTables) {
+        if (producedCatalogTables == null) {
+            return;
+        }
+        for (CatalogTable catalogTable : producedCatalogTables) {
+            Set<String> seen = new HashSet<>();
+            for (String fieldName : catalogTable.getTableSchema().getFieldNames()) {
+                if (StringUtils.isBlank(fieldName)) {
+                    throw new FactoryException(
+                            String.format(
+                                    "Transform '%s' produced table %s with an empty field name",
+                                    factoryIdentifier, catalogTable.getTablePath().getFullName()));
+                }
+                if (!seen.add(fieldName)) {
+                    throw new FactoryException(
+                            String.format(
+                                    "Transform '%s' produced table %s with duplicate field '%s'. Output field names must be unique within a table",
+                                    factoryIdentifier,
+                                    catalogTable.getTablePath().getFullName(),
+                                    fieldName));
+                }
+            }
+        }
     }
 
     private static <T extends Factory> boolean isFallback(
