@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.translation.spark.sink.write;
 
-import org.apache.seatunnel.api.sink.DirtyDataAwareSinkWriter;
 import org.apache.seatunnel.api.sink.MultiTableResourceManager;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
@@ -30,15 +29,13 @@ import org.apache.spark.sql.catalyst.InternalRow;
 import org.apache.spark.sql.connector.write.DataWriter;
 import org.apache.spark.sql.connector.write.WriterCommitMessage;
 
-import lombok.extern.slf4j.Slf4j;
-
 import javax.annotation.Nullable;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.Optional;
 
-@Slf4j
 public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter<InternalRow> {
 
     protected final SinkWriter<SeaTunnelRow, CommitInfoT, StateT> sinkWriter;
@@ -46,6 +43,7 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
     @Nullable protected final SinkCommitter<CommitInfoT> sinkCommitter;
     protected CommitInfoT latestCommitInfoT;
     protected long epochId;
+    private boolean closed;
     protected volatile MultiTableResourceManager resourceManager;
 
     private final MultiTableManager multiTableManager;
@@ -80,6 +78,7 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
 
     @Override
     public WriterCommitMessage commit() throws IOException {
+        sinkWriter.finish();
         Optional<CommitInfoT> commitInfoTOptional = sinkWriter.prepareCommit(epochId);
         commitInfoTOptional.ifPresent(commitInfoT -> latestCommitInfoT = commitInfoT);
         sinkWriter.snapshotState(epochId++);
@@ -92,51 +91,52 @@ public class SeaTunnelSparkDataWriter<CommitInfoT, StateT> implements DataWriter
         }
         SeaTunnelSparkWriterCommitMessage<CommitInfoT> seaTunnelSparkWriterCommitMessage =
                 new SeaTunnelSparkWriterCommitMessage<>(latestCommitInfoT);
-        latestCommitInfoT = null;
-        sinkWriter.close();
-        context.getEventListener().onEvent(new WriterCloseEvent());
-        try {
-            if (resourceManager != null) {
-                resourceManager.close();
-            }
-        } catch (Throwable e) {
-            log.error("close resourceManager error", e);
-        }
+        cleanCommitInfo();
+        closeResources();
         return seaTunnelSparkWriterCommitMessage;
     }
 
     @Override
     public void abort() throws IOException {
-        Throwable abortFailure = null;
-        try {
+        try (Closeable cleanup = this::closeResources;
+                Closeable rollback = this::abortCommitter) {
             sinkWriter.abortPrepare();
-        } catch (Throwable e) {
-            abortFailure = e;
-            throw e;
-        } finally {
-            CommitInfoT commitInfo = latestCommitInfoT;
-            latestCommitInfoT = null;
-            if (sinkCommitter != null) {
-                try {
-                    sinkCommitter.abort(
-                            commitInfo == null
-                                    ? Collections.emptyList()
-                                    : Collections.singletonList(commitInfo));
-                } catch (Throwable e) {
-                    if (abortFailure != null) {
-                        abortFailure.addSuppressed(e);
-                    } else {
-                        throw e;
-                    }
-                }
-            }
         }
+    }
+
+    private void abortCommitter() throws IOException {
+        CommitInfoT commitInfo = latestCommitInfoT;
+        cleanCommitInfo();
+        if (sinkCommitter != null) {
+            sinkCommitter.abort(
+                    commitInfo == null
+                            ? Collections.emptyList()
+                            : Collections.singletonList(commitInfo));
+        }
+    }
+
+    private void closeResources() throws IOException {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        try (Closeable cleanup =
+                () -> {
+                    if (resourceManager != null) {
+                        resourceManager.close();
+                    }
+                }) {
+            sinkWriter.close();
+            context.getEventListener().onEvent(new WriterCloseEvent());
+        }
+    }
+
+    private void cleanCommitInfo() {
+        latestCommitInfoT = null;
     }
 
     @Override
     public void close() throws IOException {
-        if (sinkWriter instanceof DirtyDataAwareSinkWriter) {
-            ((DirtyDataAwareSinkWriter<?, ?, ?>) sinkWriter).closeCollector();
-        }
+        closeResources();
     }
 }

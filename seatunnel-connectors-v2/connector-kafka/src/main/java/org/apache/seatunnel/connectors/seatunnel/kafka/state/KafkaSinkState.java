@@ -32,4 +32,14 @@ public class KafkaSinkState implements Serializable {
     private final String transactionIdPrefix;
     private final long checkpointId;
     private final Properties kafkaProperties;
+    // Absent in older checkpoints; null preserves the pre-merge state format's behavior.
+    private final byte[] pendingCanalUpdate;
+
+    public KafkaSinkState(
+            String transactionId,
+            String transactionIdPrefix,
+            long checkpointId,
+            Properties kafkaProperties) {
+        this(transactionId, transactionIdPrefix, checkpointId, kafkaProperties, null);
+    }
 }

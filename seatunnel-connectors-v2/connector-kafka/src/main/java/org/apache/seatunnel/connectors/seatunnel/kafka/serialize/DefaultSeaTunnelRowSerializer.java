@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.serialize;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.SerializationSchema;
+import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -61,6 +62,7 @@ import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseCo
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseConstants.VALUE;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseOptions.PROTOBUF_MESSAGE_NAME;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseOptions.PROTOBUF_SCHEMA;
+import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.MERGE_UPDATE_EVENT;
 
 @RequiredArgsConstructor
 public class DefaultSeaTunnelRowSerializer implements SeaTunnelRowSerializer {
@@ -296,7 +298,24 @@ public class DefaultSeaTunnelRowSerializer implements SeaTunnelRowSerializer {
                 createKeyRowExtractor(keyType, rowType);
         SerializationSchema serializationSchema =
                 createSerializationSchema(keyType, format, delimiter, true, pluginConfig);
-        return row -> serializationSchema.serialize(keyRowExtractor.apply(row));
+        boolean mergeCanalUpdates =
+                MessageFormat.CANAL_JSON.equals(format)
+                        && pluginConfig != null
+                        && Boolean.TRUE.equals(pluginConfig.get(MERGE_UPDATE_EVENT));
+        return row -> {
+            SeaTunnelRow keyRow = keyRowExtractor.apply(row);
+            if (mergeCanalUpdates) {
+                for (int i = 0; i < keyType.getTotalFields(); i++) {
+                    if (keyRow.isNullAt(i)) {
+                        throw new IllegalArgumentException(
+                                "merge_update_event requires non-null partition_key_fields");
+                    }
+                }
+                // Keep Kafka key bytes stable across INSERT/DELETE/UPDATE for the same source key.
+                keyRow.setRowKind(RowKind.INSERT);
+            }
+            return serializationSchema.serialize(keyRow);
+        };
     }
 
     private static Function<SeaTunnelRow, byte[]> keyExtractor(SeaTunnelRowType rowType) {
@@ -404,18 +423,7 @@ public class DefaultSeaTunnelRowSerializer implements SeaTunnelRowSerializer {
         for (int i = 0; i < valueType.getTotalFields(); i++) {
             valueIndex[i] = rowType.indexOf(valueType.getFieldName(i));
         }
-        return row -> {
-            Object[] fields = new Object[valueType.getTotalFields()];
-            for (int i = 0; i < valueIndex.length; i++) {
-                fields[i] = row.getField(valueIndex[i]);
-            }
-
-            SeaTunnelRow newRow = new SeaTunnelRow(fields);
-            newRow.setRowKind(row.getRowKind());
-            newRow.setTableId(row.getTableId());
-
-            return newRow;
-        };
+        return row -> row.copy(valueIndex);
     }
 
     private static SerializationSchema createSerializationSchema(

@@ -12,7 +12,7 @@ SeaTunnel 能够解析 Canal 的 JSON 消息，并将其转化为 INSERT/UPDATE/
         数据库的实时物化视图
         关联维度数据库的变更历史，等等。
 
-SeaTunnel 还支持将 SeaTunnel 中的 INSERT/UPDATE/DELETE 消息编码为 Canal JSON 消息，并将其发送到类似 Kafka 这样的存储中。然而，目前 SeaTunnel 无法将 UPDATE_BEFORE 和 UPDATE_AFTER 合并为一个单一的UPDATE消息。因此，SeaTunnel将 UPDATE_BEFORE 和 UPDATE_AFTER 编码为 Canal的 DELETE 和 INSERT 消息来进行
+SeaTunnel 默认将 UPDATE_BEFORE 和 UPDATE_AFTER 编码为 Canal DELETE 和 INSERT 消息。[Kafka Sink](../sink/Kafka.md#合并更新事件) 可通过 `merge_update_event = true` 将相邻匹配的前后镜像合并为一条 UPDATE；必须配置身份字段并保持文档要求的事件顺序。
 
 ## 限制
 

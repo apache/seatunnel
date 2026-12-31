@@ -29,15 +29,13 @@ import org.apache.spark.sql.catalyst.InternalRow;
 import org.apache.spark.sql.sources.v2.writer.DataWriter;
 import org.apache.spark.sql.sources.v2.writer.WriterCommitMessage;
 
-import lombok.extern.slf4j.Slf4j;
-
 import javax.annotation.Nullable;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.Optional;
 
-@Slf4j
 public class SparkDataWriter<CommitInfoT, StateT> implements DataWriter<InternalRow> {
 
     protected final SinkWriter<SeaTunnelRow, CommitInfoT, StateT> sinkWriter;
@@ -45,6 +43,7 @@ public class SparkDataWriter<CommitInfoT, StateT> implements DataWriter<Internal
     @Nullable protected final SinkCommitter<CommitInfoT> sinkCommitter;
     protected CommitInfoT latestCommitInfoT;
     protected long epochId;
+    private boolean closed;
     protected volatile MultiTableResourceManager resourceManager;
 
     private final MultiTableManager multiTableManager;
@@ -87,6 +86,7 @@ public class SparkDataWriter<CommitInfoT, StateT> implements DataWriter<Internal
         // 2. commit fails
         //   2.1. We have the commit info, we need to execute the sinkCommitter#abort to rollback
         // the transaction.
+        sinkWriter.finish();
         Optional<CommitInfoT> commitInfoTOptional = sinkWriter.prepareCommit(epochId);
         commitInfoTOptional.ifPresent(commitInfoT -> latestCommitInfoT = commitInfoT);
         sinkWriter.snapshotState(epochId++);
@@ -99,44 +99,47 @@ public class SparkDataWriter<CommitInfoT, StateT> implements DataWriter<Internal
         }
         SparkWriterCommitMessage<CommitInfoT> sparkWriterCommitMessage =
                 new SparkWriterCommitMessage<>(latestCommitInfoT);
-        latestCommitInfoT = null;
-        sinkWriter.close();
-        context.getEventListener().onEvent(new WriterCloseEvent());
-        try {
-            if (resourceManager != null) {
-                resourceManager.close();
-            }
-        } catch (Throwable e) {
-            log.error("close resourceManager error", e);
-        }
+        cleanCommitInfo();
+        closeResources();
         return sparkWriterCommitMessage;
     }
 
     @Override
     public void abort() throws IOException {
-        Throwable abortFailure = null;
-        try {
+        try (Closeable cleanup = this::closeResources;
+                Closeable rollback = this::abortCommitter) {
             sinkWriter.abortPrepare();
-        } catch (Throwable e) {
-            abortFailure = e;
-            throw e;
-        } finally {
-            CommitInfoT commitInfo = latestCommitInfoT;
-            latestCommitInfoT = null;
-            if (sinkCommitter != null) {
-                try {
-                    sinkCommitter.abort(
-                            commitInfo == null
-                                    ? Collections.emptyList()
-                                    : Collections.singletonList(commitInfo));
-                } catch (Throwable e) {
-                    if (abortFailure != null) {
-                        abortFailure.addSuppressed(e);
-                    } else {
-                        throw e;
-                    }
-                }
-            }
         }
+    }
+
+    private void abortCommitter() throws IOException {
+        CommitInfoT commitInfo = latestCommitInfoT;
+        cleanCommitInfo();
+        if (sinkCommitter != null) {
+            sinkCommitter.abort(
+                    commitInfo == null
+                            ? Collections.emptyList()
+                            : Collections.singletonList(commitInfo));
+        }
+    }
+
+    private void closeResources() throws IOException {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        try (Closeable cleanup =
+                () -> {
+                    if (resourceManager != null) {
+                        resourceManager.close();
+                    }
+                }) {
+            sinkWriter.close();
+            context.getEventListener().onEvent(new WriterCloseEvent());
+        }
+    }
+
+    private void cleanCommitInfo() {
+        latestCommitInfoT = null;
     }
 }

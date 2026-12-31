@@ -22,7 +22,6 @@ import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.connectors.seatunnel.kafka.KafkaClientUtils;
 import org.apache.seatunnel.connectors.seatunnel.kafka.state.KafkaCommitInfo;
 
-import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 
 import lombok.extern.slf4j.Slf4j;
@@ -33,64 +32,56 @@ import java.util.Properties;
 @Slf4j
 public class KafkaSinkCommitter implements SinkCommitter<KafkaCommitInfo> {
 
-    private final ReadonlyConfig pluginConfig;
+    public KafkaSinkCommitter(ReadonlyConfig pluginConfig) {}
 
-    private KafkaInternalProducer<?, ?> kafkaProducer;
-
-    public KafkaSinkCommitter(ReadonlyConfig pluginConfig) {
-        this.pluginConfig = pluginConfig;
-    }
-
+    /**
+     * Commits the batch under the connector classloader and releases its producer on every outcome.
+     */
     @Override
     public List<KafkaCommitInfo> commit(List<KafkaCommitInfo> commitInfos) {
-        if (commitInfos.isEmpty()) {
-            return commitInfos;
-        }
-        for (KafkaCommitInfo commitInfo : commitInfos) {
-            String transactionId = commitInfo.getTransactionId();
-            if (log.isDebugEnabled()) {
-                log.debug("Committing transaction {}, commitInfo {}", transactionId, commitInfo);
-            }
-            KafkaProducer<?, ?> producer = getProducer(commitInfo);
-            producer.commitTransaction();
-            producer.flush();
-        }
-        closeProducer();
+        completeTransactions(commitInfos, false);
         return commitInfos;
     }
 
+    /** Aborts the batch with the same resource and classloader ownership as a successful commit. */
     @Override
     public void abort(List<KafkaCommitInfo> commitInfos) {
+        completeTransactions(commitInfos, true);
+    }
+
+    private void completeTransactions(List<KafkaCommitInfo> commitInfos, boolean abort) {
         if (commitInfos.isEmpty()) {
             return;
         }
-        for (KafkaCommitInfo commitInfo : commitInfos) {
-            KafkaProducer<?, ?> producer = getProducer(commitInfo);
-            producer.abortTransaction();
-        }
-        closeProducer();
-    }
-
-    private KafkaInternalProducer<?, ?> getProducer(KafkaCommitInfo commitInfo) {
-        if (this.kafkaProducer != null) {
-            this.kafkaProducer.setTransactionalId(commitInfo.getTransactionId());
-        } else {
-            Properties kafkaProperties = commitInfo.getKafkaProperties();
-            kafkaProperties.setProperty(
-                    ProducerConfig.TRANSACTIONAL_ID_CONFIG, commitInfo.getTransactionId());
-            kafkaProducer =
-                    new KafkaInternalProducer<>(
-                            commitInfo.getKafkaProperties(), commitInfo.getTransactionId());
-        }
-        kafkaProducer.resumeTransaction(
-                commitInfo.getProducerId(), commitInfo.getEpoch(), commitInfo.isTxnStarted());
-        return kafkaProducer;
-    }
-
-    private void closeProducer() {
-        if (this.kafkaProducer != null) {
-            KafkaClientUtils.runWithConnectorClassLoader(kafkaProducer::close);
-            kafkaProducer = null;
-        }
+        KafkaClientUtils.runWithConnectorClassLoader(
+                () -> {
+                    KafkaCommitInfo first = commitInfos.get(0);
+                    Properties properties = new Properties();
+                    properties.putAll(first.getKafkaProperties());
+                    properties.setProperty(
+                            ProducerConfig.TRANSACTIONAL_ID_CONFIG, first.getTransactionId());
+                    // A producer belongs to this callback, including failures during resume/flush.
+                    // Try-with-resources preserves the transaction failure if close also fails.
+                    try (KafkaInternalProducer<?, ?> producer =
+                            new KafkaInternalProducer<>(properties, first.getTransactionId())) {
+                        for (KafkaCommitInfo info : commitInfos) {
+                            producer.setTransactionalId(info.getTransactionId());
+                            producer.resumeTransaction(
+                                    info.getProducerId(), info.getEpoch(), info.isTxnStarted());
+                            log.debug(
+                                    "Completing Kafka transaction {}, producer {}, epoch {}, abort {}",
+                                    info.getTransactionId(),
+                                    info.getProducerId(),
+                                    info.getEpoch(),
+                                    abort);
+                            if (abort) {
+                                producer.abortTransaction();
+                            } else {
+                                producer.commitTransaction();
+                                producer.flush();
+                            }
+                        }
+                    }
+                });
     }
 }

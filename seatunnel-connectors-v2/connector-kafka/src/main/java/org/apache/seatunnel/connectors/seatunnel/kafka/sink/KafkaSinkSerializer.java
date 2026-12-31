@@ -47,11 +47,14 @@ import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseCo
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseConstants.KEY;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseConstants.TIMESTAMP;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseConstants.VALUE;
+import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.ASSIGN_PARTITIONS;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.DEFAULT_FIELD_DELIMITER;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.FIELD_DELIMITER;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.FORMAT;
+import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.KAFKA_CONFIG;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.KAFKA_HEADERS_FIELDS;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.KAFKA_MESSAGE_VALUE_FIELDS;
+import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.MERGE_UPDATE_EVENT;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.PARTITION;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.PARTITION_KEY_FIELDS;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions.TOPIC;
@@ -66,6 +69,26 @@ final class KafkaSinkSerializer {
     static SeaTunnelRowSerializer<byte[], byte[]> create(
             ReadonlyConfig pluginConfig, SeaTunnelRowType seaTunnelRowType) {
         MessageFormat messageFormat = pluginConfig.get(FORMAT);
+        if (Boolean.TRUE.equals(pluginConfig.get(MERGE_UPDATE_EVENT))) {
+            List<String> keys = pluginConfig.get(PARTITION_KEY_FIELDS);
+            if (messageFormat != MessageFormat.CANAL_JSON || keys == null || keys.isEmpty()) {
+                throw new LocalValidationException(
+                        CommonErrorCode.ILLEGAL_ARGUMENT,
+                        "merge_update_event requires canal_json and nonempty partition_key_fields",
+                        "merge_update_event requires canal_json and nonempty partition_key_fields to identify update pairs");
+            }
+            Map<String, String> kafkaConfig = pluginConfig.get(KAFKA_CONFIG);
+            if (pluginConfig.get(ASSIGN_PARTITIONS) != null
+                    || (kafkaConfig != null
+                            && (kafkaConfig.containsKey("partitioner.class")
+                                    || Boolean.parseBoolean(
+                                            kafkaConfig.get("partitioner.ignore.keys"))))) {
+                throw new LocalValidationException(
+                        CommonErrorCode.ILLEGAL_ARGUMENT,
+                        "merge_update_event requires default key-based Kafka partitioning",
+                        "merge_update_event does not support assign_partitions, partitioner.class or partitioner.ignore.keys=true");
+            }
+        }
         String topic = pluginConfig.get(TOPIC);
         if (topic != null) {
             // Match topicExtractor: only the first template field supplies the runtime topic.

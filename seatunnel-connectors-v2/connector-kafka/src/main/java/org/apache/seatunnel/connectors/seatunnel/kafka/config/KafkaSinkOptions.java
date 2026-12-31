@@ -69,6 +69,13 @@ public class KafkaSinkOptions extends KafkaBaseOptions {
                     .withDescription(
                             "Semantics that can be chosen EXACTLY_ONCE/AT_LEAST_ONCE/NON, default NON.");
 
+    public static final Option<Boolean> MERGE_UPDATE_EVENT =
+            Options.key("merge_update_event")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Requires canal_json and nonempty partition_key_fields identifying source rows. Adjacent matching UPDATE_BEFORE/UPDATE_AFTER pairs become one checkpoint-aware UPDATE event.");
+
     public static final Option<String> TRANSACTION_PREFIX =
             Options.key("transaction_prefix")
                     .stringType()
