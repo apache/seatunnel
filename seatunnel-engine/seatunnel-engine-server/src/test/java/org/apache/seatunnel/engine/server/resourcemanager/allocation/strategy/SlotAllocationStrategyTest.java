@@ -86,6 +86,20 @@ class SlotAllocationStrategyTest {
     }
 
     @Test
+    void slotRatioCountsExistingAssignmentsWhenOnlyOneWorkerIsEligible() {
+        SlotRatioStrategy strategy = new SlotRatioStrategy();
+        when(workerOne.getAssignedSlots()).thenReturn(new SlotProfile[2]);
+        when(workerOne.getUnassignedSlots()).thenReturn(new SlotProfile[2]);
+        when(workerTwo.getAssignedSlots()).thenReturn(new SlotProfile[2]);
+        when(workerTwo.getUnassignedSlots()).thenReturn(new SlotProfile[2]);
+
+        // Worker two can accept requests only after the first placement.
+        assertSame(workerOne, strategy.selectWorker(List.of(workerOne), JOB_ONE).orElseThrow());
+        assertSame(workerTwo, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+        assertEquals(3, strategy.recordedAssignedSlots(JOB_ONE, workerOneAddress));
+    }
+
+    @Test
     void slotRatioResettingOneJobKeepsAnotherJobsCounters() {
         SlotRatioStrategy strategy = new SlotRatioStrategy();
         assertSame(workerOne, strategy.selectWorker(workers, JOB_TWO).orElseThrow());
