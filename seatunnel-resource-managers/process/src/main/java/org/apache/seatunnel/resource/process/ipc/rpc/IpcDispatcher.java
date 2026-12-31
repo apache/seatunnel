@@ -125,7 +125,7 @@ public final class IpcDispatcher implements IpcFrameHandler {
             frame.close();
             ctx.write(
                     new IpcReply<>(
-                            frame.id, IpcMessage.BUSY, "Job process busy handling " + frame.type));
+                            frame, IpcMessage.BUSY, "Job process busy handling " + frame.type));
         }
         return null;
     }
@@ -143,7 +143,7 @@ public final class IpcDispatcher implements IpcFrameHandler {
                 throw new IllegalStateException("No reply for " + frame.type);
             }
         } catch (Exception failure) {
-            reply = new IpcReply<>(frame.id, IpcMessage.FAILURE, failure.toString());
+            reply = IpcReply.failure(frame, failure);
         }
         try {
             ctx.write(reply);

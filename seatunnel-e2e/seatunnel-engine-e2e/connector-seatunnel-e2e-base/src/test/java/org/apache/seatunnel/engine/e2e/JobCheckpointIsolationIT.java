@@ -852,6 +852,16 @@ public class JobCheckpointIsolationIT {
                 verifyReturnedSplits(job, server, checkpointId, processLimit);
             } else {
                 verifyRestoredState(job, largeState, checkpointId);
+                if (processLimit > 0 && largeState != LargeState.NONE) {
+                    // A local snapshot alone does not prove the replacement can send a large ACK
+                    // back across the pipe and finish another checkpoint after recovery.
+                    long jobId = job.getJobId();
+                    Awaitility.await()
+                            .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                            .until(() -> latestCompletedId(server, jobId) > checkpointId);
+                    Assertions.assertEquals(
+                            1, count(events(NEIGHBOUR_PROBE), CheckpointIsolationProbeLog.RESTORE));
+                }
             }
             // Check the replacement worker, not just the master's view of cancellation.
             SeaTunnelServer replacementServer =

@@ -105,12 +105,12 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<IpcEnvelope> {
     }
 
     /**
-     * Encodes replies with the control budget. An oversized response becomes a bounded failure
-     * response instead of leaving the caller waiting.
+     * Keeps renewal replies independent of the control budget. An oversized response becomes a
+     * bounded failure response instead of leaving the caller waiting.
      */
     private OutboundFrame encodeReply(IpcReply<?> reply) throws IOException {
         try {
-            return encode(reply.id, reply.type, TrafficClass.CONTROL, reply);
+            return encode(reply.id, reply.type, reply.trafficClass, reply);
         } catch (IllegalStateException oversized) {
             if (reply.type == IpcMessage.FAILURE) {
                 throw oversized;
@@ -118,7 +118,7 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<IpcEnvelope> {
             return encode(
                     reply.id,
                     IpcMessage.FAILURE,
-                    TrafficClass.CONTROL,
+                    reply.trafficClass,
                     new IpcReply<>(
                             reply.id, IpcMessage.FAILURE, "Job IPC reply exceeds byte limit"));
         }
@@ -139,8 +139,7 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<IpcEnvelope> {
         if (checkpoint) {
             reserveBytes = bytes -> acquireCheckpointBytes(bytes, deadline);
         }
-        OutboundFrame frame =
-                new OutboundFrame(id, command, trafficClass.maxBytes, reserveBytes, budget);
+        OutboundFrame frame = new OutboundFrame(id, command, trafficClass, reserveBytes, budget);
         if (checkpoint) {
             try {
                 if (!checkpointEncoder.tryAcquire(

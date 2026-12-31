@@ -189,16 +189,20 @@ Each child JVM shares one duplex connection with its parent worker. During boots
 
 ### Frame format
 
-Version 1 uses an 18-byte header with multibyte integers in network byte order. Message codes are independent of Java enum declaration order.
+Both versions use an 18-byte header with multibyte integers in network byte order. Message codes are independent of Java enum declaration order.
 
 | Offset | Bytes | Field | Meaning |
 | ---: | ---: | --- | --- |
 | 0 | 4 | Magic | ASCII `STIP` |
-| 4 | 1 | Version | Currently `1` |
+| 4 | 1 | Version | `1` for contiguous data, `2` for segmented data |
 | 5 | 1 | Type | Request code or reply code `RESPONSE`, `FAILURE` or `BUSY` |
 | 6 | 8 | Request ID | Positive ID assigned by the sender and echoed by the peer |
-| 14 | 4 | Length | Payload size from 0 to 64 MiB, excluding the header |
-| 18 | Length | Payload | Serialized arguments in message-specific order or a reply value |
+| 14 | 4 | Length | Logical payload size from 0 to 64 MiB |
+| 18 | Variable | Payload | Serialized arguments or reply data, with boundaries in version 2 |
+
+The writer uses version 1 for payloads up to 64 KiB. Larger payloads use version 2 with 64 KiB segments. Between segments, `0` continues the payload and `1` inserts one complete frame with up to 64 KiB of data. The outer length excludes these markers and inserted frames. The reader also accepts large version 1 frames.
+
+Renewals and their replies have first priority at each boundary. A small reply can also pass to unblock a nested call. Other requests keep their original order. To fit in one segment, failure diagnostics longer than 16,384 UTF-16 code units are shortened at a code point boundary and marked with `...`.
 
 Each endpoint generates its own request IDs to match individual RPCs with their replies. The master assigns execution IDs to distinguish attempts of the same task group. An invalid header closes the connection and fails outstanding calls.
 
@@ -259,7 +263,7 @@ sequenceDiagram
     T-->>W: RESPONSE 12
 ```
 
-Each endpoint uses one reader and one serial writer. The reader matches replies before submitting new requests to `IpcDispatcher`. Both endpoints use the same dispatch policy. Threads start on demand. The limits below apply to one endpoint.
+Each endpoint uses one reader and one serial writer. The reader matches replies by ID and passes new requests to `IpcDispatcher`. Caller callbacks run outside the reader so a slow callback cannot block incoming replies. Both endpoints use the same dispatch policy. Threads start on demand. The limits below apply to one endpoint.
 
 | Requests | Maximum threads | Queue capacity | Purpose |
 | --- | ---: | ---: | --- |
@@ -268,7 +272,7 @@ Each endpoint uses one reader and one serial writer. The reader matches replies 
 | Cancellation, shutdown and status reports | 1 | 256 | Allow cancellation while task calls block |
 | Leases | 1 | 4 | Check ownership even when control requests queue up |
 
-Each endpoint allows up to 256 outstanding requests. Ordinary traffic can use 184, leaving 64 for checkpoints and 8 for control and renewal. Cancelling the caller's future leaves the request charged until a reply arrives or the connection closes. Size the parent for all concurrent child connections.
+Each endpoint allows up to 256 outstanding requests. Ordinary traffic can use 184, leaving 64 for checkpoints and 8 for control and renewal. The last of these 8 is reserved for a renewal. Cancelling the caller's future leaves the request charged until a reply arrives or the connection closes. Size the parent for all concurrent child connections.
 
 ## 7. Write ownership after a worker pause
 

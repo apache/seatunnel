@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelHandler;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelHandlerContext;
+import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelInitializer;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcDuplexHandler;
 import org.apache.seatunnel.resource.process.ipc.channel.IpcOutboundHandler;
@@ -41,6 +42,9 @@ import org.apache.seatunnel.resource.process.task.message.OperationCall;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
@@ -57,7 +61,9 @@ import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -382,6 +388,307 @@ class JobProcessChannelTest {
         }
     }
 
+    /** Hold both directions inside a large transfer before submitting either renewal. */
+    @Test
+    void renewalsAndTaskFailuresPassLargeTransfersInBothDirections() throws Exception {
+        CountDownLatch writing = new CountDownLatch(2);
+        CountDownLatch fail = new CountDownLatch(1);
+        String diagnostic =
+                "injected task failure " + "\uD83D\uDE80".repeat(IpcFrameHeader.SEGMENT_BYTES);
+        CountDownLatch resume = new CountDownLatch(1);
+        AtomicInteger received = new AtomicInteger();
+        byte[] state = new byte[4 * 1024 * 1024 + 17];
+        new Random(42).nextBytes(state);
+        IpcCommand<byte[], Boolean> checkpoint =
+                IpcCommand.single(IpcMessage.CHECKPOINT_CALLBACK, byte[].class, Boolean.class);
+        IpcChannelInitializer endpoint =
+                handlers ->
+                        handlers.addLast(TaskCommands.LEASE, ignored -> true)
+                                .addLast(
+                                        INVOKE,
+                                        value -> {
+                                            fail.await(10, TimeUnit.SECONDS);
+                                            throw new IOException(diagnostic);
+                                        })
+                                .addLast(
+                                        checkpoint,
+                                        bytes -> {
+                                            received.incrementAndGet();
+                                            return Arrays.equals(state, bytes);
+                                        });
+        try (PipedInputStream fromParent = new PipedInputStream(128 * 1024);
+                PipedInputStream fromChild = new PipedInputStream(128 * 1024);
+                PipedOutputStream toParent = slowPipe(fromChild, writing, resume);
+                PipedOutputStream toChild = slowPipe(fromParent, writing, resume);
+                JobProcessChannel parent =
+                        new JobProcessChannel(serializer, fromChild, toChild, error -> {});
+                JobProcessChannel child =
+                        new JobProcessChannel(serializer, fromParent, toParent, error -> {})) {
+            parent.start(endpoint);
+            child.start(endpoint);
+            CompletableFuture<Long> task = parent.request(INVOKE, 1L);
+            CompletableFuture<Boolean> upload = child.request(checkpoint, state);
+            CompletableFuture<Boolean> download = parent.request(checkpoint, state);
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+            CompletableFuture<Boolean> up = child.request(TaskCommands.LEASE);
+            CompletableFuture<Boolean> down = parent.request(TaskCommands.LEASE);
+            fail.countDown();
+            assertTrue(up.get(5, TimeUnit.SECONDS));
+            assertTrue(down.get(5, TimeUnit.SECONDS));
+            ExecutionException error =
+                    assertThrows(ExecutionException.class, () -> task.get(5, TimeUnit.SECONDS));
+            String failure = error.getCause().getMessage();
+            assertTrue(failure.startsWith("java.io.IOException: injected task failure"));
+            assertTrue(failure.endsWith("..."));
+            assertFalse(Character.isHighSurrogate(failure.charAt(failure.length() - 4)));
+            assertEquals(0, received.get());
+            resume.countDown();
+            assertTrue(upload.get(5, TimeUnit.SECONDS));
+            assertTrue(download.get(5, TimeUnit.SECONDS));
+            assertEquals(2, received.get());
+        } finally {
+            fail.countDown();
+            resume.countDown();
+        }
+    }
+
+    /** Limit the simulated pipe bandwidth until the renewals complete. */
+    private static PipedOutputStream slowPipe(
+            PipedInputStream peer, CountDownLatch writing, CountDownLatch resume)
+            throws IOException {
+        return new PipedOutputStream(peer) {
+            private boolean started;
+
+            @Override
+            public void write(byte[] data, int offset, int length) throws IOException {
+                while (length > 0) {
+                    int count = Math.min(length, 64 * 1024);
+                    super.write(data, offset, count);
+                    if (count == 64 * 1024) {
+                        if (!started) {
+                            started = true;
+                            writing.countDown();
+                        }
+                        try {
+                            resume.await(30, TimeUnit.MILLISECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(interrupted);
+                        }
+                    }
+                    length -= count;
+                    offset += count;
+                }
+            }
+        };
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aBlockedReplyCallbackCannotStopRenewalOrNestedCalls(boolean fail) throws Exception {
+        CountDownLatch respond = new CountDownLatch(1);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (PipedInputStream fromParent = new PipedInputStream();
+                PipedInputStream fromChild = new PipedInputStream();
+                PipedOutputStream toParent = new PipedOutputStream(fromChild);
+                PipedOutputStream toChild = new PipedOutputStream(fromParent);
+                JobProcessChannel parent =
+                        new JobProcessChannel(serializer, fromChild, toChild, error -> {});
+                JobProcessChannel child =
+                        new JobProcessChannel(serializer, fromParent, toParent, error -> {})) {
+            parent.start(handlers -> handlers.addLast(MASTER, value -> value + 1));
+            child.start(
+                    handlers ->
+                            handlers.addLast(TaskCommands.LEASE, ignored -> true)
+                                    .addLast(
+                                            INVOKE,
+                                            value -> {
+                                                respond.await(10, TimeUnit.SECONDS);
+                                                if (fail && value == 1L) {
+                                                    throw new IOException("injected task failure");
+                                                }
+                                                return child.request(MASTER, value)
+                                                        .get(5, TimeUnit.SECONDS);
+                                            }));
+            CompletableFuture<Long> blocked =
+                    parent.request(INVOKE, 1L)
+                            .whenComplete((value, error) -> blockCallback(entered, release));
+            respond.countDown();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertTrue(parent.request(TaskCommands.LEASE).get(3, TimeUnit.SECONDS));
+            assertEquals(42L, parent.request(INVOKE, 41L).get(3, TimeUnit.SECONDS));
+            assertFalse(blocked.isDone());
+            release.countDown();
+            if (fail) {
+                ExecutionException error =
+                        assertThrows(
+                                ExecutionException.class, () -> blocked.get(5, TimeUnit.SECONDS));
+                assertTrue(error.getCause().getMessage().contains("injected task failure"));
+            } else {
+                assertEquals(2L, blocked.get(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            release.countDown();
+        }
+    }
+
+    private static void blockCallback(CountDownLatch entered, CountDownLatch release) {
+        entered.countDown();
+        try {
+            release.await(15, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void queuedRenewalsCannotStarveOrReorderOrdinaryCalls() throws Exception {
+        // The first header cannot fit. Queue both kinds of request before unblocking the writer.
+        try (PipedInputStream wire = new PipedInputStream(16);
+                PipedOutputStream output = new PipedOutputStream(wire);
+                PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                JobProcessChannel channel =
+                        new JobProcessChannel(serializer, input, output, error -> {})) {
+            channel.start(handlers -> {});
+            channel.request(READY);
+            Awaitility.await().atMost(5, TimeUnit.SECONDS).until(() -> wire.available() > 0);
+            channel.request(INVOKE, 2L);
+            channel.request(INVOKE, 3L);
+            for (int i = 0; i < 4; i++) {
+                channel.request(TaskCommands.LEASE);
+            }
+            DataInputStream data = new DataInputStream(wire);
+            List<Long> order = new ArrayList<>();
+            for (int i = 0; i < 7; i++) {
+                try (InboundFrame frame = decoder.read(data)) {
+                    order.add(frame.id);
+                }
+            }
+            assertEquals(List.of(1L, 4L, 2L, 5L, 3L, 6L, 7L), order);
+        }
+    }
+
+    @Test
+    void controlBacklogLeavesRoomForOneRenewalWithoutIncreasingTheLimit() throws Exception {
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                JobProcessChannel channel =
+                        new JobProcessChannel(
+                                serializer, input, OutputStream.nullOutputStream(), error -> {})) {
+            channel.start(handlers -> {});
+            for (int i = 0; i < PendingRequests.MAX_PENDING - 1; i++) {
+                assertFalse(channel.request(CANCEL).isDone());
+            }
+            assertTrue(channel.request(CANCEL).isCompletedExceptionally());
+            CompletableFuture<Boolean> renewal = channel.request(TaskCommands.LEASE);
+            assertFalse(renewal.isDone());
+            assertTrue(channel.request(TaskCommands.LEASE).isCompletedExceptionally());
+            peer.close();
+            ExecutionException failure =
+                    assertThrows(ExecutionException.class, () -> renewal.get(5, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof EOFException);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void disconnectBetweenSegmentsFailsAllCallsWithoutDeliveringPartialState() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger deliveries = new AtomicInteger();
+        AtomicInteger disconnects = new AtomicInteger();
+        try (PipedInputStream input = new PipedInputStream();
+                DataOutputStream peer = new DataOutputStream(new PipedOutputStream(input));
+                JobProcessChannel channel =
+                        new JobProcessChannel(
+                                serializer,
+                                input,
+                                OutputStream.nullOutputStream(),
+                                error -> disconnects.incrementAndGet())) {
+            channel.start(
+                    handlers ->
+                            handlers.addLast(
+                                    (ctx, frame) -> {
+                                        deliveries.incrementAndGet();
+                                        return null;
+                                    }));
+            CompletableFuture<Long> ordinary = channel.request(INVOKE, 42L);
+            CompletableFuture<Long> blocked =
+                    ordinary.whenComplete((value, error) -> blockCallback(entered, release));
+            CompletableFuture<Boolean> renewal = channel.request(TaskCommands.LEASE);
+            new IpcFrameHeader(1L, IpcMessage.CHECKPOINT_CALLBACK, IpcFrameHeader.SEGMENT_BYTES + 1)
+                    .writeTo(peer);
+            peer.write(new byte[IpcFrameHeader.SEGMENT_BYTES]);
+            peer.close();
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            for (CompletableFuture<?> pending : List.of(ordinary, renewal)) {
+                ExecutionException failure =
+                        assertThrows(
+                                ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+                assertTrue(failure.getCause() instanceof EOFException, failure.toString());
+            }
+            Awaitility.await().atMost(5, TimeUnit.SECONDS).until(() -> disconnects.get() == 1);
+            assertEquals(0, deliveries.get());
+            assertFalse(blocked.isDone());
+            assertTrue(channel.request(READY).isCompletedExceptionally());
+        } finally {
+            release.countDown();
+        }
+        assertEquals(1, disconnects.get());
+    }
+
+    @Test
+    void invalidSegmentBoundariesNeverDispatchAnotherTaskOrNestedTransfer() throws Exception {
+        AtomicInteger dispatched = new AtomicInteger();
+        IpcChannelPipeline pipeline =
+                IpcChannelPipeline.initialize(
+                        error -> {},
+                        handlers ->
+                                handlers.addLast(decoder)
+                                        .addLast(
+                                                (ctx, frame) -> {
+                                                    dispatched.incrementAndGet();
+                                                    frame.close();
+                                                    return null;
+                                                }));
+        for (int marker : new int[] {1, 2}) {
+            for (IpcMessage type : List.of(IpcMessage.CANCEL, IpcMessage.RESPONSE)) {
+                int size = IpcFrameHeader.SEGMENT_BYTES + 1;
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                DataOutputStream output = new DataOutputStream(bytes);
+                new IpcFrameHeader(1, IpcMessage.INVOKE, size).writeTo(output);
+                output.write(new byte[IpcFrameHeader.SEGMENT_BYTES]);
+                output.writeByte(marker);
+                new IpcFrameHeader(2, type, type.isReply() ? size : 0).writeTo(output);
+                IOException error =
+                        assertThrows(
+                                IOException.class,
+                                () -> pipeline.fireChannelRead(stream(bytes.toByteArray())));
+                assertFalse(error instanceof EOFException);
+            }
+        }
+        assertEquals(0, dispatched.get());
+    }
+
+    @Test
+    void versionOnePayloadsRemainContiguousAcrossSegmentBoundaries() throws Exception {
+        int length = IpcFrameHeader.SEGMENT_BYTES + 1;
+        ByteBuffer bytes = ByteBuffer.allocate(18 + length);
+        bytes.putInt(0x53544950)
+                .put((byte) 1)
+                .put((byte) IpcMessage.DEPLOY.code)
+                .putLong(1)
+                .putInt(length);
+        bytes.put(bytes.capacity() - 1, (byte) 99);
+        try (InboundFrame frame = decoder.read(stream(bytes.array()))) {
+            frame.data.skipBytes(IpcFrameHeader.SEGMENT_BYTES);
+            assertEquals(99, frame.data.readByte());
+        }
+    }
+
     @Test
     void encodingFailuresReturnAdmissionToTheNextRequest() throws Exception {
         IpcCommand<Long, Long> broken =
@@ -432,8 +739,8 @@ class JobProcessChannelTest {
             assertFalse(first.isDone());
             assertFalse(second.isDone());
             assertThrows(IllegalStateException.class, channel::close);
-            assertTrue(first.isCompletedExceptionally());
-            assertTrue(second.isCompletedExceptionally());
+            assertThrows(ExecutionException.class, () -> first.get(5, TimeUnit.SECONDS));
+            assertThrows(ExecutionException.class, () -> second.get(5, TimeUnit.SECONDS));
         }
     }
 

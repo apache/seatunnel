@@ -100,7 +100,7 @@ public final class IpcChannelPipeline {
                 (ctx, frame) -> {
                     if (frame.type == type) {
                         R response = handler.handle(command.decode(frame.data));
-                        return new IpcReply<>(frame.id, IpcMessage.RESPONSE, response);
+                        return new IpcReply<>(frame, IpcMessage.RESPONSE, response);
                     }
                     return ctx.fireChannelRead(frame);
                 });

@@ -21,7 +21,9 @@ package org.apache.seatunnel.resource.process.ipc.protocol;
 public enum TrafficClass {
     ORDINARY(32 * 1024 * 1024),
     CHECKPOINT(64 * 1024 * 1024),
-    CONTROL(64 * 1024 * 1024);
+    CONTROL(64 * 1024 * 1024),
+    // A full control frame must leave room for the next renewal and its acknowledgement.
+    LEASE(IpcFrameHeader.SEGMENT_BYTES);
 
     public final int maxBytes;
 

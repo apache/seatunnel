@@ -46,8 +46,15 @@ public final class IpcPromise<R> extends CompletableFuture<R> {
         complete(responseType.cast(input.readObject()));
     }
 
-    /** A caller can cancel this view without cancelling a request already on the wire. */
+    /**
+     * Keep caller continuations off the pipe reader, including failures and disconnects. Admission
+     * and byte accounting stay on the original promise. A local rejection is already complete
+     * before the caller can install a callback and needs no handoff.
+     */
     public CompletableFuture<R> view() {
-        return thenApply(Function.identity());
+        if (isDone()) {
+            return thenApply(Function.identity());
+        }
+        return whenCompleteAsync((value, failure) -> {}, CompletableFuture.EXECUTOR);
     }
 }

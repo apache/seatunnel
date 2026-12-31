@@ -19,6 +19,7 @@ package org.apache.seatunnel.resource.process.ipc.codec;
 
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcMessage;
+import org.apache.seatunnel.resource.process.ipc.protocol.TrafficClass;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -26,31 +27,73 @@ import java.io.IOException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.function.IntPredicate;
+import java.util.function.Supplier;
 
 /** Reserve bytes before growing the buffer. A reply returns them as soon as it is flushed. */
 public final class OutboundFrame extends ByteArrayOutputStream {
     private final long id;
     private final IpcMessage type;
-    private final int limit;
+    private final TrafficClass traffic;
     private final IntPredicate acquire;
     private final Semaphore budget;
     private int charged;
 
-    OutboundFrame(long id, IpcMessage type, int limit, IntPredicate acquire, Semaphore budget) {
+    OutboundFrame(
+            long id,
+            IpcMessage type,
+            TrafficClass traffic,
+            IntPredicate acquire,
+            Semaphore budget) {
         this.id = id;
         this.type = type;
-        this.limit = limit;
+        this.traffic = traffic;
         this.acquire = acquire;
         this.budget = budget;
     }
 
-    /**
-     * Writes the fixed header and the payload to the same writer in order. Only the transport
-     * writer calls this method.
-     */
+    /** Requests and replies use the same priority even though their wire codes differ. */
+    public boolean isRenewal() {
+        return traffic == TrafficClass.LEASE;
+    }
+
+    public boolean isSmallReply() {
+        return type.isReply() && count <= IpcFrameHeader.SEGMENT_BYTES;
+    }
+
+    /** Write a standalone frame with no other messages between its segments. */
     public void writeFrameTo(DataOutputStream output) throws IOException {
-        new IpcFrameHeader(id, type, size()).writeTo(output);
-        writeTo(output);
+        writeFrameTo(output, () -> null);
+    }
+
+    /**
+     * Write directly from the encoded buffer. At most one renewal or small reply passes between two
+     * segments. Even a continuous stream of replies cannot starve the payload.
+     */
+    public void writeFrameTo(DataOutputStream output, Supplier<OutboundFrame> interleaved)
+            throws IOException {
+        new IpcFrameHeader(id, type, count).writeTo(output);
+        for (int offset = 0; offset < count; offset += IpcFrameHeader.SEGMENT_BYTES) {
+            if (offset != 0) {
+                writeBoundary(output, interleaved.get());
+            }
+            output.write(buf, offset, Math.min(count - offset, IpcFrameHeader.SEGMENT_BYTES));
+        }
+    }
+
+    /** The inserted frame fits in one segment and never introduces another boundary. */
+    private static void writeBoundary(DataOutputStream output, OutboundFrame next)
+            throws IOException {
+        if (next == null) {
+            output.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
+            return;
+        }
+        try {
+            output.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
+            next.writeFrameTo(output);
+            output.flush();
+        } finally {
+            next.written();
+        }
     }
 
     /**
@@ -81,7 +124,7 @@ public final class OutboundFrame extends ByteArrayOutputStream {
     }
 
     private void reserve(int additional) {
-        if (additional > limit - count) {
+        if (additional > traffic.maxBytes - count) {
             throw new IllegalStateException("Job IPC outbound byte limit exceeded");
         }
         // Reserve before ByteArrayOutputStream grows, including concurrent encoders.

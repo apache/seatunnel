@@ -41,9 +41,9 @@ import java.util.function.Consumer;
 /**
  * One full-duplex RPC connection between a registered worker and one child JVM.
  *
- * <p>Each direction has its own request ID sequence. The reader completes replies directly and
- * hands requests to the dispatcher. A task handler can therefore wait for a nested call to its peer
- * without blocking the reader that must receive the reply.
+ * <p>Each direction has its own request ID sequence. The reader matches replies by ID and hands
+ * requests to the dispatcher. Caller callbacks run outside the reader. A task handler can therefore
+ * wait for a nested call to its peer without blocking the reader that must receive the reply.
  */
 public final class JobProcessChannel implements AutoCloseable {
     private final IpcTransport transport;

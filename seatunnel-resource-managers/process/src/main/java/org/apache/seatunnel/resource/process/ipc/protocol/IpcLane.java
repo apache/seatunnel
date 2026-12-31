@@ -22,7 +22,7 @@ public enum IpcLane {
     ORDINARY(TrafficClass.ORDINARY),
     CHECKPOINT(TrafficClass.CHECKPOINT),
     CONTROL(TrafficClass.CONTROL),
-    LEASE(TrafficClass.CONTROL),
+    LEASE(TrafficClass.LEASE),
     REPLY(TrafficClass.CONTROL);
 
     final TrafficClass trafficClass;

@@ -28,17 +28,48 @@ import java.io.IOException;
  * @param <R> successful command result or failure diagnostics
  */
 public final class IpcReply<R> implements IpcEnvelope {
+    // Leave room for UTF-8 expansion, the string envelope and the truncation marker.
+    private static final int MAX_FAILURE_CHARS = IpcFrameHeader.SEGMENT_BYTES / 4;
+
     public final long id;
     public final IpcMessage type;
     public final R result;
+    public final TrafficClass trafficClass;
 
     public IpcReply(long id, IpcMessage type, R result) {
+        this(id, type, result, TrafficClass.CONTROL);
+    }
+
+    /** Preserve the request priority locally. A reply code alone cannot identify a renewal. */
+    public IpcReply(InboundFrame request, IpcMessage type, R result) {
+        this(
+                request.id,
+                type,
+                result,
+                request.type.lane == IpcLane.LEASE ? TrafficClass.LEASE : TrafficClass.CONTROL);
+    }
+
+    private IpcReply(long id, IpcMessage type, R result, TrafficClass trafficClass) {
         if (!type.isReply() || id <= 0) {
             throw new IllegalArgumentException("Invalid IPC reply " + type + " with ID " + id);
         }
         this.id = id;
         this.type = type;
         this.result = result;
+        this.trafficClass = trafficClass;
+    }
+
+    /** Keep a remote failure deliverable in one segment, even on the renewal budget. */
+    public static IpcReply<String> failure(InboundFrame request, Exception cause) {
+        String message = cause.toString();
+        if (message.length() > MAX_FAILURE_CHARS) {
+            int end = MAX_FAILURE_CHARS;
+            if (Character.isHighSurrogate(message.charAt(end - 1))) {
+                end--;
+            }
+            message = message.substring(0, end) + "...";
+        }
+        return new IpcReply<>(request, IpcMessage.FAILURE, message);
     }
 
     @Override

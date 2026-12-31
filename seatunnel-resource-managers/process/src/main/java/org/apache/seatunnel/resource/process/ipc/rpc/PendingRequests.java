@@ -179,12 +179,15 @@ public final class PendingRequests implements IpcDuplexHandler<InboundFrame, Ipc
     }
 
     /**
-     * Checks the shared limit and reserved windows while holding the pending-request monitor.
-     * Control traffic can use every free slot.
+     * Checks the shared limit and reserved windows while holding the pending-request monitor. The
+     * final slot in the control window is reserved for a renewal.
      */
     private boolean canAdmitLocked(TrafficClass trafficClass) {
         int total = pending.size();
-        if (total >= MAX_PENDING) {
+        if (trafficClass == TrafficClass.LEASE) {
+            return total < MAX_PENDING;
+        }
+        if (total >= MAX_PENDING - 1) {
             return false;
         }
         switch (trafficClass) {
