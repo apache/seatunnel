@@ -44,6 +44,13 @@ public class BigQuerySinkOptions extends BigQueryBaseOptions {
                     .defaultValue(1000)
                     .withDescription("The number of rows sent in a single batch");
 
+    public static final Option<Long> BATCH_MAX_BYTES =
+            Options.key("batch_max_bytes")
+                    .longType()
+                    .defaultValue(5L * 1024 * 1024)
+                    .withDescription(
+                            "The estimated size in bytes of the rows sent in a single batch. A batch is sent when it reaches batch_size rows or this size, whichever comes first. BigQuery rejects an AppendRows request larger than 20 MB.");
+
     public static final Option<Boolean> SCHEMA_EVOLUTION_ENABLED =
             Options.key("schema_evolution_enabled")
                     .booleanType()

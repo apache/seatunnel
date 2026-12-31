@@ -139,6 +139,21 @@ class BigQuerySinkFactoryTest {
     }
 
     @Test
+    void testNonPositiveBatchMaxBytesRejectedByOptionRule() {
+        Config config =
+                ConfigFactory.parseString(
+                        requiredOptions() + BigQuerySinkOptions.BATCH_MAX_BYTES.key() + " = 0\n");
+
+        BigQuerySinkFactory factory = new BigQuerySinkFactory();
+
+        assertThrows(
+                OptionValidationException.class,
+                () ->
+                        ConfigValidator.of(ReadonlyConfig.fromConfig(config))
+                                .validate(factory.optionRule()));
+    }
+
+    @Test
     void testBlankRequiredOptionRejectedByOptionRule() {
         Config config =
                 ConfigFactory.parseString(
