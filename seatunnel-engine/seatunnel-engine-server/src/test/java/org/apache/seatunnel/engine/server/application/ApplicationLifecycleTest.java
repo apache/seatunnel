@@ -599,6 +599,9 @@ class ApplicationLifecycleTest {
 
     @Test
     @Timeout(180)
+    @DisabledOnOs(
+            value = OS.WINDOWS,
+            disabledReason = "Local Hadoop checkpoint storage requires winutils on Windows")
     void restoresBothUnnamedStreamingJobsUsingOnlyThePreviousApplicationId() throws Exception {
         String stream = readJobConfig("/application_lifecycle_streaming_fake_to_console.conf");
         Map<String, String> options = Map.of(ApplicationOptions.WORKER_SLOTS.key(), "6");
@@ -633,6 +636,9 @@ class ApplicationLifecycleTest {
 
     @Test
     @Timeout(180)
+    @DisabledOnOs(
+            value = OS.WINDOWS,
+            disabledReason = "Local Hadoop checkpoint storage requires winutils on Windows")
     void resumesSavepointsAndStartsAnAdditionalJob() throws Exception {
         String stream = readJobConfig("/application_lifecycle_streaming_fake_to_console.conf");
         Map<String, String> options = Map.of(ApplicationOptions.WORKER_SLOTS.key(), "9");
