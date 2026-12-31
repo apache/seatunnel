@@ -197,10 +197,22 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
             // path deterministically.
             pauseWorkerHeartbeat(finalNode, resumeHeartbeat);
 
-            // (3) Replay the heartbeat produced before the release. This is the production entry
-            // point used by worker heartbeats and slot-operation responses; the worker's own state
-            // below proves that the stale view is not the truth.
+            // (3) Replay the heartbeat produced before the release. Monotonic snapshot fencing
+            // must reject the out-of-order heartbeat so it cannot regress the fresher master view.
             resourceManager.heartbeat(staleProfile);
+            Assertions.assertEquals(
+                    FIXED_SLOT_NUM,
+                    resourceManager
+                            .getRegisterWorker()
+                            .get(workerAddress)
+                            .getUnassignedSlots()
+                            .length,
+                    "A replayed pre-release heartbeat must not overwrite a newer master snapshot");
+
+            // Also simulate a master cache that still holds the pre-release snapshot (for example
+            // before a post-release heartbeat has arrived) while heartbeats are paused, and verify
+            // that admission refreshes from the live worker instead of rejecting the next job.
+            resourceManager.getRegisterWorker().put(workerAddress, staleProfile);
             assertPoolOwnedBy(
                     resourceManager.getRegisterWorker().get(workerAddress),
                     holderJobId,
@@ -220,8 +232,8 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
             RequestSlotOperationStats statsBefore = resourceManager.getRequestSlotOperationStats();
 
             // Reapply immediately before submission so no unrelated periodic heartbeat can erase
-            // the deliberately delayed snapshot before pre-check reads it.
-            resourceManager.heartbeat(staleProfile);
+            // the deliberately stale cached snapshot before pre-check reads it.
+            resourceManager.getRegisterWorker().put(workerAddress, staleProfile);
             assertPoolOwnedBy(
                     resourceManager.getRegisterWorker().get(workerAddress),
                     holderJobId,

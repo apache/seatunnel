@@ -26,6 +26,7 @@ import java.io.UncheckedIOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
@@ -71,11 +72,21 @@ public final class JobProcessDirectory {
          * An explicitly empty property used to resolve relative to the working directory.
          * Check for old records there without creating that directory.
          */
-        List<Path> previous =
-                logs != null && logs.isBlank()
-                        ? List.of(legacy, Path.of(logs, name))
-                        : List.of(legacy);
+        List<Path> previous = previousDirectories(legacy, logs, name);
         return new JobProcessDirectory(worker, cgroupRoot, previous);
+    }
+
+    private static List<Path> previousDirectories(Path legacy, String logs, String name) {
+        if (logs == null || !logs.isBlank()) {
+            return List.of(legacy);
+        }
+        try {
+            return List.of(legacy, Path.of(logs, name));
+        } catch (InvalidPathException unavailable) {
+            // Blank values such as " " are not legal path segments on Windows and therefore
+            // cannot hold legacy relative records there.
+            return List.of(legacy);
+        }
     }
 
     public JobProcessDirectory(Path root, Path cgroupRoot) {
