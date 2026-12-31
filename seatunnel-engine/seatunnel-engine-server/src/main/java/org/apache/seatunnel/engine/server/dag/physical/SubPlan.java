@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.map.IMap;
 import lombok.Data;
 import lombok.NonNull;
@@ -53,6 +54,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 @Data
 @Slf4j
@@ -137,6 +139,30 @@ public class SubPlan {
     private volatile boolean plannedRestore;
 
     private final AtomicBoolean plannedRestoreStarting = new AtomicBoolean();
+
+    /** Where a pipeline stands that was stopped to move it off a worker. */
+    public enum PlannedMove {
+        /** Stopped; it is being restored on other workers. */
+        RESTORING,
+        /** Stopped; no worker can take it now. It is retried without counting a restore. */
+        WAITING_FOR_WORKER,
+        /** Running again on other workers. */
+        MOVED
+    }
+
+    /** State of the last planned move of this pipeline, null if it was never moved. */
+    private volatile PlannedMove plannedMove;
+
+    /** Worker the last planned move took this pipeline from. */
+    private volatile Address plannedMoveFrom;
+
+    private int waitingAttempts;
+
+    /** The last attempt of a planned move got no slots at all. */
+    private volatile boolean noSlotsForPlannedMove;
+
+    /** Checkpoint the last planned move restores from. */
+    private volatile long plannedMoveCheckpointId;
 
     private volatile PipelineStatus currPipelineStatus;
 
@@ -393,6 +419,10 @@ public class SubPlan {
     }
 
     private void subPlanDone(PipelineStatus pipelineStatus) {
+        // The pipeline ends here, so a move that was under way is over.
+        if (isBeingMoved()) {
+            plannedMove = null;
+        }
         try {
             RetryUtils.retryWithException(
                     () -> {
@@ -518,9 +548,12 @@ public class SubPlan {
      * the pipeline is no longer running afterwards.
      *
      * @param reason why the pipeline is moved, for the log
+     * @param from worker the pipeline is moved from
+     * @param stillHasRoom asked once the checkpoint is complete, right before the pipeline is
+     *     stopped; the pipeline keeps running if it answers false
      * @return true if the pipeline was stopped for a planned restore
      */
-    public boolean plannedRestore(String reason) {
+    public boolean plannedRestore(String reason, Address from, BooleanSupplier stillHasRoom) {
         if (!plannedRestoreStarting.compareAndSet(false, true)) {
             return false;
         }
@@ -540,6 +573,15 @@ public class SubPlan {
                         || !jobMaster.isNeedRestore()) {
                     return false;
                 }
+                // The checkpoint took time, and a worker may have left meanwhile.
+                if (!stillHasRoom.getAsBoolean()) {
+                    log.warn(
+                            "Pipeline {} is not restored as planned ({}): the other workers no"
+                                    + " longer have room for it. It keeps running.",
+                            pipelineFullName,
+                            reason);
+                    return false;
+                }
                 log.info(
                         "Planned restore of pipeline {} from checkpoint {}: {}",
                         pipelineFullName,
@@ -547,10 +589,17 @@ public class SubPlan {
                         reason);
                 cancelCheckpointCoordinator();
                 plannedRestore = true;
+                // Set before the state changes, so that whoever sees the pipeline stopped also
+                // sees why.
+                PlannedMove previousMove = plannedMove;
+                plannedMoveFrom = from;
+                plannedMoveCheckpointId = checkpoint.getCheckpointId();
+                plannedMove = PlannedMove.RESTORING;
                 updatePipelineState(PipelineStatus.CANCELING);
                 if (PipelineStatus.RUNNING.equals(getPipelineState())) {
                     // Not stopped, so a later failure must count as one.
                     plannedRestore = false;
+                    plannedMove = previousMove;
                     return false;
                 }
             }
@@ -704,7 +753,12 @@ public class SubPlan {
                         "Wait {}s and then restore the pipeline {}",
                         pipelineRestoreIntervalSeconds,
                         getPipelineFullName());
-                Thread.sleep(pipelineRestoreIntervalSeconds * 1000);
+                // A pipeline that waits for a worker never retries without a pause.
+                Thread.sleep(
+                        (PlannedMove.WAITING_FOR_WORKER.equals(plannedMove)
+                                        ? Math.max(1, pipelineRestoreIntervalSeconds)
+                                        : pipelineRestoreIntervalSeconds)
+                                * 1000L);
                 return true;
             } catch (Throwable e) {
                 if (this.currPipelineStatus.isEndState()) {
@@ -936,6 +990,10 @@ public class SubPlan {
                         });
                 if (areAllVerticesRunningOrFinished(coordinatorVertexList, physicalVertexList)) {
                     updatePipelineState(PipelineStatus.RUNNING);
+                    if (plannedMove != null && PipelineStatus.RUNNING.equals(getPipelineState())) {
+                        plannedMove = PlannedMove.MOVED;
+                        waitingAttempts = 0;
+                    }
                 }
                 break;
             case RUNNING:
@@ -956,9 +1014,16 @@ public class SubPlan {
                 break;
             case FAILED:
             case CANCELED:
+                keepWaitingIfTheTargetWorkerIsGone();
                 if (checkNeedRestore(state) && prepareRestorePipeline()) {
                     jobMaster.releasePipelineResource(this);
-                    jobMaster.preApplyResources(this);
+                    boolean slotsApplied = jobMaster.preApplyResources(this);
+                    noSlotsForPlannedMove = !slotsApplied && isBeingMoved();
+                    if (noSlotsForPlannedMove) {
+                        // The slots of the stopped run are released. Without this they would be
+                        // deployed to again, and that failure would look like one of the job.
+                        forgetPreAppliedSlots();
+                    }
                     restorePipeline();
                     return;
                 }
@@ -977,6 +1042,57 @@ public class SubPlan {
             default:
                 throw new IllegalArgumentException("Unknown Pipeline State: " + getPipelineState());
         }
+    }
+
+    /**
+     * A pipeline that was stopped for a planned move and has not run since can fail only because of
+     * where it is placed. If the reason is that a worker it was given is gone, or that no worker
+     * gave it slots, the next attempt is not counted either: it waits for a worker.
+     */
+    private void keepWaitingIfTheTargetWorkerIsGone() {
+        PlannedMove move = plannedMove;
+        if (!isBeingMoved() || plannedRestore || !jobMaster.isNeedRestore()) {
+            return;
+        }
+        if (!noSlotsForPlannedMove
+                && !jobMaster.isMissingWorker(
+                        pipelineLocation,
+                        coordinatorVertexList.size() + physicalVertexList.size())) {
+            return;
+        }
+        // Once on entering the wait, then about once a minute at the default interval.
+        if (waitingAttempts++ % 20 == 0) {
+            log.warn(
+                    "Pipeline {} was stopped to move it off {} and no worker can take it now."
+                            + " It is retried every {}s without counting a restore, from"
+                            + " checkpoint {}, until a worker accepts new slots.",
+                    pipelineFullName,
+                    plannedMoveFrom,
+                    pipelineRestoreIntervalSeconds,
+                    plannedMoveCheckpointId);
+        }
+        plannedMove = PlannedMove.WAITING_FOR_WORKER;
+        plannedRestore = true;
+    }
+
+    /** Forgets a completed move off {@code worker}, for example when its drain is ended. */
+    public void forgetFinishedMoveFrom(Address worker) {
+        if (PlannedMove.MOVED.equals(plannedMove) && worker.equals(plannedMoveFrom)) {
+            plannedMove = null;
+        }
+    }
+
+    /** Stopped for a planned move and not running again yet. */
+    public boolean isBeingMoved() {
+        PlannedMove move = plannedMove;
+        return move != null && !PlannedMove.MOVED.equals(move);
+    }
+
+    private void forgetPreAppliedSlots() {
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> futures =
+                jobMaster.getPhysicalPlan().getPreApplyResourceFutures();
+        coordinatorVertexList.forEach(vertex -> futures.remove(vertex.getTaskGroupLocation()));
+        physicalVertexList.forEach(vertex -> futures.remove(vertex.getTaskGroupLocation()));
     }
 
     public void makePipelineFailing(Throwable e) {

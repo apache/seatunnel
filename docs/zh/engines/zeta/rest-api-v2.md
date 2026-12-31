@@ -1591,9 +1591,18 @@ UUID 校验只针对响应请求的节点。如果 REST 地址是一个前置多
 - 无法安全迁移的 pipeline 会留在原处，并在响应中给出原因。排除原因后重新发送请求即可。
 - master 和该 worker 都必须运行包含此接口的版本。
 
+#### 迁移过程中目标 worker 丢失
+
+- 其他 worker 是否有空间会检查两次：收到请求时，以及 checkpoint 完成后、停止 pipeline 之前。如果此时空间已不足，pipeline 继续在该 worker 上运行，稍后重新发送请求即可。
+- 如果 pipeline 停止后没有 worker 可以接收它，例如唯一与 master 版本相同的 worker 离开了集群，pipeline 会进入等待。它每隔 `job.retry.interval.seconds` 重新申请 slot，这些尝试不计入 `job.retry.times`，作业保持 `RUNNING`。等待没有时间上限；master 大约每分钟输出一条警告日志。
+- 等待中的 pipeline 不占用任何 worker 上的 slot，并从排空时的 checkpoint 继续，该 checkpoint 以 `checkpointId` 返回。
+- 要让它继续运行，可以启动一个可接收新 slot 的 worker，或者用 `"draining": false` 结束排空，此时它会回到被排空的 worker。
+- 重复发送相同请求不会重复启动任何操作，而是返回从该 worker 迁出的每个 pipeline 的当前状态。该状态只保存在 active master 上，master 切换后不保留。
+- 限制：如果 pipeline 等待期间 active master 发生切换，新的 master 会按故障恢复处理它，计入 `job.retry.times`，若仍然没有可用 worker，作业可能失败。已经崩溃但尚未被移出集群的 worker，也可能在进入等待之前消耗一次计数的恢复。
+
 #### 认证
 
-`/drain-worker` 仅在 Jetty HTTP 监听器上提供，并使用其配置的 Basic Auth 和 TLS 设置，与其他 REST V2 接口相同。
+`/drain-worker` 仅在 Jetty HTTP 监听器上提供，并使用其配置的 Basic Auth 和 TLS 设置，与其他 REST V2 接口相同。Basic Auth 默认关闭；未开启时，任何能访问该 HTTP 端口的人都可以排空 worker。
 
 #### 请求体
 
@@ -1633,6 +1642,9 @@ UUID 校验只针对响应请求的节点。如果 REST 地址是一个前置多
 | `action`          | 含义                                                                                  |
 |-------------------|-------------------------------------------------------------------------------------|
 | `RESTORE_STARTED` | 已请求 checkpoint，完成后 pipeline 会在其他 worker 上恢复。如果该 checkpoint 失败或超时，处理方式与其他失败的 checkpoint 相同：pipeline 会被恢复，且这次恢复会被计数。 |
+| `RESTORING`       | 重复请求时返回：pipeline 已停止，正在其他 worker 上恢复。 |
+| `WAITING_FOR_WORKER` | 重复请求时返回：pipeline 已停止，目前没有 worker 可接收它的 slot，见上文。 |
+| `MOVED`           | 重复请求时返回：pipeline 已在其他 worker 上运行。 |
 | `SKIPPED`         | pipeline 留在该 worker 上。`reason` 为以下之一：pipeline 不是 `RUNNING` 状态、作业正在取消、作业未开启 checkpoint、其他 worker 没有足够的空闲 slot。 |
 
 #### 请求参数异常

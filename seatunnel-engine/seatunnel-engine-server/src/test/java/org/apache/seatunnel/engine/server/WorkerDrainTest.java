@@ -58,6 +58,10 @@ class WorkerDrainTest {
 
     private static final String STREAM_JOB = "stream_fake_to_console_with_checkpoint.conf";
 
+    /** One retry, 8 s apart: time to stop a worker between the stop and the restore. */
+    private static final String SLOW_RETRY_JOB =
+            "stream_fake_to_console_with_checkpoint_slow_retry.conf";
+
     private final int firstPort = TestUtils.getAvailablePort(8);
     private final List<HazelcastInstanceImpl> instances = new ArrayList<>();
 
@@ -261,6 +265,141 @@ class WorkerDrainTest {
     }
 
     @Test
+    void testPipelineWaitsWhenTheOnlyTargetWorkerIsLostAfterTheStop() {
+        String clusterName = TestUtils.getClusterName("WorkerDrainTest_target_lost");
+        HazelcastInstanceImpl master = start(clusterName, true, "3.3.0");
+        HazelcastInstanceImpl oldWorker = start(clusterName, false, "3.2.0");
+        SubPlan pipeline = stopForAMoveAndLoseTheTarget(clusterName, master, oldWorker);
+        JobMaster jobMaster = pipeline.getJobMaster();
+        long checkpointId = pipeline.getPlannedMoveCheckpointId();
+        Assertions.assertTrue(checkpointId > 0);
+
+        // The same request again tells where the pipeline stands and starts nothing.
+        JsonObject again = coordinator(master).drainWorker(oldWorker.node.getThisAddress(), true);
+        Assertions.assertEquals(1, again.get("pipelines").asArray().size(), again.toString());
+        JsonObject waiting = again.get("pipelines").asArray().get(0).asObject();
+        Assertions.assertEquals("WAITING_FOR_WORKER", waiting.get("action").asString());
+        Assertions.assertEquals(checkpointId, waiting.get("checkpointId").asLong());
+        // Nothing is kept on the drained worker.
+        WorkerProfile drained = workerProfile(master, oldWorker.node.getThisAddress());
+        Assertions.assertEquals(0, drained.getAssignedSlots().length);
+
+        // Retry: a worker that accepts slots appears.
+        HazelcastInstanceImpl replacement = start(clusterName, false, "3.3.0");
+        awaitRunningOn(pipeline, jobMaster, replacement);
+        Assertions.assertEquals(0, pipeline.getPipelineRestoreNum());
+        Assertions.assertEquals(SubPlan.PlannedMove.MOVED, pipeline.getPlannedMove());
+        // Checkpoints go on after the one of the drain.
+        await().atMost(60, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        jobMaster
+                                                        .getCheckpointManager()
+                                                        .getCheckpointCoordinator(
+                                                                pipeline.getPipelineId())
+                                                        .getCheckpointIdCounter()
+                                                        .get()
+                                                > checkpointId + 1));
+        // Ending the drain forgets the finished move.
+        coordinator(master).drainWorker(oldWorker.node.getThisAddress(), false);
+        Assertions.assertNull(pipeline.getPlannedMove());
+        Assertions.assertEquals(
+                0,
+                workerProfile(master, oldWorker.node.getThisAddress()).getAssignedSlots().length);
+    }
+
+    @Test
+    void testWaitingPipelineReturnsWhenTheWorkerStopsDraining() {
+        String clusterName = TestUtils.getClusterName("WorkerDrainTest_undrain");
+        HazelcastInstanceImpl master = start(clusterName, true, "3.3.0");
+        HazelcastInstanceImpl oldWorker = start(clusterName, false, "3.2.0");
+        SubPlan pipeline = stopForAMoveAndLoseTheTarget(clusterName, master, oldWorker);
+
+        coordinator(master).drainWorker(oldWorker.node.getThisAddress(), false);
+
+        awaitRunningOn(pipeline, pipeline.getJobMaster(), oldWorker);
+        Assertions.assertEquals(0, pipeline.getPipelineRestoreNum());
+    }
+
+    @Test
+    void testPipelineKeepsRunningWhenTheRoomIsGoneAfterTheCheckpoint() {
+        String clusterName = TestUtils.getClusterName("WorkerDrainTest_recheck");
+        HazelcastInstanceImpl master = start(clusterName, true);
+        HazelcastInstanceImpl worker = start(clusterName, false);
+        awaitWorkers(master, 1);
+        SubPlan pipeline = startStreamingJob(master, System.currentTimeMillis());
+
+        Assertions.assertFalse(
+                pipeline.plannedRestore("test", worker.node.getThisAddress(), () -> false));
+
+        Assertions.assertEquals(PipelineStatus.RUNNING, pipeline.getPipelineState());
+        Assertions.assertNull(pipeline.getPlannedMove());
+        Assertions.assertEquals(0, pipeline.getPipelineRestoreNum());
+    }
+
+    /**
+     * Runs a job on {@code oldWorker}, adds one worker of the master's version, drains {@code
+     * oldWorker} and stops the new worker once the pipeline is stopped. Returns when the pipeline
+     * has waited for a worker for longer than job.retry.times restores would take.
+     */
+    private SubPlan stopForAMoveAndLoseTheTarget(
+            String clusterName, HazelcastInstanceImpl master, HazelcastInstanceImpl oldWorker) {
+        awaitWorkers(master, 1);
+        long jobId = System.currentTimeMillis();
+        SubPlan pipeline = startStreamingJob(master, jobId, SLOW_RETRY_JOB);
+        JobMaster jobMaster = coordinator(master).getJobMaster(jobId);
+        HazelcastInstanceImpl newWorker = start(clusterName, false, "3.3.0");
+        awaitWorkers(master, 2);
+
+        coordinator(master).drainWorker(oldWorker.node.getThisAddress(), true);
+        // The pipeline is stopped and waits before it asks for slots; the target goes now.
+        await().atMost(60, TimeUnit.SECONDS)
+                .pollInterval(50, TimeUnit.MILLISECONDS)
+                .until(() -> !PipelineStatus.RUNNING.equals(pipeline.getPipelineState()));
+        // While it is stopped, the same request reports the move and starts nothing.
+        JsonObject underWay =
+                coordinator(master).drainWorker(oldWorker.node.getThisAddress(), true);
+        Assertions.assertEquals(
+                "RESTORING",
+                underWay.get("pipelines").asArray().get(0).asObject().get("action").asString(),
+                underWay.toString());
+        newWorker.shutdown();
+        awaitWorkers(master, 1);
+
+        await().atMost(60, TimeUnit.SECONDS)
+                .until(
+                        () ->
+                                SubPlan.PlannedMove.WAITING_FOR_WORKER.equals(
+                                        pipeline.getPlannedMove()));
+        await().during(25, TimeUnit.SECONDS)
+                .atMost(45, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertEquals(JobStatus.RUNNING, jobMaster.getJobStatus());
+                            Assertions.assertEquals(0, pipeline.getPipelineRestoreNum());
+                            Assertions.assertEquals(
+                                    SubPlan.PlannedMove.WAITING_FOR_WORKER,
+                                    pipeline.getPlannedMove());
+                        });
+        return pipeline;
+    }
+
+    private static void awaitRunningOn(
+            SubPlan pipeline, JobMaster jobMaster, HazelcastInstanceImpl worker) {
+        await().atMost(120, TimeUnit.SECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertEquals(
+                                    PipelineStatus.RUNNING, pipeline.getPipelineState());
+                            Assertions.assertEquals(
+                                    Collections.singleton(worker.node.getThisAddress()),
+                                    workersOf(jobMaster, pipeline));
+                        });
+    }
+
+    @Test
     void testRestCallOnAWorkerIsForwardedToTheMaster() {
         String clusterName = TestUtils.getClusterName("WorkerDrainTest_rest");
         HazelcastInstanceImpl master = start(clusterName, true);
@@ -318,7 +457,11 @@ class WorkerDrainTest {
     }
 
     private SubPlan startStreamingJob(HazelcastInstanceImpl master, long jobId) {
-        LogicalDag dag = TestUtils.createTestLogicalPlan(STREAM_JOB, String.valueOf(jobId), jobId);
+        return startStreamingJob(master, jobId, STREAM_JOB);
+    }
+
+    private SubPlan startStreamingJob(HazelcastInstanceImpl master, long jobId, String job) {
+        LogicalDag dag = TestUtils.createTestLogicalPlan(job, String.valueOf(jobId), jobId);
         JobImmutableInformation information =
                 new JobImmutableInformation(
                         jobId,

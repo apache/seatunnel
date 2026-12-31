@@ -1636,6 +1636,29 @@ public class JobMaster {
         }
     }
 
+    /**
+     * Whether the pipeline was given fewer than {@code needed} slots, or holds a slot on a worker
+     * that is no longer a member of the cluster. A pipeline with no slot record yet is not missing
+     * one.
+     */
+    public boolean isMissingWorker(PipelineLocation pipelineLocation, int needed) {
+        Map<TaskGroupLocation, SlotProfile> owned = ownedSlotProfilesIMap.get(pipelineLocation);
+        if (owned == null) {
+            return false;
+        }
+        if (owned.size() < needed) {
+            return true;
+        }
+        return owned.values().stream()
+                .anyMatch(
+                        slot ->
+                                slot == null
+                                        || nodeEngine
+                                                        .getClusterService()
+                                                        .getMember(slot.getWorker())
+                                                == null);
+    }
+
     public SlotProfile getOwnedSlotProfiles(@NonNull TaskGroupLocation taskGroupLocation) {
         Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
                 ownedSlotProfilesIMap.get(

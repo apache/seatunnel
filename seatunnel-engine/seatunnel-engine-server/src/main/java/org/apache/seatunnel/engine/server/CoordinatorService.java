@@ -2179,6 +2179,12 @@ public class CoordinatorService {
         result.add("worker", worker.getHost() + ":" + worker.getPort());
         result.add("draining", draining);
         if (!draining) {
+            runningJobMasterMap.forEach(
+                    (jobId, jobMaster) ->
+                            jobMaster
+                                    .getPhysicalPlan()
+                                    .getPipelineList()
+                                    .forEach(subPlan -> subPlan.forgetFinishedMoveFrom(worker)));
             return result;
         }
         JsonArray pipelines = new JsonArray();
@@ -2196,13 +2202,25 @@ public class CoordinatorService {
                                             Map<TaskGroupLocation, SlotProfile> owned =
                                                     ownedSlotProfilesIMap.get(
                                                             subPlan.getPipelineLocation());
-                                            if (owned == null
-                                                    || owned.values().stream()
-                                                            .noneMatch(
-                                                                    slot ->
-                                                                            worker.equals(
-                                                                                    slot
-                                                                                            .getWorker()))) {
+                                            boolean onWorker =
+                                                    owned != null
+                                                            && owned.values().stream()
+                                                                    .anyMatch(
+                                                                            slot ->
+                                                                                    worker.equals(
+                                                                                            slot
+                                                                                                    .getWorker()));
+                                            // A move off the worker that was started earlier is
+                                            // reported, not started again. While it is under way
+                                            // the slots on the worker are not released yet.
+                                            JsonObject earlier =
+                                                    plannedMoveOf(jobId, subPlan, worker);
+                                            if (earlier != null
+                                                    && (!onWorker || subPlan.isBeingMoved())) {
+                                                pipelines.add(earlier);
+                                                return;
+                                            }
+                                            if (!onWorker) {
                                                 return;
                                             }
                                             String blocker =
@@ -2223,7 +2241,12 @@ public class CoordinatorService {
                                                                         subPlan.plannedRestore(
                                                                                 "worker "
                                                                                         + worker
-                                                                                        + " is draining"));
+                                                                                        + " is draining",
+                                                                                worker,
+                                                                                () ->
+                                                                                        stillHasRoomFor(
+                                                                                                manager,
+                                                                                                subPlan)));
                                                 pipeline.add("action", "RESTORE_STARTED");
                                             } else {
                                                 pipeline.add("action", "SKIPPED");
@@ -2233,6 +2256,37 @@ public class CoordinatorService {
                                         }));
         result.add("pipelines", pipelines);
         return result;
+    }
+
+    /** The state of an earlier planned move of the pipeline off the worker, or null. */
+    private static JsonObject plannedMoveOf(long jobId, SubPlan subPlan, Address worker) {
+        SubPlan.PlannedMove move = subPlan.getPlannedMove();
+        if (move == null || !worker.equals(subPlan.getPlannedMoveFrom())) {
+            return null;
+        }
+        JsonObject pipeline = new JsonObject();
+        pipeline.add("jobId", String.valueOf(jobId));
+        pipeline.add("pipelineId", subPlan.getPipelineId());
+        pipeline.add("action", move.name());
+        pipeline.add("checkpointId", subPlan.getPlannedMoveCheckpointId());
+        if (SubPlan.PlannedMove.WAITING_FOR_WORKER.equals(move)) {
+            pipeline.add(
+                    "reason",
+                    "No worker accepts new slots. Add a worker, or stop draining this one.");
+        }
+        return pipeline;
+    }
+
+    /** Asked right before a pipeline is stopped for a planned restore. */
+    private boolean stillHasRoomFor(AbstractResourceManager manager, SubPlan subPlan) {
+        Map<TaskGroupLocation, SlotProfile> owned =
+                ownedSlotProfilesIMap.get(subPlan.getPipelineLocation());
+        return owned != null
+                && manager.hasRoomFor(
+                        subPlan.getCoordinatorVertexList().size()
+                                + subPlan.getPhysicalVertexList().size(),
+                        subPlan.getTags(),
+                        owned.values());
     }
 
     /** Why a pipeline cannot be restored as planned now, or null if it can. */

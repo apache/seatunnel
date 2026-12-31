@@ -1605,9 +1605,18 @@ Use it before stopping a worker, for example during a rolling upgrade. The reque
 - A pipeline that cannot be moved safely stays where it is and is returned with the reason. Fix the cause and send the request again.
 - The master and the worker must both run a release that has this endpoint.
 
+#### If the target worker is lost during the move
+
+- Room on the other workers is checked when the request arrives and again after the checkpoint, right before the pipeline is stopped. If it is gone by then, the pipeline keeps running on the worker; send the request again later.
+- If no worker can take the pipeline after it was stopped, for example because the only worker of the master's version left, the pipeline waits. It asks for slots again every `job.retry.interval.seconds`, these attempts are not counted against `job.retry.times`, and the job stays `RUNNING`. There is no time limit; the master logs a warning about once a minute.
+- A waiting pipeline holds no slot on any worker. It continues from the checkpoint of the drain, returned as `checkpointId`.
+- To let it continue, start a worker that accepts new slots, or end the drain with `"draining": false`, after which it returns to the drained worker.
+- Sending the same request again starts nothing twice. It returns where each pipeline that was moved off the worker stands. This is known to the active master only and is not kept across a master switch.
+- Limits: if the active master changes while a pipeline waits, the new master restores it as after a failure, counted against `job.retry.times`, and the job can fail if there is still no worker. A worker that has crashed but is not yet removed from the cluster can also cost a counted restore before the wait begins.
+
 #### Authentication
 
-`/drain-worker` is available only on the Jetty HTTP listener and uses its configured Basic Auth and TLS settings, like the other REST V2 routes.
+`/drain-worker` is available only on the Jetty HTTP listener and uses its configured Basic Auth and TLS settings, like the other REST V2 routes. Basic Auth is off by default; without it, anyone who can reach the HTTP port can drain workers.
 
 #### Body
 
@@ -1647,6 +1656,9 @@ Use it before stopping a worker, for example during a rolling upgrade. The reque
 | `action`          | Meaning                                                                                   |
 |-------------------|-------------------------------------------------------------------------------------------|
 | `RESTORE_STARTED` | A checkpoint was requested; the pipeline is restored on other workers when it completes. A checkpoint that fails or times out is handled like any other failed checkpoint: the pipeline is restored, and that restore is counted. |
+| `RESTORING`       | Returned on a repeated request: the pipeline was stopped and is being restored on other workers. |
+| `WAITING_FOR_WORKER` | Returned on a repeated request: the pipeline was stopped and no worker accepts its slots now. See above. |
+| `MOVED`           | Returned on a repeated request: the pipeline is running on other workers. |
 | `SKIPPED`         | The pipeline was left on the worker. `reason` is one of: the pipeline is not `RUNNING`, the job is being cancelled, checkpointing is disabled for the job, or the other workers do not have enough free slots. |
 
 #### Request parameter exception
