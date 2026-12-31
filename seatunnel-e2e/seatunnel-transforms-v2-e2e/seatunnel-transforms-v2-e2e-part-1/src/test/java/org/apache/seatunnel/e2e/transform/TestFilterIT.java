@@ -51,4 +51,12 @@ public class TestFilterIT extends TestSuiteBase {
                         "/filter_transform/filter_transform_table_transform_only.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
     }
+
+    @TestTemplate
+    public void testFilterDuplicateExcludeFields(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult execResult =
+                container.executeJob("/filter_transform/filter_transform_duplicate_exclude.conf");
+        Assertions.assertEquals(0, execResult.getExitCode());
+    }
 }

@@ -101,6 +101,18 @@ class PaimonOptionRuleTest {
     }
 
     @Test
+    void testSinkOptionRuleDeclaresDatabaseProps() {
+        assertDeclaredOptions(
+                new PaimonSinkFactory().optionRule(), PaimonSinkOptions.DATABASE_PROPS);
+    }
+
+    @Test
+    void testCatalogOptionRuleDeclaresDatabaseProps() {
+        assertDeclaredOptions(
+                new PaimonCatalogFactory().optionRule(), PaimonSinkOptions.DATABASE_PROPS);
+    }
+
+    @Test
     void testSourceOptionRuleDeclaresBaseOptionalOptions() {
         assertDeclaredOptions(
                 new PaimonSourceFactory().optionRule(),
