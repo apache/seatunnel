@@ -105,6 +105,12 @@ java -jar "$JAR" 'JobProcessIpcBenchmark.checkpointTransfer$' \
   -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -p checkpointFormat=BYTES,TASK_ACK \
   -bm thrpt -tu s -foe true
 java -jar "$JAR" ProcessAdmissionBenchmark -p activeJobs=1,10,50,100 -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.concurrentTaskAcknowledgements$' -p producers=1,4,8,16 -p totalMiB=8,48 -bm sample -tu ms -foe true
+java -jar "$JAR" 'ProcessDeploymentBenchmark.*' -p groupCount=1,8 -foe true
+java -jar "$JAR" 'ProcessSlot(Grant|Release)Benchmark.*' -p batchSize=16,64,256 -foe true
+java -jar "$JAR" '(PipelineSlotLookup|ProcessOwnership)Benchmark.*' -p groupCount=16,64,256 -prof gc -foe true
+java -jar "$JAR" 'WorkerProfileBenchmark.*' -p slotCount=64,256 -p activeJobs=1,8 -foe true
+java -jar "$JAR" 'ProcessTaskMetricsBenchmark.*' -p tasksPerGroup=1,2,8 -p workerGroups=1,64,512 -foe true
 ```
 
 Both benchmarks default to average time in ns/op with one caller and three JMH forks.

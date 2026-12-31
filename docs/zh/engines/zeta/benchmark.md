@@ -239,6 +239,12 @@ java -jar "$JAR" 'JobProcessIpcBenchmark.checkpointTransfer$' \
   -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -p checkpointFormat=BYTES,TASK_ACK \
   -bm thrpt -tu s -foe true
 java -jar "$JAR" ProcessAdmissionBenchmark -p activeJobs=1,10,50,100 -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.concurrentTaskAcknowledgements$' -p producers=1,4,8,16 -p totalMiB=8,48 -bm sample -tu ms -foe true
+java -jar "$JAR" 'ProcessDeploymentBenchmark.*' -p groupCount=1,8 -foe true
+java -jar "$JAR" 'ProcessSlot(Grant|Release)Benchmark.*' -p batchSize=16,64,256 -foe true
+java -jar "$JAR" '(PipelineSlotLookup|ProcessOwnership)Benchmark.*' -p groupCount=16,64,256 -prof gc -foe true
+java -jar "$JAR" 'WorkerProfileBenchmark.*' -p slotCount=64,256 -p activeJobs=1,8 -foe true
+java -jar "$JAR" 'ProcessTaskMetricsBenchmark.*' -p tasksPerGroup=1,2,8 -p workerGroups=1,64,512 -foe true
 ```
 
 | 方法 | 单次操作的测量范围 |
@@ -261,6 +267,20 @@ java -jar "$JAR" ProcessAdmissionBenchmark -p activeJobs=1,10,50,100 -foe true
 
 `ProcessAdmissionBenchmark` 在计时前准备好 `activeJobs` 个已有作业并采样一次 Worker 负载。
 每次判断都基于相同的预留资源和 128 MiB 堆申请，不启动作业 JVM。准入被拒或 IPC 响应校验失败会使测试失败。
+
+### 进程模式的关键路径
+
+| 基准 | 一次操作测量的内容 |
+| --- | --- |
+| `JobProcessIpcBenchmark.concurrentTaskAcknowledgements` | 固定总字节数，由多个任务并发发送 ACK，等待最后一个校验通过。包含线程调度，不含 Master 汇总 |
+| `ProcessDeploymentBenchmark` | 分别测量启动子 JVM 到 READY，以及在已启动的 JVM 内部署一批任务组。清理在计时外 |
+| `ProcessSlotGrantBenchmark` 和 `ProcessSlotReleaseBenchmark` | 整批 Slot 的申请、重复申请、拒绝回滚，或有无终态回调时的释放 |
+| `PipelineSlotLookupBenchmark` | 整条 Pipeline 的部署查表和接管查表。接管时还会逐项检查 Worker 上的分配 |
+| `WorkerProfileBenchmark` | 分开测量资源快照构造、序列化和反序列化 |
+| `ProcessOwnershipBenchmark` | 本地批量校验，在 `stale=true` 时每四个请求有一个执行 ID 过期 |
+| `ProcessTaskMetricsBenchmark` | 单组终态指标和 Worker 汇总上报的编解码，不含网络及存储 |
+
+比较时固定每批大小。`groupCount` 表示任务组数量，与 Source 并行度无一一对应关系。使用 `-prof gc` 时，准备和清理阶段的分配也可能计入每次操作的字节数。
 
 ### Checkpoint ACK 汇总
 
