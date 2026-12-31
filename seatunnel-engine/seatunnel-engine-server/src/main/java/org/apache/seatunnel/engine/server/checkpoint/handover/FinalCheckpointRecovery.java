@@ -59,9 +59,9 @@ public final class FinalCheckpointRecovery {
     @Getter private volatile boolean confirmed;
     private volatile boolean retryUnsafe;
 
-    /** Bind the policy after allocation, before launching any task in the pipeline. */
+    /** Replacement slots cannot change the execution policy of a running pipeline. */
     public void enable(SubPlan pipeline, long initializationTimestamp) {
-        if (!recovering && handover == null) {
+        if (pipeline.getPipelineState() == PipelineStatus.CREATED && handover == null) {
             handover =
                     FinalCheckpointHandover.create(
                             store.orElseThrow(
@@ -80,9 +80,18 @@ public final class FinalCheckpointRecovery {
         if (store.isEmpty()) {
             return;
         }
-        recovering = pipeline.getPipelineState() != PipelineStatus.CREATED;
-        if (!recovering) {
+        if (pipeline.getPipelineState() == PipelineStatus.CREATED) {
             restore(pipeline);
+            return;
+        }
+        // Both execution modes share the store. Only a process allocation publishes a record
+        // before deployment. Thread tasks must be able to report restore and start exactly once.
+        try {
+            recovering = store.get().get(location) != null;
+        } catch (RuntimeException failure) {
+            // Let recover() retry the read and handle an unavailable store before allowing commits.
+            recovering = true;
+            log.warn("Cannot determine final checkpoint ownership for {}", location, failure);
         }
     }
 

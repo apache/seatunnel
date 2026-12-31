@@ -34,6 +34,7 @@ import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
+import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog.Event;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
@@ -44,6 +45,7 @@ import org.apache.seatunnel.engine.server.checkpoint.handover.FinalCheckpointSta
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
@@ -54,6 +56,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.StandaloneResourceMana
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
+import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
 
 import org.awaitility.Awaitility;
@@ -139,6 +142,9 @@ public class DynamicSlotMasterFailoverIT {
     /** One split enumerator plus one chained reader/writer task group. */
     private static final int EXPECTED_TASK_GROUP_SLOTS = 2;
 
+    /** Enumerator, reader and writer each report status, even when they share a slot. */
+    private static final int EXPECTED_TASKS = 3;
+
     private static final long STATE_TIMEOUT_SECONDS = 120L;
 
     private static final long SLOT_TIMEOUT_SECONDS = 60L;
@@ -146,6 +152,11 @@ public class DynamicSlotMasterFailoverIT {
     @Test
     public void testDynamicSlotsAreReusedAcrossMasterFailover() throws Exception {
         verifyFailover(false, FailoverPoint.RUNNING, null);
+    }
+
+    @Test
+    void threadTasksReportReadyWhileTheNewMasterAdoptsTheirSlots() throws Exception {
+        verifyFailover(false, FailoverPoint.STARTING_THREAD, null);
     }
 
     @Test
@@ -200,6 +211,7 @@ public class DynamicSlotMasterFailoverIT {
 
     private enum FailoverPoint {
         RUNNING,
+        STARTING_THREAD,
         SLOT_RELEASE_TIMEOUT,
         CANCELING,
         FINAL_REPORTS
@@ -217,7 +229,8 @@ public class DynamicSlotMasterFailoverIT {
 
     private void verifyFailover(boolean process, FailoverPoint point, Path batch) throws Exception {
         CountDownLatch release = new CountDownLatch(1);
-        SlotReleaseTimeout fault = new SlotReleaseTimeout();
+        TakeoverGate fault = new TakeoverGate();
+        Queue<Runnable> restores = new ConcurrentLinkedQueue<>();
         Queue<TaskExecutionState> held = new ConcurrentLinkedQueue<>();
         String testClusterName = "DynamicSlotMasterFailoverIT_" + System.currentTimeMillis();
 
@@ -255,6 +268,8 @@ public class DynamicSlotMasterFailoverIT {
             Assertions.assertEquals(process, workerServer instanceof SeaTunnelProcessWorker);
             if (point == FailoverPoint.FINAL_REPORTS) {
                 holdTerminalReports(workerServer, held, release);
+            } else if (point == FailoverPoint.STARTING_THREAD) {
+                holdInitialRestores(workerServer, restores, release);
             }
 
             Common.setDeployMode(DeployMode.CLIENT);
@@ -302,10 +317,22 @@ public class DynamicSlotMasterFailoverIT {
             log.warn("Submitted job {} for dynamic-slot master-failover guard", jobId);
 
             awaitJobStatus(jobProxy, JobStatus.RUNNING);
-            // Two completed checkpoints make the pre-failover state unambiguous: the coordinator
-            // has stored a checkpoint, and the slots are already serving acknowledged barriers.
-            long checkpointBeforeFailover = awaitCheckpointAtLeast(activeMaster, jobId, 2L);
             PipelineLocation pipeline = new PipelineLocation(jobId, 1);
+            long checkpointBeforeFailover;
+            if (point == FailoverPoint.STARTING_THREAD) {
+                // All tasks have reported WAITING_RESTORE. None has sent READY_START yet.
+                IMap<Object, Object> states = activeMaster.getMap(Constant.IMAP_RUNNING_JOB_STATE);
+                Awaitility.await()
+                        .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        restores.size() == EXPECTED_TASKS
+                                                && states.get(pipeline) == PipelineStatus.RUNNING);
+                fault.startingJobId = jobId;
+                checkpointBeforeFailover = 0;
+            } else {
+                checkpointBeforeFailover = awaitCheckpointAtLeast(activeMaster, jobId, 2L);
+            }
             Assertions.assertEquals(
                     process,
                     workerServer
@@ -357,9 +384,35 @@ public class DynamicSlotMasterFailoverIT {
             activeMaster.shutdown();
             awaitCoordinatorActive(standbyMaster, 60);
 
-            if (point == FailoverPoint.SLOT_RELEASE_TIMEOUT) {
+            if (point == FailoverPoint.STARTING_THREAD) {
+                // The replacement JobMaster is visible to RPCs, but restorePipelineState has
+                // not run. Let the worker send its one-shot READY_START reports in this window.
+                Assertions.assertTrue(fault.entered.await(SLOT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                release.countDown();
+                JobMaster promoted =
+                        getServer(standbyMaster).getCoordinatorService().getJobMaster(jobId);
+                Map<Long, SeaTunnelTaskState> reports =
+                        promoted.getCheckpointManager()
+                                .getCheckpointCoordinator(1)
+                                .getPipelineTaskStatus();
+                // Keep one restore pending across restorePipelineState. A RUNNING vertex does not
+                // mean all its tasks have received the start notification.
+                while (restores.size() > 1) {
+                    restores.remove().run();
+                }
+                Awaitility.await()
+                        .atMost(20, TimeUnit.SECONDS)
+                        .until(() -> reports.containsValue(SeaTunnelTaskState.READY_START));
+                fault.acknowledge.complete(null);
+                Awaitility.await()
+                        .atMost(SLOT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        .until(() -> promoted.getPhysicalPlan().getPipelineList().get(0).isRunning);
                 Assertions.assertTrue(
-                        fault.retryStarted.await(SLOT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                        reports.containsValue(SeaTunnelTaskState.READY_START),
+                        "Restoring the coordinator discarded an earlier task report");
+                restores.remove().run();
+            } else if (point == FailoverPoint.SLOT_RELEASE_TIMEOUT) {
+                Assertions.assertTrue(fault.entered.await(SLOT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
                 Map.Entry<TaskGroupLocation, SlotProfile> live =
                         published.entrySet().iterator().next();
                 OwnershipClaim claim =
@@ -441,19 +494,29 @@ public class DynamicSlotMasterFailoverIT {
         }
     }
 
-    /** Time out one unpublished grant and hold the retry acknowledgment for the lease check. */
-    private static final class SlotReleaseTimeout extends ResourceManagerFactory {
+    /** Pause the promoted master's slot adoption or orphan release at a deterministic boundary. */
+    private static final class TakeoverGate extends ResourceManagerFactory {
         private volatile long orphanJobId = -1;
+        private volatile long startingJobId = -1;
         private final AtomicInteger attempts = new AtomicInteger();
-        private final CountDownLatch retryStarted = new CountDownLatch(1);
+        private final CountDownLatch entered = new CountDownLatch(1);
         private final CompletableFuture<Void> acknowledge = new CompletableFuture<>();
 
         @Override
         public ResourceManager createResourceManager(NodeEngine node, EngineConfig config) {
-            if (orphanJobId == -1) {
+            if (orphanJobId == -1 && startingJobId == -1) {
                 return super.createResourceManager(node, config);
             }
             return new StandaloneResourceManager(node, config) {
+                @Override
+                public boolean slotActiveCheck(SlotProfile slot) {
+                    if (slot.getOwnerJobID() == startingJobId) {
+                        entered.countDown();
+                        acknowledge.orTimeout(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS).join();
+                    }
+                    return super.slotActiveCheck(slot);
+                }
+
                 @Override
                 public CompletableFuture<Void> releaseResource(long jobId, SlotProfile slot) {
                     if (jobId != orphanJobId) {
@@ -466,7 +529,7 @@ public class DynamicSlotMasterFailoverIT {
                         return failed;
                     }
                     CompletableFuture<Void> released = super.releaseResource(jobId, slot);
-                    retryStarted.countDown();
+                    entered.countDown();
                     return CompletableFuture.allOf(released, acknowledge);
                 }
             };
@@ -485,13 +548,34 @@ public class DynamicSlotMasterFailoverIT {
         Assertions.assertEquals(jobId, grant.getOwnerJobID());
     }
 
+    /** Before either task opens, the only async calls are the initial restore callbacks. */
+    private static void holdInitialRestores(
+            SeaTunnelServer worker, Queue<Runnable> restores, CountDownLatch release)
+            throws Exception {
+        TaskExecutionService tasks = worker.getTaskExecutionService();
+        TaskExecutionService relay = installRelay(worker);
+        Mockito.doAnswer(
+                        call -> {
+                            TaskGroupContext group = call.getArgument(0);
+                            Runnable work = call.getArgument(1);
+                            if (release.getCount() == 0) {
+                                tasks.asyncExecuteFunction(group, work);
+                            } else {
+                                restores.add(() -> tasks.asyncExecuteFunction(group, work));
+                            }
+                            return null;
+                        })
+                .when(relay)
+                .asyncExecuteFunction(
+                        Mockito.any(TaskGroupContext.class), Mockito.any(Runnable.class));
+    }
+
     /** Delay only the Worker-to-Master call. Real tasks, IPC, checkpoint and probe remain live. */
     private static void holdTerminalReports(
             SeaTunnelServer worker, Queue<TaskExecutionState> held, CountDownLatch release)
             throws Exception {
         TaskExecutionService tasks = worker.getTaskExecutionService();
-        TaskExecutionService relay =
-                Mockito.mock(TaskExecutionService.class, AdditionalAnswers.delegatesTo(tasks));
+        TaskExecutionService relay = installRelay(worker);
         Mockito.doAnswer(
                         call -> {
                             TaskExecutionState state = call.getArgument(1);
@@ -505,9 +589,17 @@ public class DynamicSlotMasterFailoverIT {
                         })
                 .when(relay)
                 .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
+    }
+
+    private static TaskExecutionService installRelay(SeaTunnelServer worker) throws Exception {
+        TaskExecutionService relay =
+                Mockito.mock(
+                        TaskExecutionService.class,
+                        AdditionalAnswers.delegatesTo(worker.getTaskExecutionService()));
         Field owner = SeaTunnelServer.class.getDeclaredField("taskExecutionService");
         owner.setAccessible(true);
         owner.set(worker, relay);
+        return relay;
     }
 
     private static void awaitFinalHandover(

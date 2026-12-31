@@ -333,11 +333,14 @@ public class CheckpointCoordinator {
      * @param operation the task status report containing task location and status
      */
     protected void reportedTask(TaskReportStatusOperation operation) {
-        CheckpointAttempt attempt = currentAttempt;
-        if (attempt.isClosed() || finalCheckpoint.isRecovering()) {
-            return;
+        CheckpointAttempt attempt;
+        synchronized (lock) {
+            attempt = currentAttempt;
+            if (attempt.isClosed() || finalCheckpoint.isRecovering()) {
+                return;
+            }
+            pipelineTaskStatus.put(operation.getLocation().getTaskID(), operation.getStatus());
         }
-        pipelineTaskStatus.put(operation.getLocation().getTaskID(), operation.getStatus());
         CompletableFuture.runAsync(
                         () -> {
                             if (attempt.isClosed()) {
@@ -777,7 +780,20 @@ public class CheckpointCoordinator {
 
         Set<TaskLocation> restoredReadyToClose = loadReadyToCloseStartingTask();
 
-        cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+        synchronized (lock) {
+            // RUNNING vertices only prove deployment. The new master may already be handling
+            // one-shot thread task reports. Keep their attempt, including queued restore calls.
+            if (alreadyStarted
+                    && !finalCheckpoint.isRecovering()
+                    && !currentAttempt.isClosed()
+                    && !pipelineTaskStatus.isEmpty()) {
+                return;
+            }
+            cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+        }
+        if (checkpointMonitorService != null) {
+            checkpointMonitorService.clearInProgress(jobId, pipelineId);
+        }
 
         if (restoredReadyToClose != null && !restoredReadyToClose.isEmpty()) {
             readyToCloseStartingTask.addAll(restoredReadyToClose);
@@ -1289,10 +1305,6 @@ public class CheckpointCoordinator {
                 // Job cleanup removes this key again. Do not strand a completed coordinator.
                 LOG.warn("Failed to clear {}", readyToCloseImapKey, e);
             }
-        }
-        if (checkpointMonitorService != null
-                && closedReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
-            checkpointMonitorService.clearInProgress(jobId, pipelineId);
         }
     }
     /**

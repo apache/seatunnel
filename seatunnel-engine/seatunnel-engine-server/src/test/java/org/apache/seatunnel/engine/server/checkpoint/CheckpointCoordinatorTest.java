@@ -38,6 +38,7 @@ import org.apache.seatunnel.engine.server.checkpoint.handover.FinalCheckpointSta
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.FinalCheckpointStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastFinalCheckpointStateStore;
@@ -112,6 +113,9 @@ public class CheckpointCoordinatorTest
         CheckpointManager manager = Mockito.mock(CheckpointManager.class);
         Mockito.when(manager.isCurrentMaster()).thenReturn(true);
         Mockito.when(manager.getFinalCheckpointStore()).thenReturn(Optional.of(checkpoints));
+        Mockito.doReturn(Mockito.mock(InvocationFuture.class))
+                .when(manager)
+                .sendOperationToMemberNode(Mockito.any(NotifyTaskRestoreOperation.class));
         CheckpointPlan plan =
                 CheckpointPlan.builder()
                         .pipelineId(1)
@@ -135,7 +139,6 @@ public class CheckpointCoordinatorTest
         Mockito.when(pipeline.getPipelineLocation()).thenReturn(PIPELINE);
         Mockito.when(pipeline.getRunningJobStateIMap()).thenReturn(map);
         Mockito.doCallRealMethod().when(pipeline).recoverFinalCheckpoint(coordinator);
-        coordinator.getFinalCheckpoint().prepare(pipeline);
         return coordinator;
     }
 
@@ -144,6 +147,7 @@ public class CheckpointCoordinatorTest
         FinalCheckpointRecovery recovery =
                 new FinalCheckpointRecovery(PIPELINE, Optional.empty(), () -> true);
         SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.getPipelineState()).thenReturn(PipelineStatus.CREATED);
         recovery.prepare(pipeline);
         Assertions.assertFalse(recovery.isRecovering());
         Assertions.assertFalse(recovery.preventsRetry());
@@ -157,6 +161,7 @@ public class CheckpointCoordinatorTest
                 new FinalCheckpointRecovery(PIPELINE, Optional.of(finalCheckpoints()), () -> true);
         SubPlan pipeline = Mockito.mock(SubPlan.class);
         Mockito.when(pipeline.finalCheckpointExecutions()).thenReturn(Map.of(1L, 22L));
+        Mockito.when(pipeline.getPipelineState()).thenReturn(PipelineStatus.CREATED);
         recovery.enable(pipeline, 1L);
         try {
             recovery.started(recovery.owner());
@@ -202,6 +207,43 @@ public class CheckpointCoordinatorTest
     }
 
     @Test
+    void threadPipelineAcceptsStartupReportsDuringMasterFailover() {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.getPipelineState()).thenReturn(PipelineStatus.RUNNING);
+        TaskLocation source = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+        CheckpointCoordinator coordinator =
+                takeoverCoordinator(
+                        finalCheckpoints(), Mockito.mock(IMap.class), pipeline, source, executor);
+        try {
+            FinalCheckpointRecovery recovery = coordinator.getFinalCheckpoint();
+            recovery.prepare(pipeline);
+            // Even a replacement process grant cannot make the old thread execution tracked.
+            recovery.enable(pipeline, 1L);
+            Assertions.assertNull(finalCheckpoints().get(PIPELINE));
+            Assertions.assertFalse(pipeline.recoverFinalCheckpoint(coordinator));
+
+            Mockito.doReturn(new InvocationFuture<?>[0]).when(coordinator).notifyTaskStart();
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(source, SeaTunnelTaskState.WAITING_RESTORE));
+            Assertions.assertEquals(
+                    SeaTunnelTaskState.WAITING_RESTORE,
+                    coordinator.getPipelineTaskStatus().get(source.getTaskID()));
+            CheckpointAttempt startup = coordinator.getCurrentAttempt();
+            coordinator.restoreCoordinator(true);
+            Assertions.assertSame(startup, coordinator.getCurrentAttempt());
+            Assertions.assertFalse(startup.isClosed());
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(source, SeaTunnelTaskState.READY_START));
+            Mockito.verify(coordinator, Mockito.timeout(5000)).notifyTaskStart();
+        } finally {
+            coordinator.cancelCheckpoint();
+            executor.shutdownNow();
+            finalCheckpoints().removeIfOwned(PIPELINE, 1L);
+        }
+    }
+
+    @Test
     void finalReadyReportDuringRestoreIsMergedBeforeTrigger() throws Exception {
         ExecutorService executor = Executors.newCachedThreadPool();
         IMap<Object, Object> map =
@@ -217,6 +259,7 @@ public class CheckpointCoordinatorTest
                     FinalCheckpointHandover.create(
                             finalCheckpoints(), PIPELINE, 1L, pipeline::finalCheckpointExecutions);
             initial.started(initial.current());
+            coordinator.getFinalCheckpoint().prepare(pipeline);
             Assertions.assertFalse(pipeline.recoverFinalCheckpoint(coordinator));
             // Deliver the only report after the IMap read, before RESET clears transient state.
             Mockito.doAnswer(
@@ -293,9 +336,10 @@ public class CheckpointCoordinatorTest
             FinalCheckpointHandover old =
                     FinalCheckpointHandover.create(
                             finalCheckpoints(), PIPELINE, 1L, pipeline::finalCheckpointExecutions);
+            coordinator.getFinalCheckpoint().prepare(pipeline);
             coordinator.reportedTask(
-                    new org.apache.seatunnel.engine.server.checkpoint.operation
-                            .TaskReportStatusOperation(source, SeaTunnelTaskState.READY_START));
+                    new TaskReportStatusOperation(source, SeaTunnelTaskState.READY_START));
+            Assertions.assertTrue(coordinator.getPipelineTaskStatus().isEmpty());
             Assertions.assertTrue(pipeline.recoverFinalCheckpoint(coordinator));
             Assertions.assertEquals(
                     CheckpointCoordinatorStatus.FAILED,
@@ -492,6 +536,7 @@ public class CheckpointCoordinatorTest
                             })
                     .when(unreliable)
                     .replace(Mockito.eq(PIPELINE), Mockito.any(), Mockito.any());
+            coordinator.getFinalCheckpoint().prepare(pipeline);
             Assertions.assertTrue(pipeline.recoverFinalCheckpoint(coordinator));
             Assertions.assertTrue(coordinator.getFinalCheckpoint().preventsRetry());
             Assertions.assertEquals(
@@ -526,6 +571,7 @@ public class CheckpointCoordinatorTest
         try {
             Mockito.when(unavailable.get(PIPELINE))
                     .thenThrow(new IllegalStateException("read timed out"));
+            coordinator.getFinalCheckpoint().prepare(pipeline);
             Assertions.assertTrue(pipeline.recoverFinalCheckpoint(coordinator));
             Assertions.assertTrue(coordinator.getFinalCheckpoint().preventsRetry());
             Assertions.assertEquals(
@@ -566,6 +612,7 @@ public class CheckpointCoordinatorTest
                                 pipeline::finalCheckpointExecutions);
                 old.started(old.current());
                 old.notifying(old.begin(old.current(), 100));
+                coordinator.getFinalCheckpoint().prepare(pipeline);
                 Assertions.assertTrue(pipeline.recoverFinalCheckpoint(coordinator));
                 CheckpointCoordinatorState result =
                         coordinator.waitCheckpointCoordinatorComplete().join();
