@@ -2,6 +2,16 @@
 
 Seatunnel connector kafka supports parsing data extracted through kafka connect source, especially data extracted from kafka connect jdbc and kafka connect debezium
 
+# Format Options
+
+| Option                         | Default | Required | Description                                              |
+|--------------------------------|---------|----------|----------------------------------------------------------|
+| format                         | json    | yes      | Specify what format to use, here should be `compatible_kafka_connect_json`. |
+| key_converter_schema_enabled   | true    | no       | Whether the Kafka Connect key converter carries its schema in the JSON payload. |
+| value_converter_schema_enabled | true    | no       | Whether the Kafka Connect value converter carries its schema in the JSON payload. |
+
+> **Note:** With the defaults (`true`), the reader expects Kafka Connect JSON envelopes (`{"schema": ..., "payload": ...}`). Set the corresponding option to `false` to read plain JSON payloads without a schema envelope.
+
 ## Limitations
 
 UPDATE messages must contain a complete row image; partial updates containing only changed fields are not supported.

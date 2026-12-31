@@ -298,8 +298,8 @@ stateDiagram-v2
 
 **任务类型**：
 - **SourceSeaTunnelTask**：运行 SourceReader，发送数据
-- **SinkSeaTunnelTask**：运行 SinkWriter，消费数据
-- **TransformSeaTunnelTask**：运行转换链
+- **TransformSeaTunnelTask**：运行转换链；流水线的末级阶段通过 `SinkFlowLifeCycle` 驱动 SinkWriter 写出数据
+- **SinkAggregatedCommitterTask**：为使用两阶段提交的 sink 执行聚合提交
 
 ### 4.3 FlowLifeCycle 管理
 
@@ -513,6 +513,13 @@ env {
 - [DAG 执行](dag-execution.md)
 
 ## 10. 参考资料
+
+### 关键源码文件
+
+- 引擎核心：`seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/`
+- DAG：`seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/dag/`
+- 检查点：`seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/checkpoint/`
+
 ### 进一步阅读
 
 - [Hazelcast IMDG](https://docs.hazelcast.com/imdg/latest/)

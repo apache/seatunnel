@@ -32,6 +32,7 @@ import org.apache.seatunnel.connectors.seatunnel.clickhouse.util.ClickhouseProxy
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import com.clickhouse.client.ClickHouseColumn;
@@ -59,6 +60,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -267,6 +269,7 @@ public class ClickhouseValueReaderTest {
                 sourceTable, ClickhouseSourceTable.class, "isSqlStrategyRead", true);
 
         when(sourceTable.getClickhouseTable().getSortingKey()).thenReturn("id");
+        sourceTable.setFilterQuery("age > 18");
 
         // In Keyset mode, we expect multiple batches without relying on sqlOffset
         List<SeaTunnelRow> firstBatch = createMockRows(BATCH_SIZE);
@@ -291,8 +294,11 @@ public class ClickhouseValueReaderTest {
 
         Assertions.assertFalse(reader.hasNext());
 
+        ArgumentCaptor<String> queries = ArgumentCaptor.forClass(String.class);
         Mockito.verify(mockProxy, Mockito.times(3))
-                .batchFetchRecords(any(), eq(sourceTable.getTablePath()), any());
+                .batchFetchRecords(queries.capture(), eq(sourceTable.getTablePath()), any());
+        Assertions.assertTrue(queries.getAllValues().get(0).contains("WHERE (age > 18)"));
+        Assertions.assertTrue(queries.getAllValues().get(1).contains("AND (age > 18)"));
     }
 
     @Test
@@ -485,6 +491,64 @@ public class ClickhouseValueReaderTest {
         Assertions.assertTrue(
                 interruptFlagRestored.get(),
                 "the interrupt flag should be restored so the cancellation stays visible");
+    }
+
+    @Test
+    public void testStreamReaderCloseReleasesBlockedProducer() throws Exception {
+        ReflectionUtils.setField(
+                reader, ClickhouseValueReader.class, "shouldUseStreamReader", true);
+
+        CountDownLatch queueFilled = new CountDownLatch(1);
+        CountDownLatch responseClosed = new CountDownLatch(1);
+        AtomicReference<Thread> producer = new AtomicReference<>();
+        ClickHouseRecord record = createMockClickHouseRecords().get(0);
+        ClickHouseRequest request = Mockito.mock(ClickHouseRequest.class);
+        ClickHouseRequest query = Mockito.mock(ClickHouseRequest.class);
+        ClickHouseResponse response = Mockito.mock(ClickHouseResponse.class);
+        when(mockProxy.getClickhouseConnection()).thenReturn(request);
+        when(request.query(any(String.class))).thenReturn(query);
+        when(query.executeAndWait()).thenReturn(response);
+        when(response.records())
+                .thenReturn(
+                        () ->
+                                IntStream.range(0, 4 * BATCH_SIZE)
+                                        .mapToObj(
+                                                index -> {
+                                                    if (index == 2 * BATCH_SIZE) {
+                                                        producer.set(Thread.currentThread());
+                                                        queueFilled.countDown();
+                                                    }
+                                                    return record;
+                                                })
+                                        .iterator());
+        Mockito.doAnswer(
+                        invocation -> {
+                            responseClosed.countDown();
+                            return null;
+                        })
+                .when(response)
+                .close();
+
+        try {
+            Assertions.assertTrue(
+                    Assertions.assertTimeoutPreemptively(
+                            Duration.ofSeconds(10), () -> reader.hasNext()));
+            Assertions.assertTrue(queueFilled.await(5, TimeUnit.SECONDS));
+            reader.close();
+            Assertions.assertTrue(responseClosed.await(5, TimeUnit.SECONDS));
+        } finally {
+            if (producer.get() != null) {
+                producer.get().interrupt();
+            }
+            reader.close();
+        }
+    }
+
+    @Test
+    public void testReaderAcceptsLegacyTableWithoutTimestampScales() {
+        sourceTable.setTimestampTzScales(null);
+        Assertions.assertDoesNotThrow(() -> new ClickhouseValueReader(split, rowType, sourceTable))
+                .close();
     }
 
     private void initStreamValueReaderMock() throws ClickHouseException {

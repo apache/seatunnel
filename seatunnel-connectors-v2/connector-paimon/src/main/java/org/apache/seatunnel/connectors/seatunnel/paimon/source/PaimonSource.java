@@ -166,11 +166,7 @@ public class PaimonSource
             throws Exception {
         if (getBoundedness() == Boundedness.BOUNDED) {
             return new PaimonBatchSourceSplitEnumerator(
-                    enumeratorContext,
-                    checkpointState.getAssignedSplits(),
-                    checkpointState.getCurrentSnapshotId(),
-                    readBuilders,
-                    1);
+                    enumeratorContext, checkpointState, readBuilders, 1);
         }
         return new PaimonStreamSourceSplitEnumerator(
                 enumeratorContext,

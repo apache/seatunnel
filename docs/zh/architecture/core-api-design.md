@@ -142,7 +142,7 @@ Transform 契约的意义，是让作业保持声明式，而不因底层执行�
 相关文档：
 
 - [Transform 插件体系](./transform-plugin-system.md)
-- [Transforms 目录](../transforms)
+- [Transforms 目录](../transforms/overview.md)
 
 ### 5. 元数据契约
 

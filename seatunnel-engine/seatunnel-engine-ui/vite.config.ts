@@ -32,7 +32,8 @@ export default defineConfig(async ({ command, mode }) => {
   }
 
   return {
-    base: '/',
+    // Relative asset URLs, so the packaged UI also loads under a context-path.
+    base: command === 'build' ? './' : '/',
     build: {
       outDir: '../seatunnel-engine-server/src/main/resources/ui'
     },

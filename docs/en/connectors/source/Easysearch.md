@@ -40,7 +40,7 @@ Engine Supported
 
 |    Easysearch Data Type     | SeaTunnel Data Type  |
 |-----------------------------|----------------------|
-| STRING<br/>KEYWORD<br/>TEXT | STRING               |
+| STRING<br/>KEYWORD<br/>TEXT<br/>BINARY | STRING               |
 | BOOLEAN                     | BOOLEAN              |
 | BYTE                        | BYTE                 |
 | SHORT                       | SHORT                |
@@ -147,6 +147,12 @@ The key password for the trust store specified
 ### common options
 
 Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details.
+
+## Split assignment failures and checkpoint recovery
+
+If split assignment fails, the source keeps the failed splits pending and reports the original error to the engine instead of signaling completion. The engine can retry the job or mark it as failed according to its retry policy.
+
+During checkpoint recovery, if a reader has not yet registered, the source holds its splits until it registers. Pending split assignments are retained across checkpoints until delivery succeeds, and returned splits received before initial enumeration completes are filtered so each split is delivered once before notifying the reader that no more splits are available.
 
 ## Examples
 

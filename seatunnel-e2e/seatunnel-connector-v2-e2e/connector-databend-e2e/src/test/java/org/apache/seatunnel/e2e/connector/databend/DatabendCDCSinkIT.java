@@ -53,6 +53,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -64,6 +65,10 @@ public class DatabendCDCSinkIT extends TestSuiteBase implements TestResource {
     private static final int PORT = 8000;
     private static final String DATABASE = "default";
     private static final String DATABEND_CDC_JOB_CONFIG = "/databend/fake_to_databend_cdc.conf";
+    private static final String DATABEND_CDC_EXISTING_KEY_JOB_CONFIG =
+            "/databend/fake_to_databend_cdc_existing_key.conf";
+    private static final String DATABEND_CDC_ONE_MERGE_JOB_CONFIG =
+            "/databend/fake_to_databend_cdc_one_merge.conf";
     private static final int MAX_JOB_SUBMIT_ATTEMPTS = 2;
     private static final int JOB_SUBMIT_RETRY_INTERVAL_SECONDS = 10;
     private DatabendContainer container;
@@ -78,7 +83,7 @@ public class DatabendCDCSinkIT extends TestSuiteBase implements TestResource {
                             + " while sink_table remains empty")
     public void testDatabendSinkCDC(TestContainer container) throws Exception {
         // Run the CDC test job
-        Container.ExecResult execResult = executeDatabendCdcJob(container);
+        Container.ExecResult execResult = executeDatabendCdcJob(container, DATABEND_CDC_JOB_CONFIG);
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
 
         Awaitility.await()
@@ -171,10 +176,216 @@ public class DatabendCDCSinkIT extends TestSuiteBase implements TestResource {
         clearSinkTable();
     }
 
-    private Container.ExecResult executeDatabendCdcJob(TestContainer container) throws Exception {
+    /**
+     * Writes BYTES values through the Databend sink in append mode, into a table the sink creates.
+     * It runs in this suite because this suite uses the nightly image, where BINARY is a real type;
+     * the v1.2.71 image of DatabendIT parses BINARY as STRING. databend-jdbc 0.3.7 sends a byte[]
+     * parameter as the raw bytes, which the server parses as hex: written that way, the first row
+     * fails with "Illegal hex string" and the text "CAFE" is stored as the two bytes CA FE.
+     */
+    @TestTemplate
+    public void testDatabendSinkWritesBinaryBytes(TestContainer container) throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS binary_sink_table");
+        }
+
+        Container.ExecResult execResult =
+                container.executeJob("/databend/fake_binary_to_databend.conf");
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+        try (ResultSet columns =
+                connection.getMetaData().getColumns(null, DATABASE, "binary_sink_table", null)) {
+            List<String> types = new ArrayList<>();
+            while (columns.next()) {
+                types.add(
+                        columns.getString("COLUMN_NAME")
+                                + "="
+                                + columns.getString("TYPE_NAME").toLowerCase(Locale.ROOT));
+            }
+            Assertions.assertEquals(
+                    Arrays.asList(
+                            "id=int",
+                            "payload=binary",
+                            "hex_digit_bytes=binary",
+                            "empty_bytes=binary"),
+                    types);
+        }
+
+        List<String> stored = new ArrayList<>();
+        try (Statement statement = connection.createStatement();
+                ResultSet resultSet =
+                        statement.executeQuery(
+                                "SELECT id, HEX(payload), HEX(hex_digit_bytes), HEX(empty_bytes)"
+                                        + " FROM binary_sink_table ORDER BY id")) {
+            while (resultSet.next()) {
+                stored.add(
+                        resultSet.getInt(1)
+                                + "="
+                                + resultSet.getString(2)
+                                + ","
+                                + resultSet.getString(3)
+                                + ","
+                                + resultSet.getString(4));
+            }
+        }
+        LOG.info("Stored binary values: {}", stored);
+        // The driver's batch insert stores an empty value as NULL, so the empty byte array is NULL.
+        Assertions.assertEquals(
+                Arrays.asList("1=00ff10,43414645,null", "2=null,null,null"), stored);
+    }
+
+    /**
+     * Reads BINARY values through the Databend source. The catalog used to declare a BINARY column
+     * TINYINT while the reader carried on the hex text the driver returns, so the bytes type and
+     * value rules of the Assert sink did not hold.
+     */
+    @TestTemplate
+    public void testDatabendSourceReadsBinaryBytes(TestContainer container) throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS binary_source_table");
+            statement.execute(
+                    "CREATE TABLE binary_source_table"
+                            + " (id INT, payload VARBINARY, hex_digit_bytes VARBINARY)");
+            statement.execute(
+                    "INSERT INTO binary_source_table VALUES"
+                            + " (1, FROM_HEX('00ff10'), FROM_HEX('43414645'))");
+        }
+
+        Container.ExecResult execResult =
+                container.executeJob("/databend/databend_binary_to_assert.conf");
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+    }
+
+    @TestTemplate
+    public void testDatabendSinkRejectsNonHexBinaryFormat(TestContainer container)
+            throws Exception {
+        // With binary_format=base64 in the url, the driver would load the hex text the sink sends
+        // as base64: the text CAFE, sent for the bytes CA FE, would be stored as 08 01 44. The job
+        // must stop instead.
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS binary_sink_base64_table");
+        }
+
+        Container.ExecResult execResult =
+                container.executeJob("/databend/fake_binary_to_databend_base64.conf");
+        String output = execResult.getStdout() + execResult.getStderr();
+        Assertions.assertNotEquals(0, execResult.getExitCode(), output);
+        Assertions.assertTrue(
+                checkFired(container, output, "the url sets binary_format=base64"),
+                "expected the binary_format check in the job output or server logs:\n" + output);
+    }
+
+    @TestTemplate
+    public void testDatabendSourceRejectsNonHexBinaryOutput(TestContainer container)
+            throws Exception {
+        // Under binary_output_format = base64 these three zero bytes arrive as "AAAA", which is
+        // also valid hex and would be read as the two bytes AA AA. The job must stop instead.
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS binary_base64_source_table");
+            statement.execute(
+                    "CREATE TABLE binary_base64_source_table (id INT, payload VARBINARY)");
+            statement.execute(
+                    "INSERT INTO binary_base64_source_table VALUES (1, FROM_HEX('000000'))");
+        }
+
+        Container.ExecResult execResult =
+                container.executeJob("/databend/databend_binary_base64_to_assert.conf");
+        String output = execResult.getStdout() + execResult.getStderr();
+        Assertions.assertNotEquals(0, execResult.getExitCode(), output);
+        Assertions.assertTrue(
+                checkFired(container, output, "binary_output_format is 'base64'"),
+                "expected the binary_output_format check in the job output or server logs:\n"
+                        + output);
+    }
+
+    /**
+     * On Flink the check's exception can stay in the task manager log: the failed task is restarted
+     * and the client reports a later exception instead, so the server logs are searched too.
+     */
+    private static boolean checkFired(TestContainer container, String jobOutput, String message) {
+        return jobOutput.contains(message) || container.getServerLogs().contains(message);
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {TestContainerId.FLINK_1_15},
+            disabledReason =
+                    "Flaky on GitHub-hosted Flink 1.15.3: the CDC job can exit successfully"
+                            + " while sink_table remains empty")
+    public void testInsertOverwritesAnExistingKey(TestContainer container) throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "INSERT INTO sink_table VALUES"
+                            + " (5, 'old', 'old', 1, 1.0), (6, 'old', 'old', 1, 1.0)");
+        }
+        try {
+            Container.ExecResult execResult =
+                    executeDatabendCdcJob(container, DATABEND_CDC_EXISTING_KEY_JOB_CONFIG);
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+            Awaitility.await()
+                    .atMost(180, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            Arrays.asList("5:new", "6:new", "7:new"),
+                                            readIdsAndNames()));
+        } finally {
+            clearSinkTable();
+        }
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {TestContainerId.FLINK_1_15},
+            disabledReason =
+                    "Flaky on GitHub-hosted Flink 1.15.3: the CDC job can exit successfully"
+                            + " while sink_table remains empty")
+    public void testLatestEventOfAKeyWinsInOneMerge(TestContainer container) throws Exception {
+        StringBuilder values = new StringBuilder();
+        List<String> expected = new ArrayList<>();
+        for (int id = 10; id < 30; id++) {
+            values.append(id == 10 ? "" : ", ")
+                    .append(String.format("(%d, 'old', 'old', 1, 1.0)", id));
+            expected.add(id + ":new");
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("INSERT INTO sink_table VALUES " + values);
+        }
+        try {
+            Container.ExecResult execResult =
+                    executeDatabendCdcJob(container, DATABEND_CDC_ONE_MERGE_JOB_CONFIG);
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+            Awaitility.await()
+                    .atMost(180, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(() -> Assertions.assertEquals(expected, readIdsAndNames()));
+        } finally {
+            clearSinkTable();
+        }
+    }
+
+    private List<String> readIdsAndNames() throws SQLException {
+        List<String> rows = new ArrayList<>();
+        try (Statement statement = connection.createStatement();
+                ResultSet resultSet =
+                        statement.executeQuery("SELECT id, name FROM sink_table ORDER BY id")) {
+            while (resultSet.next()) {
+                rows.add(resultSet.getInt("id") + ":" + resultSet.getString("name"));
+            }
+        }
+        return rows;
+    }
+
+    private Container.ExecResult executeDatabendCdcJob(TestContainer container, String jobConfig)
+            throws Exception {
         Container.ExecResult execResult = null;
         for (int attempt = 1; attempt <= MAX_JOB_SUBMIT_ATTEMPTS; attempt++) {
-            execResult = container.executeJob(DATABEND_CDC_JOB_CONFIG);
+            execResult = container.executeJob(jobConfig);
             if (execResult.getExitCode() == 0 || !isFlinkResourceNotReady(execResult)) {
                 return execResult;
             }

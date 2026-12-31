@@ -23,6 +23,8 @@ import org.apache.seatunnel.connectors.seatunnel.starrocks.config.SourceConfig;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -37,8 +39,12 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class StarRocksSourceSplitEnumeratorTest {
@@ -148,6 +154,110 @@ public class StarRocksSourceSplitEnumeratorTest {
         Assertions.assertEquals(0, getAssignedSplitCount(assignments, 0));
         Assertions.assertEquals(1, getAssignedSplitCount(assignments, 1));
         Assertions.assertEquals(0, getAssignedSplitCount(assignments, 2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    public void shouldRestoreOnlyUndeliveredSplitsAfterAssignmentFailure(int failedReader) {
+        Map<String, Object> options = configMap();
+        options.remove("table_list");
+        options.put("schema", Map.of("fields", Map.of("id", "INT")));
+        SourceConfig config = new SourceConfig(ReadonlyConfig.fromMap(options));
+        List<StarRocksSourceSplit> splits = buildSplits(6);
+        Map<Integer, List<StarRocksSourceSplit>> expected = new HashMap<>();
+        for (int reader = 0; reader < 3; reader++) {
+            expected.put(reader, List.of(splits.get(reader), splits.get(reader + 3)));
+        }
+
+        Map<Integer, List<StarRocksSourceSplit>> assignments = new HashMap<>();
+        SourceSplitEnumerator.Context<StarRocksSourceSplit> context = createContext(3, assignments);
+        RuntimeException failure = new IllegalStateException("Split assignment failed");
+        doThrow(failure).when(context).assignSplit(failedReader, expected.get(failedReader));
+        StartRocksSourceSplitEnumerator enumerator =
+                spy(new StartRocksSourceSplitEnumerator(context, config));
+        doReturn(splits).when(enumerator).getStarRocksSourceSplit("test_table");
+
+        Assertions.assertSame(
+                failure, Assertions.assertThrows(RuntimeException.class, enumerator::run));
+        verify(context, never()).signalNoMoreSplits(anyInt());
+        StarRocksSourceState checkpoint = enumerator.snapshotState(1L);
+        Map<Integer, List<StarRocksSourceSplit>> pending = new HashMap<>(expected);
+        for (int reader = 0; reader < failedReader; reader++) {
+            Assertions.assertEquals(pending.remove(reader), assignments.get(reader));
+        }
+        Assertions.assertEquals(failedReader, assignments.size());
+        Assertions.assertEquals(pending, checkpoint.getPendingSplit());
+
+        SourceSplitEnumerator.Context<StarRocksSourceSplit> restoredContext =
+                createContext(3, assignments);
+        StartRocksSourceSplitEnumerator restored =
+                spy(new StartRocksSourceSplitEnumerator(restoredContext, config, checkpoint));
+        doReturn(splits).when(restored).getStarRocksSourceSplit("test_table");
+        restored.run();
+
+        verify(restored, never()).getStarRocksSourceSplit("test_table");
+        Assertions.assertEquals(expected, assignments);
+        Assertions.assertTrue(restored.snapshotState(2L).getPendingSplit().isEmpty());
+        for (int reader = 0; reader < 3; reader++) {
+            verify(restoredContext).signalNoMoreSplits(reader);
+        }
+    }
+
+    @Test
+    public void shouldKeepReturnedSplitsPendingUntilReaderRegistrationSucceeds() {
+        SourceSplitEnumerator.Context<StarRocksSourceSplit> context =
+                createContext(2, new HashMap<>());
+        StartRocksSourceSplitEnumerator enumerator =
+                new StartRocksSourceSplitEnumerator(
+                        context, new SourceConfig(ReadonlyConfig.fromMap(configMap())));
+        List<StarRocksSourceSplit> returned = buildSplits(2);
+        RuntimeException failure = new IllegalStateException("Split reassignment failed");
+        doThrow(failure).doThrow(failure).doNothing().when(context).assignSplit(1, returned);
+
+        Assertions.assertSame(
+                failure,
+                Assertions.assertThrows(
+                        RuntimeException.class, () -> enumerator.addSplitsBack(returned, 1)));
+        Assertions.assertEquals(
+                Map.of(1, returned), enumerator.snapshotState(1L).getPendingSplit());
+        Assertions.assertSame(
+                failure,
+                Assertions.assertThrows(
+                        RuntimeException.class, () -> enumerator.registerReader(1)));
+        Assertions.assertEquals(
+                Map.of(1, returned), enumerator.snapshotState(2L).getPendingSplit());
+        verify(context, never()).signalNoMoreSplits(anyInt());
+
+        enumerator.registerReader(1);
+        Assertions.assertTrue(enumerator.snapshotState(3L).getPendingSplit().isEmpty());
+        enumerator.run();
+        verify(context, times(3)).assignSplit(1, returned);
+        verify(context).signalNoMoreSplits(0);
+        verify(context).signalNoMoreSplits(1);
+    }
+
+    @Test
+    public void shouldDeferReturnedSplitsUntilReaderRegisters() {
+        Map<Integer, List<StarRocksSourceSplit>> assignments = new HashMap<>();
+        SourceSplitEnumerator.Context<StarRocksSourceSplit> context = createContext(2, assignments);
+        when(context.registeredReaders()).thenReturn(Set.of(0));
+        StartRocksSourceSplitEnumerator enumerator =
+                new StartRocksSourceSplitEnumerator(
+                        context, new SourceConfig(ReadonlyConfig.fromMap(configMap())));
+        List<StarRocksSourceSplit> returned = buildSplits(2);
+
+        enumerator.addSplitsBack(returned, 1);
+
+        verify(context, never()).assignSplit(anyInt(), anyList());
+        Assertions.assertEquals(
+                Map.of(1, returned), enumerator.snapshotState(1L).getPendingSplit());
+
+        when(context.registeredReaders()).thenReturn(createReaders(2));
+        enumerator.registerReader(1);
+
+        verify(context).assignSplit(1, returned);
+        Assertions.assertEquals(Map.of(1, returned), assignments);
+        Assertions.assertTrue(enumerator.snapshotState(2L).getPendingSplit().isEmpty());
     }
 
     private Map<String, Object> configMap() {

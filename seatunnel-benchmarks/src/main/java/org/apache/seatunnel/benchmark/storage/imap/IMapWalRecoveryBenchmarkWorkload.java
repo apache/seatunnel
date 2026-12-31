@@ -55,6 +55,7 @@ public class IMapWalRecoveryBenchmarkWorkload {
     public int mutationsPerKey;
 
     private IMap<Long, JobDAGInfo> recoveryMap;
+    private IMapStoreLoader recoveryLoader;
 
     /** Builds a WAL whose total records and latest live key count can vary independently. */
     @Setup(Level.Trial)
@@ -65,6 +66,10 @@ public class IMapWalRecoveryBenchmarkWorkload {
                         .getNodeEngine()
                         .getHazelcastInstance()
                         .getMap(Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
+        recoveryLoader =
+                new IMapStoreLoader(
+                        environment.getServer().getNodeEngine(),
+                        Constant.IMAP_FINISHED_JOB_VERTEX_INFO);
 
         writeRecoveryWal(environment);
         recoveryMap.evictAll();
@@ -85,7 +90,7 @@ public class IMapWalRecoveryBenchmarkWorkload {
     }
 
     public void recoverAll() {
-        recoveryMap.loadAll(true);
+        recoveryLoader.loadAll();
     }
 
     public void verifyRecovery() {

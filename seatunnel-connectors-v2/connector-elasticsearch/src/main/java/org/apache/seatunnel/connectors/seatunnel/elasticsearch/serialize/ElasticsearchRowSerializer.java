@@ -30,6 +30,7 @@ import org.apache.seatunnel.connectors.seatunnel.elasticsearch.dto.IndexInfo;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.exception.ElasticsearchConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.serialize.index.IndexSerializer;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.serialize.index.IndexSerializerFactory;
+import org.apache.seatunnel.connectors.seatunnel.elasticsearch.serialize.index.impl.FixedValueIndexSerializer;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.serialize.type.IndexTypeSerializer;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.serialize.type.IndexTypeSerializerFactory;
 
@@ -53,6 +54,10 @@ public class ElasticsearchRowSerializer implements SeaTunnelRowSerializer {
 
     private final IndexTypeSerializer indexTypeSerializer;
     private final Function<SeaTunnelRow, String> keyExtractor;
+
+    // One immutable header per serializer. Dynamic indices and document IDs still depend on each
+    // row.
+    private final String fixedIndexHeader;
 
     // Configuration for vectorization fields
     private final List<String> vectorizationFields;
@@ -83,6 +88,10 @@ public class ElasticsearchRowSerializer implements SeaTunnelRowSerializer {
                         indexInfo.getPrimaryKeys(),
                         indexInfo.getKeyDelimiter(),
                         indexInfo.getKeyEncoding());
+        this.fixedIndexHeader =
+                indexSerializer instanceof FixedValueIndexSerializer
+                        ? serializeIndexHeader(metadataForIndex(indexInfo.getIndex()))
+                        : null;
         this.vectorizationFields = vectorizationFields;
         this.vectorDimension = vectorDimension;
     }
@@ -140,26 +149,20 @@ public class ElasticsearchRowSerializer implements SeaTunnelRowSerializer {
                     .toString();
         }
 
-        Map<String, String> indexMetadata = createMetadata(row);
-        String indexMetadataStr;
+        String header = fixedIndexHeader;
+        if (header == null) {
+            header = serializeIndexHeader(createMetadata(row));
+        }
+        return header + documentStr;
+    }
+
+    private String serializeIndexHeader(Map<String, String> indexMetadata) {
         try {
-            indexMetadataStr = objectMapper.writeValueAsString(indexMetadata);
+            return "{ \"index\" :" + objectMapper.writeValueAsString(indexMetadata) + " }\n";
         } catch (JsonProcessingException e) {
             throw CommonError.jsonOperationError(
                     "Elasticsearch", "indexMetadata:" + indexMetadata.toString(), e);
         }
-
-        /**
-         * format example: { "index" : {"_index" : "${your_index}", "_id" : "${your_document_id}"}
-         * }\n ${your_document_json}
-         */
-        return new StringBuilder()
-                .append("{ \"index\" :")
-                .append(indexMetadataStr)
-                .append(" }")
-                .append("\n")
-                .append(documentStr)
-                .toString();
     }
 
     private String serializeDelete(SeaTunnelRow row) {
@@ -257,8 +260,12 @@ public class ElasticsearchRowSerializer implements SeaTunnelRowSerializer {
     }
 
     private Map<String, String> createMetadata(@NonNull SeaTunnelRow row) {
+        return metadataForIndex(indexSerializer.serialize(row));
+    }
+
+    private Map<String, String> metadataForIndex(String index) {
         Map<String, String> actionMetadata = new HashMap<>(2);
-        actionMetadata.put("_index", indexSerializer.serialize(row));
+        actionMetadata.put("_index", index);
         indexTypeSerializer.fillType(actionMetadata);
         return actionMetadata;
     }

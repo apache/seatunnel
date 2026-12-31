@@ -10,7 +10,7 @@
 
 ## Description
 
-The Filter transform decides which fields of a table are passed to the next step. Use `include_fields` to list the fields to keep, or `exclude_fields` to list the fields to remove. ONE of the two must be set. The table name does not change, and the primary key and constraint keys are kept only if all of their columns are still present in the output. Filter supports multi-table configuration, see [Multi-Table Configuration](#multi-table-configuration).
+The Filter transform decides which fields of a table are passed to the next step. Use `include_fields` to list the fields to keep, or `exclude_fields` to list the fields to remove. Without a nonempty `table_transform` list, exactly one of the two must be set at the transform level; with per-table entries, the transform-level rule may be omitted so that non-matching tables pass through unchanged. The table name does not change, and the primary key and constraint keys are kept only if all of their columns are still present in the output. Filter supports multi-table configuration, see [Multi-Table Configuration](#multi-table-configuration).
 
 ## Key Features
 
@@ -26,13 +26,13 @@ The Filter transform decides which fields of a table are passed to the next step
 | include_fields    | Array&lt;String&gt;      | no       | -       | Fields to keep. All other fields are removed. Mutually exclusive with `exclude_fields`.              |
 | exclude_fields    | Array&lt;String&gt;      | no       | -       | Fields to remove. All other fields are kept. Mutually exclusive with `include_fields`.               |
 | table_match_regex | String             | no       | `.*`    | Regex of the table paths that the transform level rule applies to.                                   |
-| table_transform   | Array&lt;Map&gt;         | no       | -       | Per-table rules, see [Multi-Table Transform](transform-multi-table.md).                              |
+| table_transform   | Array&lt;Map&gt;         | no       | `[]`    | Per-table rules, see [Multi-Table Transform](transform-multi-table.md).                              |
 | rule_match_mode   | String             | no       | `FIRST_MATCH` | How multiple `table_transform` entries with the same `table_path` are evaluated.                     |
 | common options    | -                  | no       | -       | Transform plugin common parameters, see [Transform Plugin](common-options/common-options.md).       |
 
 :::caution
 
-Exactly one of `include_fields` and `exclude_fields` must be set in every rule. Setting both, or neither, is a configuration error.
+Exactly one of `include_fields` and `exclude_fields` must be set in every configured rule: setting both, or neither, in a rule is a configuration error.
 
 :::
 

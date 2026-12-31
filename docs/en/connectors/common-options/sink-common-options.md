@@ -17,14 +17,22 @@ The old configuration name `source_table_name` is deprecated, please migrate to 
 
 | Name          | Type   | Required | Default | Description                                                                                                                                                                                                                                                                                                                                  |
 |---------------|--------|----------|---------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| plugin_input  | list   | No       | -       | When `plugin_input` is not specified, the current plug-in processes the data set `dataset` output by the previous plugin in the configuration file <br/> When `plugin_input` is specified, the current plug-in processes the data set corresponding to this parameter. The value can be a single upstream dataset name or an array of names; with several names the Zeta engine unions those upstream data sets into this sink. |
+| plugin_input | list | Required for complex Zeta jobs | - | Upstream dataset name or list of names. |
+| multi_table_sink_replica | Int | No       | 1       | The replica number of the multi-table sink writer: when a sink writes multiple tables, each sink subtask creates this many writers for each child table. Must be at least 1. |
+| table_options | Map | No       | -       | Sink-specific table options applied when the target table is auto-created during SaveMode. Allowed keys and semantics are defined and validated by each sink connector (and its database dialect); see the connector documentation for supported options. |
 | metadata_datasource_id | String | No       | -       | The data source ID for retrieving connection configuration from Metadata Center. When specified, the connector will fetch connection details (e.g., URL, username, password) from the external metadata service instead of using direct configuration. See [Metadata SPI](../../introduction/concepts/metadata-spi.md) for more information. |
 
 ### plugin_input [list]
 
-When `plugin_input` is not specified, the current plug-in processes the data set `dataset` output by the previous plugin in the configuration file.
+Set `plugin_input` to a dataset name (a string) or an array of names declared by upstream sources or transforms using `plugin_output`. Zeta unions compatible inputs when several datasets are selected.
 
-When `plugin_input` is specified, the current plug-in processes the data set corresponding to this parameter. The value can be a single upstream dataset name (a string) or an array of names.
+### multi_table_sink_replica [int]
+
+The replica number of the multi-table sink writer. When the sink writes multiple tables, each sink subtask creates this many writers for each child table, so the job-wide writer count per table also scales with the sink parallelism. Must be at least `1`; smaller values fail validation. Larger values increase per-table write parallelism but also increase resource usage, and can hit writer-side write conflicts on systems that only tolerate a single writer per table.
+
+### table_options [map]
+
+Sink-specific table options passed to the target table when it is auto-created during SaveMode (the DDL phase, e.g. `schema_save_mode = CREATE_SCHEMA_WHEN_NOT_EXIST`). They do not affect runtime INSERT/UPSERT statements and do not run `ALTER TABLE` on existing tables. Which keys are accepted and how they are applied is decided by each sink connector and its database dialect; unsupported keys are rejected early via option-rule validation at job submission. See the connector documentation for supported options (for example, the JDBC sink's `table_options` section).
 
 ### metadata_datasource_id [string]
 
@@ -32,13 +40,15 @@ The data source ID for retrieving connection configuration from Metadata Center.
 
 # Important note
 
-A sink only consumes data sets, so it has no `plugin_output` option. The `plugin_input` value must match the `plugin_output` declared by an upstream source or transform. `plugin_input` is only mandatory when the job has more than one source, transform or sink (see the note at the end of this page).
+For a simple Zeta job with one source, one sink, and at most one transform, omitted `plugin_output` and `plugin_input` use the default dataset identifier `DEFAULT_ID`. If none of the sink's input names resolve, Zeta falls back to the last dataset produced.
+
+If a Zeta job has multiple sources, transforms, or sinks, each source and transform must declare `plugin_output`, and each transform and sink must declare `plugin_input`. To send the same upstream dataset to multiple sinks, set each sink's `plugin_input` to that dataset's output name.
 
 ## Task Example
 
 ### Simple
 
-> This is the process of passing a data source through two transforms and returning two different pipiles to different sinks
+> This is the process of passing a data source through two transforms and returning two different pipelines to different sinks
 
 ```bash
 source {
@@ -76,6 +86,3 @@ sink {
     }
 }
 ```
-
-> If the job only have one source and one(or zero) transform and one sink, You do not need to specify `plugin_input` and `plugin_output` for connector.
-> If the number of any operator in source, transform and sink is greater than 1, you must specify the `plugin_input` and `plugin_output` for each connector in the job.

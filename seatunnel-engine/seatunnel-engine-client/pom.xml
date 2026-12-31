@@ -25,6 +25,10 @@
     <artifactId>seatunnel-engine-client</artifactId>
     <name>SeaTunnel : Engine : Client</name>
 
+    <properties>
+        <engine.layer.check.phase>validate</engine.layer.check.phase>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>org.apache.seatunnel</groupId>

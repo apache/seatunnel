@@ -33,14 +33,17 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.client.EsRestClient;
+import org.apache.seatunnel.connectors.seatunnel.elasticsearch.dto.BulkResponse;
 import org.apache.seatunnel.connectors.seatunnel.elasticsearch.dto.ElasticsearchClusterInfo;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -61,6 +64,30 @@ import static org.mockito.Mockito.when;
  * schema-change no-op behavior of the writer.
  */
 class ElasticsearchSinkWriterTest {
+
+    /**
+     * Retried writes must send the identical UTF-8 NDJSON, including its final newline.
+     *
+     * <p>A failed item keeps the batch eligible for retry until the server acknowledges it.
+     */
+    @Test
+    void testBulkRetriesTheSamePayloadAfterAnItemFailure() {
+        EsRestClient client = mock(EsRestClient.class);
+        ElasticsearchSinkWriter writer =
+                createMultiTableWriter("index", config("http://localhost:9200", "index", null));
+        String first = "{\"index\":{}}\n{\"id\":\"中文\"}";
+        String second = "{\"delete\":{\"_id\":\"old\"}}";
+        String expected = first + "\n" + second + "\n";
+        List<String> pending = new ArrayList<>(List.of(first, second));
+        when(client.bulkForSink(expected))
+                .thenReturn(new BulkResponse(true, 1, "{\"errors\":true}"))
+                .thenReturn(new BulkResponse(false, 1, "{\"errors\":false}"));
+
+        writer.bulkEsWithRetry(client, pending);
+
+        verify(client, times(2)).bulkForSink(expected);
+        Assertions.assertTrue(pending.isEmpty());
+    }
 
     private static final TableIdentifier TABLE_IDENTIFIER =
             TableIdentifier.of("", TablePath.DEFAULT);

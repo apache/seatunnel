@@ -23,6 +23,7 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.converter.JdbcRow
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.JdbcDialectTypeMapper;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.starrocks.StarRocksDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceTable;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.source.StringRangeSplitDecision;
 
@@ -42,6 +43,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.zip.CRC32;
@@ -112,6 +114,30 @@ public class MysqlDialectTest {
     }
 
     @Test
+    public void testQuoteIdentifierDoesNotDependOnTheDefaultLocale() {
+        Locale[] saved = {
+            Locale.getDefault(),
+            Locale.getDefault(Locale.Category.FORMAT),
+            Locale.getDefault(Locale.Category.DISPLAY)
+        };
+        try {
+            for (Locale locale : new Locale[] {new Locale("tr", "TR"), new Locale("az", "AZ")}) {
+                Locale.setDefault(locale);
+                Assertions.assertEquals("`id`", new MysqlDialect("original").quoteIdentifier("id"));
+                Assertions.assertEquals(
+                        "`user_id`", new MysqlDialect("lowercase").quoteIdentifier("USER_ID"));
+                Assertions.assertEquals(
+                        "`USER_ID`", new MysqlDialect("uppercase").quoteIdentifier("user_id"));
+            }
+        } finally {
+            // The base locale first, because setting it overwrites both category defaults.
+            Locale.setDefault(saved[0]);
+            Locale.setDefault(Locale.Category.FORMAT, saved[1]);
+            Locale.setDefault(Locale.Category.DISPLAY, saved[2]);
+        }
+    }
+
+    @Test
     public void testValidateStringRangeSplitAcceptsPrintableAsciiPunctuation() throws Exception {
         MysqlDialect dialect = new MysqlDialect();
         JdbcSourceTable table =
@@ -125,6 +151,16 @@ public class MysqlDialectTest {
                         3);
 
         Assertions.assertTrue(decision.isSafe());
+    }
+
+    @Test
+    public void testDerivedMysqlDialectDoesNotInheritStringRangeSplitValidation() throws Exception {
+        StarRocksDialect dialect = new StarRocksDialect();
+        StringRangeSplitDecision decision = dialect.validateStringRangeSplit(null, null, "id", 256);
+
+        Assertions.assertFalse(decision.isSafe());
+        Assertions.assertFalse(dialect.validateStringRangeSplitSession(null).isSafe());
+        Assertions.assertFalse(dialect.supportStringRangeSplit());
     }
 
     @Test
