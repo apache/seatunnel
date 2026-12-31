@@ -5,6 +5,34 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Tablestore source completion and recovery
+
+`BATCH` now uses `BaseData` and waits for Tablestore to confirm the full read before finishing.
+Recovery rescans unfinished tables. `STREAMING` replays changes from a checkpointed timestamp.
+Allow for duplicates in both modes. The table's Stream retention period must cover the age of the
+replay timestamp at recovery plus five minutes, or recovery can fail.
+
+Finish batch jobs before upgrading. If an older checkpoint omitted active splits, start a fresh
+full read and reconcile the results with the sink. A full read alone cannot recover historical
+changes to rows that have since been updated or deleted. See [Tablestore recovery](../../connectors/source/Tablestore.md#recovery).
+
+### Dirty-data collector configuration and extension SPI
+
+These changes apply to the development dirty-data API introduced by #10502.
+
+- The `log` collector rejects unknown keys, null values, unsupported `log_level` or `log_payload` values, and `fail_on_threshold = true` without a positive `threshold`. Remove unknown keys and null overrides, use `ERROR`, `WARN`, `INFO` or `DEBUG` for `log_level`, and `false`, `fields` or `full` for `log_payload`. Set `threshold = 1` to fail on the first collected record; a collector alone does not validate rows.
+- `include_stack_trace` now defaults to `false`. Enable it explicitly when exception diagnostics are needed. With non-empty `mask_fields`, free-text diagnostics are redacted and only exception class names are logged, even when stack traces are enabled.
+- A fatal threshold now throws `DirtyRecordThresholdExceededException` directly instead of a nested `RuntimeException`. Flink wraps it in `SuppressRestartsException` to stop restart loops; Spark retries still follow `spark.task.maxFailures`. Update custom exception handling accordingly.
+- `DirtyRecordCollector.init(Config, CatalogTable)` and `checkThreshold()` are removed. Implement `init(Config)` and enforce custom thresholds inside collection methods. Use the `CatalogTable` passed to collection methods for row metadata.
+- The six-argument `DefaultSinkWriterContext` constructor accepting environment config, sink config and a catalog table is removed. Resolve the collector during planning and pass it to the four-argument constructor `(subtask, parallelism, eventListener, collector)`. Keep the policy serializable and create worker resources lazily; each planning or worker instance owns its resources and must release them in `close()`.
+
+### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
+
+- **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.
+- **Impact**: Existing sinks with a non-UTC `zone_id` can write different epoch milliseconds for the same `LocalDateTime`. For example, `1970-01-01T08:00:00` with `zone_id = "Asia/Shanghai"` now writes `0` instead of `28800000`. If `zone_id` is omitted, conversion still uses UTC and the client keeps its existing default time zone. `BIGINT` source values, `BIGINT` and numeric `STRING` timestamp keys, and rows already stored in IoTDB are unchanged.
+- **Daylight-saving safety**: Source conversion to `TIMESTAMP` now fails if the resulting local time has multiple valid offsets. Sink conversion fails for local times with multiple valid offsets (an overlap) or no valid offset (a gap), rather than choosing an offset or shifting the time silently. This affects both connectors and IoTDBv2 table-model TIME and TIMESTAMP FIELD columns. For example, `America/New_York` maps both `2024-11-03T05:30:00Z` and `2024-11-03T06:30:00Z` to `2024-11-03T01:30:00`; converting through `LocalDateTime` cannot preserve which instant was read. Existing jobs that encounter these values now fail with an error instead of potentially writing the wrong instant.
+- **Migration Guide**: For unambiguous local timestamps, configure the same `zone_id` on the source and sink. To preserve every instant across daylight-saving transitions, keep tree-model time or table-model TIME keys as `BIGINT` epoch milliseconds throughout the job, or use `zone_id = "UTC"` on both sides. Use UTC on both sides to preserve table-model TIMESTAMP FIELD values and their target type; numeric timestamp-key support does not apply to these FIELD columns. To retain previous sink timestamp conversion results, set the sink `zone_id = "UTC"`; this also changes a previously non-UTC client session, so review session/query behavior. When switching to the intended local time zone, remove any timestamp adjustments previously used to compensate for UTC conversion, such as subtracting eight hours for `Asia/Shanghai`. This change does not rewrite existing rows; correct previously shifted data separately if needed.
+
 ### Paimon source: stable split identifiers
 
 Paimon source now uses its generated split ID instead of the underlying Paimon split string
@@ -14,7 +42,6 @@ serialized split fields are unchanged, but split IDs and hashed reader ownership
 Do not mix old and new connector artifacts within one job. Finish bounded jobs before upgrading;
 validate checkpoint/savepoint recovery and rescaling separately before upgrading stateful jobs.
 This change still requires independently enumerated plans to have a consistent split order.
-
 
 ### HTTP Source pagination with empty and multiline responses
 
@@ -63,6 +90,19 @@ relying on checkpoint flushes. `wal_write = false` still does not protect agains
 crash.
 No configuration or checkpoint-format migration is required.
 
+### MongoDB and MongoDB CDC sources reject invalid conversions from BSON `Double` to integers
+
+Two conversions that previously produced incorrect integers now fail the source read in both batch and CDC jobs.
+
+| BSON `Double` value | Target type | Previous result |
+| --- | --- | --- |
+| `NaN` | `INT` or `BIGINT` | `0` |
+| `2^63` (`9223372036854775808`) | `BIGINT` | `9223372036854775807` |
+
+Both sources truncate finite fractions toward zero. For `BIGINT`, the valid range is `[-2^63, 2^63)`.
+
+Before upgrading, check fields mapped to `INT` or `BIGINT`. If the job requires integers, correct non-finite and out-of-range values in MongoDB. To preserve the original values, map the field to `DOUBLE` in the source schema, for example `schema.fields.quantity = "double"`. For multi-collection CDC jobs, update the corresponding schema in `tables_configs`.
+
 ### MongoDB sink: omitted buffer and retry options now use their documented defaults
 
 - **Behavior change: a non-transactional MongoDB sink without `buffer-flush.*` or `retry.*` options writes in batches and retries failed writes**
@@ -80,13 +120,21 @@ implementations are not supported upgrade inputs; there is no state migration ad
 `--allowNonRestoredState` is not a safe migration strategy: retaining source offsets while dropping
 schema progress or pending rows can lose data or interpret rows using the wrong schema.
 
-Keep the previous job artifacts and a recoverable savepoint for rollback. Plan a controlled
-cutover using a new full snapshot into a separate destination, validate schema and data, and then
-switch consumers. If reusing an existing destination, reconcile its data and schema explicitly;
-do not simply discard the old state and resume at the latest source offset.
+Keep the previous job artifacts and a recoverable savepoint taken before upgrading for rollback.
+Checkpoints written by the previous keyed-protocol version (including v0 split wrappers and the
+legacy 7-state `SchemaOperator` layout) remain restorable when upgrading to this version. However,
+new snapshots clear the seven legacy `SchemaOperator` list states and persist per-table protocol
+state only in `schemaEvolutionProtocolState`, so checkpoints and savepoints written by this version
+can only be restored by this version or newer; rolling back to an older SeaTunnel binary requires a
+savepoint taken before the upgrade. Plan a controlled cutover using a new full snapshot into a
+separate destination, validate schema and data, and then switch consumers. If reusing an existing
+destination, reconcile its data and schema explicitly; do not simply discard the old state and
+resume at the latest source offset.
 
-Incremental source parallelism must be one. Sink parallelism remains available across tables,
-but each source table is assigned to one Flink sink subtask. See
+Incremental source parallelism must be one, and Flink checkpointing must be enabled (Flink
+streaming jobs with schema evolution enabled now fail fast at startup if checkpointing is
+disabled). Sink parallelism remains available across tables, but each source table is assigned to
+one Flink sink subtask. See
 [Flink routing and recovery](../configuration/schema-evolution.md#flink-routing-and-recovery)
 for connector requirements and the restrictions on shared physical destinations.
 
@@ -128,6 +176,19 @@ for connector requirements and the restrictions on shared physical destinations.
   fails; fix the rows or the table that Cassandra rejects, for example values above its mutation
   size limit. A restored job may write the rows since the last checkpoint again.
 
+### RocketMQ sink: a message that cannot be sent fails the job
+
+- **Affected jobs**: jobs with the RocketMQ sink and `producer.send.sync = false`, the default.
+- **Behavior change**: a message that RocketMQ did not accept was only logged, and the job finished
+  without it. Now the sink waits for the messages sent so far at every checkpoint and when it closes,
+  and a failed message fails the job with error `ROCKETMQ-05`. At most 1000 messages per writer wait
+  for an answer at the same time, so a fast source no longer runs into send timeouts.
+  The answers `FLUSH_DISK_TIMEOUT`, `FLUSH_SLAVE_TIMEOUT` and `SLAVE_NOT_AVAILABLE`, which only brokers
+  with synchronous flush or replication send, count as failed too.
+- **Migration**: no configuration change is required. A job that finished while losing messages now
+  fails; fix the cause that RocketMQ reports, for example a message above `max.message.size`. A
+  restored job may send the messages since the last checkpoint again.
+
 ### Doris source: `case_sensitive = false` now lowercases a single-table `database`/`table`
 
 - **Behavior change: a single-table Doris source configured with `case_sensitive = false` resolves the `database` and `table` names in lowercase**
@@ -141,6 +202,13 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Description**: When the Lance sink created a dataset, it declared `BIGINT` columns as Arrow `int32` and wrote each value with `Number.intValue()`, so a value outside the signed 32-bit range was silently wrapped. For example, `3000000000` was stored as `-1294967296`, and the epoch millisecond `1739586083123` as `124328243`. The sink, and the catalog's `createTable`, now declare `BIGINT` as `int64` and store the value unchanged.
   - **Impact**: A dataset created by this version has an `int64` column where an earlier version created `int32`. A dataset that already exists keeps its column types, because the sink writes to the schema it finds, so its `int32` column still wraps large values.
   - **Migration Guide**: No configuration change is needed. If a consumer expects `int32` for these columns, update it to read `int64`. To store large values in a dataset created by an earlier version, recreate the dataset and write the rows again from the source.
+
+### JDBC sink: `field_ide` converts case the same way under every locale
+
+- **Behavior change: `field_ide` no longer follows the worker's default locale**
+  - **Description**: The JDBC sink read `field_ide` and converted identifier case with the JVM default locale. Under a Turkish or Azerbaijani default locale, `i` and `I` convert to the dotted `İ` and the dotless `ı`: `UPPERCASE` turned `user_id` into `USER_İD`, `LOWERCASE` turned `USER_ID` into `user_ıd`, and a sink without `field_ide`, or with `ORIGINAL`, failed when its writer was created, with `No enum constant ...FieldIdeEnum.ORİGİNAL`. Both conversions now use `Locale.ROOT`.
+  - **Impact**: Only workers whose default locale is Turkish or Azerbaijani. There, `UPPERCASE` and `LOWERCASE` now produce `USER_ID` and `user_id` where they produced `USER_İD` and `user_ıd`, and a sink without `field_ide`, or with `ORIGINAL`, now starts. Workers with any other default locale are unchanged.
+  - **Migration Guide**: No configuration change is needed. On such a worker, if the sink created or wrote to tables or columns whose names contain `İ` or `ı` because of `field_ide`, rename them to the ASCII spelling before upgrading, or the sink will address different names.
 
 ### Databend: BINARY and VARBINARY columns are read and written as bytes
 
@@ -229,6 +297,14 @@ for connector requirements and the restrictions on shared physical destinations.
   - **Description**: GraphQL servers usually answer a rejected query or mutation with HTTP 200 and an `errors` array. The sink only checked the status code, and for a status other than 200 it only logged the response, so a rejected mutation was dropped and the job finished. The source read such a response as if it were data, so a rejected query produced no rows. Both now fail with the server's errors in the message, and the sink also fails on a status other than 200. Date and time fields are now sent as ISO 8601 strings; before, they were sent as nested JSON objects on Java 11 and the write failed on Java 17. When `variables` is not set, an empty object is now sent instead of the string `"{}"`, which servers reject; before, a sink without `variables` failed on every row.
   - **Impact**: A job whose requests the server rejects now fails instead of finishing with missing rows. This includes a source response with both `data` and a non-empty `errors` array, which was read as rows with `null` in the fields that failed: it now fails the job, and there is no option to keep the old behavior. In the streaming HTTP query mode, one poll answered with errors now fails the task, where before that poll produced no rows and polling went on. Subscription mode is unchanged.
   - **Migration Guide**: No configuration change is needed. If a job starts failing, the error message shows what the server rejected. Fix the query, the mutation, the variable types or the permissions on the server; for example, Hasura expects `float8` for a PostgreSQL `double precision` column, not `Float`.
+
+### GraphQL sink preserves explicit nulls in mutation variables
+
+The sink previously omitted variables and nested input fields whose value was `null`. It now sends them as JSON `null`. With `valueCover = true`, a configured variable still takes precedence over the row field.
+
+For a mutation that declares `$name: String = "guest"`, a row with `name = null` now passes `null` to the resolver. Previously the server used `"guest"`. If the mutation declares a non-null variable such as `$name: String! = "guest"`, the server rejects an explicit `null` and the job fails.
+
+To use the server default, keep the declaration in the mutation and omit `name` from both the sink input and the `variables` configuration. For example, if the input contains `id` and `name`, add `Filter { exclude_fields = ["name"] }` before the sink to use the default for every row.
 
 ### Lance sink: TIMESTAMP values keep their microseconds
 
@@ -353,6 +429,12 @@ The same strictness applies wherever the shared JSON-to-row conversion is used w
   - **Description**: With `file_format_type = "xml"`, DATE, TIME and TIMESTAMP values were written with Java `toString()`, ignoring `date_format`, `datetime_format` and `time_format`. Timestamps came out as `2026-01-02T10:13:45.123`, and as `2026-01-02T10:13` when the seconds were zero, so a file could mix several layouts and could not be read back with a single `datetime_format`. They are now formatted with the configured options, like the CSV, Text and Excel writers.
   - **Impact**: With the defaults, timestamps are written as `yyyy-MM-dd HH:mm:ss` (a space instead of `T`, fractional seconds dropped) and times as `HH:mm:ss`. Readers that expect the previous ISO layout must be adjusted.
   - **Migration Guide**: To keep an ISO layout, set `datetime_format` on the sink, for example `YYYY_MM_DD_HH_MM_SS_ISO8601` (`yyyy-MM-dd'T'HH:mm:ss`) or `YYYY_MM_DD_HH_MM_SS_SSS_ISO8601` (`yyyy-MM-dd'T'HH:mm:ss.SSS`) to keep milliseconds, and read the files with the matching source `datetime_format`.
+
+### CSV file sinks quote ARRAY, MAP and ROW columns
+
+- **Affected component**: file sinks with `file_format_type = "csv"`.
+- **Description**: An ARRAY, MAP or ROW value that contains the field delimiter, a quote or a line break is now quoted, and quotes inside it are doubled. Previously it was written as is, so the columns after it shifted when the file was read. Other values and `csv_string_quote_mode = "NONE"` are unchanged.
+- **Migration**: No configuration change is needed. Tools that split lines on the delimiter without parsing quotes need a CSV parser for these columns. Files written before the upgrade are read as before; write the affected rows again to correct them.
 
 ### Conditional option rules use AND-before-OR precedence
 
@@ -754,10 +836,15 @@ If you project a timestamp as a string in the source query and keep it a `STRING
   `vector.dimension` and `binary.vector.dimension` must be > 0; `row.num`,
   `split.read-interval`, `map.size`, `array.size`, `bytes.length` and `string.length` must be
   >= 0; `tinyint.min/max`, `smallint.min/max`, `int.min/max`, `bigint.min/max`,
-  `float.min/max`, `double.min/max` and `vector.float.min/max` must satisfy min <= max.
+  `float.min/max`, `double.min/max` and `vector.float.min/max` must satisfy `min <= max`.
   Note that `row.num = 0` (empty source) is still valid. Existing jobs that set invalid
   values and previously ran successfully will now fail fast at startup with a validation
   error.
+- Before generating rows, FakeSource now rejects `null` or out-of-range values in
+  `tinyint.template` (`[-128, 127]`) and `smallint.template` (`[-32768, 32767]`).
+  An empty list (`[]`) now fails validation in `template` mode but still uses the configured
+  range in explicit or default `range` mode. To migrate, remove the template and use `range`
+  mode, or supply a non-empty list of integers within the inclusive bounds.
 
 ### SQL Numeric Predicate Precision
 
@@ -784,6 +871,13 @@ If you project a timestamp as a string in the source query and keep it a `STRING
     `FLOAT`/`DOUBLE` inputs use `HALF_UP` and cannot recover
     precision already lost to floating-point evaluation. See [Numeric comparisons](../../transforms/sql.md#numeric-comparisons)
     for examples and limits. No configuration, output schema or state format changes are required.
+
+### SQL Transform: conditions on NULL follow standard SQL
+
+- **Affected component**: `seatunnel-transforms-v2`, `Sql` transform (`ZETA` and `INTERNAL`).
+- **Description**: `<>` and `!=` no longer keep a row when only one side is NULL. `NOT IN` no longer keeps a row when the list contains NULL, and `IN` no longer matches NULL with a NULL in the list. These comparisons are unknown in standard SQL.
+- **Impact**: `WHERE` can keep fewer rows, and `CASE WHEN`, `IF` and `MULTI_IF` can take the other branch. For example, `WHERE status <> 'deleted'` no longer returns rows where `status` is NULL.
+- **Migration Guide**: To keep these rows, add `OR status IS NULL`. Remove NULL from `NOT IN` lists. See [NULL in conditions](../../transforms/sql.md#null-in-conditions). No configuration change is needed.
 
 ### DataValidator Array Length
 
@@ -921,6 +1015,13 @@ or state format migration is required.
     of the exact text.
 
 ### Dependency Upgrades
+
+### HTTP Source: binary POST parameters
+
+- With `format = binary`, `method = POST` and `keep_params_as_form = false`, `params` are now sent as URL query parameters, consistently with text/JSON requests. Previously, they were dropped when `body` was present and sent as form fields when `body` was absent.
+- If an endpoint relies on the previous form submission behavior, explicitly set `keep_params_as_form = true`. No option names or defaults change.
+- With `keep_params_as_form = true` and a form `Content-Type` containing parameters, such as `application/x-www-form-urlencoded; charset=UTF-8`, the merged body map was previously serialized as JSON. It is now sent as URL-encoded form fields using the declared charset, or UTF-8 when no charset is declared. This affects POST requests with text/JSON and binary responses.
+- If an endpoint requires a raw JSON body, set `Content-Type = application/json` and `keep_params_as_form = false`, and supply the intended JSON in `body`. Include any fields previously merged from `params` directly in that JSON body, since `params` are then sent in the URL query.
 
 ### HTTP binary chunk size validation
 
