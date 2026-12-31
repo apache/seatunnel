@@ -17,9 +17,9 @@
 
 package org.apache.seatunnel.benchmark;
 
+import org.apache.seatunnel.benchmark.ipc.IpcBenchmarkFixture.IdleFixture;
 import org.apache.seatunnel.benchmark.ipc.IpcBenchmarkFixture.RoundTripFixture;
 import org.apache.seatunnel.benchmark.ipc.IpcBenchmarkFixture.UploadFixture;
-import org.apache.seatunnel.benchmark.ipc.SeaTunnelIpcEnvironmentContext;
 
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
@@ -76,10 +76,10 @@ public class IpcBenchmark extends BenchmarkBase {
         return fixture.execute();
     }
 
-    /** Baseline for the same priority probe without a competing transfer. */
+    /** Measures priority probe latency on an idle channel as the baseline for a busy channel. */
     @Benchmark
-    public long priorityIdle(SeaTunnelIpcEnvironmentContext context) throws Exception {
-        return context.probe();
+    public long priorityIdle(IdleFixture fixture) throws Exception {
+        return fixture.execute();
     }
 
     /** Times the probe while the fixture verifies the competing transfer outside the sample. */

@@ -144,7 +144,7 @@ public class SeaTunnelIpcEnvironmentContext {
      * already open. In both cases the next receipt must identify this probe and carry the CRC32 of
      * an empty payload (zero).
      */
-    public long probe() throws Exception {
+    long probe() throws Exception {
         long id = ++sequence;
         try {
             channel.write(new OutboundFrame(id, IpcBenchmarkPeer.PROBE, out -> {}));

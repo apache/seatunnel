@@ -32,7 +32,7 @@ import java.util.zip.CRC32;
  * from a benchmark method. Keeping the two sizes on separate states avoids running the idle probe
  * for each payload size or multiplying the round trips by the number of competing transfers.
  *
- * <p>Both fixtures borrow one thread-scoped context for the entire trial. Only the context opens
+ * <p>Each fixture borrows one thread-scoped context for the entire trial. Only the context opens
  * and closes the connection.
  */
 public final class IpcBenchmarkFixture {
@@ -58,6 +58,26 @@ public final class IpcBenchmarkFixture {
         public long execute() throws Exception {
             long id = context.send(payload.bytes);
             return context.expectReceipt(id, payload.checksum);
+        }
+    }
+
+    /**
+     * Baseline for {@link UploadFixture}. Both fixtures time the same probe and receipt. The idle
+     * fixture has no payload parameters, so JMH runs it once per segment size.
+     */
+    @State(Scope.Thread)
+    public static class IdleFixture {
+        private SeaTunnelIpcEnvironmentContext context;
+
+        /** Bind the ready channel before warmup and reuse it across all probes in this trial. */
+        @Setup(Level.Trial)
+        public void setUp(SeaTunnelIpcEnvironmentContext context) {
+            this.context = context;
+        }
+
+        /** Send one priority probe and wait for its receipt on the idle channel. */
+        public long execute() throws Exception {
+            return context.probe();
         }
     }
 
