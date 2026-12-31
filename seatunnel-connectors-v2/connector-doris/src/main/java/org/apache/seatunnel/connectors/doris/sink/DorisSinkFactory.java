@@ -32,6 +32,7 @@ import org.apache.seatunnel.api.table.factory.TableSinkFactory;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.doris.config.DorisSinkOptions;
+import org.apache.seatunnel.connectors.doris.sink.committer.DorisAggregatedCommitInfo;
 import org.apache.seatunnel.connectors.doris.sink.committer.DorisCommitInfo;
 import org.apache.seatunnel.connectors.doris.sink.writer.DorisSinkState;
 import org.apache.seatunnel.connectors.doris.util.UnsupportedTypeConverterUtils;
@@ -101,8 +102,8 @@ public class DorisSinkFactory implements TableSinkFactory {
     }
 
     @Override
-    public TableSink<SeaTunnelRow, DorisSinkState, DorisCommitInfo, DorisCommitInfo> createSink(
-            TableSinkFactoryContext context) {
+    public TableSink<SeaTunnelRow, DorisSinkState, DorisCommitInfo, DorisAggregatedCommitInfo>
+            createSink(TableSinkFactoryContext context) {
         ReadonlyConfig config = context.getOptions();
         CatalogTable sourceCatalogTable = context.getCatalogTable();
         CatalogTable catalogTable =
