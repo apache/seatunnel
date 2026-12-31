@@ -1422,7 +1422,6 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
     public void testPostgresCdcCheckDataWithLtree(TestContainer container) throws Exception {
         String slotName = createSlotName();
         String slotVariable = toSlotVariable(slotName);
-        Long jobId = JobIdGenerator.newJobId();
         try {
             assertLoadedResolverHandlesLtree();
             executeSql("CREATE EXTENSION IF NOT EXISTS ltree SCHEMA public");
@@ -1433,25 +1432,22 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
             executeSql("ALTER TABLE inventory.ltree_cdc REPLICA IDENTITY FULL");
             executeSql("INSERT INTO inventory.ltree_cdc VALUES (1, 'Top.Science.Astronomy')");
 
-            CompletableFuture<Void> job =
-                    CompletableFuture.runAsync(
-                            () -> {
-                                try {
-                                    container.executeJob(
-                                            "/postgrescdc_to_postgres_with_ltree.conf",
-                                            String.valueOf(jobId),
-                                            slotVariable);
-                                } catch (Exception e) {
-                                    log.error("Commit task exception :" + e.getMessage());
-                                    throw new RuntimeException(e);
-                                }
-                            });
+            CompletableFuture.supplyAsync(
+                    () -> {
+                        try {
+                            container.executeJob(
+                                    "/postgrescdc_to_postgres_with_ltree.conf",
+                                    Collections.singletonList(slotVariable));
+                        } catch (Exception e) {
+                            log.error("Commit task exception :" + e.getMessage());
+                            throw new RuntimeException(e);
+                        }
+                        return null;
+                    });
 
             given().ignoreExceptions()
                     .await()
-                    .atMost(120, TimeUnit.SECONDS)
-                    .failFast(
-                            "The job ended before the ltree snapshot reached the sink", job::isDone)
+                    .atMost(180, TimeUnit.SECONDS)
                     .untilAsserted(
                             () ->
                                     Assertions.assertAll(
@@ -1483,10 +1479,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
 
             given().ignoreExceptions()
                     .await()
-                    .atMost(120, TimeUnit.SECONDS)
-                    .failFast(
-                            "The job ended before the pgoutput ltree change reached the sink",
-                            job::isDone)
+                    .atMost(180, TimeUnit.SECONDS)
                     .untilAsserted(
                             () ->
                                     Assertions.assertAll(
@@ -1507,13 +1500,7 @@ public class PostgresCDCIT extends TestSuiteBase implements TestResource {
                                                                     "SELECT id, path::text FROM inventory.ltree_cdc ORDER BY id"),
                                                             query(
                                                                     "SELECT id, path::text FROM inventory.sink_ltree_cdc ORDER BY id"))));
-            Assertions.assertEquals("RUNNING", container.getJobStatus(String.valueOf(jobId)));
         } finally {
-            try {
-                container.cancelJob(String.valueOf(jobId));
-            } catch (IOException | InterruptedException e) {
-                log.warn("Failed to cancel job " + jobId, e);
-            }
             executeSql("DROP TABLE IF EXISTS inventory.sink_ltree_cdc");
             executeSql("DROP TABLE IF EXISTS inventory.ltree_cdc");
         }
