@@ -479,6 +479,48 @@ class ReplaceTransformTest {
     }
 
     @Test
+    void testDuplicateFieldMatchesSingleReplaceFirst() {
+        SeaTunnelRow input = new SeaTunnelRow(new Object[] {1, "aa", "aa"});
+        SeaTunnelRow single = replaceFirstTransform("name").map(input);
+        SeaTunnelRow duplicate = replaceFirstTransform("name", "name").map(input);
+
+        Assertions.assertArrayEquals(new Object[] {1, "ba", "aa"}, single.getFields());
+        Assertions.assertArrayEquals(single.getFields(), duplicate.getFields());
+    }
+
+    @Test
+    void testDuplicateFieldsFollowFirstOccurrenceOrderAcrossRestore() {
+        ReplaceTransform transform = replaceFirstTransform("title", "name", "title", "name");
+        // Make the order of the two field conversions observable.
+        Object value =
+                new Object() {
+                    private int calls;
+
+                    @Override
+                    public String toString() {
+                        return "aa" + ++calls;
+                    }
+                };
+        SeaTunnelRow output = transform.map(new SeaTunnelRow(new Object[] {1, value, value}));
+        Assertions.assertArrayEquals(new Object[] {1, "ba2", "ba1"}, output.getFields());
+
+        transform.mapSchemaChangeEvent(
+                new RestoreTableSchemaEvent(reorderedTable("title", "id", "name")));
+        SeaTunnelRow restored = transform.map(new SeaTunnelRow(new Object[] {"aaa", 1, "aa"}));
+        Assertions.assertArrayEquals(new Object[] {"baa", 1, "ba"}, restored.getFields());
+    }
+
+    private static ReplaceTransform replaceFirstTransform(String... fields) {
+        Map<String, Object> config = new HashMap<>();
+        config.put("replace_fields", Arrays.asList(fields));
+        config.put("pattern", "a");
+        config.put("replacement", "b");
+        config.put("is_regex", true);
+        config.put("replace_first", true);
+        return new ReplaceTransform(ReadonlyConfig.fromMap(config), catalogTable);
+    }
+
+    @Test
     void testMultipleFieldRegexReplaceFirst() {
         Map<String, Object> configMap = new HashMap<>();
         configMap.put(
