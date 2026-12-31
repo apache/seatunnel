@@ -24,11 +24,15 @@ import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnaps
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.map.IMap;
@@ -334,8 +338,9 @@ class CoordinatorServicePipelineCleanupTest extends AbstractSeaTunnelServerTest 
         Assertions.assertFalse(hasMetricsForPipeline(pipelineLocation));
     }
 
-    @Test
-    void testCleanupRemovesRecordWhenAllTaskGroupsCleaned() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testCleanupClearsMetricsAfterWorkerAckEvenIfPreviouslyCleared(boolean previouslyCleared) {
         CoordinatorService coordinatorService = awaitActiveCoordinatorService();
 
         long jobId = System.currentTimeMillis();
@@ -362,7 +367,7 @@ class CoordinatorServicePipelineCleanupTest extends AbstractSeaTunnelServerTest 
                         false,
                         taskGroups,
                         new HashSet<>(),
-                        false,
+                        previouslyCleared,
                         System.currentTimeMillis(),
                         0L,
                         0));
@@ -371,6 +376,41 @@ class CoordinatorServicePipelineCleanupTest extends AbstractSeaTunnelServerTest 
 
         Assertions.assertFalse(hasMetricsForPipeline(pipelineLocation));
         Assertions.assertFalse(pendingCleanupIMap.containsKey(pipelineLocation));
+    }
+
+    @Test
+    void testBusyHistoryDefersOnlyItsOwnJobCleanup() throws Exception {
+        CoordinatorService coordinator = awaitActiveCoordinatorService();
+        long jobId = System.currentTimeMillis();
+        PipelineLocation busy = new PipelineLocation(jobId, 1);
+        PipelineLocation unrelated = new PipelineLocation(jobId + 1, 1);
+        PipelineCleanupRecord busyRecord =
+                newPipelineCleanupRecord(busy, PipelineStatus.FINISHED, false);
+        PipelineCleanupRecord unrelatedRecord =
+                newPipelineCleanupRecord(unrelated, PipelineStatus.FINISHED, false);
+        IMap<PipelineLocation, PipelineCleanupRecord> pending =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
+
+        // Simulate an occupied pipeline guard without editing the live coordinator's owner map.
+        CoordinatorService scanner = Mockito.spy(coordinator);
+        JobMaster owner = Mockito.mock(JobMaster.class);
+        Mockito.doReturn(owner).when(scanner).runningCleanupOwner(jobId);
+        upsertMetricsForPipeline(busy);
+        upsertMetricsForPipeline(unrelated);
+        pending.put(busy, busyRecord);
+        pending.put(unrelated, unrelatedRecord);
+        scanner.processPendingPipelineCleanup(busy, busyRecord);
+        Mockito.verify(owner)
+                .tryRunAfterTerminalHistory(Mockito.eq(busy), Mockito.any(Runnable.class));
+        scanner.processPendingPipelineCleanup(unrelated, unrelatedRecord);
+        Assertions.assertEquals(busyRecord, pending.get(busy));
+        Assertions.assertTrue(hasMetricsForPipeline(busy));
+        Assertions.assertFalse(pending.containsKey(unrelated));
+        Assertions.assertFalse(hasMetricsForPipeline(unrelated));
+
+        coordinator.processPendingPipelineCleanup(busy, busyRecord);
+        Assertions.assertFalse(pending.containsKey(busy));
+        Assertions.assertFalse(hasMetricsForPipeline(busy));
     }
 
     private void upsertMetricsForPipeline(PipelineLocation pipelineLocation) {

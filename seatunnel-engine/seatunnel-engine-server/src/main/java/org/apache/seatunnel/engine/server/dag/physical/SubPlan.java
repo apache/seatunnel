@@ -384,19 +384,35 @@ public class SubPlan {
 
     private void subPlanDone(PipelineStatus pipelineStatus) {
         try {
+            // Keep the durable cleanup record ahead of history, including across retry delays.
+            jobMaster.runWithTerminalHistoryLock(
+                    getPipelineLocation(),
+                    () -> {
+                        RetryUtils.retryWithException(
+                                () -> {
+                                    jobMaster.enqueuePipelineCleanupIfNeeded(
+                                            getPipelineLocation(), pipelineStatus);
+                                    jobMaster.savePipelineMetricsToHistory(getPipelineLocation());
+                                    try {
+                                        jobMaster.removeMetricsContext(
+                                                getPipelineLocation(), pipelineStatus);
+                                    } catch (Throwable e) {
+                                        log.error(
+                                                "Remove metrics context for pipeline {} failed, with exception: {}",
+                                                pipelineFullName,
+                                                ExceptionUtils.getMessage(e));
+                                    }
+                                    return null;
+                                },
+                                new RetryUtils.RetryMaterial(
+                                        Constant.OPERATION_RETRY_TIME,
+                                        true,
+                                        ExceptionUtil::isOperationNeedRetryException,
+                                        Constant.OPERATION_RETRY_SLEEP));
+                    });
+            // A checkpoint join or release retry must not hold the history guard.
             RetryUtils.retryWithException(
                     () -> {
-                        jobMaster.enqueuePipelineCleanupIfNeeded(
-                                getPipelineLocation(), pipelineStatus);
-                        jobMaster.savePipelineMetricsToHistory(getPipelineLocation());
-                        try {
-                            jobMaster.removeMetricsContext(getPipelineLocation(), pipelineStatus);
-                        } catch (Throwable e) {
-                            log.error(
-                                    "Remove metrics context for pipeline {} failed, with exception: {}",
-                                    pipelineFullName,
-                                    ExceptionUtils.getMessage(e));
-                        }
                         notifyCheckpointManagerPipelineEnd(pipelineStatus);
                         jobMaster.releasePipelineResource(this);
                         return null;
@@ -404,7 +420,7 @@ public class SubPlan {
                     new RetryUtils.RetryMaterial(
                             Constant.OPERATION_RETRY_TIME,
                             true,
-                            exception -> ExceptionUtil.isOperationNeedRetryException(exception),
+                            ExceptionUtil::isOperationNeedRetryException,
                             Constant.OPERATION_RETRY_SLEEP));
         } catch (Exception e) {
             log.warn(

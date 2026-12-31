@@ -22,6 +22,7 @@ import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -200,12 +201,9 @@ public class JobExecutionIT {
      * {@link PipelineLocation} and the pipeline's terminal status recorded by the real job, not on
      * how the metrics entry was populated.
      *
-     * <p>Cleanup can complete either through the immediate best-effort call in {@code
-     * SubPlan#subPlanDone}, or, if that racing attempt lands before this test seeds the entry,
-     * through the 60-second scheduled {@code CoordinatorService#cleanupPendingPipelines} safety net
-     * introduced by <a href="https://github.com/apache/seatunnel/pull/10418">#10418</a>. This test
-     * does not need to know which one fires; it only asserts the end-to-end guarantee that the
-     * entry does not survive forever.
+     * <p>Immediate cleanup may remove the seeded metrics. Only the scheduled coordinator scan
+     * retires the pending record after worker acknowledgements and a final metrics clear. The test
+     * waits for both effects so it also exercises that scan.
      */
     @Test
     public void testFailedPipelineMetricsAreCleanedUp()
@@ -261,16 +259,20 @@ public class JobExecutionIT {
             // when this pipeline actually failed.
             await().atMost(120, TimeUnit.SECONDS)
                     .untilAsserted(
-                            () ->
-                                    Assertions.assertFalse(
-                                            seaTunnelServer
-                                                    .getEngineContext()
-                                                    .getStateStores()
-                                                    .metricsSnapshotStore()
-                                                    .containsPipeline(pipelineLocation),
-                                            "Metrics for a FAILED pipeline must eventually be "
-                                                    + "removed from the coordinator's metrics "
-                                                    + "IMap, not retained forever"));
+                            () -> {
+                                Assertions.assertFalse(
+                                        seaTunnelServer
+                                                .getEngineContext()
+                                                .getStateStores()
+                                                .metricsSnapshotStore()
+                                                .containsPipeline(pipelineLocation),
+                                        "A FAILED pipeline must release its running metrics");
+                                Assertions.assertFalse(
+                                        hazelcastInstance
+                                                .getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP)
+                                                .containsKey(pipelineLocation),
+                                        "The pending cleanup record must converge");
+                            });
         }
     }
 

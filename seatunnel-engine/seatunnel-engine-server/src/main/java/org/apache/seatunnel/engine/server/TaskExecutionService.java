@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 
 import org.apache.seatunnel.api.common.metrics.MetricTags;
@@ -85,6 +86,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
@@ -199,6 +201,11 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     private final ConcurrentMap<TaskGroupLocation, TaskGroupContext> finishedExecutionContexts =
             new ConcurrentHashMap<>();
+
+    // Protects snapshot registration and finished-context removal. RPCs run outside this lock.
+    private final Object metricsReportLock = new Object();
+    private final Map<CompletableFuture<Object>, Set<TaskGroupLocation>> inFlightMetricsReports =
+            new HashMap<>();
 
     /**
      * Async operations grouped by the context that created them.
@@ -896,9 +903,19 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * called when the task group context is no longer needed.
      *
      * @param taskGroupLocation the task group location to clean up
+     * @return completion of reports that could still publish metrics for the removed context
      */
-    public void notifyCleanTaskGroupContext(TaskGroupLocation taskGroupLocation) {
-        finishedExecutionContexts.remove(taskGroupLocation);
+    public CompletionStage<Void> notifyCleanTaskGroupContext(TaskGroupLocation taskGroupLocation) {
+        synchronized (metricsReportLock) {
+            finishedExecutionContexts.remove(taskGroupLocation);
+            CompletableFuture<?>[] reports =
+                    inFlightMetricsReports.entrySet().stream()
+                            .filter(entry -> entry.getValue().contains(taskGroupLocation))
+                            .map(Map.Entry::getKey)
+                            .toArray(CompletableFuture<?>[]::new);
+            // A failed report has also finished. Cleanup will remove any metrics it wrote.
+            return CompletableFuture.allOf(reports).handle((ignored, failure) -> null);
+        }
     }
 
     @Override
@@ -944,7 +961,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         }
     }
 
-    private void updateMetricsContextInImap() {
+    @VisibleForTesting
+    void updateMetricsContextInImap() {
         if (!nodeEngine.getNode().getState().equals(NodeState.ACTIVE)) {
             logger.warning(
                     String.format(
@@ -955,19 +973,44 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         }
 
         long invocationStartNanos = System.nanoTime();
-        HashMap<TaskLocation, SeaTunnelMetricsContext> localMetricsMap = collectLocalMetricsMap();
+        CompletableFuture<Object> report = new CompletableFuture<>();
+        HashMap<TaskLocation, SeaTunnelMetricsContext> localMetricsMap;
+        synchronized (metricsReportLock) {
+            localMetricsMap = collectLocalMetricsMap();
+            if (!localMetricsMap.isEmpty()) {
+                Set<TaskGroupLocation> reportedGroups = new HashSet<>();
+                localMetricsMap
+                        .keySet()
+                        .forEach(task -> reportedGroups.add(task.getTaskGroupLocation()));
+                inFlightMetricsReports.put(report, reportedGroups);
+            }
+        }
+        report.whenComplete(
+                (ignored, failure) -> {
+                    synchronized (metricsReportLock) {
+                        inFlightMetricsReports.remove(report);
+                    }
+                });
+
         int payloadTaskCount = localMetricsMap.size();
-        InvocationFuture<Object> invoke =
-                nodeEngine
-                        .getOperationService()
-                        .createInvocationBuilder(
-                                SeaTunnelServer.SERVICE_NAME,
-                                new ReportMetricsOperation(localMetricsMap),
-                                nodeEngine.getMasterAddress())
-                        .invoke();
+        try {
+            // Track the RPC independently of the reporting thread, which may be interrupted.
+            sendMetricsReport(localMetricsMap)
+                    .whenComplete(
+                            (response, failure) -> {
+                                if (failure == null) {
+                                    report.complete(response);
+                                } else {
+                                    report.completeExceptionally(failure);
+                                }
+                            });
+        } catch (RuntimeException | Error failure) {
+            report.completeExceptionally(failure);
+            throw failure;
+        }
 
         try {
-            invoke.get();
+            report.get();
             recordReportMetricsOperationSuccess(
                     payloadTaskCount, elapsedMillisSince(invocationStartNanos));
         } catch (InterruptedException e) {
@@ -991,6 +1034,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     e);
         }
         this.printTaskExecutionRuntimeInfo();
+    }
+
+    /** Dispatch one snapshot outside the registration lock. Tests can delay its acknowledgement. */
+    @VisibleForTesting
+    CompletionStage<Object> sendMetricsReport(Map<TaskLocation, SeaTunnelMetricsContext> metrics) {
+        return nodeEngine
+                .getOperationService()
+                .createInvocationBuilder(
+                        SeaTunnelServer.SERVICE_NAME,
+                        new ReportMetricsOperation(metrics),
+                        nodeEngine.getMasterAddress())
+                .invoke();
     }
 
     private void recordReportMetricsOperationSuccess(int payloadTaskCount, long elapsedMillis) {
