@@ -361,6 +361,9 @@ public class DorisIT extends AbstractDorisIT {
         Assertions.assertTrue(
                 output.contains("can not cast from origin type"),
                 () -> "Expected a Doris cast error for " + config + ": " + output);
+        Assertions.assertFalse(
+                output.contains("Attempted read from closed stream"),
+                () -> "Stream Load response read twice for " + config + ": " + output);
     }
 
     /**
