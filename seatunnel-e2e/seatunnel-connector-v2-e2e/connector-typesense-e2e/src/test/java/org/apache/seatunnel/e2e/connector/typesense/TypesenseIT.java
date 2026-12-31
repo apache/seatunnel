@@ -23,6 +23,10 @@ import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.RandomUtils;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.catalog.Catalog;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
@@ -32,9 +36,16 @@ import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.catalog.exception.TableAlreadyExistException;
 import org.apache.seatunnel.api.table.catalog.exception.TableNotExistException;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.RowKind;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.seatunnel.typesense.catalog.TypesenseCatalog;
 import org.apache.seatunnel.connectors.seatunnel.typesense.client.TypesenseClient;
 import org.apache.seatunnel.connectors.seatunnel.typesense.config.TypesenseBaseOptions;
+import org.apache.seatunnel.connectors.seatunnel.typesense.config.TypesenseSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.typesense.sink.TypesenseSinkWriter;
+import org.apache.seatunnel.connectors.seatunnel.typesense.source.TypesenseSource;
+import org.apache.seatunnel.connectors.seatunnel.typesense.source.TypesenseSourceSplit;
+import org.apache.seatunnel.connectors.seatunnel.typesense.source.TypesenseSourceState;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
@@ -43,7 +54,9 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.mockito.ArgumentCaptor;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
@@ -57,11 +70,23 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
+
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @Slf4j
 public class TypesenseIT extends TestSuiteBase implements TestResource {
@@ -107,7 +132,7 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
                 .untilAsserted(this::initConnection);
     }
 
-    private void initConnection() {
+    private Map<String, Object> connectionConfig() {
         Map<String, Object> config = new HashMap<>();
         config.put(
                 TypesenseBaseOptions.HOSTS.key(),
@@ -115,7 +140,11 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
                         typesenseServer.getHost() + ":" + typesenseServer.getMappedPort(PORT)));
         config.put(TypesenseBaseOptions.APIKEY.key(), "xyz");
         config.put(TypesenseBaseOptions.PROTOCOL.key(), "http");
-        ReadonlyConfig readonlyConfig = ReadonlyConfig.fromMap(config);
+        return config;
+    }
+
+    private void initConnection() {
+        ReadonlyConfig readonlyConfig = ReadonlyConfig.fromMap(connectionConfig());
 
         typesenseClient = TypesenseClient.createInstance(readonlyConfig);
         catalog = new TypesenseCatalog("ty", "", readonlyConfig);
@@ -129,6 +158,53 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
                 container.executeJob("/fake_to_typesense_with_primary_keys.conf");
         Assertions.assertEquals(0, execResult.getExitCode());
         Assertions.assertEquals(typesenseClient.search(sinkCollection, null, 0).getFound(), 5);
+    }
+
+    @Test
+    public void testBufferedUpsertFlushesBeforeDelete() throws Exception {
+        typesenseClient.createCollection(sinkCollection);
+        typesenseClient.insert(
+                sinkCollection, Lists.newArrayList("{\"id\":\"42\",\"name\":\"old\"}"));
+        Assertions.assertEquals(typesenseClient.search(sinkCollection, null, 0).getFound(), 1);
+
+        Map<String, Object> config = connectionConfig();
+        config.put(TypesenseSinkOptions.COLLECTION.key(), sinkCollection);
+        config.put(TypesenseSinkOptions.PRIMARY_KEYS.key(), Collections.singletonList("id"));
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("id")
+                                        .dataType(BasicType.STRING_TYPE)
+                                        .nullable(false)
+                                        .build())
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("name")
+                                        .dataType(BasicType.STRING_TYPE)
+                                        .nullable(true)
+                                        .build())
+                        .build();
+        CatalogTable table =
+                CatalogTable.of(
+                        TableIdentifier.of("typesense", "default", sinkCollection),
+                        schema,
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        TypesenseSinkWriter writer =
+                new TypesenseSinkWriter(null, table, ReadonlyConfig.fromMap(config), 10, 1);
+        SeaTunnelRow update = new SeaTunnelRow(new Object[] {"42", "updated"});
+        update.setRowKind(RowKind.UPDATE_AFTER);
+        SeaTunnelRow delete = new SeaTunnelRow(new Object[] {"42", "updated"});
+        delete.setRowKind(RowKind.DELETE);
+
+        writer.write(update);
+        writer.write(delete);
+        writer.prepareCommit();
+        writer.close();
+
+        Assertions.assertEquals(typesenseClient.search(sinkCollection, null, 0).getFound(), 0);
     }
 
     @TestTemplate
@@ -222,6 +298,98 @@ public class TypesenseIT extends TestSuiteBase implements TestResource {
             }
         }
         return testDataList;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testReadAfterFailedAssignmentAndCheckpointRestore() throws Exception {
+        typesenseClient.createCollection(sourceCollection);
+        typesenseClient.insert(
+                sourceCollection,
+                Arrays.asList("{\"id\":\"a\",\"num\":1}", "{\"id\":\"b\",\"num\":2}"));
+
+        Map<String, Object> config = connectionConfig();
+        config.put(TypesenseBaseOptions.COLLECTION.key(), sourceCollection);
+        config.put("query", "q=*&sort_by=num:asc");
+        config.put(
+                "schema",
+                Collections.singletonMap("fields", Collections.singletonMap("id", "string")));
+        TypesenseSource source = new TypesenseSource(ReadonlyConfig.fromMap(config));
+        SourceSplitEnumerator.Context<TypesenseSourceSplit> context =
+                mock(SourceSplitEnumerator.Context.class);
+        when(context.currentParallelism()).thenReturn(1);
+        when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        IllegalStateException failure = new IllegalStateException("Assignment failed");
+        doThrow(failure).doNothing().when(context).assignSplit(eq(0), anyList());
+
+        TypesenseSourceState checkpoint;
+        try (SourceSplitEnumerator<TypesenseSourceSplit, TypesenseSourceState> enumerator =
+                source.createEnumerator(context)) {
+            enumerator.open();
+            enumerator.registerReader(0);
+            Assertions.assertSame(
+                    failure, Assertions.assertThrows(IllegalStateException.class, enumerator::run));
+            verify(context, never()).signalNoMoreSplits(0);
+            checkpoint = enumerator.snapshotState(1L);
+            // A later successful assignment must not change the checkpoint being serialized.
+            enumerator.run();
+        }
+
+        Serializer<TypesenseSourceState> serializer = source.getEnumeratorStateSerializer();
+        TypesenseSourceState restoredState =
+                serializer.deserialize(serializer.serialize(checkpoint));
+        assertRestoredRows(source, restoredState, false, Arrays.asList("a", "b"));
+        assertRestoredRows(source, restoredState, true, Collections.singletonList("b"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void assertRestoredRows(
+            TypesenseSource source,
+            TypesenseSourceState restoredState,
+            boolean returnReaderSplit,
+            List<String> expectedIds)
+            throws Exception {
+        SourceSplitEnumerator.Context<TypesenseSourceSplit> restoredContext =
+                mock(SourceSplitEnumerator.Context.class);
+        when(restoredContext.currentParallelism()).thenReturn(1);
+        when(restoredContext.registeredReaders()).thenReturn(Collections.singleton(0));
+        SourceReader.Context readerContext = mock(SourceReader.Context.class);
+        try (SourceReader<SeaTunnelRow, TypesenseSourceSplit> reader =
+                        source.createReader(readerContext);
+                SourceSplitEnumerator<TypesenseSourceSplit, TypesenseSourceState> restored =
+                        source.restoreEnumerator(restoredContext, restoredState)) {
+            reader.open();
+            restored.open();
+            if (returnReaderSplit) {
+                TypesenseSourceSplit pending = restoredState.getPendingSplit().get(0).get(0);
+                TypesenseSourceSplit returned =
+                        source.getSplitSerializer()
+                                .deserialize(source.getSplitSerializer().serialize(pending));
+                returned.getSourceCollectionInfo().setOffset(1);
+                restored.addSplitsBack(Collections.singletonList(returned), 1);
+            }
+            restored.registerReader(0);
+            restored.run();
+            ArgumentCaptor<List<TypesenseSourceSplit>> splits = ArgumentCaptor.forClass(List.class);
+            verify(restoredContext).assignSplit(eq(0), splits.capture());
+            verify(restoredContext).signalNoMoreSplits(0);
+            reader.addSplits(splits.getValue());
+            reader.handleNoMoreSplits();
+
+            Collector<SeaTunnelRow> output = mock(Collector.class);
+            when(output.getCheckpointLock()).thenReturn(new Object());
+            reader.pollNext(output);
+            reader.pollNext(output);
+            verify(readerContext).signalNoMoreElement();
+            ArgumentCaptor<SeaTunnelRow> rows = ArgumentCaptor.forClass(SeaTunnelRow.class);
+            verify(output, times(expectedIds.size())).collect(rows.capture());
+            Assertions.assertEquals(
+                    expectedIds,
+                    rows.getAllValues().stream()
+                            .map(row -> row.getField(0).toString())
+                            .sorted()
+                            .collect(Collectors.toList()));
+        }
     }
 
     @TestTemplate

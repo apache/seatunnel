@@ -623,7 +623,9 @@ public class DatabendSinkWriter
 
     private SeaTunnelRowType queryTableSchema(String database, String table) {
         try {
-            connection.createStatement().execute("USE " + database);
+            try (Statement stmt = connection.createStatement()) {
+                stmt.execute("USE " + database);
+            }
             String describeSQL = String.format("DESCRIBE %s.%s", database, table);
             log.info("Executing describe table SQL: {}", describeSQL);
 

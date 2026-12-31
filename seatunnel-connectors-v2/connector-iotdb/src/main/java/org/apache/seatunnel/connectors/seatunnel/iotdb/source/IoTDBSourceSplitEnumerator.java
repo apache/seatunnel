@@ -101,10 +101,10 @@ public class IoTDBSourceSplitEnumerator
                 addPendingSplit(newSplits);
                 shouldEnumerate = false;
             }
-
-            assignSplit(readers);
         }
 
+        // A restored enumerator can still have pending splits after enumeration is complete.
+        assignSplit(readers);
         log.debug(
                 "No more splits to assign." + " Sending NoMoreSplitsEvent to reader {}.", readers);
         readers.forEach(context::signalNoMoreSplits);
@@ -282,6 +282,7 @@ public class IoTDBSourceSplitEnumerator
                             reader,
                             e);
                     pendingSplit.put(reader, assignmentForReader);
+                    throw e;
                 }
             }
         }
