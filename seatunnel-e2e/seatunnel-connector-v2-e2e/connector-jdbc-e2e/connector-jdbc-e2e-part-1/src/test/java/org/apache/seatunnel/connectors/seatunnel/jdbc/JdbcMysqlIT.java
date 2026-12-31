@@ -40,6 +40,7 @@ import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.mysql.MySqlCatalog;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.mysql.MysqlCreateTableSqlBuilder;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcConnectionProvider;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.duckdb.DuckDBTypeConverter;
@@ -49,11 +50,14 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.sink.JdbcSink;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.sink.JdbcSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.sink.JdbcSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.source.ChunkSplitter;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.source.DynamicChunkSplitter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSource;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceFactory;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceSplit;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceSplitEnumerator;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.source.JdbcSourceTable;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.state.JdbcSourceState;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.utils.JdbcCatalogUtils;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
@@ -86,6 +90,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -1175,5 +1180,155 @@ public class JdbcMysqlIT extends AbstractJdbcIT {
                         .dataType(duckdbType)
                         .nullable(false)
                         .build());
+    }
+
+    /**
+     * End-to-end regression for an explicitly configured nullable numeric {@code partition_column}
+     * with {@code where_condition} across multiple adjacent dynamic splits (first, middle, last).
+     * Verifies both the exact per-split ownership (NULL rows only in the first split, boundary keys
+     * strictly once in their owning split) and the full SeaTunnel JDBC source-to-sink job output.
+     */
+    @TestTemplate
+    public void testNullableSplitKeyDynamicChunkRead(TestContainer container) throws Exception {
+        String sourceTableName = "source_nullable_split";
+        String sinkTableName = "sink_nullable_split";
+        String sourceFullName = MYSQL_DATABASE + "." + sourceTableName;
+        String sinkFullName = MYSQL_DATABASE + "." + sinkTableName;
+        List<String> expectedRows =
+                Arrays.asList(
+                        "1:null:1",
+                        "2:null:1",
+                        "3:1:1",
+                        "4:2:1",
+                        "5:3:1",
+                        "6:4:1",
+                        "7:5:1",
+                        "8:6:1",
+                        "9:7:1",
+                        "10:8:1",
+                        "11:9:1");
+
+        try (Connection conn =
+                        DriverManager.getConnection(getUrl(), MYSQL_USERNAME, MYSQL_PASSWORD);
+                Statement stmt = conn.createStatement()) {
+            stmt.execute("DROP TABLE IF EXISTS " + sourceFullName);
+            stmt.execute("DROP TABLE IF EXISTS " + sinkFullName);
+            stmt.execute(
+                    "CREATE TABLE "
+                            + sourceFullName
+                            + " (row_id INT NOT NULL PRIMARY KEY, split_key INT NULL, included INT NOT NULL)");
+            // Intentionally no PRIMARY KEY on sink so duplicate rows from overlapping splits fail
+            // the multiset comparison instead of being silently overwritten.
+            stmt.execute(
+                    "CREATE TABLE "
+                            + sinkFullName
+                            + " (row_id INT NOT NULL, split_key INT NULL, included INT NOT NULL)");
+            stmt.execute(
+                    "INSERT INTO "
+                            + sourceFullName
+                            + " VALUES "
+                            + "(1, NULL, 1), (2, NULL, 1), "
+                            + "(3, 1, 1), (4, 2, 1), (5, 3, 1), (6, 4, 1), "
+                            + "(7, 5, 1), (8, 6, 1), (9, 7, 1), (10, 8, 1), (11, 9, 1), "
+                            + "(101, NULL, 0), (102, 1, 0), (103, 5, 0), (104, 9, 0)");
+
+            // Confirm the source config actually plans >= 3 adjacent dynamic splits (first, middle,
+            // last) and that NULL and boundary rows belong to exactly one split.
+            Map<String, Object> sourceOptions = new HashMap<>();
+            sourceOptions.put("url", getUrl());
+            sourceOptions.put("driver", DRIVER_CLASS);
+            sourceOptions.put("user", MYSQL_USERNAME);
+            sourceOptions.put("password", MYSQL_PASSWORD);
+            sourceOptions.put("table_path", sourceFullName);
+            sourceOptions.put("partition_column", "split_key");
+            sourceOptions.put("where_condition", "where included = 1");
+            sourceOptions.put("split.size", 3);
+            JdbcSourceConfig sourceConfig =
+                    JdbcSourceConfig.of(ReadonlyConfig.fromMap(sourceOptions));
+            Assertions.assertTrue(sourceConfig.isUseDynamicSplitter());
+
+            Map<TablePath, JdbcSourceTable> tables =
+                    JdbcCatalogUtils.getTables(
+                            sourceConfig.getJdbcConnectionConfig(),
+                            sourceConfig.getTableConfigList(),
+                            sourceConfig.getMultiTableFailurePolicy());
+            JdbcSourceTable sourceTable = tables.get(TablePath.of(MYSQL_DATABASE, sourceTableName));
+            Assertions.assertNotNull(sourceTable);
+
+            try (DynamicChunkSplitter splitter = new DynamicChunkSplitter(sourceConfig)) {
+                List<JdbcSourceSplit> splits =
+                        new ArrayList<>(splitter.generateSplits(sourceTable));
+                Assertions.assertTrue(
+                        splits.size() >= 3,
+                        "Expected at least first, middle, and last splits, got " + splits.size());
+                Assertions.assertNull(splits.get(0).getSplitStart());
+                Assertions.assertNotNull(splits.get(0).getSplitEnd());
+                Assertions.assertNotNull(splits.get(1).getSplitStart());
+                Assertions.assertNotNull(splits.get(1).getSplitEnd());
+                Assertions.assertNotNull(splits.get(splits.size() - 1).getSplitStart());
+                Assertions.assertNull(splits.get(splits.size() - 1).getSplitEnd());
+
+                List<String> splitRows = new ArrayList<>();
+                int nullRowsInFirstSplit = 0;
+                int nullRowsInOtherSplits = 0;
+                for (int i = 0; i < splits.size(); i++) {
+                    JdbcSourceSplit split = splits.get(i);
+                    try (PreparedStatement ps =
+                                    splitter.generateSplitStatement(
+                                            split, sourceTable.getCatalogTable().getTableSchema());
+                            ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            int rowId = rs.getInt("row_id");
+                            Object splitKey = rs.getObject("split_key");
+                            int included = rs.getInt("included");
+                            Assertions.assertEquals(1, included);
+                            if (splitKey == null) {
+                                if (i == 0) {
+                                    nullRowsInFirstSplit++;
+                                } else {
+                                    nullRowsInOtherSplits++;
+                                }
+                            }
+                            splitRows.add(rowId + ":" + splitKey + ":" + included);
+                        }
+                    }
+                }
+                Assertions.assertEquals(2, nullRowsInFirstSplit);
+                Assertions.assertEquals(0, nullRowsInOtherSplits);
+                Collections.sort(splitRows);
+                List<String> sortedExpected = new ArrayList<>(expectedRows);
+                Collections.sort(sortedExpected);
+                Assertions.assertEquals(sortedExpected, splitRows);
+            }
+
+            // Execute the full SeaTunnel JDBC source -> sink job on the test container.
+            Container.ExecResult execResult =
+                    container.executeJob("/jdbc_mysql_nullable_split_key_source_and_sink.conf");
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+            List<String> actualSinkRows = new ArrayList<>();
+            try (ResultSet rs =
+                    stmt.executeQuery("SELECT row_id, split_key, included FROM " + sinkFullName)) {
+                while (rs.next()) {
+                    actualSinkRows.add(
+                            rs.getInt("row_id")
+                                    + ":"
+                                    + rs.getObject("split_key")
+                                    + ":"
+                                    + rs.getInt("included"));
+                }
+            }
+            Collections.sort(actualSinkRows);
+            List<String> sortedExpected = new ArrayList<>(expectedRows);
+            Collections.sort(sortedExpected);
+            Assertions.assertEquals(sortedExpected, actualSinkRows);
+        } finally {
+            try (Connection dropConn =
+                            DriverManager.getConnection(getUrl(), MYSQL_USERNAME, MYSQL_PASSWORD);
+                    Statement dropStmt = dropConn.createStatement()) {
+                dropStmt.execute("DROP TABLE IF EXISTS " + sourceFullName);
+                dropStmt.execute("DROP TABLE IF EXISTS " + sinkFullName);
+            }
+        }
     }
 }
