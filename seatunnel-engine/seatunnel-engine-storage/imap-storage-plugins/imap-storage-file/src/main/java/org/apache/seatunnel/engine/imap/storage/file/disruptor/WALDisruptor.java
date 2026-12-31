@@ -23,13 +23,17 @@ package org.apache.seatunnel.engine.imap.storage.file.disruptor;
 import org.apache.seatunnel.engine.imap.storage.api.exception.IMapStorageException;
 import org.apache.seatunnel.engine.imap.storage.file.bean.IMapFileData;
 import org.apache.seatunnel.engine.imap.storage.file.config.FileConfiguration;
+import org.apache.seatunnel.engine.imap.storage.file.future.RequestFuture;
+import org.apache.seatunnel.engine.imap.storage.file.future.RequestFutureCache;
 import org.apache.seatunnel.engine.serializer.api.Serializer;
 
 import org.apache.hadoop.fs.FileSystem;
 
 import com.lmax.disruptor.BlockingWaitStrategy;
 import com.lmax.disruptor.EventTranslatorThreeArg;
+import com.lmax.disruptor.ExceptionHandler;
 import com.lmax.disruptor.TimeoutException;
+import com.lmax.disruptor.WorkHandler;
 import com.lmax.disruptor.dsl.Disruptor;
 import com.lmax.disruptor.dsl.ProducerType;
 import com.lmax.disruptor.util.DaemonThreadFactory;
@@ -64,6 +68,10 @@ public class WALDisruptor implements Closeable {
             FileConfiguration fileConfiguration,
             String parentPath,
             Serializer serializer) {
+        this(new WALWorkHandler(fs, fileConfiguration, parentPath, serializer));
+    }
+
+    WALDisruptor(WorkHandler<FileWALEvent> workHandler) {
         // Hazelcast calls the map store from several partition threads at once, so events are
         // published concurrently and a single-producer ring buffer would lose some of them.
         ThreadFactory threadFactory = DaemonThreadFactory.INSTANCE;
@@ -75,8 +83,10 @@ public class WALDisruptor implements Closeable {
                         ProducerType.MULTI,
                         new BlockingWaitStrategy());
 
-        disruptor.handleEventsWithWorkerPool(
-                new WALWorkHandler(fs, fileConfiguration, parentPath, serializer));
+        // Replace LMAX Disruptor's default FatalExceptionHandler so a single storage exception
+        // never terminates the sole consumer thread and permanently stalls the ring buffer.
+        disruptor.setDefaultExceptionHandler(new WALExceptionHandler());
+        disruptor.handleEventsWithWorkerPool(workHandler);
 
         disruptor.start();
     }
@@ -107,6 +117,42 @@ public class WALDisruptor implements Closeable {
         } catch (TimeoutException e) {
             log.error("WALDisruptor close timeout error", e);
             throw new IMapStorageException("WALDisruptor close timeout error", e);
+        }
+    }
+
+    private static final class WALExceptionHandler implements ExceptionHandler<FileWALEvent> {
+
+        @Override
+        public void handleEventException(Throwable ex, long sequence, FileWALEvent event) {
+            long requestId = event != null ? event.getRequestId() : -1L;
+            log.error(
+                    "Uncaught exception in WALDisruptor while processing sequence={}, requestId={}",
+                    sequence,
+                    requestId,
+                    ex);
+            if (event != null && event.getType() == WALEventType.APPEND) {
+                RequestFuture future = RequestFutureCache.get(requestId);
+                if (future != null) {
+                    try {
+                        future.done(false);
+                    } catch (RuntimeException ignored) {
+                        // Keep the consumer thread alive even if the caller already timed out.
+                    }
+                }
+            }
+            if (ex instanceof Error) {
+                throw (Error) ex;
+            }
+        }
+
+        @Override
+        public void handleOnStartException(Throwable ex) {
+            log.error("Exception during WALDisruptor start", ex);
+        }
+
+        @Override
+        public void handleOnShutdownException(Throwable ex) {
+            log.error("Exception during WALDisruptor shutdown", ex);
         }
     }
 }

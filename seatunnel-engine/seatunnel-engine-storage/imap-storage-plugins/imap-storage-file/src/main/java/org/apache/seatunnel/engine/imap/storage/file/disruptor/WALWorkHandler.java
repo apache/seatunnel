@@ -39,19 +39,51 @@ import java.io.IOException;
 @Slf4j
 public class WALWorkHandler implements WorkHandler<FileWALEvent> {
 
-    private WALWriter writer;
+    private final DataWriter writer;
+
+    interface DataWriter {
+        void write(IMapFileData data) throws Exception;
+
+        void close() throws Exception;
+    }
 
     public WALWorkHandler(
             FileSystem fs,
             FileConfiguration fileConfiguration,
             String parentPath,
             Serializer serializer) {
+        this(wrapWriter(createWriter(fs, fileConfiguration, parentPath, serializer)));
+    }
+
+    WALWorkHandler(DataWriter writer) {
+        this.writer = writer;
+    }
+
+    private static WALWriter createWriter(
+            FileSystem fs,
+            FileConfiguration fileConfiguration,
+            String parentPath,
+            Serializer serializer) {
         try {
-            writer = new WALWriter(fs, fileConfiguration, new Path(parentPath), serializer);
+            return new WALWriter(fs, fileConfiguration, new Path(parentPath), serializer);
         } catch (IOException e) {
             throw new IMapStorageException(
                     e, "create new current writer failed, parent path is %s", parentPath);
         }
+    }
+
+    private static DataWriter wrapWriter(WALWriter delegate) {
+        return new DataWriter() {
+            @Override
+            public void write(IMapFileData data) throws Exception {
+                delegate.write(data);
+            }
+
+            @Override
+            public void close() throws Exception {
+                delegate.close();
+            }
+        };
     }
 
     @Override
@@ -60,16 +92,15 @@ public class WALWorkHandler implements WorkHandler<FileWALEvent> {
         walEvent(fileWALEvent.getData(), fileWALEvent.getType(), fileWALEvent.getRequestId());
     }
 
-    private void walEvent(IMapFileData iMapFileData, WALEventType type, long requestId)
-            throws Exception {
+    private void walEvent(IMapFileData iMapFileData, WALEventType type, long requestId) {
         if (type == WALEventType.APPEND) {
             boolean writeSuccess = true;
             // write to current writer
             try {
                 writer.write(iMapFileData);
-            } catch (IOException e) {
+            } catch (Exception e) {
                 writeSuccess = false;
-                log.error("write orc file error, walEventBean is {} ", iMapFileData, e);
+                log.error("write wal file error, walEventBean is {} ", iMapFileData, e);
             }
             // return the result to the client
             executeResponse(requestId, writeSuccess);
@@ -78,7 +109,11 @@ public class WALWorkHandler implements WorkHandler<FileWALEvent> {
 
         if (type == WALEventType.CLOSED) {
             // close writer and archive
-            writer.close();
+            try {
+                writer.close();
+            } catch (Exception e) {
+                log.error("close wal writer error, requestId is {} ", requestId, e);
+            }
         }
     }
 
