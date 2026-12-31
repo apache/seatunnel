@@ -511,10 +511,16 @@ public class StainTraceFileIT {
                                                 + jobTraceDirectory));
     }
 
+    /**
+     * Returns the complete lines of all trace files. The engine may still be writing the last line,
+     * so text after the last line break is left for the next read.
+     */
     private static List<String> readTraceLines(Path traceRoot, long jobId) throws IOException {
         List<String> lines = new ArrayList<>();
         for (Path file : traceFiles(traceRoot, jobId)) {
-            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+            String content = new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+            String completeLines = content.substring(0, content.lastIndexOf('\n') + 1);
+            for (String line : completeLines.split("\\R")) {
                 if (!line.trim().isEmpty()) {
                     lines.add(line);
                 }

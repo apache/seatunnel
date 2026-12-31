@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.apache.avro.LogicalTypes;
 import org.apache.avro.Schema;
@@ -106,5 +107,23 @@ public class SchemaUtilTest {
         Schema schema = SchemaBuilder.array().items().stringType();
         SeaTunnelDataType<?> dataType = SchemaUtil.convertSeaTunnelType("array_col", schema);
         Assertions.assertEquals(ArrayType.STRING_ARRAY_TYPE, dataType);
+    }
+
+    @Test
+    public void shouldConvertArraysWithNullableElements() {
+        Schema schema =
+                SchemaBuilder.array().items().unionOf().nullType().and().intType().endUnion();
+        SeaTunnelDataType<?> dataType = SchemaUtil.convertSeaTunnelType("array_col", schema);
+        Assertions.assertEquals(ArrayType.INT_ARRAY_TYPE, dataType);
+    }
+
+    @Test
+    public void shouldRejectArraysWithNullableDates() {
+        Schema date = LogicalTypes.date().addToSchema(Schema.create(Schema.Type.INT));
+        Schema schema =
+                Schema.createArray(Schema.createUnion(Schema.create(Schema.Type.NULL), date));
+        Assertions.assertThrows(
+                SeaTunnelRuntimeException.class,
+                () -> SchemaUtil.convertSeaTunnelType("array_col", schema));
     }
 }

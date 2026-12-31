@@ -49,6 +49,8 @@ different API endpoints.
 The providers for generating embeddings include common options such as `AMAZON`, `DOUBAO`, `QIANFAN`, `ZHIPU`, and `OPENAI`. Additionally,
 you can choose `CUSTOM` to implement requests and retrievals for custom embedding models.
 
+> Note: `LOCAL` is also part of the provider enum, but the embedding transform does not implement it and fails at initialization; it is not implemented by the LLM transform either.
+
 ### api_key
 
 The API key for authenticating requests to the embedding service. This is typically provided by the model provider when
