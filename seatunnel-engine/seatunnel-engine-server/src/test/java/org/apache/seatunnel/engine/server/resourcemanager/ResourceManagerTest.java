@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager;
 
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
@@ -26,12 +27,17 @@ import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ConfirmSlotOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 
 import org.junit.jupiter.api.Assertions;
@@ -42,6 +48,7 @@ import org.mockito.ArgumentCaptor;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.IOException;
 import java.net.UnknownHostException;
@@ -51,11 +58,14 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -83,6 +93,112 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
         super.before();
         resourceManager = server.getCoordinatorService().getResourceManager();
         server.getSlotService();
+    }
+
+    @Test
+    void delayedReleaseSnapshotCannotReviveAReleasedSlot() throws Exception {
+        var slots = server.getSlotService();
+        var codec = nodeEngine.getSerializationService();
+        var resources = new ResourceProfile(CPU.of(0), Memory.of(100));
+        SlotProfile first = slots.requestSlot(jobId, resources).getSlotProfile();
+        SlotProfile second = slots.requestSlot(jobId, resources).getSlotProfile();
+        StandaloneResourceManager master =
+                new StandaloneResourceManager(nodeEngine, new EngineConfig());
+        try {
+            master.registerWorker.put(nodeEngine.getThisAddress(), slots.getWorkerProfile());
+            slots.releaseSlot(jobId, first);
+            var delayed = codec.toData(slots.getWorkerProfile());
+            var assignedSnapshot = codec.toData(second);
+            slots.releaseSlot(jobId, second);
+            Assertions.assertEquals(
+                    assignedSnapshot,
+                    codec.toData(second),
+                    "Returning a slot must not mutate a previously published local grant");
+            WorkerProfile current = codec.toObject(codec.toData(slots.getWorkerProfile()));
+            master.heartbeat(current);
+            Assertions.assertFalse(master.slotActiveCheck(second));
+            master.heartbeat(codec.toObject(delayed));
+            Assertions.assertFalse(
+                    master.slotActiveCheck(second),
+                    "An older release reply must not undo the later release");
+        } finally {
+            master.close();
+        }
+    }
+
+    @Test
+    void closingManagerReleasesPartialAllocationAfterTheRealSlotReplyArrives() throws Exception {
+        var slots = server.getSlotService();
+        long requestJob =
+                nodeEngine.getHazelcastInstance().getFlakeIdGenerator("slot-test").newId();
+        int initiallyAssigned = slots.getWorkerProfile().getAssignedSlots().length;
+        CompletableFuture<Void> deliver = new CompletableFuture<>();
+        CompletableFuture<SlotProfile> granted = new CompletableFuture<>();
+        AbstractResourceManager manager =
+                new AbstractResourceManager(nodeEngine, new EngineConfig()) {
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address address) {
+                        CompletableFuture<E> reply = super.sendToMember(operation, address);
+                        if (!(operation instanceof RequestSlotOperation)) {
+                            return reply;
+                        }
+                        return new CompletableFuture<>(
+                                reply.thenCompose(
+                                        value -> {
+                                            SlotProfile slot =
+                                                    ((SlotAndWorkerProfile) value).getSlotProfile();
+                                            if (slot == null) {
+                                                return CompletableFuture.completedFuture(value);
+                                            }
+                                            granted.complete(slot);
+                                            return deliver.thenApply(ignored -> value);
+                                        }));
+                    }
+                };
+        manager.registerWorker.put(nodeEngine.getThisAddress(), slots.getWorkerProfile());
+
+        ResourceProfile small = new ResourceProfile(CPU.of(0), Memory.of(1));
+        ResourceProfile tooLarge = new ResourceProfile(CPU.of(Integer.MAX_VALUE), Memory.of(1));
+        CompletableFuture<List<SlotProfile>> request =
+                manager.applyResources(requestJob, List.of(small, tooLarge), null);
+        try {
+            SlotProfile late = granted.get(15, TimeUnit.SECONDS);
+            Assertions.assertEquals(requestJob, late.getOwnerJobID());
+            Assertions.assertEquals(
+                    initiallyAssigned + 1, slots.getWorkerProfile().getAssignedSlots().length);
+            manager.close();
+            Assertions.assertFalse(request.isDone(), "Rollback must wait for the in-flight grant");
+
+            deliver.complete(null);
+            Assertions.assertThrows(
+                    ExecutionException.class, () -> request.get(15, TimeUnit.SECONDS));
+            Assertions.assertEquals(
+                    initiallyAssigned, slots.getWorkerProfile().getAssignedSlots().length);
+
+            SlotProfile replacement = slots.requestSlot(requestJob, small).getSlotProfile();
+            Assertions.assertNotNull(replacement);
+            try {
+                Assertions.assertNotEquals(late.getSequence(), replacement.getSequence());
+                Assertions.assertThrows(
+                        WrongTargetSlotException.class, () -> slots.releaseSlot(requestJob, late));
+                Assertions.assertTrue(
+                        Arrays.asList(slots.getWorkerProfile().getAssignedSlots())
+                                .contains(replacement));
+            } finally {
+                slots.releaseSlot(requestJob, replacement);
+            }
+            Assertions.assertEquals(
+                    initiallyAssigned, slots.getWorkerProfile().getAssignedSlots().length);
+        } finally {
+            deliver.complete(null);
+            manager.close();
+            SlotProfile late = granted.getNow(null);
+            if (late != null
+                    && Arrays.asList(slots.getWorkerProfile().getAssignedSlots()).contains(late)) {
+                slots.releaseSlot(requestJob, late);
+            }
+        }
     }
 
     @Test
@@ -249,6 +365,84 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
                 manager.close();
             }
             verify(driver, times(1)).close();
+        }
+    }
+
+    @Test
+    void staleSlotReplyAndRemovalCannotReplaceCurrentWorker() throws Exception {
+        Address address = nodeEngine.getThisAddress();
+        UUID oldId = UUID.randomUUID();
+        WorkerProfile old = new WorkerProfile(address);
+        old.setProcessCapacity(2, Collections.emptySet(), Collections.emptySet(), null);
+        old.recordProcessUsage(0, 0, oldId.toString(), 100, 0);
+        WorkerProfile current = new WorkerProfile(address);
+        current.setProcessCapacity(1, Collections.emptySet(), Collections.emptySet(), null);
+        current.recordProcessUsage(0, 0, nodeEngine.getLocalMember().getUuid().toString(), 1, 0);
+        current.setDynamicSlot(true);
+        current.setUnassignedSlots(new SlotProfile[0]);
+        AtomicReference<SlotProfile> grant = new AtomicReference<>();
+        AtomicInteger confirmations = new AtomicInteger();
+        AtomicInteger requests = new AtomicInteger();
+        StandaloneResourceManager manager =
+                new StandaloneResourceManager(nodeEngine, new EngineConfig()) {
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address worker) {
+                        if (operation instanceof ConfirmSlotOperation) {
+                            confirmations.incrementAndGet();
+                            Assertions.assertSame(
+                                    grant.get(),
+                                    ReflectionUtils.getField(operation, "slot").orElseThrow());
+                            return CompletableFuture.completedFuture((E) Boolean.TRUE);
+                        }
+                        if (requests.getAndIncrement() == 0) {
+                            return CompletableFuture.completedFuture(
+                                    (E)
+                                            new SlotAndWorkerProfile(
+                                                    old,
+                                                    new SlotProfile(
+                                                            address,
+                                                            1,
+                                                            new ResourceProfile(),
+                                                            "old")));
+                        }
+                        String requestId =
+                                (String)
+                                        ReflectionUtils.getField(operation, "requestId")
+                                                .orElseThrow();
+                        String sequence =
+                                SlotRequestId.allocation(
+                                        nodeEngine.getLocalMember().getUuid(), requestId);
+                        SlotProfile currentGrant =
+                                new SlotProfile(address, 1, new ResourceProfile(), sequence);
+                        currentGrant.assign(jobId, sequence);
+                        grant.set(currentGrant);
+                        return CompletableFuture.completedFuture(
+                                (E) new SlotAndWorkerProfile(current, currentGrant));
+                    }
+                };
+        manager.registerWorker.put(address, current);
+        MembershipServiceEvent event = mock(MembershipServiceEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getMember().getAddress()).thenReturn(address);
+        when(event.getMember().getUuid()).thenReturn(oldId);
+        try {
+            SlotProfile applied =
+                    manager.applyResource(jobId, new ResourceProfile(), Collections.emptyMap())
+                            .get(5, TimeUnit.SECONDS);
+            Assertions.assertSame(grant.get(), applied);
+            Assertions.assertEquals(1, confirmations.get());
+            Assertions.assertEquals(2, requests.get());
+            Assertions.assertSame(current, manager.registerWorker.get(address));
+            manager.memberRemoved(event);
+            Assertions.assertSame(current, manager.registerWorker.get(address));
+            WorkerProfile legacy = new WorkerProfile(address);
+            manager.heartbeat(legacy);
+            Assertions.assertSame(current, manager.registerWorker.get(address));
+            manager.registerWorker.put(address, old);
+            manager.heartbeat(legacy);
+            Assertions.assertSame(legacy, manager.registerWorker.get(address));
+        } finally {
+            manager.close();
         }
     }
 
@@ -599,5 +793,73 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
                                 new RandomStrategy())
                         .preCheckWorkerResource(new ResourceProfile());
         Assertions.assertEquals(result.isPresent(), dynamicSlot);
+    }
+
+    @Test
+    void testCombinedMemberStartupEmitsRegistrationLogOnceAndSkipsRejectedSnapshots() {
+        Address address = nodeEngine.getThisAddress();
+        List<Address> registeredAddresses = new CopyOnWriteArrayList<>();
+        StandaloneResourceManager startupManager =
+                new StandaloneResourceManager(nodeEngine, new EngineConfig()) {
+                    @Override
+                    void onWorkerRegistered(Address workerAddress) {
+                        super.onWorkerRegistered(workerAddress);
+                        registeredAddresses.add(workerAddress);
+                    }
+                };
+        try {
+            startupManager.init();
+            Assertions.assertNotNull(startupManager.registerWorker.get(address));
+            Assertions.assertEquals(
+                    Collections.singletonList(address),
+                    registeredAddresses,
+                    "combined-member startup sync must announce worker registration once");
+
+            startupManager.heartbeat(startupManager.registerWorker.get(address));
+            Assertions.assertEquals(
+                    Collections.singletonList(address),
+                    registeredAddresses,
+                    "subsequent heartbeats must not duplicate registration announcement");
+        } finally {
+            startupManager.close();
+        }
+
+        registeredAddresses.clear();
+        StandaloneResourceManager heartbeatManager =
+                new StandaloneResourceManager(nodeEngine, new EngineConfig()) {
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address worker) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+
+                    @Override
+                    void onWorkerRegistered(Address workerAddress) {
+                        super.onWorkerRegistered(workerAddress);
+                        registeredAddresses.add(workerAddress);
+                    }
+                };
+        try {
+            WorkerProfile stale = new WorkerProfile(address);
+            stale.setProcessCapacity(1, Collections.emptySet(), Collections.emptySet(), null);
+            stale.recordProcessUsage(0, 0, UUID.randomUUID().toString(), 1, 0);
+            heartbeatManager.heartbeat(stale);
+            Assertions.assertNull(heartbeatManager.registerWorker.get(address));
+            Assertions.assertTrue(
+                    registeredAddresses.isEmpty(),
+                    "rejected stale snapshot must not announce worker registration");
+
+            WorkerProfile live = new WorkerProfile(address);
+            live.setProcessCapacity(1, Collections.emptySet(), Collections.emptySet(), null);
+            live.recordProcessUsage(0, 0, nodeEngine.getLocalMember().getUuid().toString(), 1, 0);
+            heartbeatManager.heartbeat(live);
+            Assertions.assertSame(live, heartbeatManager.registerWorker.get(address));
+            Assertions.assertEquals(
+                    Collections.singletonList(address),
+                    registeredAddresses,
+                    "accepted first heartbeat must announce worker registration once");
+        } finally {
+            heartbeatManager.close();
+        }
     }
 }

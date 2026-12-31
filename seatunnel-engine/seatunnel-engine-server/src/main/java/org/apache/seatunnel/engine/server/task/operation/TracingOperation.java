@@ -18,6 +18,8 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.api.tracing.MDCContext;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.TaskServices;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -39,8 +41,35 @@ public abstract class TracingOperation extends Operation {
     @Override
     public final void run() throws Exception {
         try (MDCContext ignored = context.activate()) {
+            TaskLocation target = workerTarget();
+            if (target != null && getNodeEngine() != null) {
+                TaskServices services = getService();
+                if (services.getTaskExecutionService().forwardToJobProcess(target, this)) {
+                    return;
+                }
+            }
             runInternal();
         }
+    }
+
+    /**
+     * Only operations delivered to a worker task are forwarded. Master operations and deployment
+     * commands retain their existing routing and wire representation.
+     */
+    protected TaskLocation workerTarget() {
+        return null;
+    }
+
+    /** Messages targeting the same reusable location keep their submission order. */
+    public final Object orderingKey() {
+        TaskLocation location = workerTarget();
+        return location == null ? null : location.getTaskGroupLocation();
+    }
+
+    /** Restrict process-to-worker requests to operations targeting the owning job. */
+    public final boolean targetsJob(long jobId) {
+        TaskLocation location = workerTarget();
+        return location != null && location.getJobId() == jobId;
     }
 
     public abstract void runInternal() throws Exception;

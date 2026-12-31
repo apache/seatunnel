@@ -46,6 +46,13 @@ public class EnvCommonOptions {
                     .defaultValue(JobMode.BATCH)
                     .withDescription("The job mode of this job, support Batch and Stream");
 
+    public static final Option<Integer> JOB_PROCESS_HEAP_MB =
+            Options.key("job.process.heap.mb")
+                    .intType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Maximum heap in MiB for this job's JVM on each Zeta process worker.");
+
     public static Option<Integer> JOB_RETRY_TIMES =
             Options.key("job.retry.times")
                     .intType()

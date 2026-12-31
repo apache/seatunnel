@@ -17,10 +17,12 @@
 
 package org.apache.seatunnel.engine.server.execution;
 
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
+import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -29,10 +31,10 @@ import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+
+import java.util.concurrent.CompletionStage;
 
 public class TaskExecutionContext {
-
     private final Task task;
     private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
@@ -49,11 +51,24 @@ public class TaskExecutionContext {
         this.taskExecutionService = taskExecutionService;
     }
 
-    public <E> InvocationFuture<E> sendToMaster(Operation operation) {
+    /** The thread backend uses the original synchronous writer lifecycle. */
+    public TaskExecutionLease getExecutionLease() {
+        return TaskExecutionLease.UNRESTRICTED;
+    }
+
+    public boolean isIsolatedProcess() {
+        return false;
+    }
+
+    public boolean shouldDeferRestore(CompletableFuture<Void> restored) {
+        return false;
+    }
+
+    public <E> CompletionStage<E> sendToMaster(Operation operation) {
         return NodeEngineUtil.sendOperationToMasterNode(nodeEngine, operation);
     }
 
-    public <E> InvocationFuture<E> sendToMember(Operation operation, Address memberID) {
+    public <E> CompletionStage<E> sendToMember(Operation operation, Address memberID) {
         return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, memberID);
     }
 
@@ -66,6 +81,11 @@ public class TaskExecutionContext {
                 .getStateStores()
                 .metricsSnapshotStore()
                 .getOrDefault(taskLocation, new SeaTunnelMetricsContext());
+    }
+
+    /** Error counters must remain authoritative on the cluster member. */
+    public CounterStateStore<String> errorCounters() {
+        return getStateStores().errorHandlerCounterStore();
     }
 
     public EngineStateStores getStateStores() {

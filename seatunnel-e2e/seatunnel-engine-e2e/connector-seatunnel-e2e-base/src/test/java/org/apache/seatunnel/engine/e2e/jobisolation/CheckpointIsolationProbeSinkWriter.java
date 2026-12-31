@@ -17,14 +17,17 @@
 
 package org.apache.seatunnel.engine.e2e.jobisolation;
 
+import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
-import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Test-only sink writer that records the engine's checkpoint lifecycle into a probe file and can
@@ -36,7 +39,8 @@ import java.util.List;
  * the first {@code snapshotState} call deletes the marker and throws, which is the ordinary
  * task-side checkpoint failure the coordinator reports through {@code CheckpointErrorReport}.
  */
-public class CheckpointIsolationProbeSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Integer> {
+public class CheckpointIsolationProbeSinkWriter
+        implements SinkWriter<SeaTunnelRow, String, Integer> {
 
     private final Path probeFile;
     private final Path failMarker;
@@ -49,17 +53,26 @@ public class CheckpointIsolationProbeSinkWriter extends AbstractSinkWriter<SeaTu
      */
     private final long writerId;
 
+    // A bounded sample lets the batch test verify the actual committed row IDs.
+    private final List<Object> firstRows = new ArrayList<>();
     private int rowCount;
+    private int previousSnapshotRows;
     private boolean closed;
 
-    public CheckpointIsolationProbeSinkWriter(Path probeFile, Path failMarker) {
+    public CheckpointIsolationProbeSinkWriter(
+            Path probeFile, Path failMarker, SinkWriter.Context context) {
         this.probeFile = probeFile;
         this.failMarker = failMarker;
         this.writerId =
-                CheckpointIsolationProbeLog.read(probeFile).stream()
-                                .filter(event -> event.is(CheckpointIsolationProbeLog.WRITER))
-                                .count()
-                        + 1L;
+                context.getNumberOfParallelSubtasks() > 1
+                        ? context.getIndexOfSubtask() + 1L
+                        : CheckpointIsolationProbeLog.read(probeFile).stream()
+                                        .filter(
+                                                event ->
+                                                        event.is(
+                                                                CheckpointIsolationProbeLog.WRITER))
+                                        .count()
+                                + 1L;
         CheckpointIsolationProbeLog.append(
                 probeFile,
                 CheckpointIsolationProbeLog.WRITER,
@@ -69,8 +82,26 @@ public class CheckpointIsolationProbeSinkWriter extends AbstractSinkWriter<SeaTu
 
     @Override
     public void write(SeaTunnelRow element) {
+        if (rowCount < 30) {
+            firstRows.add(element.getField(0));
+        }
         rowCount++;
     }
+
+    @Override
+    public Optional<String> prepareCommit(long checkpointId) {
+        return checkpointId == Barrier.PREPARE_CLOSE_BARRIER_ID
+                ? Optional.of("writer=" + writerId + " rows=" + rowCount + " ids=" + firstRows)
+                : Optional.empty();
+    }
+
+    @Override
+    public Optional<String> prepareCommit() {
+        return Optional.empty();
+    }
+
+    @Override
+    public void abortPrepare() {}
 
     /**
      * Records the checkpoint id the engine just drove into this writer and, when the fault is
@@ -86,6 +117,31 @@ public class CheckpointIsolationProbeSinkWriter extends AbstractSinkWriter<SeaTu
                 CheckpointIsolationProbeLog.SNAPSHOT,
                 checkpointId,
                 "writer=" + writerId + " rows=" + rowCount);
+        // Only interrupt a snapshot whose state differs from the previous one.
+        int previous = previousSnapshotRows;
+        previousSnapshotRows = rowCount;
+        if (previous > 0
+                && rowCount > previous
+                && Files.exists(CheckpointIsolationProbeLog.pauseMarker(probeFile, writerId))) {
+            CheckpointIsolationProbeLog.append(
+                    probeFile,
+                    CheckpointIsolationProbeLog.PAUSED,
+                    checkpointId,
+                    "writer="
+                            + writerId
+                            + " pid="
+                            + ProcessHandle.current().pid()
+                            + " rows="
+                            + rowCount);
+            // The test terminates this JVM while the snapshot is still unacknowledged.
+            try {
+                Thread.sleep(30000);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException(interrupted);
+            }
+            throw new IOException("Test did not terminate the paused job process");
+        }
         if (failMarker != null && Files.deleteIfExists(failMarker)) {
             CheckpointIsolationProbeLog.append(
                     probeFile,

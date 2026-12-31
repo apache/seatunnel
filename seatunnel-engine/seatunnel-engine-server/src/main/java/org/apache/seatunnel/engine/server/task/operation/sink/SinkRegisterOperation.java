@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.TaskServices;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -49,13 +50,18 @@ public class SinkRegisterOperation extends TracingOperation implements Identifie
     }
 
     @Override
+    protected TaskLocation workerTarget() {
+        return committerTaskID;
+    }
+
+    @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
+        TaskServices services = getService();
         Address readerAddress = getCallerAddress();
         RetryUtils.retryWithException(
                 () -> {
                     SinkAggregatedCommitterTask<?, ?> task =
-                            server.getTaskExecutionService().getTask(committerTaskID);
+                            services.getTaskExecutionService().getTask(committerTaskID);
                     task.receivedWriterRegister(writerTaskID, readerAddress);
                     return null;
                 },

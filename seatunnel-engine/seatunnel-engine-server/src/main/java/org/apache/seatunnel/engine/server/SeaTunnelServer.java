@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableException;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
+import org.apache.seatunnel.engine.server.checkpoint.FinalCheckpointHandover;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
@@ -36,6 +37,7 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.TaskServices;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.observability.cluster.ClusterObservabilityService;
@@ -73,7 +75,7 @@ import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public class SeaTunnelServer
-        implements ManagedService, MembershipAwareService, LiveOperationsTracker {
+        implements TaskServices, ManagedService, MembershipAwareService, LiveOperationsTracker {
 
     static {
         // Load DriverManager first to avoid deadlock between DriverManager's
@@ -259,7 +261,11 @@ public class SeaTunnelServer
     private void startWorker() {
         taskExecutionService =
                 new TaskExecutionService(
-                        classLoaderService, nodeEngine, engineContext, eventService);
+                        classLoaderService,
+                        nodeEngine,
+                        engineContext,
+                        eventService,
+                        seaTunnelConfig);
         nodeEngine.getMetricsRegistry().registerDynamicMetricsProvider(taskExecutionService);
         taskExecutionService.start();
         getSlotService();
@@ -277,7 +283,11 @@ public class SeaTunnelServer
         }
         BaseService.releaseRunningJobDagJsonCache();
         if (taskExecutionService != null) {
-            taskExecutionService.shutdown();
+            try {
+                taskExecutionService.shutdown();
+            } catch (RuntimeException failure) {
+                log.error("Task execution shutdown failed. Continuing server cleanup.", failure);
+            }
         }
         if (classLoaderService != null) {
             classLoaderService.close();
@@ -418,12 +428,23 @@ public class SeaTunnelServer
      *
      * @param taskGroupLocation taskGroupLocation
      */
+    @Override
     public boolean taskIsEnded(@NonNull TaskGroupLocation taskGroupLocation) {
         IMap<Object, Object> runningJobState =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
 
         Object taskState = runningJobState.get(taskGroupLocation);
         return taskState != null && ((ExecutionState) taskState).isEndState();
+    }
+
+    @Override
+    public boolean acceptsFinalBarrier(
+            TaskGroupLocation location, long executionId, long timestamp) {
+        return FinalCheckpointHandover.acceptsBarrier(
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE),
+                location,
+                executionId,
+                timestamp);
     }
 
     public boolean isMasterNode() {

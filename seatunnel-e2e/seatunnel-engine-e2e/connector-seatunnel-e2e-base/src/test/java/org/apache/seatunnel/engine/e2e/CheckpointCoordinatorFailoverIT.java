@@ -174,6 +174,24 @@ public class CheckpointCoordinatorFailoverIT {
                                                 observedRows, triggerThreshold));
                             });
 
+            // The first visible file can also be the last commit. Losing a worker after
+            // that point must not trigger replay. This case exercises mid-batch recovery.
+            JobMaster master = getJobMaster(masterNode1, jobId);
+            Assertions.assertNotNull(master);
+            PhysicalPlan plan = master.getPhysicalPlan();
+            Assertions.assertEquals(sourceCount, plan.getPipelineList().size());
+            for (int i = 0; i < sourceCount; i++) {
+                int pipelineId = plan.getPipelineList().get(i).getPipelineId();
+                CheckpointCoordinator coordinator =
+                        master.getCheckpointManager().getCheckpointCoordinator(pipelineId);
+                Assertions.assertEquals(
+                        0,
+                        getReadyToCloseCount(masterNode1, jobId, pipelineId),
+                        "Pipeline " + pipelineId + " has entered the final checkpoint");
+                Assertions.assertFalse(
+                        coordinator.preventsRetry(),
+                        "Pipeline " + pipelineId + " cannot be replayed");
+            }
             log.info(
                     "Job {} is RUNNING with over {} rows written. "
                             + "Triggering master failover by shutting down masterNode1.",

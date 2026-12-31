@@ -26,6 +26,7 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 import java.util.Objects;
+import java.util.UUID;
 
 /** Describes a slot's resources, owner, and identity for its current allocation. */
 public class SlotProfile implements IdentifiedDataSerializable {
@@ -115,6 +116,18 @@ public class SlotProfile implements IdentifiedDataSerializable {
     @Override
     public int hashCode() {
         return Objects.hash(worker, slotID, sequence);
+    }
+
+    /**
+     * Keep the wire layout unchanged. The opaque allocation token travels with every persisted
+     * assignment and cleanup target, even after an address has been reused by another worker.
+     */
+    public static String newAllocationSequence(UUID member) {
+        return Objects.requireNonNull(member, "member") + "/" + UUID.randomUUID();
+    }
+
+    public static boolean issuedBy(String sequence, UUID member) {
+        return member != null && sequence != null && sequence.startsWith(member + "/");
     }
 
     public String getSequence() {

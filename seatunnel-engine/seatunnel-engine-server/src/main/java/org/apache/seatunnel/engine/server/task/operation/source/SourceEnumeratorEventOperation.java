@@ -21,9 +21,9 @@ import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.TaskServices;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 
@@ -46,13 +46,13 @@ public class SourceEnumeratorEventOperation extends SourceEventOperation {
 
     @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
+        TaskServices services = getService();
         RetryUtils.retryWithException(
                 () -> {
                     SourceSeaTunnelTask<?, ?> task =
-                            server.getTaskExecutionService().getTask(taskLocation);
+                            services.getTaskExecutionService().getTask(taskLocation);
                     ClassLoader classLoader =
-                            server.getTaskExecutionService()
+                            services.getTaskExecutionService()
                                     .getExecutionContext(taskLocation.getTaskGroupLocation())
                                     .getClassLoader(task.getTaskID());
                     SourceEvent sourceEvent =
@@ -65,7 +65,8 @@ public class SourceEnumeratorEventOperation extends SourceEventOperation {
                         true,
                         exception ->
                                 exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskLocation.getTaskGroupLocation()),
+                                        && !services.taskIsEnded(
+                                                taskLocation.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
     }
 }

@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineExecutionState;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -47,10 +48,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 @Data
 @Slf4j
@@ -386,9 +389,7 @@ public class SubPlan {
         try {
             RetryUtils.retryWithException(
                     () -> {
-                        jobMaster.enqueuePipelineCleanupIfNeeded(
-                                getPipelineLocation(), pipelineStatus);
-                        jobMaster.savePipelineMetricsToHistory(getPipelineLocation());
+                        jobMaster.finishPipelineMetrics(getPipelineLocation(), pipelineStatus);
                         try {
                             jobMaster.removeMetricsContext(getPipelineLocation(), pipelineStatus);
                         } catch (Throwable e) {
@@ -414,8 +415,41 @@ public class SubPlan {
         }
     }
 
+    /** Bind the final barrier to every deployed group, including enumerators and committers. */
+    public List<String> finalCheckpointExecutions() {
+        Map<Long, String> executions = new TreeMap<>();
+        List<PhysicalVertex> vertices = new ArrayList<>(getPhysicalVertexList());
+        vertices.addAll(getCoordinatorVertexList());
+        for (PhysicalVertex vertex : vertices) {
+            long group = vertex.getTaskGroupLocation().getTaskGroupId();
+            Long execution = vertex.currentDeploymentId();
+            if (execution == null
+                    || execution < 0
+                    || executions.put(group, group + ":" + execution) != null) {
+                return List.of();
+            }
+        }
+        return List.copyOf(executions.values());
+    }
+
+    public boolean allVerticesFinished() {
+        return getPhysicalVertexList().stream()
+                        .allMatch(v -> v.getExecutionState() == ExecutionState.FINISHED)
+                && getCoordinatorVertexList().stream()
+                        .allMatch(v -> v.getExecutionState() == ExecutionState.FINISHED);
+    }
+
+    private CheckpointCoordinator checkpointCoordinator() {
+        return jobMaster.getCheckpointManager() == null
+                ? null
+                : jobMaster.getCheckpointManager().getCheckpointCoordinator(pipelineId);
+    }
+
     public boolean canRestorePipeline() {
-        return jobMaster.isNeedRestore() && getPipelineRestoreNum() < pipelineMaxRestoreNum;
+        CheckpointCoordinator coordinator = checkpointCoordinator();
+        return (coordinator == null || !coordinator.preventsRetry())
+                && jobMaster.isNeedRestore()
+                && getPipelineRestoreNum() < pipelineMaxRestoreNum;
     }
 
     public synchronized void updatePipelineState(@NonNull PipelineStatus targetState) {
@@ -489,6 +523,51 @@ public class SubPlan {
         this.cancelRequested = true;
     }
 
+    /** Never drive a stale CREATED or DEPLOYING state while recovering a durable cancellation. */
+    void resumeCancellation() {
+        markCancelRequested();
+        cancelCheckpointCoordinator();
+        do {
+            synchronized (this) {
+                try {
+                    if (!jobMaster.isActive() || !prepareCancellation()) {
+                        return;
+                    }
+                } catch (RuntimeException unavailable) {
+                    if (!ExceptionUtil.isOperationNeedRetryException(unavailable)) {
+                        throw unavailable;
+                    }
+                    log.warn("Retrying cancellation of {}", pipelineFullName, unavailable);
+                    continue;
+                }
+                startSubPlanStateProcess();
+                return;
+            }
+        } while (jobMaster.awaitStartupRetry());
+    }
+
+    /** Retry just the state change, never the vertex callbacks. A lost reply is safe to re-read. */
+    private boolean prepareCancellation() {
+        while (true) {
+            PipelineStatus current = (PipelineStatus) runningJobStateIMap.get(pipelineLocation);
+            if (current == null) {
+                jobMaster.interrupt();
+                return false;
+            }
+            if (current.isEndState()
+                    || current == PipelineStatus.FAILING
+                    || current == PipelineStatus.CANCELING) {
+                currPipelineStatus = current;
+                return true;
+            }
+            updateStateTimestamps(PipelineStatus.CANCELING);
+            if (runningJobStateIMap.replace(pipelineLocation, current, PipelineStatus.CANCELING)) {
+                currPipelineStatus = PipelineStatus.CANCELING;
+                return true;
+            }
+        }
+    }
+
     public synchronized void cancelPipeline() {
         // Record the request before cancelCheckpointCoordinator() can block, so the
         // failed-task callback and the end-state computation honor this cancel even though
@@ -525,6 +604,8 @@ public class SubPlan {
         coordinatorVertexList.forEach(PhysicalVertex::reset);
 
         physicalVertexList.forEach(PhysicalVertex::reset);
+        // Publish the new checkpoint attempt before accepting a delayed failure callback.
+        jobMaster.getCheckpointManager().reportedPipelineRunning(pipelineId, false);
     }
 
     private void updateStateTimestamps(@NonNull PipelineStatus targetState) {
@@ -618,8 +699,11 @@ public class SubPlan {
                                 "Restore time %s, pipeline %s",
                                 pipelineRestoreNum + "", pipelineFullName));
                 jobMaster.clearPipelineMetricsForRestore(getPipelineLocation());
+                CheckpointCoordinator coordinator = checkpointCoordinator();
+                if (coordinator != null) {
+                    coordinator.prepareRetry();
+                }
                 reset();
-                jobMaster.getCheckpointManager().reportedPipelineRunning(pipelineId, false);
                 jobMaster.getPhysicalPlan().addPipelineEndCallback(this);
                 log.info(
                         "Wait {}s and then restore the pipeline {}",
@@ -636,6 +720,17 @@ public class SubPlan {
                 return true;
             }
         }
+    }
+
+    /** A restart owns the entire transition, including reset, backoff and deployment. */
+    private boolean restartAfterFailure() {
+        if (!jobMaster.isNeedRestore() || !prepareRestorePipeline()) {
+            return false;
+        }
+        jobMaster.releasePipelineResource(this);
+        jobMaster.preApplyResources(this);
+        restorePipeline();
+        return true;
     }
 
     /** restore the pipeline when pipeline failed or canceled by error. */
@@ -687,6 +782,14 @@ public class SubPlan {
 
     /** restore the pipeline state after new Master Node active */
     public synchronized void restorePipelineState() {
+        CheckpointCoordinator coordinator = checkpointCoordinator();
+        boolean handled =
+                coordinator != null
+                        && coordinator.recoverFinalCheckpoint(
+                                this,
+                                areAllVerticesRunningOrFinished(
+                                        getCoordinatorVertexList(), getPhysicalVertexList()));
+
         // if PipelineStatus is less than RUNNING, we need cancel it and reschedule.
         getPhysicalVertexList()
                 .forEach(
@@ -702,7 +805,7 @@ public class SubPlan {
 
         if (getPipelineState().ordinal() < PipelineStatus.RUNNING.ordinal()) {
             updatePipelineState(PipelineStatus.CANCELING);
-        } else if (PipelineStatus.RUNNING.equals(getPipelineState())) {
+        } else if (!handled && PipelineStatus.RUNNING.equals(getPipelineState())) {
             jobMaster
                     .getCheckpointManager()
                     .reportedPipelineRunning(
@@ -776,6 +879,13 @@ public class SubPlan {
     }
 
     public void handleCheckpointError() {
+        handleCheckpointError(() -> true);
+    }
+
+    public synchronized void handleCheckpointError(BooleanSupplier sameAttempt) {
+        if (!sameAttempt.getAsBoolean()) {
+            return;
+        }
         log.warn(
                 String.format(
                         "%s checkpoint have error, cancel the pipeline", getPipelineFullName()));
@@ -834,15 +944,22 @@ public class SubPlan {
                                 });
                     }
 
-                    updatePipelineState(PipelineStatus.DEPLOYING);
+                    // The ownership write can outlive leadership. Leave transferred slots
+                    // for the new master without issuing a deployment from this runner.
+                    if (jobMaster.isActive()) {
+                        updatePipelineState(PipelineStatus.DEPLOYING);
+                    }
                 } catch (Exception e) {
-                    makePipelineFailing(e);
+                    if (jobMaster.isActive()) {
+                        makePipelineFailing(e);
+                    }
                 }
                 break;
             case DEPLOYING:
                 coordinatorVertexList.forEach(
                         task -> {
-                            if (task.getExecutionState().equals(ExecutionState.CREATED)) {
+                            if ((jobMaster == null || jobMaster.isActive())
+                                    && task.getExecutionState().equals(ExecutionState.CREATED)) {
                                 task.startPhysicalVertex();
                                 task.makeTaskGroupDeploy();
                             }
@@ -850,7 +967,8 @@ public class SubPlan {
 
                 physicalVertexList.forEach(
                         task -> {
-                            if (task.getExecutionState().equals(ExecutionState.CREATED)) {
+                            if ((jobMaster == null || jobMaster.isActive())
+                                    && task.getExecutionState().equals(ExecutionState.CREATED)) {
                                 task.startPhysicalVertex();
                                 task.makeTaskGroupDeploy();
                             }
@@ -877,10 +995,10 @@ public class SubPlan {
                 break;
             case FAILED:
             case CANCELED:
-                if (checkNeedRestore(state) && prepareRestorePipeline()) {
-                    jobMaster.releasePipelineResource(this);
-                    jobMaster.preApplyResources(this);
-                    restorePipeline();
+                if (checkNeedRestore(state)
+                        && jobMaster
+                                .getPhysicalPlan()
+                                .tryRestartPipeline(this::restartAfterFailure)) {
                     return;
                 }
                 subPlanDone(state);

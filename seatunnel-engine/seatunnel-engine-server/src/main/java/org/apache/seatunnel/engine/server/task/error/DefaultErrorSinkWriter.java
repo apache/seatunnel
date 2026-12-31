@@ -45,6 +45,7 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.function.RunnableWithException;
 import org.apache.seatunnel.engine.core.classloader.ClassLoaderService;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionLease;
 import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSinkPluginDiscovery;
 
 import lombok.extern.slf4j.Slf4j;
@@ -98,6 +99,7 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
     private transient AtomicInteger pendingRows;
     private transient Object writerLock;
     private transient SimpleWriterContext writerContext;
+    private transient TaskExecutionLease lease = TaskExecutionLease.UNRESTRICTED;
 
     public DefaultErrorSinkWriter(
             StageErrorConfig stageConfig,
@@ -127,6 +129,14 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
 
     /** Initializes the child sink and worker thread during task startup. */
     public void open() {
+        open(TaskExecutionLease.UNRESTRICTED);
+    }
+
+    /** Bind the task before the error sink can start its queue consumer. */
+    public synchronized void open(TaskExecutionLease executionLease) {
+        if (!initialized) {
+            lease = java.util.Objects.requireNonNull(executionLease);
+        }
         ensureInitialized();
     }
 
@@ -238,11 +248,14 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
             try {
                 RunnableWithException flushAction = writerContext.getFlushAction();
                 if (flushAction != null) {
+                    lease.awaitPermission();
                     flushAction.run();
                 }
                 if (checkpointId == null) {
+                    lease.awaitPermission();
                     sinkWriter.prepareCommit();
                 } else {
+                    lease.awaitPermission();
                     sinkWriter.prepareCommit(checkpointId);
                 }
             } catch (Throwable e) {
@@ -395,6 +408,10 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
                     new SimpleWriterContext(
                             metricsContextOrNoop(), eventListenerOrNoop(), subtaskIndex);
             this.writerContext = writerContext;
+            if (lease == null) {
+                lease = TaskExecutionLease.UNRESTRICTED;
+            }
+            lease.awaitPermission();
             @SuppressWarnings("unchecked")
             SinkWriter<SeaTunnelRow, ?, ?> sinkWriter =
                     (SinkWriter<SeaTunnelRow, ?, ?>) sink.createWriter(writerContext);
@@ -514,6 +531,7 @@ public class DefaultErrorSinkWriter<T> implements ErrorSinkRowWriter<T> {
                 log.debug("Writing error row to sink: {}", row);
                 try {
                     synchronized (writerLock) {
+                        lease.awaitPermission();
                         sinkWriter.write(row);
                     }
                 } catch (Throwable writeEx) {

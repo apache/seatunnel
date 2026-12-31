@@ -30,8 +30,11 @@ import org.apache.seatunnel.engine.e2e.saturatedslotrestore.SaturatedSlotProbe;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -182,6 +185,7 @@ public class SaturatedSlotPoolRestoreIT {
             sampler = new RestoreWindowSampler(masterNode, workerNode, jobId);
             sampler.start();
 
+            SlotProfile[] originalSlots = liveWorkerProfile(workerNode).getAssignedSlots();
             recorder.arm();
             awaitFailure(recorder);
             awaitRestoredWriter(recorder);
@@ -226,6 +230,18 @@ public class SaturatedSlotPoolRestoreIT {
                     "Exactly one in-place restore attempt must be spent on the injected failure");
             awaitJobStatus(job, JobStatus.RUNNING);
             awaitSaturatedPool(workerNode);
+
+            // A late deploy from the first attempt must not claim a restored task group.
+            SlotService slots = seaTunnelServer(workerNode).getSlotService();
+            for (SlotProfile original : originalSlots) {
+                Assertions.assertFalse(slots.isSlotAssigned(original.getSequence()));
+                Assertions.assertThrows(
+                        WrongTargetSlotException.class, () -> slots.getSlotContext(original));
+            }
+            for (SlotProfile current : liveWorkerProfile(workerNode).getAssignedSlots()) {
+                Assertions.assertTrue(slots.isSlotAssigned(current.getSequence()));
+                Assertions.assertNotNull(slots.getSlotContext(current));
+            }
 
             // The restored pipeline is alive: it keeps writing rows beyond the restored state.
             awaitRowsBeyond(recorder, restoredRowCount + 20);

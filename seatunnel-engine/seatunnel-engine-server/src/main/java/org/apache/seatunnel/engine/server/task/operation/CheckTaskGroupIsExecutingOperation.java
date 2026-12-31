@@ -18,7 +18,6 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
@@ -32,36 +31,38 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
     private TaskGroupLocation taskGroupLocation;
-    private Boolean response;
+    private Long expectedExecutionId;
+    // A pending terminal carries its original execution ID. Cancellation treats it as inactive.
+    private Object response;
 
     public CheckTaskGroupIsExecutingOperation() {}
 
-    public CheckTaskGroupIsExecutingOperation(TaskGroupLocation taskGroupLocation) {
+    public CheckTaskGroupIsExecutingOperation(
+            TaskGroupLocation taskGroupLocation, Long expectedExecutionId) {
         this.taskGroupLocation = taskGroupLocation;
+        this.expectedExecutionId = expectedExecutionId;
     }
 
     @Override
     public void runInternal() {
         SeaTunnelServer server = getService();
-        try {
-            response =
-                    server.getTaskExecutionService().getActiveExecutionContext(taskGroupLocation)
-                            != null;
-        } catch (TaskGroupContextNotFoundException e) {
-            response = false;
-        }
+        response =
+                server.getTaskExecutionService()
+                        .probeExecution(taskGroupLocation, expectedExecutionId);
     }
 
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
         out.writeObject(taskGroupLocation);
+        out.writeObject(expectedExecutionId);
     }
 
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
         taskGroupLocation = in.readObject();
+        expectedExecutionId = in.readObject();
     }
 
     @Override

@@ -30,6 +30,40 @@ public class PendingJobInfo {
     private final AtomicInteger checkTimes = new AtomicInteger();
     private volatile long lastCheckTime;
     private volatile PendingJobDiagnostic lastSnapshot;
+    // Change phase under the physical plan lock. The scheduler reads it without that lock.
+    private enum Phase {
+        STAGING,
+        READY,
+        COMPLETING
+    }
+
+    private volatile Phase phase = Phase.READY;
+
+    /**
+     * Enqueue before publishing PENDING, but do not let the scheduler claim an incomplete entry.
+     */
+    public static PendingJobInfo staging(PendingSourceState source, JobMaster master) {
+        PendingJobInfo entry = new PendingJobInfo(source, master);
+        entry.phase = Phase.STAGING;
+        return entry;
+    }
+
+    public boolean isPublished() {
+        return phase == Phase.READY;
+    }
+
+    public void publish() {
+        phase = Phase.READY;
+    }
+
+    /** Keep the original completion future discoverable until terminal history is recorded. */
+    public void beginCompletion() {
+        phase = Phase.COMPLETING;
+    }
+
+    public boolean isCompleting() {
+        return phase == Phase.COMPLETING;
+    }
 
     public PendingJobInfo(PendingSourceState pendingSourceState, JobMaster jobMaster) {
         this.pendingSourceState = pendingSourceState;
@@ -66,13 +100,17 @@ public class PendingJobInfo {
         return lastSnapshot;
     }
 
+    /** A failed allocation counts even when diagnostic collection fails. */
+    public void recordFailedCheck() {
+        checkTimes.incrementAndGet();
+    }
+
     public void recordSnapshot(PendingJobDiagnostic snapshot) {
         if (snapshot == null) {
             return;
         }
         this.lastSnapshot = snapshot;
         this.lastCheckTime = snapshot.getCheckTime();
-        int current = this.checkTimes.incrementAndGet();
-        snapshot.setCheckCount(current);
+        snapshot.setCheckCount(checkTimes.get());
     }
 }

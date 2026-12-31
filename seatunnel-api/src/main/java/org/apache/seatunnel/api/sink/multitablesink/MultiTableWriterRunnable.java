@@ -60,6 +60,9 @@ public class MultiTableWriterRunnable implements Runnable {
 
     private final boolean coalesceHandoffs;
     /** First fatal worker failure surfaced back to the coordinator. */
+    private MultiTableSinkWriter.WriterAccess writerAccess =
+            MultiTableSinkWriter.WriterAccess.UNRESTRICTED;
+
     private volatile Throwable throwable;
     /** Table currently being written, used in fail-fast diagnostics. */
     private volatile String currentTableId;
@@ -125,6 +128,19 @@ public class MultiTableWriterRunnable implements Runnable {
 
     public void setRowErrorHandler(MultiTableRowErrorHandler rowErrorHandler) {
         this.rowErrorHandler = rowErrorHandler;
+    }
+
+    void setWriterAccess(MultiTableSinkWriter.WriterAccess access) {
+        writerAccess = access;
+    }
+
+    /** The consumer owns any row it already polled. Only discard rows still in the queue. */
+    void discardPending(Throwable denial) {
+        QueueElement pending;
+        while ((pending = queue.poll()) != null) {
+            cancelCountedRowRequest(pending);
+            pending.fail(denial);
+        }
     }
 
     public void setWriteSuccessHandler(Consumer<SeaTunnelRow> writeSuccessHandler) {
@@ -249,6 +265,10 @@ public class MultiTableWriterRunnable implements Runnable {
             throw interruptedException;
         } catch (Throwable error) {
             clearCollectedRowErrorOutcomeProbe(row);
+            if (MultiTableSinkWriter.WriterAccessException.causedByDenial(error)) {
+                throwable = error;
+                throw error;
+            }
             try {
                 if (tryHandleRowError(writer, row, error)) {
                     return;
@@ -356,11 +376,14 @@ public class MultiTableWriterRunnable implements Runnable {
             throws Throwable {
         int retriedTimes = 0;
         while (true) {
+            writerAccess.check();
             try {
                 writer.write(row);
                 return;
             } catch (Throwable error) {
-                if (!continueOnTableFailure || retriedTimes >= tableRetryTimes) {
+                if (!continueOnTableFailure
+                        || retriedTimes >= tableRetryTimes
+                        || MultiTableSinkWriter.WriterAccessException.causedByDenial(error)) {
                     throw error;
                 }
                 retriedTimes++;
@@ -370,20 +393,8 @@ public class MultiTableWriterRunnable implements Runnable {
                         retriedTimes,
                         tableRetryTimes,
                         error);
-                waitBeforeRetry();
+                writerAccess.awaitRetry(tableRetryIntervalSeconds);
             }
-        }
-    }
-
-    private void waitBeforeRetry() throws InterruptedException {
-        if (tableRetryIntervalSeconds <= 0) {
-            return;
-        }
-        try {
-            TimeUnit.SECONDS.sleep(tableRetryIntervalSeconds);
-        } catch (InterruptedException interruptedException) {
-            Thread.currentThread().interrupt();
-            throw interruptedException;
         }
     }
 

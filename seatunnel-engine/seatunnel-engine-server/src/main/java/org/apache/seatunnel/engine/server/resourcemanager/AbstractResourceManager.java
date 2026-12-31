@@ -18,26 +18,32 @@
 package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+import org.apache.seatunnel.shade.com.google.common.collect.Maps;
 
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ConfirmSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
+import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
@@ -53,6 +59,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledExecutorService;
@@ -89,6 +97,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
 
     private final FixedSlotReservations fixedSlotReservations = new FixedSlotReservations();
+    private final ProcessSlotRequests processSlots;
+    private final ProcessSlotReleases processReleases;
 
     /**
      * Refresh round opened by the caller for one resource pre-apply round. Handlers created on the
@@ -108,6 +118,10 @@ public abstract class AbstractResourceManager implements ResourceManager {
         this.registerWorker = new ConcurrentHashMap<>();
         this.nodeEngine = nodeEngine;
         this.engineConfig = engineConfig;
+        Member local = nodeEngine == null ? null : nodeEngine.getLocalMember();
+        processSlots = new ProcessSlotRequests(local == null ? null : local.getUuid());
+        HazelcastInstance cluster = nodeEngine == null ? null : nodeEngine.getHazelcastInstance();
+        processReleases = cluster == null ? null : new ProcessSlotReleases(cluster);
         this.mode = engineConfig.getMode();
 
         switch (engineConfig.getSlotServiceConfig().getAllocateStrategy()) {
@@ -130,6 +144,14 @@ public abstract class AbstractResourceManager implements ResourceManager {
             throw new IllegalStateException("Resource manager has already been closed");
         }
         syncExistingWorkerProfiles();
+        if (processReleases != null) {
+            CompletableFuture.runAsync(
+                    () ->
+                            processReleases.discardDeparted(
+                                    worker ->
+                                            nodeEngine.getClusterService().getMember(worker)
+                                                    != null));
+        }
     }
 
     /**
@@ -156,13 +178,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
                                                 .thenAccept(
                                                         p -> {
                                                             if (p != null) {
-                                                                registerWorker.put(
-                                                                        node, (WorkerProfile) p);
-                                                                log.info(
-                                                                        "received new worker register: "
-                                                                                + ((WorkerProfile)
-                                                                                                p)
-                                                                                        .getAddress());
+                                                                publishWorkerProfile(
+                                                                        (WorkerProfile) p);
                                                             }
                                                         }))
                         .collect(Collectors.toList());
@@ -230,10 +247,12 @@ public abstract class AbstractResourceManager implements ResourceManager {
         try {
             WorkerProfile profile =
                     (WorkerProfile) sendToMember(new SyncWorkerProfileOperation(), worker).join();
-            if (profile != null) {
-                heartbeat(profile);
+            if (profile == null) {
+                return null;
             }
-            return profile;
+            heartbeat(profile);
+            // The RPC may have raced a newer heartbeat or a same-address replacement.
+            return registerWorker.get(worker);
         } catch (Exception e) {
             log.warn("Failed to sync live worker profile from {}: {}", worker, e.getMessage());
             return null;
@@ -244,8 +263,21 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<SlotProfile> applyResource(
             long jobId, ResourceProfile resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        return applyResource(jobId, resourceProfile, tagFilter, null);
+    }
+
+    @Override
+    public CompletableFuture<SlotProfile> applyResource(
+            long jobId,
+            ResourceProfile resourceProfile,
+            Map<String, String> tagFilter,
+            JobRunIdentity run)
+            throws NoEnoughResourceException {
         CompletableFuture<SlotProfile> completableFuture = new CompletableFuture<>();
-        applyResources(jobId, Collections.singletonList(resourceProfile), tagFilter)
+        List<ResourceProfile> profiles = Collections.singletonList(resourceProfile);
+        (run == null
+                        ? applyResources(jobId, profiles, tagFilter)
+                        : applyResources(jobId, profiles, tagFilter, run))
                 .whenComplete(
                         (profile, error) -> {
                             try {
@@ -317,8 +349,24 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + "Node Address: "
                         + event.getMember().getAddress());
         Address workerAddress = event.getMember().getAddress();
-        registerWorker.remove(workerAddress);
-        releaseFixedSlotReservationsForWorker(workerAddress);
+        UUID memberId = event.getMember().getUuid();
+        processSlots.workerRemoved(memberId);
+        if (processReleases != null) {
+            processReleases.discardWorker(memberId);
+        }
+        // A delayed removal must not evict a replacement already registered at this address.
+        WorkerProfile remaining =
+                registerWorker.computeIfPresent(
+                        workerAddress,
+                        (address, current) ->
+                                current.hasSnapshotIdentity()
+                                                && !current.isSnapshotOf(
+                                                        event.getMember().getUuid())
+                                        ? current
+                                        : null);
+        if (remaining == null) {
+            releaseFixedSlotReservationsForWorker(workerAddress);
+        }
     }
 
     @Override
@@ -330,9 +378,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        return applyResources(jobId, resourceProfile, tagFilter, null);
+    }
+
+    CompletableFuture<List<SlotProfile>> applyResources(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            JobRunIdentity run)
+            throws NoEnoughResourceException {
         waitingWorkerRegister();
         Map<String, String> frozenTagFilter = copyTagFilter(tagFilter);
-        ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(frozenTagFilter);
+        Map<Address, WorkerProfile> matchedWorker = filterWorkerByTag(frozenTagFilter);
         if (matchedWorker.isEmpty()) {
             log.error("No matched worker with tag filter {}.", frozenTagFilter);
             throw new NoEnoughResourceException();
@@ -342,7 +399,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         resourceProfile,
                         () -> filterWorkerByTag(frozenTagFilter),
                         this,
-                        slotAllocationStrategy)
+                        slotAllocationStrategy,
+                        run)
                 .request(frozenTagFilter);
     }
 
@@ -596,6 +654,67 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, address));
     }
 
+    ProcessSlotRequests processSlots() {
+        return processSlots;
+    }
+
+    /** A grant is usable only after the Worker acknowledges this exact assignment. */
+    CompletableFuture<SlotAndWorkerProfile> confirmProcessSlot(
+            long jobId, Address address, String requestId, SlotAndWorkerProfile reply) {
+        SlotProfile slot = reply == null ? null : reply.getSlotProfile();
+        if (slot == null) {
+            return CompletableFuture.completedFuture(reply);
+        }
+        WorkerProfile snapshot = reply.getWorkerProfile();
+        if (!acceptsSnapshot(snapshot)) {
+            return CompletableFuture.completedFuture(new SlotAndWorkerProfile(snapshot, null));
+        }
+        if (slot.getOwnerJobID() != jobId
+                || !address.equals(slot.getWorker())
+                || !requestId.equals(SlotRequestId.fromAllocation(slot.getSequence()))) {
+            CompletableFuture<SlotAndWorkerProfile> failed = new CompletableFuture<>();
+            failed.completeExceptionally(
+                    new IllegalStateException("Mismatched process slot grant"));
+            return failed;
+        }
+        return new CompletableFuture<>(
+                this.<Boolean>sendToMember(new ConfirmSlotOperation(slot), address)
+                        .handle(
+                                (confirmed, error) -> {
+                                    if (error != null) {
+                                        releaseUnconfirmedSlot(jobId, slot);
+                                        throw error instanceof CompletionException
+                                                ? (CompletionException) error
+                                                : new CompletionException(error);
+                                    }
+                                    return Boolean.TRUE.equals(confirmed)
+                                            ? reply
+                                            : new SlotAndWorkerProfile(snapshot, null);
+                                }));
+    }
+
+    private void releaseUnconfirmedSlot(long jobId, SlotProfile slot) {
+        try {
+            releaseResource(jobId, slot)
+                    .whenComplete(
+                            (ignored, error) -> {
+                                if (error != null) {
+                                    log.warn(
+                                            "Could not release unconfirmed process slot {} on {}",
+                                            slot.getSequence(),
+                                            slot.getWorker(),
+                                            error);
+                                }
+                            });
+        } catch (RuntimeException error) {
+            log.warn(
+                    "Could not schedule release for unconfirmed process slot {} on {}",
+                    slot.getSequence(),
+                    slot.getWorker(),
+                    error);
+        }
+    }
+
     void recordRequestSlotOperationSuccess(long elapsedMillis) {
         updateRequestSlotOperationLatency(elapsedMillis);
         requestSlotOperationSuccessCount.incrementAndGet();
@@ -648,13 +767,45 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public CompletableFuture<Void> releaseResource(long jobId, SlotProfile profile) {
-        if (nodeEngine.getClusterService().getMember(profile.getWorker()) != null) {
-            CompletableFuture<WorkerProfile> future =
-                    sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
-            return future.thenAccept(this::heartbeat);
-        } else {
+        Member member = nodeEngine.getClusterService().getMember(profile.getWorker());
+        if (member == null) {
+            processSlots.released(jobId, profile);
             return CompletableFuture.completedFuture(null);
         }
+        UUID worker = member.getUuid();
+        if (processReleases != null
+                && jobId == profile.getOwnerJobID()
+                && SlotRequestId.fromAllocation(profile.getSequence()) != null
+                && SlotProfile.issuedBy(profile.getSequence(), worker)) {
+            return releaseProcessSlot(worker, profile, false);
+        }
+        processSlots.released(jobId, profile);
+        return this.<WorkerProfile>sendToMember(
+                        new ReleaseSlotOperation(jobId, profile), profile.getWorker())
+                .thenAccept(this::heartbeat);
+    }
+
+    private CompletableFuture<Void> releaseProcessSlot(
+            UUID worker, SlotProfile slot, boolean recorded) {
+        return processReleases.release(
+                worker,
+                slot,
+                recorded,
+                () -> {
+                    processSlots.released(slot.getOwnerJobID(), slot);
+                    Member live = nodeEngine.getClusterService().getMember(slot.getWorker());
+                    if (live == null || !worker.equals(live.getUuid())) {
+                        // That incarnation no longer has any slots.
+                        return CompletableFuture.completedFuture(null);
+                    }
+                    if (!isRunning || !addressOfCurrentMasterIsLocal()) {
+                        throw new IllegalStateException("Resource manager is no longer active");
+                    }
+                    return this.<WorkerProfile>sendToMember(
+                                    new ReleaseSlotOperation(slot.getOwnerJobID(), slot),
+                                    slot.getWorker())
+                            .thenAccept(this::heartbeat);
+                });
     }
 
     @Override
@@ -682,17 +833,163 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return active;
     }
 
+    /**
+     * Worker assignments are serialized, but their callbacks may arrive in reverse order. Compare
+     * and publish in one map operation so a delayed reply cannot reopen occupied slots. Slot
+     * replies do not carry the periodic system load sample.
+     */
+    void acceptSlotReply(WorkerProfile snapshot, SlotProfile allocation) {
+        if (allocation == null || snapshot.isDynamicSlot()) {
+            heartbeat(snapshot);
+            return;
+        }
+        WorkerProfile published =
+                registerWorker.computeIfPresent(
+                        snapshot.getAddress(),
+                        (address, current) -> {
+                            if (!acceptsSnapshot(snapshot)) {
+                                return current;
+                            }
+                            if (snapshot.hasSnapshotIdentity()) {
+                                // A retried request can return the same allocation with a newer
+                                // snapshot.
+                                return current.isNewerSnapshotThan(snapshot) ? current : snapshot;
+                            }
+                            // A legacy worker mints a unique token for each assignment. A larger
+                            // snapshot already containing this exact token cannot predate its
+                            // grant.
+                            return current.getAssignedSlots().length
+                                                    > snapshot.getAssignedSlots().length
+                                            && Arrays.asList(current.getAssignedSlots())
+                                                    .contains(allocation)
+                                    ? current
+                                    : snapshot;
+                        });
+        if (published == null) {
+            heartbeat(snapshot);
+        }
+    }
+
+    @Override
+    public void onWorkerHeartbeat(WorkerProfile workerProfile) {
+        heartbeat(workerProfile);
+        UUID worker = processWorker(workerProfile);
+        if (processReleases != null && worker != null) {
+            processReleases.recover(
+                    worker,
+                    slot ->
+                            releaseProcessSlot(worker, slot, true)
+                                    .whenComplete(
+                                            (unused, error) ->
+                                                    logProcessSlotReleaseFailure(slot, error)));
+        }
+    }
+
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
-            log.info("received new worker register: " + workerProfile.getAddress());
-            sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
-        } else {
-            log.debug("received worker heartbeat from: " + workerProfile.getAddress());
+        Address address = workerProfile.getAddress();
+        if (!registerWorker.containsKey(address)) {
+            if (!acceptsSnapshot(workerProfile)) {
+                return;
+            }
+            sendToMember(new ResetResourceOperation(), address).join();
         }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
+        publishWorkerProfile(workerProfile);
+        if (processWorker(workerProfile) != null) {
+            for (SlotProfile slot : processSlots.claimOrphans(workerProfile)) {
+                try {
+                    releaseResource(slot.getOwnerJobID(), slot)
+                            .whenComplete((unused, error) -> finishOrphanRelease(slot, error));
+                } catch (RuntimeException error) {
+                    finishOrphanRelease(slot, error);
+                }
+            }
+        }
+    }
 
-        this.updateWorkerLoad(workerProfile);
+    private UUID processWorker(WorkerProfile profile) {
+        if (!profile.supportsProcessAdmission()
+                || profile.getAssignedSlots() == null
+                || registerWorker.get(profile.getAddress()) != profile
+                || !isRunning
+                || nodeEngine == null
+                || !addressOfCurrentMasterIsLocal()) {
+            return null;
+        }
+        Member member = nodeEngine.getClusterService().getMember(profile.getAddress());
+        return member != null && profile.isSnapshotOf(member.getUuid()) ? member.getUuid() : null;
+    }
+
+    private boolean addressOfCurrentMasterIsLocal() {
+        return nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress());
+    }
+
+    private void finishOrphanRelease(SlotProfile slot, Throwable error) {
+        processSlots.releaseFinished(slot);
+        logProcessSlotReleaseFailure(slot, error);
+    }
+
+    private void logProcessSlotReleaseFailure(SlotProfile slot, Throwable error) {
+        if (error != null) {
+            log.warn(
+                    "Could not reclaim process slot {} on {}",
+                    slot.getSequence(),
+                    slot.getWorker(),
+                    error);
+        }
+    }
+
+    /**
+     * Check membership inside the address update, including after a blocking registration RPC.
+     * Sequence numbers order only snapshots from the same live member.
+     */
+    private void publishWorkerProfile(WorkerProfile snapshot) {
+        AtomicBoolean registered = new AtomicBoolean(false);
+        AtomicBoolean updated = new AtomicBoolean(false);
+        registerWorker.compute(
+                snapshot.getAddress(),
+                (address, current) -> {
+                    if (!acceptsSnapshot(snapshot)
+                            || (current != null && current.isNewerSnapshotThan(snapshot))) {
+                        return current;
+                    }
+                    // Apply load and capacity from the same accepted member snapshot.
+                    updateWorkerLoad(snapshot);
+                    if (current == null) {
+                        registered.set(true);
+                        return snapshot;
+                    }
+                    updated.set(true);
+                    return snapshot;
+                });
+        if (registered.get()) {
+            onWorkerRegistered(snapshot.getAddress());
+        } else if (updated.get()) {
+            log.debug("received worker heartbeat from: {}", snapshot.getAddress());
+        }
+    }
+
+    void onWorkerRegistered(Address address) {
+        log.info("received new worker register: {}", address);
+    }
+
+    /** A replacement Worker at the same address starts its own snapshot sequence. */
+    boolean acceptsSnapshot(WorkerProfile snapshot) {
+        if (nodeEngine == null) {
+            return true;
+        }
+        WorkerProfile current = registerWorker.get(snapshot.getAddress());
+        if (!snapshot.hasSnapshotIdentity()
+                && (current == null || !current.hasSnapshotIdentity())) {
+            return !snapshot.supportsProcessAdmission();
+        }
+        Member live = nodeEngine.getClusterService().getMember(snapshot.getAddress());
+        if (live == null) {
+            return false;
+        }
+        return snapshot.hasSnapshotIdentity()
+                ? snapshot.isSnapshotOf(live.getUuid())
+                : !snapshot.supportsProcessAdmission() && !current.isSnapshotOf(live.getUuid());
     }
 
     /** Update worker load info. */
@@ -724,29 +1021,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
         return filterWorkerByTag(tags).size();
     }
 
-    private ConcurrentMap<Address, WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
+    /** A live view keeps retries and refresh sweeps on the same registry as slot replies. */
+    private Map<Address, WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
         if (tagFilter == null || tagFilter.isEmpty()) {
             return registerWorker;
         }
-        return registerWorker.entrySet().stream()
-                .filter(
-                        e -> {
-                            Map<String, String> workerAttr = e.getValue().getAttributes();
-                            if (workerAttr == null || workerAttr.isEmpty()) {
-                                return false;
-                            }
-                            boolean match = true;
-                            for (Map.Entry<String, String> entry : tagFilter.entrySet()) {
-                                if (!workerAttr.containsKey(entry.getKey())
-                                        || !workerAttr
-                                                .get(entry.getKey())
-                                                .equals(entry.getValue())) {
-                                    return false;
-                                }
-                            }
-                            return match;
-                        })
-                .collect(Collectors.toConcurrentMap(Map.Entry::getKey, Map.Entry::getValue));
+        return Maps.filterValues(
+                registerWorker,
+                worker ->
+                        worker.getAttributes() != null
+                                && worker.getAttributes()
+                                        .entrySet()
+                                        .containsAll(tagFilter.entrySet()));
     }
 
     /**

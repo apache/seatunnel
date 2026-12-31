@@ -35,6 +35,7 @@ import org.apache.seatunnel.engine.core.dag.actions.TransformChainAction;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.error.DefaultErrorSinkWriter;
@@ -463,10 +464,7 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
                 stageConfig,
                 errorSinkWriter,
                 new StateStoreErrorHandlerCounter(
-                        seaTunnelTask
-                                .getExecutionContext()
-                                .getStateStores()
-                                .errorHandlerCounterStore(),
+                        seaTunnelTask.getExecutionContext().errorCounters(),
                         location.getJobId(),
                         location.getPipelineId(),
                         actionId,
@@ -498,7 +496,7 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
                         seaTunnelTask.getExecutionContext().getClassLoaderService(),
                         runningTask.getMetricsContext(),
                         event -> {});
-        writer.open();
+        writer.open(TaskExecutionLease.forTask(seaTunnelTask));
         return (ErrorSinkRowWriter<T>) new SynchronizedErrorSinkRowWriter<>(writer);
     }
 

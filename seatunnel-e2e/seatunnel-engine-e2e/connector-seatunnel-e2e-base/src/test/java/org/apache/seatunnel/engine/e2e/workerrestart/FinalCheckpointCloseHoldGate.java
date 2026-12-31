@@ -19,6 +19,10 @@ package org.apache.seatunnel.engine.e2e.workerrestart;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -56,6 +60,11 @@ public final class FinalCheckpointCloseHoldGate {
     private static final Map<String, AtomicInteger> HOLDING_WRITERS = new ConcurrentHashMap<>();
 
     private FinalCheckpointCloseHoldGate() {}
+
+    /** An independent gate for holding back the source before a legacy Master takeover. */
+    static String firstRowKey(String holdKey) {
+        return "first-row:" + holdKey;
+    }
 
     /**
      * Arms the gate: every writer close that uses this key blocks until {@link #release(String)}.
@@ -103,6 +112,29 @@ public final class FinalCheckpointCloseHoldGate {
         return counter == null ? 0 : counter.get();
     }
 
+    /** File-backed gates let the test observe the child PID and keep close blocked across JVMs. */
+    private static void awaitFileRelease(Path hold) throws IOException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            Path temporary = hold.resolveSibling("closing.tmp");
+            Files.writeString(temporary, Long.toString(ProcessHandle.current().pid()));
+            Files.move(temporary, hold.resolveSibling("closing"));
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MAX_HOLD_MILLIS);
+            while (Files.exists(hold) && System.nanoTime() < deadline) {
+                try {
+                    TimeUnit.MILLISECONDS.sleep(100);
+                } catch (InterruptedException ignored) {
+                    interrupted = true;
+                }
+            }
+            Files.createFile(hold.resolveSibling("released"));
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     /**
      * Blocks the calling writer until the key is released. Returns immediately when the key was
      * never armed or was already released, so the writer of a restored pipeline never holds again.
@@ -113,7 +145,11 @@ public final class FinalCheckpointCloseHoldGate {
      *
      * @param holdKey the key configured on the sink
      */
-    static void awaitRelease(String holdKey) {
+    static void awaitRelease(String holdKey) throws IOException {
+        if (holdKey.startsWith("file:")) {
+            awaitFileRelease(Path.of(URI.create(holdKey)));
+            return;
+        }
         CountDownLatch latch = GATES.get(holdKey);
         if (latch == null) {
             return;

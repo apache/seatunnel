@@ -20,9 +20,9 @@ package org.apache.seatunnel.engine.server.task.operation.source;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.TaskServices;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -49,14 +49,19 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOpe
     }
 
     @Override
+    protected TaskLocation workerTarget() {
+        return taskID;
+    }
+
+    @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
+        TaskServices services = getService();
         RetryUtils.retryWithException(
                 () -> {
                     SourceSeaTunnelTask<?, SplitT> task =
-                            server.getTaskExecutionService().getTask(taskID);
+                            services.getTaskExecutionService().getTask(taskID);
                     ClassLoader taskClassLoader =
-                            server.getTaskExecutionService()
+                            services.getTaskExecutionService()
                                     .getExecutionContext(taskID.getTaskGroupLocation())
                                     .getClassLoader(task.getTaskID());
                     ClassLoader mainClassLoader = Thread.currentThread().getContextClassLoader();
@@ -78,7 +83,7 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOpe
                         true,
                         exception ->
                                 exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskID.getTaskGroupLocation()),
+                                        && !services.taskIsEnded(taskID.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
     }
 

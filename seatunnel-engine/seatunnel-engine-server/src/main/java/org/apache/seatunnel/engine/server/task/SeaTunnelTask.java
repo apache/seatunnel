@@ -66,7 +66,6 @@ import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -78,6 +77,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
@@ -208,6 +208,9 @@ public abstract class SeaTunnelTask extends AbstractTask {
     }
 
     public Map<String, Object> getJobEnvOptions() {
+        if (executionContext != null && executionContext.isIsolatedProcess()) {
+            return envOptions == null ? Collections.emptyMap() : envOptions;
+        }
         try {
             if (executionContext == null
                     || executionContext.getTaskExecutionService() == null
@@ -233,6 +236,12 @@ public abstract class SeaTunnelTask extends AbstractTask {
             log.debug("Resolve job env options failed, jobId={}", jobID, t);
             return Collections.emptyMap();
         }
+    }
+
+    public void requestSchemaCheckpoint(boolean before) throws Exception {
+        (before ? triggerSchemaChangeBeforeCheckpoint() : triggerSchemaChangeAfterCheckpoint())
+                .toCompletableFuture()
+                .get();
     }
 
     private boolean resolveObservabilityEnabled() {
@@ -261,6 +270,11 @@ public abstract class SeaTunnelTask extends AbstractTask {
     protected void stateProcess() throws Exception {
         switch (currState) {
             case INIT:
+                // Yield instead of occupying the task thread needed to initialize the enumerator.
+                if (getExecutionContext().shouldDeferRestore(restoreComplete)) {
+                    Thread.sleep(10);
+                    break;
+                }
                 currState = WAITING_RESTORE;
                 reportTaskStatus(WAITING_RESTORE);
                 break;
@@ -533,6 +547,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
                                         this.taskLocation,
                                         (CheckpointBarrier) barrier,
                                         checkpointStates.remove(barrier.getId())))
+                        .toCompletableFuture()
                         .join();
             }
         }
@@ -546,7 +561,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
      *
      * @return a future that completes when the master acknowledges the operation
      */
-    public InvocationFuture<Object> triggerSchemaChangeBeforeCheckpoint() {
+    public CompletionStage<Object> triggerSchemaChangeBeforeCheckpoint() {
         log.info(
                 "trigger schema-change-before checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
@@ -563,7 +578,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
      *
      * @return a future that completes when the master acknowledges the operation
      */
-    public InvocationFuture<Object> triggerSchemaChangeAfterCheckpoint() {
+    public CompletionStage<Object> triggerSchemaChangeAfterCheckpoint() {
         log.info(
                 "trigger schema-change-after checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
@@ -612,6 +627,13 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 .filter(cycle -> cycle instanceof InternalCheckpointListener)
                 .map(cycle -> (InternalCheckpointListener) cycle)
                 .forEach(listener -> sneaky(consumer, listener));
+    }
+
+    /** Release this deployment's restore permit even if its task failed before receiving state. */
+    public void cancelPendingRestore() {
+        if (restoreComplete != null && !restoreComplete.isDone()) {
+            restoreComplete.cancel(false);
+        }
     }
 
     @Override

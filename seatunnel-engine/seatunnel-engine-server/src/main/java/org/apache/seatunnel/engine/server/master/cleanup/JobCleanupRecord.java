@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.master.cleanup;
 
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -36,11 +37,28 @@ import java.util.Set;
 @AllArgsConstructor
 public class JobCleanupRecord implements IdentifiedDataSerializable {
 
-    private long ownerInitializationTimestamp;
+    private JobRunIdentity owner;
     private JobStatus finalStatus;
     private Set<Object> stateKeys = new LinkedHashSet<>();
     private Set<Object> timestampKeys = new LinkedHashSet<>();
     private long createTimeMillis;
+
+    public JobCleanupRecord(
+            long timestamp,
+            JobStatus status,
+            Set<Object> stateKeys,
+            Set<Object> timestampKeys,
+            long created) {
+        this(new JobRunIdentity(timestamp, null), status, stateKeys, timestampKeys, created);
+    }
+
+    public long getOwnerInitializationTimestamp() {
+        return owner.getInitializationTimestamp();
+    }
+
+    public void setOwnerInitializationTimestamp(long timestamp) {
+        owner = new JobRunIdentity(timestamp, owner == null ? null : owner.getRunId());
+    }
 
     @Override
     public int getFactoryId() {
@@ -54,7 +72,7 @@ public class JobCleanupRecord implements IdentifiedDataSerializable {
 
     @Override
     public void writeData(ObjectDataOutput out) throws IOException {
-        out.writeLong(ownerInitializationTimestamp);
+        owner.write(out);
         out.writeString(finalStatus == null ? null : finalStatus.name());
         writeSet(out, stateKeys);
         writeSet(out, timestampKeys);
@@ -63,7 +81,7 @@ public class JobCleanupRecord implements IdentifiedDataSerializable {
 
     @Override
     public void readData(ObjectDataInput in) throws IOException {
-        ownerInitializationTimestamp = in.readLong();
+        owner = JobRunIdentity.read(in);
         String statusName = in.readString();
         finalStatus = statusName == null ? null : JobStatus.valueOf(statusName);
         stateKeys = readSet(in);

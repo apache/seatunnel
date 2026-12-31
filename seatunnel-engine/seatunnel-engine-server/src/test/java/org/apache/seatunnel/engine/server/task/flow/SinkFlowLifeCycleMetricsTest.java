@@ -22,12 +22,15 @@ import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.multitablesink.MultiTableAggregatedCommitInfo;
 import org.apache.seatunnel.api.sink.multitablesink.MultiTableCommitInfo;
 import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSinkWriter;
 import org.apache.seatunnel.api.sink.multitablesink.MultiTableState;
+import org.apache.seatunnel.api.sink.multitablesink.SinkIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
@@ -37,8 +40,13 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.Collections;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 class SinkFlowLifeCycleMetricsTest {
 
@@ -96,6 +104,101 @@ class SinkFlowLifeCycleMetricsTest {
                                         + "#"
                                         + TablePath.DEFAULT.getFullName())
                         .getCount());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void queuedWriteRechecksOriginatingTaskAfterRevocation() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean revoked = new AtomicBoolean();
+        IllegalStateException denied = new IllegalStateException("execution revoked");
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        Mockito.when(context.getExecutionLease())
+                .thenReturn(
+                        () -> {
+                            if (revoked.get()) {
+                                throw denied;
+                            }
+                        });
+        SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
+        Mockito.when(task.getExecutionContext()).thenReturn(context);
+
+        SinkWriter<SeaTunnelRow, ?, ?> child =
+                Mockito.mock(
+                        SinkWriter.class,
+                        Mockito.withSettings()
+                                .extraInterfaces(
+                                        org.apache.seatunnel.api.sink.SupportMultiTableSinkWriter
+                                                .class));
+        Mockito.doAnswer(
+                        call -> {
+                            entered.countDown();
+                            Assertions.assertTrue(release.await(10, TimeUnit.SECONDS));
+                            return null;
+                        })
+                .when(child)
+                .write(Mockito.any());
+        TablePath table = TablePath.of("db", "orders");
+        SinkIdentifier id = SinkIdentifier.of(table.getFullName(), 0);
+        MultiTableSinkWriter writer =
+                new MultiTableSinkWriter(
+                        Map.of(id, child), 1, Map.of(id, Mockito.mock(SinkWriter.Context.class)));
+        MultiTableSink sink = Mockito.mock(MultiTableSink.class);
+        Mockito.when(sink.getSinkTables()).thenReturn(Collections.singletonList(table));
+        Mockito.when(sink.createWriter(Mockito.any())).thenReturn(writer);
+        SinkAction<
+                        SeaTunnelRow,
+                        MultiTableState,
+                        MultiTableCommitInfo,
+                        MultiTableAggregatedCommitInfo>
+                action =
+                        new SinkAction<>(
+                                7L, "sink", sink, Collections.emptySet(), Collections.emptySet());
+        SinkFlowLifeCycle<
+                        SeaTunnelRow,
+                        MultiTableCommitInfo,
+                        MultiTableAggregatedCommitInfo,
+                        MultiTableState>
+                flow =
+                        new SinkFlowLifeCycle<>(
+                                action,
+                                TASK_LOCATION,
+                                0,
+                                task,
+                                null,
+                                false,
+                                new CompletableFuture<>(),
+                                new SeaTunnelMetricsContext());
+        try {
+            flow.init();
+            flow.restoreState(Collections.emptyList());
+            for (int i = 0; i < 2; i++) {
+                SeaTunnelRow row = new SeaTunnelRow(new Object[] {i});
+                row.setTableId(table.getFullName());
+                flow.received(new Record<>(row));
+                if (i == 0) {
+                    Assertions.assertTrue(entered.await(10, TimeUnit.SECONDS));
+                }
+            }
+            revoked.set(true);
+            release.countDown();
+            IOException failure =
+                    Assertions.assertThrows(IOException.class, () -> writer.prepareCommit(1L));
+            Assertions.assertSame(denied, failure.getCause().getCause());
+            Mockito.verify(child, Mockito.times(1)).write(Mockito.any());
+        } finally {
+            release.countDown();
+            FlowLifeCycle next = Mockito.mock(FlowLifeCycle.class);
+            Field cycles = SeaTunnelTask.class.getDeclaredField("allCycles");
+            cycles.setAccessible(true);
+            cycles.set(task, java.util.List.of(flow, next));
+            Mockito.doCallRealMethod().when(task).close();
+            IOException closeFailure = Assertions.assertThrows(IOException.class, task::close);
+            Mockito.verify(next).close();
+            Assertions.assertSame(denied, closeFailure.getCause().getCause());
+        }
+        Mockito.verify(child).close();
     }
 
     private static void setWriter(SinkFlowLifeCycle<?, ?, ?, ?> flow, SinkWriter<?, ?, ?> writer)

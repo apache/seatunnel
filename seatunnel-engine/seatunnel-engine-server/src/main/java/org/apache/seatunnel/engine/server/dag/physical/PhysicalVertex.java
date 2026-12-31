@@ -126,6 +126,34 @@ public class PhysicalVertex {
     /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
 
+    // Persisted during reset() to durably fence the previous attempt across a master switch
+    // before the replacement attempt ID is published.
+    private static final long AWAITING_DEPLOYMENT_EXECUTION_ID = -1L;
+
+    /**
+     * The distributed state survives a master switch. Older deployments have no recorded ID and
+     * retain the legacy reattachment behavior until the next deployment.
+     */
+    private volatile Long currentExecutionId;
+
+    // A reset must fence the previous attempt even before the replacement is dispatched.
+    private volatile boolean awaitingDeployment;
+
+    public Long currentDeploymentId() {
+        return awaitingDeployment ? null : currentExecutionId;
+    }
+
+    public static String executionIdPrefix(long jobId) {
+        return "task_execution_id_" + jobId + "_";
+    }
+
+    public static String executionIdKey(TaskGroupLocation location) {
+        return executionIdPrefix(location.getJobId())
+                + location.getPipelineId()
+                + "_"
+                + location.getTaskGroupId();
+    }
+
     public PhysicalVertex(
             int subTaskGroupIndex,
             int parallelism,
@@ -161,7 +189,9 @@ public class PhysicalVertex {
             runningJobStateIMap.put(taskGroupLocation, ExecutionState.CREATED);
         }
 
-        this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+        this.runningJobStateIMap = runningJobStateIMap;
+        this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
+        loadExecutionIdentity();
 
         this.nodeEngine = nodeEngine;
         this.taskFullName =
@@ -176,32 +206,36 @@ public class PhysicalVertex {
                         taskGroupLocation);
 
         this.taskFuture = new CompletableFuture<>();
+    }
 
-        this.runningJobStateIMap = runningJobStateIMap;
-        this.runningJobStateTimestampsIMap = runningJobStateTimestampsIMap;
+    private void loadExecutionIdentity() {
+        this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+        Long persistedExecutionId =
+                (Long) runningJobStateIMap.get(executionIdKey(taskGroupLocation));
+        if (Long.valueOf(AWAITING_DEPLOYMENT_EXECUTION_ID).equals(persistedExecutionId)) {
+            this.currentExecutionId = null;
+            this.awaitingDeployment = true;
+        } else {
+            this.currentExecutionId = persistedExecutionId;
+            this.awaitingDeployment =
+                    currentExecutionId != null && currExecutionState == ExecutionState.CREATED;
+        }
     }
 
     public PassiveCompletableFuture<TaskExecutionState> initStateFuture() {
         this.taskFuture = new CompletableFuture<>();
-        this.currExecutionState = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
+        loadExecutionIdentity();
         if (currExecutionState != null) {
             log.info(
                     String.format(
                             "The task %s is in state %s when init state future",
                             taskFullName, currExecutionState));
         }
-        // if the task state is RUNNING
-        // We need to check the real running status of Task from taskExecutionServer.
-        // Because the state may be RUNNING when the cluster is restarted, but the Task no longer
-        // exists.
-        if (ExecutionState.RUNNING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
-                updateTaskState(ExecutionState.FAILING);
-            }
-        } else if (ExecutionState.DEPLOYING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
-                updateTaskState(ExecutionState.FAILING);
-            }
+        // Recovery may observe a released process while the Worker still owns its terminal RPC.
+        if ((currExecutionState == ExecutionState.RUNNING
+                        || currExecutionState == ExecutionState.DEPLOYING)
+                && !checkTaskGroupIsExecuting(taskGroupLocation, currentExecutionId)) {
+            updateTaskState(ExecutionState.FAILING);
         }
         return new PassiveCompletableFuture<>(this.taskFuture);
     }
@@ -211,18 +245,17 @@ public class PhysicalVertex {
         stateProcess();
     }
 
-    private boolean checkTaskGroupIsExecuting(TaskGroupLocation taskGroupLocation) {
+    private boolean checkTaskGroupIsExecuting(
+            TaskGroupLocation taskGroupLocation, Long expectedId) {
         IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
         SlotProfile slotProfile =
                 getOwnedSlotProfilesByTaskGroup(taskGroupLocation, ownedSlotProfilesIMap);
         if (null != slotProfile) {
             Address worker = slotProfile.getWorker();
-            List<Address> members =
-                    nodeEngine.getClusterService().getMembers().stream()
-                            .map(Member::getAddress)
-                            .collect(Collectors.toList());
-            if (!members.contains(worker)) {
+            Member member = nodeEngine.getClusterService().getMember(worker);
+            if (member == null
+                    || !SlotProfile.issuedBy(slotProfile.getSequence(), member.getUuid())) {
                 log.warn(
                         "The node:{} running the taskGroup {} no longer exists, return false.",
                         worker.toString(),
@@ -234,11 +267,18 @@ public class PhysicalVertex {
                             .getOperationService()
                             .createInvocationBuilder(
                                     SeaTunnelServer.SERVICE_NAME,
-                                    new CheckTaskGroupIsExecutingOperation(taskGroupLocation),
+                                    new CheckTaskGroupIsExecutingOperation(
+                                            taskGroupLocation, expectedId),
                                     worker)
                             .invoke();
             try {
-                return (Boolean) invoke.get();
+                Object response = invoke.get();
+                if (response instanceof Long) {
+                    // Only takeover can wait for a released process attempt. Cancellation keeps
+                    // its inactive-group behavior and a later attempt must never inherit this ID.
+                    return response.equals(expectedId);
+                }
+                return (Boolean) response;
             } catch (InterruptedException | ExecutionException e) {
                 log.error(
                         String.format(
@@ -265,10 +305,14 @@ public class PhysicalVertex {
         return deployInternal(
                 taskGroupImmutableInformation -> {
                     SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-                    return server.getSlotService()
-                            .getSlotContext(slotProfile)
-                            .getTaskExecutionService()
-                            .deployTask(taskGroupImmutableInformation);
+                    var tasks =
+                            server.getSlotService()
+                                    .getSlotContext(slotProfile)
+                                    .getTaskExecutionService();
+                    return jobMaster.isActive()
+                            ? tasks.deployAllocated(
+                                    taskGroupImmutableInformation, slotProfile.getSequence())
+                            : retiredDeployment();
                 });
     }
 
@@ -276,16 +320,18 @@ public class PhysicalVertex {
         return deployInternal(
                 taskGroupImmutableInformation -> {
                     try {
+                        DeployTaskOperation operation =
+                                new DeployTaskOperation(
+                                        slotProfile,
+                                        nodeEngine
+                                                .getSerializationService()
+                                                .toData(taskGroupImmutableInformation));
+                        if (!jobMaster.isActive()) {
+                            return retiredDeployment();
+                        }
                         return (TaskDeployState)
                                 NodeEngineUtil.sendOperationToMemberNode(
-                                                nodeEngine,
-                                                new DeployTaskOperation(
-                                                        slotProfile,
-                                                        nodeEngine
-                                                                .getSerializationService()
-                                                                .toData(
-                                                                        taskGroupImmutableInformation)),
-                                                slotProfile.getWorker())
+                                                nodeEngine, operation, slotProfile.getWorker())
                                         .get();
                     } catch (Exception e) {
                         if (getExecutionState().isEndState()) {
@@ -319,12 +365,31 @@ public class PhysicalVertex {
         }
     }
 
+    private TaskDeployState retiredDeployment() {
+        return TaskDeployState.failed(
+                new java.util.concurrent.CancellationException(
+                        "Job master retired during deployment of " + taskGroupLocation));
+    }
+
     private TaskDeployState deployInternal(
             Function<TaskGroupImmutableInformation, TaskDeployState> taskGroupConsumer) {
-        TaskGroupImmutableInformation taskGroupImmutableInformation =
-                getTaskGroupImmutableInformation();
-        TaskDeployState state = taskGroupConsumer.apply(taskGroupImmutableInformation);
-        return finishDeployment(state);
+        if (!jobMaster.isActive()) {
+            return retiredDeployment();
+        }
+        TaskGroupImmutableInformation deployment = getTaskGroupImmutableInformation();
+        // The normal transition publishes the ID before DEPLOYING. Only legacy recovery
+        // lacks one. Rewriting it during replay can overwrite a newer owner's attempt.
+        long executionId = deployment.getExecutionId();
+        if (currentExecutionId == null || currentExecutionId != executionId) {
+            if (!jobMaster.isActive()) {
+                return retiredDeployment();
+            }
+            runningJobStateIMap.set(executionIdKey(taskGroupLocation), executionId);
+            currentExecutionId = executionId;
+            awaitingDeployment = false;
+        }
+        TaskDeployState state = taskGroupConsumer.apply(deployment);
+        return jobMaster.isActive() ? finishDeployment(state) : retiredDeployment();
     }
 
     @VisibleForTesting
@@ -343,7 +408,13 @@ public class PhysicalVertex {
                         .collect(Collectors.toList());
         return new TaskGroupImmutableInformation(
                 this.taskGroup.getTaskGroupLocation().getJobId(),
-                flakeIdGenerator.newId(),
+                // A master can lose the deploy acknowledgement after the worker accepted this
+                // attempt. Replay the same identity until reset explicitly starts a new attempt.
+                currExecutionState == ExecutionState.DEPLOYING
+                                && currentExecutionId != null
+                                && !awaitingDeployment
+                        ? currentExecutionId
+                        : flakeIdGenerator.newId(),
                 this.taskGroup.getTaskGroupType(),
                 this.taskGroup.getTaskGroupLocation(),
                 this.taskGroup.getTaskGroupName(),
@@ -413,11 +484,21 @@ public class PhysicalVertex {
                 return;
             }
 
+            Long deployingExecutionId =
+                    targetState == ExecutionState.DEPLOYING ? flakeIdGenerator.newId() : null;
+
             // now do the actual state transition
             RetryUtils.retryWithException(
                     () -> {
                         updateStateTimestamps(targetState);
                         if (runningJobStateIMap.get(taskGroupLocation) != null) {
+                            if (deployingExecutionId != null) {
+                                // Publish the new attempt identity before DEPLOYING becomes
+                                // visible so a master switch between the two writes never pairs
+                                // DEPLOYING with the previous attempt's ID.
+                                runningJobStateIMap.set(
+                                        executionIdKey(taskGroupLocation), deployingExecutionId);
+                            }
                             runningJobStateIMap.set(taskGroupLocation, targetState);
                         }
                         return null;
@@ -427,6 +508,10 @@ public class PhysicalVertex {
                             true,
                             ExceptionUtil::isOperationNeedRetryException,
                             Constant.OPERATION_RETRY_SLEEP));
+            if (deployingExecutionId != null) {
+                this.currentExecutionId = deployingExecutionId;
+                this.awaitingDeployment = false;
+            }
             this.currExecutionState = targetState;
             log.info(
                     String.format(
@@ -445,7 +530,10 @@ public class PhysicalVertex {
      * stopped for pipeline restore.
      */
     public synchronized void cancel() {
-        if (!getExecutionState().isEndState()) {
+        if (getExecutionState() == ExecutionState.CANCELING && !taskFuture.isDone()) {
+            // A master switch may interrupt the original cancellation before its RPC.
+            stateProcess();
+        } else if (!getExecutionState().isEndState()) {
             updateTaskState(ExecutionState.CANCELING);
         } else if (!taskFuture.isDone()) {
             // A late terminal callback may arrive before this vertex resumes. Its new completion
@@ -455,33 +543,41 @@ public class PhysicalVertex {
     }
 
     private void noticeTaskExecutionServiceCancel() {
-        // Check whether the node exists, and whether the Task on the node exists. If there is no
-        // direct update state
-        if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+        // Probing before cancellation would let a delayed deployment start after a negative reply.
+        Long expectedId = currentDeploymentId();
+        if (expectedId == null) {
             updateTaskState(ExecutionState.CANCELED);
             return;
         }
         int i = 0;
-        // In order not to generate uncontrolled tasks, We will try again until the taskFuture is
-        // completed
-        Address executionAddress = getCurrentExecutionAddress();
-        while (!taskFuture.isDone()
-                && executionAddress != null
-                && nodeEngine.getClusterService().getMember(executionAddress) != null) {
+        SlotProfile assigned = jobMaster.getOwnedSlotProfiles(taskGroupLocation);
+        while (!taskFuture.isDone() && assigned != null) {
+            Address executionAddress = assigned.getWorker();
+            Member member = nodeEngine.getClusterService().getMember(executionAddress);
+            if (member == null || !SlotProfile.issuedBy(assigned.getSequence(), member.getUuid())) {
+                break;
+            }
             try {
                 i++;
                 log.info(
                         String.format(
                                 "Send cancel %s operator to member %s",
                                 taskFullName, executionAddress));
-                nodeEngine
-                        .getOperationService()
-                        .createInvocationBuilder(
-                                Constant.SEATUNNEL_SERVICE_NAME,
-                                new CancelTaskOperation(taskGroupLocation),
-                                executionAddress)
-                        .invoke()
-                        .get();
+                Object active =
+                        nodeEngine
+                                .getOperationService()
+                                .createInvocationBuilder(
+                                        Constant.SEATUNNEL_SERVICE_NAME,
+                                        new CancelTaskOperation(
+                                                taskGroupLocation,
+                                                expectedId,
+                                                assigned.getSequence()),
+                                        executionAddress)
+                                .invoke()
+                                .get();
+                if (Boolean.FALSE.equals(active)) {
+                    updateTaskState(ExecutionState.CANCELED);
+                }
                 return;
             } catch (Exception e) {
                 log.warn(
@@ -494,14 +590,16 @@ public class PhysicalVertex {
                     throw new RuntimeException(ex);
                 }
             }
-            executionAddress = getCurrentExecutionAddress();
+            if (!assigned.equals(jobMaster.getOwnedSlotProfiles(taskGroupLocation))) {
+                break;
+            }
         }
 
         if (!taskFuture.isDone() && ExecutionState.CANCELING.equals(getExecutionState())) {
             log.warn(
                     "{} cancel did not receive a terminal callback before member {} became unavailable, mark task as CANCELED locally.",
                     taskFullName,
-                    executionAddress);
+                    assigned == null ? null : assigned.getWorker());
             updateTaskState(ExecutionState.CANCELED);
         }
     }
@@ -540,6 +638,11 @@ public class PhysicalVertex {
                 RetryUtils.retryWithException(
                         () -> {
                             updateStateTimestamps(ExecutionState.CREATED);
+                            // Fence the previous attempt durably before resetting to CREATED so
+                            // no master switch window can leave DEPLOYING paired with an old ID.
+                            runningJobStateIMap.set(
+                                    executionIdKey(taskGroupLocation),
+                                    AWAITING_DEPLOYMENT_EXECUTION_ID);
                             runningJobStateIMap.set(taskGroupLocation, ExecutionState.CREATED);
                             // reset the errorByPhysicalVertex
                             errorByPhysicalVertex = new AtomicReference<>();
@@ -559,6 +662,8 @@ public class PhysicalVertex {
                                 "Set %s state %s to Imap failed, skip.",
                                 getTaskFullName(), ExecutionState.CREATED));
             }
+            this.currentExecutionId = null;
+            awaitingDeployment = true;
             this.currExecutionState = ExecutionState.CREATED;
             log.info(String.format("%s turn to state %s.", taskFullName, ExecutionState.CREATED));
         }
@@ -572,15 +677,31 @@ public class PhysicalVertex {
         return taskFullName;
     }
 
-    public void updateStateByExecutionService(TaskExecutionState taskExecutionState) {
+    public synchronized boolean updateStateByExecutionService(
+            TaskExecutionState taskExecutionState) {
         if (!taskExecutionState.getExecutionState().isEndState()) {
             throw new SeaTunnelEngineException(
                     String.format(
                             "The state must be end state from ExecutionService, can not be %s",
                             taskExecutionState.getExecutionState()));
         }
+        Long reportedExecutionId = taskExecutionState.getExecutionId();
+        if (reportedExecutionId != null) {
+            if (awaitingDeployment
+                    || (currentExecutionId != null
+                            && !currentExecutionId.equals(reportedExecutionId))) {
+                log.warn(
+                        "{} ignoring stale terminal state {} for executionId {} (current executionId={})",
+                        taskFullName,
+                        taskExecutionState.getExecutionState(),
+                        reportedExecutionId,
+                        currentExecutionId);
+                return false;
+            }
+        }
         errorByPhysicalVertex.compareAndSet(null, taskExecutionState.getThrowableMsg());
         updateTaskState(taskExecutionState.getExecutionState());
+        return true;
     }
 
     public synchronized void forceStop() {
@@ -631,13 +752,15 @@ public class PhysicalVertex {
             case RUNNING:
                 break;
             case DEPLOYING:
+                if (!jobMaster.isActive()) {
+                    return;
+                }
                 TaskDeployState deployState =
                         deploy(jobMaster.getOwnedSlotProfiles(taskGroupLocation));
-                if (!deployState.isSuccess()) {
+                // Only the successor may resolve an in-flight deployment after retirement.
+                if (jobMaster.isActive() && !deployState.isSuccess()) {
                     makeTaskGroupFailing(
                             new TaskGroupDeployException(deployState.getThrowableMsg()));
-                } else {
-                    updateTaskState(ExecutionState.RUNNING);
                 }
                 break;
             case FAILING:

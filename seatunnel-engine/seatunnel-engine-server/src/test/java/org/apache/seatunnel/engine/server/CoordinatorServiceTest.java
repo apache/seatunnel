@@ -26,7 +26,9 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
+import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
@@ -39,6 +41,7 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -54,6 +57,8 @@ import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.operation.PrintMessageOperation;
 import org.apache.seatunnel.engine.server.operation.ReturnRetryTimesOperation;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
@@ -68,6 +73,7 @@ import org.mockito.Mockito;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.exception.RetryableHazelcastException;
@@ -84,10 +90,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -106,6 +115,18 @@ import static org.mockito.Mockito.doThrow;
 
 @Slf4j
 public class CoordinatorServiceTest {
+    // Election can finish before the new coordinator is ready to serve requests.
+    private static void awaitActiveMaster(SeaTunnelServer server, int seconds) {
+        await().atMost(seconds, TimeUnit.SECONDS)
+                .ignoreException(SeaTunnelEngineRetryableException.class)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertTrue(server.isMasterNode());
+                            Assertions.assertTrue(
+                                    server.getCoordinatorService().isCoordinatorActive());
+                        });
+    }
+
     @Test
     void testTerminalZombieJobShouldNotRestartAfterMasterSwitch() {
         String clusterName =
@@ -118,13 +139,7 @@ public class CoordinatorServiceTest {
         SeaTunnelServer server1 =
                 instance1.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
 
-        await().atMost(60, TimeUnit.SECONDS)
-                .untilAsserted(
-                        () -> {
-                            Assertions.assertTrue(server1.isMasterNode());
-                            Assertions.assertTrue(
-                                    server1.getCoordinatorService().isCoordinatorActive());
-                        });
+        awaitActiveMaster(server1, 60);
 
         // instance2: survives the master switch
         HazelcastInstanceImpl instance2 =
@@ -229,13 +244,7 @@ public class CoordinatorServiceTest {
         // 3) Trigger master switch.
         instance1.shutdown();
 
-        await().atMost(30, TimeUnit.SECONDS)
-                .untilAsserted(
-                        () -> {
-                            Assertions.assertTrue(server2.isMasterNode());
-                            Assertions.assertTrue(
-                                    server2.getCoordinatorService().isCoordinatorActive());
-                        });
+        awaitActiveMaster(server2, 30);
 
         // 4) Metadata should be cleaned up on the new master.
         IMap<Long, org.apache.seatunnel.engine.core.job.JobInfo> runningJobInfoOnInstance2 =
@@ -617,6 +626,84 @@ public class CoordinatorServiceTest {
     }
 
     @Test
+    void losingThePreviousWorkerAtTheSameAddressCannotFailItsReplacement() throws Exception {
+        CoordinatorService coordinator =
+                newMockCoordinatorService(Mockito.mock(SeaTunnelServer.class));
+        try {
+            var master = Mockito.mock(JobMaster.class);
+            Mockito.when(master.isActive()).thenReturn(true);
+            var plan = Mockito.mock(PhysicalPlan.class);
+            var pipeline = Mockito.mock(SubPlan.class);
+            var vertex = Mockito.mock(PhysicalVertex.class);
+            var group = new TaskGroupLocation(501L, 1, 2L);
+            Mockito.when(master.getPhysicalPlan()).thenReturn(plan);
+            Mockito.when(plan.getPipelineList()).thenReturn(List.of(pipeline));
+            Mockito.when(pipeline.getPhysicalVertexList()).thenReturn(List.of(vertex));
+            Mockito.when(vertex.getTaskGroupLocation()).thenReturn(group);
+            Mockito.when(vertex.getExecutionState()).thenReturn(ExecutionState.RUNNING);
+            Mockito.when(vertex.currentDeploymentId()).thenReturn(92L);
+            var address = new Address("127.0.0.1", 5801);
+            var current = UUID.randomUUID();
+            var assignment =
+                    new SlotProfile(address, 0, null, SlotProfile.newAllocationSequence(current));
+            Mockito.when(master.getOwnedSlotProfiles(group)).thenReturn(assignment);
+            getRunningJobMasterMap(coordinator).put(group.getJobId(), master);
+
+            var event = Mockito.mock(MembershipServiceEvent.class, Mockito.RETURNS_DEEP_STUBS);
+            Mockito.when(event.getMember().getAddress()).thenReturn(address);
+            Mockito.when(event.getMember().getUuid()).thenReturn(UUID.randomUUID());
+            coordinator.failedTaskOnMemberRemoved(event);
+            Mockito.verify(vertex, Mockito.never()).updateStateByExecutionService(Mockito.any());
+            Mockito.when(event.getMember().getUuid()).thenReturn(current);
+            coordinator.failedTaskOnMemberRemoved(event);
+            Mockito.verify(vertex)
+                    .updateStateByExecutionService(
+                            Mockito.argThat(
+                                    report ->
+                                            report.getExecutionState() == ExecutionState.FAILED
+                                                    && Long.valueOf(92L)
+                                                            .equals(report.getExecutionId())
+                                                    && report.getThrowableMsg().contains("offline")
+                                                    && report.getThrowableMsg()
+                                                            .contains(current.toString())));
+        } finally {
+            getRunningJobMasterMap(coordinator).clear();
+            coordinator.clearCoordinatorService();
+        }
+    }
+
+    @Test
+    void retiredSchedulerCannotHandOffToADiscardedRunner() throws Exception {
+        CoordinatorService coordinator =
+                newMockCoordinatorService(Mockito.mock(SeaTunnelServer.class));
+        try {
+            long id = 90002L;
+            JobMaster master = enqueueMockPendingJob(coordinator, id, new CountDownLatch(1), true);
+            ReflectionUtils.setField(coordinator, "isActive", true);
+            var epoch = getPendingJobScheduleEpoch(coordinator);
+            var running =
+                    Mockito.spy(new java.util.concurrent.ConcurrentHashMap<Long, JobMaster>());
+            ReflectionUtils.setField(coordinator, "runningJobMasterMap", running);
+            Mockito.doAnswer(
+                            call -> {
+                                // Step-down has already scanned running jobs before this
+                                // publication.
+                                epoch.incrementAndGet();
+                                return call.callRealMethod();
+                            })
+                    .when(running)
+                    .put(id, master);
+            invokePendingJobSchedule(coordinator, epoch.get());
+            Mockito.verify(running).put(id, master);
+            Mockito.verify(master).releaseInitialGrants();
+            Mockito.verify(master, Mockito.never()).run();
+            Assertions.assertFalse(running.containsKey(id));
+        } finally {
+            coordinator.clearCoordinatorService();
+        }
+    }
+
+    @Test
     void testClearCoordinatorServiceDropsPendingJobsUnderRejectStrategy() throws Exception {
         // Regression test for the duplicate-dispatch gap on the default REJECT schedule strategy:
         // when the coordinator is cleared while a scheduler is blocked inside preApplyResources,
@@ -685,6 +772,171 @@ public class CoordinatorServiceTest {
     }
 
     @Test
+    void failedWaiterLetsRestoringOwnersRetryWithoutLosingQueueOrder() throws Exception {
+        AtomicBoolean masterFlag = new AtomicBoolean(false);
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(server.isMasterNode()).thenAnswer(invocation -> masterFlag.get());
+
+        EngineConfig config = new EngineConfig();
+        config.setScheduleStrategy(ScheduleStrategy.WAIT);
+
+        ResourceManager resources = Mockito.mock(ResourceManager.class);
+        ResourceManagerFactory resourceManagerFactory = Mockito.mock(ResourceManagerFactory.class);
+        Mockito.when(
+                        resourceManagerFactory.createResourceManager(
+                                Mockito.any(NodeEngineImpl.class), Mockito.eq(config)))
+                .thenReturn(resources);
+
+        NodeEngineImpl nodeEngine = Mockito.mock(NodeEngineImpl.class);
+        ILogger logger = Mockito.mock(ILogger.class);
+        HazelcastInstanceImpl hazelcastInstance = Mockito.mock(HazelcastInstanceImpl.class);
+        @SuppressWarnings("unchecked")
+        IMap<Object, Object> map = Mockito.mock(IMap.class);
+        Mockito.when(map.entrySet()).thenReturn(Collections.emptySet());
+        Mockito.when(map.get(Mockito.any())).thenReturn(JobStatus.RUNNING);
+        Mockito.when(nodeEngine.getLogger(Mockito.any(Class.class))).thenReturn(logger);
+        Mockito.when(nodeEngine.getHazelcastInstance()).thenReturn(hazelcastInstance);
+        Mockito.when(hazelcastInstance.getMap(Mockito.anyString())).thenReturn(map);
+        SeaTunnelEngineContext engineContext = Mockito.mock(SeaTunnelEngineContext.class);
+        Mockito.when(server.getEngineContext()).thenReturn(engineContext);
+
+        CoordinatorService coordinator =
+                new CoordinatorService(
+                        nodeEngine, server, engineContext, config, resourceManagerFactory);
+        stopCoordinatorSchedulers(coordinator);
+        try {
+            // Initialize the controlled ResourceManager through the production factory path.
+            Assertions.assertSame(resources, coordinator.getResourceManager());
+
+            // Restore finishes in this order:
+            // 1: waiter (no assigned slot; fails until live owners 4 and 5 are scheduled)
+            // 2: lost worker (no assigned slot; must never bypass head waiter 1)
+            // 3: partial owner (assigned slot-3, but preApplyResources fails; must not monopolize)
+            // 4 & 5: live owners (assigned slot-4 and slot-5; can resume behind blocked waiter 1)
+            List<SlotProfile> assigned = new ArrayList<>();
+            List<Long> preApplyOrder = new CopyOnWriteArrayList<>();
+            List<Long> headAtPreApply = new CopyOnWriteArrayList<>();
+            List<Long> runOrder = new CopyOnWriteArrayList<>();
+            AtomicBoolean job4Scheduled = new AtomicBoolean(false);
+            AtomicBoolean job5Scheduled = new AtomicBoolean(false);
+            CountDownLatch fourJobsStarted = new CountDownLatch(4);
+
+            SubPlan startedPipeline = Mockito.mock(SubPlan.class);
+            Mockito.when(startedPipeline.getPipelineState()).thenReturn(PipelineStatus.RUNNING);
+            SubPlan createdPipeline = Mockito.mock(SubPlan.class);
+            Mockito.when(createdPipeline.getPipelineState()).thenReturn(PipelineStatus.CREATED);
+
+            for (long id = 1; id <= 5; id++) {
+                long jobId = id;
+                JobMaster job = Mockito.mock(JobMaster.class);
+                PhysicalPlan plan = Mockito.mock(PhysicalPlan.class);
+                @SuppressWarnings("unchecked")
+                PassiveCompletableFuture<JobResult> completionFuture =
+                        Mockito.mock(PassiveCompletableFuture.class);
+                Mockito.when(job.getJobId()).thenReturn(jobId);
+                Mockito.when(job.getPhysicalPlan()).thenReturn(plan);
+                Mockito.when(job.getJobMasterCompleteFuture()).thenReturn(completionFuture);
+                Mockito.when(completionFuture.isCancelled()).thenReturn(false);
+                Mockito.when(completionFuture.isCompletedExceptionally()).thenReturn(false);
+                Mockito.when(plan.getJobFullName()).thenReturn("restored-job-" + jobId);
+                if (jobId == 4L) {
+                    // The runner owns reattachment. Exercise its actual startup decision instead
+                    // of expecting the scheduler to invoke callbacks before handing off.
+                    ReflectionUtils.setField(plan, "jobMaster", job);
+                    ReflectionUtils.setField(
+                            plan, "pipelineList", Arrays.asList(startedPipeline, createdPipeline));
+                    Mockito.when(job.isActive()).thenReturn(true);
+                    Mockito.when(plan.getJobStatus())
+                            .thenReturn(JobStatus.SCHEDULED, JobStatus.RUNNING);
+                    Mockito.when(job.acceptInitialGrants()).thenReturn(true);
+                    Mockito.doCallRealMethod().when(plan).startJob();
+                }
+                Mockito.when(job.preApplyResources())
+                        .thenAnswer(
+                                invocation -> {
+                                    PendingJobInfo head =
+                                            coordinator.getPendingJobQueue().peekBlocking();
+                                    headAtPreApply.add(head == null ? -1L : head.getJobId());
+                                    preApplyOrder.add(jobId);
+                                    if (jobId == 1L) {
+                                        return job4Scheduled.get() && job5Scheduled.get();
+                                    }
+                                    if (jobId == 2L) {
+                                        return true;
+                                    }
+                                    if (jobId == 3L) {
+                                        return false;
+                                    }
+                                    if (jobId == 4L) {
+                                        job4Scheduled.set(true);
+                                        return true;
+                                    }
+                                    job5Scheduled.set(true);
+                                    return true;
+                                });
+                Mockito.doAnswer(
+                                invocation -> {
+                                    plan.startJob();
+                                    runOrder.add(jobId);
+                                    fourJobsStarted.countDown();
+                                    return null;
+                                })
+                        .when(job)
+                        .run();
+                coordinator
+                        .getPendingJobQueue()
+                        .put(new PendingJobInfo(PendingSourceState.RESTORE, job));
+                if (jobId >= 3L) {
+                    SlotProfile slot = new SlotProfile(null, (int) jobId, null, "slot-" + jobId);
+                    slot.assign(jobId);
+                    assigned.add(slot);
+                }
+            }
+            Mockito.when(resources.getAssignedSlots(Collections.emptyMap())).thenReturn(assigned);
+
+            // Activate the real coordinator master and drive the real pendingJobSchedule loop.
+            masterFlag.set(true);
+            invokeCheckNewActiveMaster(coordinator);
+
+            Assertions.assertTrue(
+                    fourJobsStarted.await(30, TimeUnit.SECONDS),
+                    "Real scheduler should resume live owners 4 & 5, then head waiter 1, then 2; "
+                            + "preApplyOrder="
+                            + preApplyOrder
+                            + ", runOrder="
+                            + runOrder);
+
+            // Exact pass order observed through pendingJobSchedule:
+            // 1 fails -> 3 fails (partial owner) -> 4 succeeds -> 5 succeeds -> 1 succeeds -> 2
+            // succeeds.
+            Assertions.assertTrue(preApplyOrder.size() >= 6);
+            Assertions.assertEquals(
+                    Arrays.asList(1L, 3L, 4L, 5L, 1L, 2L), preApplyOrder.subList(0, 6));
+            // Job 1 kept its queue head position while 3, 4, and 5 were evaluated.
+            Assertions.assertEquals(
+                    Arrays.asList(1L, 1L, 1L, 1L, 1L, 2L), headAtPreApply.subList(0, 6));
+            // Live owners 4 and 5 ran while 1 waited; 1 was scheduled before lost-worker 2;
+            // partial owner 3 remained queued without monopolizing retries. Note that jobMaster.run
+            // executes asynchronously on executorService, so compare the started set while strict
+            // scheduling order is verified via preApplyOrder above.
+            Assertions.assertEquals(4, runOrder.size());
+            Assertions.assertEquals(
+                    new HashSet<>(Arrays.asList(1L, 2L, 4L, 5L)), new HashSet<>(runOrder));
+            Assertions.assertTrue(coordinator.getPendingJobQueue().contains(3L));
+            Assertions.assertFalse(coordinator.getPendingJobQueue().contains(1L));
+            Assertions.assertFalse(coordinator.getPendingJobQueue().contains(2L));
+            Assertions.assertFalse(coordinator.getPendingJobQueue().contains(4L));
+            Assertions.assertFalse(coordinator.getPendingJobQueue().contains(5L));
+
+            // Restored owner 4 restores already-started pipelines and skips CREATED pipelines.
+            Mockito.verify(startedPipeline, Mockito.times(1)).restorePipelineState();
+            Mockito.verify(createdPipeline, Mockito.never()).restorePipelineState();
+        } finally {
+            shutdownCoordinatorIfRunning(coordinator);
+        }
+    }
+
+    @Test
     void testPendingJobWithInsufficientResourceRespectsWaitStrategy() throws Exception {
         AtomicBoolean masterFlag = new AtomicBoolean(false);
         SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
@@ -723,13 +975,35 @@ public class CoordinatorServiceTest {
         EngineConfig engineConfig = new EngineConfig();
         engineConfig.setScheduleStrategy(ScheduleStrategy.REJECT);
         CoordinatorService coordinatorService = newMockCoordinatorService(server, engineConfig);
+        CountDownLatch writingHistory = new CountDownLatch(1);
+        CountDownLatch allowHistory = new CountDownLatch(1);
         try {
             CountDownLatch runLatch = new CountDownLatch(1);
             JobMaster jobMaster =
                     enqueueMockPendingJob(coordinatorService, 60001L, runLatch, false);
+            CompletableFuture<JobResult> completion = new CompletableFuture<>();
+            Mockito.when(jobMaster.getJobMasterCompleteFuture())
+                    .thenReturn(new PassiveCompletableFuture<>(completion));
+            PhysicalPlan plan = jobMaster.getPhysicalPlan();
+            Mockito.doAnswer(
+                            call -> {
+                                writingHistory.countDown();
+                                Assertions.assertTrue(allowHistory.await(15, TimeUnit.SECONDS));
+                                completion.complete(call.getArgument(0));
+                                return null;
+                            })
+                    .when(plan)
+                    .completeJobEndFuture(Mockito.any());
 
             masterFlag.set(true);
             invokeCheckNewActiveMaster(coordinatorService);
+            Assertions.assertTrue(writingHistory.await(15, TimeUnit.SECONDS));
+            PassiveCompletableFuture<JobResult> result =
+                    coordinatorService.waitForJobComplete(60001L);
+            Assertions.assertFalse(
+                    result.isDone(), "The client must wait for the rejection to finish");
+            allowHistory.countDown();
+            Assertions.assertEquals(JobStatus.FAILED, result.get(15, TimeUnit.SECONDS).getStatus());
             await().atMost(30, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> Assertions.assertTrue(coordinatorService.isCoordinatorActive()));
@@ -744,6 +1018,7 @@ public class CoordinatorServiceTest {
             Mockito.verify(jobMaster, Mockito.never()).run();
             Assertions.assertEquals(1L, runLatch.getCount());
         } finally {
+            allowHistory.countDown();
             coordinatorService.shutdown();
         }
     }
@@ -1710,6 +1985,43 @@ public class CoordinatorServiceTest {
     }
 
     @Test
+    void terminalReportRemainsRetryableWhileTakeoverIsQueued() throws Exception {
+        CoordinatorService coordinator =
+                newMockCoordinatorService(Mockito.mock(SeaTunnelServer.class));
+        try {
+            JobMaster master = Mockito.mock(JobMaster.class);
+            Mockito.when(master.getJobId()).thenReturn(7788L);
+            TaskExecutionState failure =
+                    new TaskExecutionState(
+                            new TaskGroupLocation(7788L, 1, 1L), ExecutionState.FAILED);
+            Assertions.assertThrows(
+                    JobRestoreInProgressException.class,
+                    () -> coordinator.updateTaskExecutionState(failure));
+            ReflectionUtils.setField(coordinator, "isActive", true);
+            Assertions.assertTrue(coordinator.isJobRestoreInProgress());
+            Assertions.assertThrows(
+                    JobRestoreInProgressException.class,
+                    () -> coordinator.updateTaskExecutionState(failure));
+            ReflectionUtils.setField(
+                    coordinator,
+                    "restoreAllJobFromMasterNodeSwitchFuture",
+                    new PassiveCompletableFuture<>(CompletableFuture.completedFuture(null)));
+            coordinator
+                    .getPendingJobQueue()
+                    .put(new PendingJobInfo(PendingSourceState.RESTORE, master));
+            Assertions.assertThrows(
+                    JobRestoreInProgressException.class,
+                    () -> coordinator.updateTaskExecutionState(failure));
+            coordinator.getPendingJobQueue().removeById(7788L);
+            Assertions.assertThrows(
+                    JobNotFoundException.class,
+                    () -> coordinator.updateTaskExecutionState(failure));
+        } finally {
+            coordinator.shutdown();
+        }
+    }
+
+    @Test
     void testUpdateTaskExecutionStateThrowsWhenJobNotFound() {
         JobInformation jobInformation =
                 submitJob(
@@ -1930,6 +2242,7 @@ public class CoordinatorServiceTest {
                             instance.getSerializationService().toData(jobImmutableInformation));
             IMap<Object, Object> runningJobStateIMap =
                     instance.getMap(Constant.IMAP_RUNNING_JOB_STATE);
+            instance.<Long, JobInfo>getMap(Constant.IMAP_RUNNING_JOB_INFO).put(jobId, jobInfo);
             runningJobStateIMap.put(jobId, JobStatus.RUNNING);
             ReflectionUtils.setField(
                     coordinatorService, "pendingJobQueue", new AlwaysInterruptedPendingJobQueue());

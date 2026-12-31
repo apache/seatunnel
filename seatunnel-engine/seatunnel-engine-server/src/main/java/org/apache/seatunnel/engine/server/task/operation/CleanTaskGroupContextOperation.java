@@ -19,11 +19,15 @@ package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord.Target;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import com.hazelcast.spi.impl.NodeEngine;
 
 import java.io.IOException;
 
@@ -31,19 +35,57 @@ public class CleanTaskGroupContextOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
     private TaskGroupLocation taskGroupLocation;
+    private long executionId;
+    private String sequence;
+    private transient boolean asynchronous;
 
     public CleanTaskGroupContextOperation() {}
 
-    public CleanTaskGroupContextOperation(TaskGroupLocation taskGroupLocation) {
+    public CleanTaskGroupContextOperation(
+            TaskGroupLocation taskGroupLocation, long executionId, String sequence) {
+        this.sequence = sequence;
+        this.executionId = executionId;
         this.taskGroupLocation = taskGroupLocation;
+    }
+
+    /** Initial delivery and retries must address exactly the same execution. */
+    public static boolean send(NodeEngine node, Target target) throws Exception {
+        var member = node.getClusterService().getMember(target.getWorker());
+        if (member == null || !SlotProfile.issuedBy(target.getSequence(), member.getUuid())) {
+            return false;
+        }
+        NodeEngineUtil.sendOperationToMemberNode(
+                        node,
+                        new CleanTaskGroupContextOperation(
+                                target.getLocation(),
+                                target.getExecutionId(),
+                                target.getSequence()),
+                        target.getWorker())
+                .get();
+        return true;
     }
 
     @Override
     public void runInternal() {
 
-        // remove TaskGroupContext for TaskExecutionService
         SeaTunnelServer service = getService();
-        service.getTaskExecutionService().notifyCleanTaskGroupContext(taskGroupLocation);
+        service.getTaskExecutionService().closeAllocation(sequence, taskGroupLocation, executionId);
+        java.util.concurrent.CompletableFuture<Void> cleanup =
+                service.getTaskExecutionService()
+                        .notifyCleanTaskGroupContext(taskGroupLocation, executionId)
+                        .toCompletableFuture();
+        if (cleanup.isDone()) {
+            cleanup.join();
+            return;
+        }
+        // Set only after submission succeeds. Rejection uses Hazelcast's normal error response.
+        asynchronous = true;
+        cleanup.whenComplete((ignored, failure) -> sendResponse(failure));
+    }
+
+    @Override
+    public boolean returnsResponse() {
+        return !asynchronous;
     }
 
     @Override
@@ -60,11 +102,15 @@ public class CleanTaskGroupContextOperation extends TracingOperation
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
         out.writeObject(taskGroupLocation);
+        out.writeLong(executionId);
+        out.writeString(sequence);
     }
 
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
         taskGroupLocation = in.readObject();
+        executionId = in.readLong();
+        sequence = in.readString();
     }
 }

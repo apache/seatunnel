@@ -17,8 +17,10 @@
 
 package org.apache.seatunnel.engine.server.resourcemanager.opeartion;
 
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotRequestId;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
@@ -33,6 +35,9 @@ public class RequestSlotOperation extends TracingOperation implements Identified
 
     private ResourceProfile resourceProfile;
     private long jobID;
+    // Only peers advertising process admission use the extended operation type.
+    private String requestId;
+    private JobRunIdentity run;
     private SlotAndWorkerProfile result;
 
     public RequestSlotOperation() {}
@@ -42,10 +47,30 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         this.jobID = jobID;
     }
 
+    public RequestSlotOperation(long jobID, ResourceProfile resourceProfile, String requestId) {
+        this(jobID, resourceProfile);
+        this.requestId = requestId;
+    }
+
+    public RequestSlotOperation(
+            long jobID, ResourceProfile resourceProfile, String requestId, JobRunIdentity run) {
+        this(jobID, resourceProfile, requestId);
+        this.run = run;
+    }
+
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        result = server.getSlotService().requestSlot(jobID, resourceProfile);
+        var issuer = SlotRequestId.issuer(requestId);
+        if (issuer != null && !ConfirmSlotOperation.currentIssuer(this, issuer)) {
+            result = new SlotAndWorkerProfile(server.getSlotService().getWorkerProfile(), null);
+            return;
+        }
+        result =
+                requestId == null
+                        ? server.getSlotService().requestSlot(jobID, resourceProfile)
+                        : server.getSlotService()
+                                .requestSlot(jobID, resourceProfile, requestId, run);
     }
 
     @Override
@@ -53,6 +78,13 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         super.writeInternal(out);
         out.writeObject(resourceProfile);
         out.writeLong(jobID);
+        if (requestId != null) {
+            out.writeString(requestId);
+            out.writeBoolean(run != null);
+            if (run != null) {
+                run.write(out);
+            }
+        }
     }
 
     @Override
@@ -65,6 +97,10 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         super.readInternal(in);
         resourceProfile = in.readObject();
         jobID = in.readLong();
+        if (requestId != null) {
+            requestId = in.readString();
+            run = in.readBoolean() ? JobRunIdentity.read(in) : null;
+        }
     }
 
     @Override
@@ -79,6 +115,8 @@ public class RequestSlotOperation extends TracingOperation implements Identified
 
     @Override
     public int getClassId() {
-        return ResourceDataSerializerHook.REQUEST_SLOT_TYPE;
+        return requestId == null
+                ? ResourceDataSerializerHook.REQUEST_SLOT_TYPE
+                : ResourceDataSerializerHook.REQUEST_PROCESS_SLOT_TYPE;
     }
 }

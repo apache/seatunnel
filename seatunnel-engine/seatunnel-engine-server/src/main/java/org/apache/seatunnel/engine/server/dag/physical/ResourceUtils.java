@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.job.JobRunIdentity;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
@@ -98,10 +99,19 @@ public class ResourceUtils {
 
     public static CompletableFuture<SlotProfile> applyResourceForTask(
             ResourceManager resourceManager, PhysicalVertex task, Map<String, String> tags) {
-        // TODO custom resource size
+        return applyResourceForTask(resourceManager, task, tags, null);
+    }
+
+    public static CompletableFuture<SlotProfile> applyResourceForTask(
+            ResourceManager resourceManager,
+            PhysicalVertex task,
+            Map<String, String> tags,
+            JobRunIdentity run) {
         try {
-            return resourceManager.applyResource(
-                    task.getTaskGroupLocation().getJobId(), new ResourceProfile(), tags);
+            long jobId = task.getTaskGroupLocation().getJobId();
+            return run == null
+                    ? resourceManager.applyResource(jobId, new ResourceProfile(), tags)
+                    : resourceManager.applyResource(jobId, new ResourceProfile(), tags, run);
         } catch (NoEnoughResourceException e) {
             LOGGER.severe(
                     String.format(
