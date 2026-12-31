@@ -2166,10 +2166,111 @@ public class CheckpointCoordinatorTest
         }
     }
 
+    @Test
+    void testSavepointIsNotStarvedByFrequentPeriodicCheckpoints() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        ExecutorService savepointCaller = Executors.newSingleThreadExecutor();
+        TaskLocation workerTask = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 103L, 0);
+        CompletableFuture<CheckpointBarrier> firstPeriodic = new CompletableFuture<>();
+        CompletableFuture<CheckpointBarrier> savepointTriggered = new CompletableFuture<>();
+        List<CheckpointBarrier> triggeredBarriers = Collections.synchronizedList(new ArrayList<>());
+        AtomicReference<CheckpointCoordinator> coordinatorRef = new AtomicReference<>();
+        CheckpointCoordinator coordinator =
+                buildRealTimerCoordinator(
+                        executorService,
+                        workerTask,
+                        0,
+                        50L,
+                        10_000L,
+                        barrier -> {
+                            triggeredBarriers.add(barrier);
+                            if (barrier.getCheckpointType() == CheckpointType.CHECKPOINT_TYPE) {
+                                firstPeriodic.complete(barrier);
+                            } else if (barrier.getCheckpointType()
+                                    == CheckpointType.SAVEPOINT_TYPE) {
+                                savepointTriggered.complete(barrier);
+                                executorService.execute(
+                                        () ->
+                                                coordinatorRef
+                                                        .get()
+                                                        .acknowledgeTask(
+                                                                new TaskAcknowledgeOperation(
+                                                                        workerTask,
+                                                                        barrier,
+                                                                        Collections.emptyList())));
+                            }
+                        });
+        coordinatorRef.set(coordinator);
+        try {
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(workerTask, SeaTunnelTaskState.READY_START));
+            coordinator.scheduleTriggerPendingCheckpoint(CheckpointType.CHECKPOINT_TYPE, 0L);
+
+            CheckpointBarrier periodicBarrier = firstPeriodic.get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(1L, periodicBarrier.getId());
+
+            Future<PassiveCompletableFuture<CompletedCheckpoint>> savepointCall =
+                    savepointCaller.submit(coordinator::startSavepoint);
+
+            // Wait until startSavepoint is registered as waiting under lock, then complete the
+            // in-flight periodic checkpoint; periodic triggers must yield to the waiting savepoint.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (System.nanoTime() < deadline) {
+                Integer waiting =
+                        (Integer)
+                                ReflectionUtils.getField(coordinator, "pendingSavepointCount")
+                                        .orElse(0);
+                if (waiting > 0) {
+                    break;
+                }
+                Thread.sleep(5);
+            }
+            coordinator.acknowledgeTask(
+                    new TaskAcknowledgeOperation(
+                            workerTask, periodicBarrier, Collections.emptyList()));
+
+            CheckpointBarrier savepointBarrier = savepointTriggered.get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointType.SAVEPOINT_TYPE, savepointBarrier.getCheckpointType());
+            Assertions.assertEquals(2L, savepointBarrier.getId());
+
+            CompletedCheckpoint completedSavepoint =
+                    savepointCall.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(2L, completedSavepoint.getCheckpointId());
+            CheckpointCoordinatorState coordinatorState =
+                    coordinator.waitCheckpointCoordinatorComplete().get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.SUSPEND,
+                    coordinatorState.getCheckpointCoordinatorStatus());
+            Assertions.assertEquals(2, triggeredBarriers.size());
+        } finally {
+            coordinator.cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+            savepointCaller.shutdownNow();
+            executorService.shutdownNow();
+        }
+    }
+
     private CheckpointCoordinator buildRealTimerCoordinator(
             ExecutorService executorService,
             TaskLocation workerTask,
             int tolerableFailedCheckpoints,
+            Consumer<CheckpointBarrier> onTriggerBarrier)
+            throws Exception {
+        return buildRealTimerCoordinator(
+                executorService,
+                workerTask,
+                tolerableFailedCheckpoints,
+                60_000L,
+                300L,
+                onTriggerBarrier);
+    }
+
+    private CheckpointCoordinator buildRealTimerCoordinator(
+            ExecutorService executorService,
+            TaskLocation workerTask,
+            int tolerableFailedCheckpoints,
+            long checkpointInterval,
+            long checkpointTimeout,
             Consumer<CheckpointBarrier> onTriggerBarrier)
             throws Exception {
         CheckpointPlan plan =
@@ -2180,8 +2281,8 @@ public class CheckpointCoordinatorTest
                         .build();
         CheckpointConfig config = new CheckpointConfig();
         config.setStorage(new CheckpointStorageConfig());
-        config.setCheckpointInterval(60_000L);
-        config.setCheckpointTimeout(300L);
+        config.setCheckpointInterval(checkpointInterval);
+        config.setCheckpointTimeout(checkpointTimeout);
         config.setTolerableFailedCheckpoints(tolerableFailedCheckpoints);
 
         CheckpointIDCounter idCounter = Mockito.mock(CheckpointIDCounter.class);

@@ -190,6 +190,8 @@ public class CheckpointCoordinator {
 
     private final Object lock = new Object();
 
+    private int pendingSavepointCount = 0;
+
     /** Flag marking the coordinator as shut down (not accepting any messages anymore). */
     private volatile boolean shutdown;
 
@@ -536,6 +538,7 @@ public class CheckpointCoordinator {
             pendingCheckpoints.clear();
         }
         pendingCounter.set(pendingCheckpoints.size());
+        lock.notifyAll();
     }
 
     private void abortSingleToleratedCheckpoint(
@@ -1077,6 +1080,12 @@ public class CheckpointCoordinator {
                 return;
             }
 
+            if (pendingSavepointCount > 0 && checkpointType.isGeneralCheckpoint()) {
+                scheduleTriggerPendingCheckpoint(checkpointType, 500L);
+                LOG.debug("skip trigger checkpoint because savepoint is waiting.");
+                return;
+            }
+
             if (pendingCounter.get() > 0) {
                 scheduleTriggerPendingCheckpoint(checkpointType, 500L);
                 LOG.debug("skip trigger checkpoint because there is already a pending checkpoint.");
@@ -1154,21 +1163,20 @@ public class CheckpointCoordinator {
             return savepointPendingCheckpoint.getCompletableFuture();
         }
         CompletableFuture<PendingCheckpoint> savepoint;
-        while (true) {
-            while (pendingCounter.get() > 0 && !shutdown && !isCompleted()) {
-                Thread.sleep(500);
-            }
-            synchronized (lock) {
+        synchronized (lock) {
+            pendingSavepointCount++;
+            try {
+                while (pendingCounter.get() > 0 && !shutdown && !isCompleted()) {
+                    lock.wait(500);
+                }
                 if (shutdown || isCompleted()) {
                     return completableFutureWithError(
                             CheckpointCloseReason.CHECKPOINT_COORDINATOR_SHUTDOWN);
                 }
-                if (pendingCounter.get() > 0) {
-                    continue;
-                }
                 savepoint = createPendingCheckpoint(Instant.now().toEpochMilli(), SAVEPOINT_TYPE);
                 startTriggerPendingCheckpoint(savepoint);
-                break;
+            } finally {
+                pendingSavepointCount--;
             }
         }
         savepointPendingCheckpoint = savepoint.join();
@@ -1535,6 +1543,7 @@ public class CheckpointCoordinator {
             readyToCloseIdleTask.clear();
             closedIdleTask.clear();
             pendingCounter.set(0);
+            lock.notifyAll();
             schemaChanging.set(false);
             if (closedReason == CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET) {
                 consecutiveFailedCounter.set(0);
@@ -1716,6 +1725,9 @@ public class CheckpointCoordinator {
             pendingCheckpoint.abortCheckpointTimeoutFutureWhenIsCompleted();
         }
         pendingCounter.decrementAndGet();
+        synchronized (lock) {
+            lock.notifyAll();
+        }
         int previousFailedCount = consecutiveFailedCounter.getAndSet(0);
         if (previousFailedCount > 0) {
             LOG.info(
