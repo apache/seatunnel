@@ -250,6 +250,31 @@ public class SystemFunction {
                         value, targetType, bounds.min, bounds.max));
     }
 
+    /**
+     * Check the original value before any narrowing. COALESCE and IFNULL can supply a DECIMAL that
+     * would round to one as a double. For integral and floating-point inputs, conversion to double
+     * preserves the distinction between zero, one and every other value.
+     */
+    private static boolean numberToBoolean(Number value) {
+        if (value instanceof BigDecimal) {
+            BigDecimal decimal = (BigDecimal) value;
+            if (decimal.signum() == 0) {
+                return false;
+            }
+            if (decimal.compareTo(BigDecimal.ONE) == 0) {
+                return true;
+            }
+        } else {
+            double number = value.doubleValue();
+            if (number == 0 || number == 1) {
+                return number == 1;
+            }
+        }
+        throw new TransformException(
+                CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                String.format("Unsupported CAST AS Boolean: %s", value));
+    }
+
     public static Object castAs(List<Object> args) {
         Object v1 = args.get(0);
         String v2 = (String) args.get(1);
@@ -409,13 +434,7 @@ public class SystemFunction {
                 return bigDecimal.setScale(scale, roundingMode);
             case "BOOLEAN":
                 if (v1 instanceof Number) {
-                    if (Arrays.asList(1, 0).contains(((Number) v1).intValue())) {
-                        return ((Number) v1).intValue() == 1;
-                    } else {
-                        throw new TransformException(
-                                CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
-                                String.format("Unsupported CAST AS Boolean: %s", v1));
-                    }
+                    return numberToBoolean((Number) v1);
                 } else if (v1 instanceof String) {
                     if (Arrays.asList("TRUE", "FALSE")
                             .contains(v1.toString().toUpperCase(Locale.ROOT))) {

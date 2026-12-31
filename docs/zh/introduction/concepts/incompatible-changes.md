@@ -4,6 +4,21 @@
 
 ## dev
 
+### Zeta SQL 数值转 BOOLEAN
+
+旧版本在转换前可能丢弃整数高位或小数部分，例如 `4294967297` 和 `1.5` 都会变成 `true`。
+现在只有恰好等于 0 或 1 的数值可以转换。逐行转换其他数值时，`CAST` 报错，`TRY_CAST` 返回 `NULL`。
+`COALESCE` 和 `IFNULL` 将备用数值转换为 `BOOLEAN` 时也会执行相同检查。
+
+升级前，请检查筛选条件和嵌套表达式。对于 `DECIMAL` 列 `amt`，
+`WHERE TRY_CAST(amt AS BOOLEAN) IS NULL` 现在可能多选一些行，例如值为 `1.000000000000000001` 的行。
+使用 `WHERE CAST(amt AS BOOLEAN) = true` 时，这个值原本会匹配，现在会导致作业失败。
+这两种转换直接作为 `SELECT` 的输出列时，仍会在准备语句时被拒绝。
+
+对于逐行执行的转换，如果希望异常值变成 `NULL`，请使用 `TRY_CAST`。
+如果业务规定所有非零值都表示真，且需要保留空值，请使用
+`CASE WHEN flag = 0 THEN false WHEN flag IS NULL THEN NULL ELSE true END`。
+
 ### Tablestore 源的作业结束条件与故障恢复
 
 `BATCH` 现在使用 `BaseData`，并等待 Tablestore 确认全量读取完成后再结束作业。恢复时会重新扫描未读完的表。

@@ -5,6 +5,23 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta SQL numeric conversion to BOOLEAN
+
+Previously, converting a number to `BOOLEAN` could discard high bits or a fractional part.
+For example, both `4294967297` and `1.5` became `true`. Now only exact zero and one are valid.
+At row time, other numbers cause `CAST` to fail and `TRY_CAST` to return `NULL`. The same check
+applies when `COALESCE` or `IFNULL` converts a numeric fallback to `BOOLEAN`.
+
+Check filters and nested expressions before upgrading. For a `DECIMAL` column `amt`,
+`WHERE TRY_CAST(amt AS BOOLEAN) IS NULL` can now select additional rows, such as
+`1.000000000000000001`. With `WHERE CAST(amt AS BOOLEAN) = true`, that value used to match
+and now fails the job. Both conversions are still rejected during preparation when used
+directly as `SELECT` output columns.
+
+Use `TRY_CAST` where the conversion runs at row time and invalid flags should become `NULL`.
+To treat any nonzero number as true and preserve nulls, use
+`CASE WHEN flag = 0 THEN false WHEN flag IS NULL THEN NULL ELSE true END`.
+
 ### Tablestore source completion and recovery
 
 `BATCH` now uses `BaseData` and waits for Tablestore to confirm the full read before finishing.
