@@ -17,6 +17,7 @@
 
 package io.debezium.connector.mysql;
 
+import com.github.shyiko.mysql.binlog.GtidSet.Interval;
 import com.github.shyiko.mysql.binlog.GtidSet.UUIDSet;
 
 import java.util.ArrayList;
@@ -33,6 +34,8 @@ import java.util.regex.Pattern;
  * Utils for handling GTIDs.
  */
 public class GtidUtils {
+
+    public static final String FILE_POSITION_STARTUP = "seatunnel.mysql.file.position.startup";
 
     private static final Pattern TAG_NAME = Pattern.compile("[a-zA-Z_][a-zA-Z_0-9]{0,31}");
     private static final Pattern TAG = Pattern.compile(":" + TAG_NAME.pattern() + ":");
@@ -82,11 +85,24 @@ public class GtidUtils {
      * just because its sequence numbers overlap another tag.
      */
     public static String taggedResumeSet(
+            String available, String checkpoint, String purged, MySqlConnectorConfig config) {
+        return taggedResumeSet(
+                available,
+                checkpoint,
+                purged,
+                config.gtidSourceFilter(),
+                config.gtidNewChannelPosition()
+                        == MySqlConnectorConfig.GtidNewChannelPosition.EARLIEST,
+                config.getConfig().getBoolean(FILE_POSITION_STARTUP, false));
+    }
+
+    static String taggedResumeSet(
             String available,
             String checkpoint,
             String purged,
             Predicate<String> sourceFilter,
-            boolean earliest) {
+            boolean earliest,
+            boolean filePositionStartup) {
         com.github.shyiko.mysql.binlog.GtidSet executed =
                 new com.github.shyiko.mysql.binlog.GtidSet(available);
         com.github.shyiko.mysql.binlog.GtidSet restored =
@@ -95,11 +111,16 @@ public class GtidUtils {
                 new com.github.shyiko.mysql.binlog.GtidSet(purged);
         com.github.shyiko.mysql.binlog.GtidSet resume =
                 new com.github.shyiko.mysql.binlog.GtidSet("");
+        boolean legacyPosition = filePositionStartup && !hasTag(checkpoint);
         Set<UUID> restoredServers = new HashSet<>();
         for (UUIDSet stream : restored.getUUIDSets()) {
             if (sourceFilter == null || sourceFilter.test(stream.getUUID())) {
                 restoredServers.add(stream.getServerId());
-                resume.putUUIDSet(stream);
+                resume.putUUIDSet(
+                        legacyPosition
+                                ? restoreStartupPrefix(
+                                        stream, executed.getUUIDSet(stream.getUUID()))
+                                : stream);
             }
         }
         if (!resume.isContainedWithin(executed)) {
@@ -115,6 +136,28 @@ public class GtidUtils {
             throw new IllegalStateException("Required tagged or untagged GTIDs have been purged");
         }
         return resume.toString();
+    }
+
+    // Older file-position checkpoints start at the first observed transaction. Include only
+    // executed untagged intervals before it. Holes inside the checkpoint still need replication.
+    private static UUIDSet restoreStartupPrefix(UUIDSet saved, UUIDSet history) {
+        if (history == null || saved.getIntervals().isEmpty()) {
+            return saved;
+        }
+        long first = saved.getIntervals().get(0).getStart();
+        if (first <= 1) {
+            return saved;
+        }
+        List<Interval> intervals = new ArrayList<>();
+        for (Interval interval : history.getIntervals()) {
+            if (interval.getStart() >= first) {
+                break;
+            }
+            intervals.add(
+                    new Interval(interval.getStart(), Math.min(interval.getEnd(), first - 1)));
+        }
+        intervals.addAll(saved.getIntervals());
+        return new UUIDSet(saved.getServerId(), intervals);
     }
 
     /**

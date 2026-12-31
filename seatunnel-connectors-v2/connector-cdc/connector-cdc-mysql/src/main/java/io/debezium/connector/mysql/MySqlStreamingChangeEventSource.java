@@ -1488,11 +1488,7 @@ public class MySqlStreamingChangeEventSource
         }
         if (GtidUtils.hasTag(available) || GtidUtils.hasTag(saved)) {
             return GtidUtils.taggedResumeSet(
-                    available,
-                    saved,
-                    connection.purgedGtidSetString(),
-                    connectorConfig.gtidSourceFilter(),
-                    connectorConfig.gtidNewChannelPosition() == GtidNewChannelPosition.EARLIEST);
+                    available, saved, connection.purgedGtidSetString(), connectorConfig);
         }
         return filterGtidSet(offset, new GtidSet(available), connection.purgedGtidSet()).toString();
     }

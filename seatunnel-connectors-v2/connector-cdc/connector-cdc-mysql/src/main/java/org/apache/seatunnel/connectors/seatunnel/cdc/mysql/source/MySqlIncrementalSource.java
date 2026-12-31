@@ -242,6 +242,15 @@ public class MySqlIncrementalSource<T> extends IncrementalSource<T, JdbcSourceCo
         dbzProperties.setProperty(
                 "int_type_narrowing",
                 String.valueOf(config.get(JdbcCommonOptions.INT_TYPE_NARROWING)));
+        dbzProperties.setProperty(
+                GtidUtils.FILE_POSITION_STARTUP,
+                Boolean.toString(
+                        config.get(MySqlIncrementalSourceOptions.STARTUP_MODE)
+                                        == StartupMode.SPECIFIC
+                                && !config.getOptional(
+                                                MySqlIncrementalSourceOptions
+                                                        .STARTUP_SPECIFIC_OFFSET_GTID_SET)
+                                        .isPresent()));
         configFactory.debeziumProperties(dbzProperties);
         JdbcUrlUtil.UrlInfo urlInfo = JdbcUrlUtil.getUrlInfo(config.get(JdbcCommonOptions.URL));
         configFactory.originUrl(urlInfo.getOrigin());

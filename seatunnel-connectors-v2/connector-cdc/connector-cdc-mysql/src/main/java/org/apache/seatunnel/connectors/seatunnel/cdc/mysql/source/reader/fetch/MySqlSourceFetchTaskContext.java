@@ -377,12 +377,7 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
             MySqlConnectorConfig config = getDbzConnectorConfig();
             try {
                 GtidUtils.taggedResumeSet(
-                        availableGtidStr,
-                        gtidStr,
-                        connection.purgedGtidSetString(),
-                        config.gtidSourceFilter(),
-                        config.gtidNewChannelPosition()
-                                == MySqlConnectorConfig.GtidNewChannelPosition.EARLIEST);
+                        availableGtidStr, gtidStr, connection.purgedGtidSetString(), config);
                 return true;
             } catch (IllegalStateException e) {
                 LOG.warn("Cannot restore MySQL checkpoint", e);

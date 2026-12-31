@@ -62,6 +62,15 @@ public class MysqlTaggedGtidRestoreIT extends TestSuiteBase {
     @TestTemplate
     public void testTaggedCheckpointWithRetainedAndPurgedStartupPrefix(TestContainer container)
             throws Exception {
+        verifyStartupPrefix(container, false);
+    }
+
+    @TestTemplate
+    public void testFilePositionCheckpointBeforeFirstTag(TestContainer container) throws Exception {
+        verifyStartupPrefix(container, true);
+    }
+
+    private void verifyStartupPrefix(TestContainer container, boolean legacy) throws Exception {
         try (MySqlContainer mysql =
                 new MySqlContainer(MySqlVersion.V8_4)
                         .withConfigurationOverride("docker/server-gtids/my8-4.cnf")
@@ -84,8 +93,10 @@ public class MysqlTaggedGtidRestoreIT extends TestSuiteBase {
                     Statement sql = connection.createStatement()) {
                 sql.execute("CREATE TABLE tagged_source (id INT NOT NULL)");
                 sql.execute("CREATE TABLE tagged_sink (id INT NOT NULL)");
-                insertTaggedBatch(sql, 1);
-                sql.execute("SET SESSION gtid_next='AUTOMATIC:idle'");
+                if (!legacy) {
+                    insertTaggedBatch(sql, 1);
+                    sql.execute("SET SESSION gtid_next='AUTOMATIC:idle'");
+                }
                 sql.execute("INSERT INTO tagged_source VALUES (-1)");
                 sql.execute("FLUSH BINARY LOGS");
                 sql.execute("INSERT INTO tagged_source VALUES (-2)");
@@ -100,7 +111,12 @@ public class MysqlTaggedGtidRestoreIT extends TestSuiteBase {
                                     "specific_offset_file=" + file,
                                     "specific_offset_pos=" + status.getLong(2));
                 }
-                insertTaggedBatch(sql, 4);
+                if (legacy) {
+                    // The checkpoint predates the server's first tagged transaction.
+                    sql.execute("INSERT INTO tagged_source VALUES (4),(5),(6)");
+                } else {
+                    insertTaggedBatch(sql, 4);
+                }
                 String checkpoint = runTaggedJob(container, sql, variables, null, "4,5,6");
 
                 // Restore twice from the same checkpoint. The append-only sink exposes replays.
@@ -110,7 +126,10 @@ public class MysqlTaggedGtidRestoreIT extends TestSuiteBase {
                 sql.execute("PURGE BINARY LOGS TO '" + file + "'");
                 try (ResultSet purged = sql.executeQuery("SELECT @@GLOBAL.gtid_purged")) {
                     Assertions.assertTrue(purged.next());
-                    Assertions.assertTrue(purged.getString(1).contains(":blue:1:green:1"));
+                    Assertions.assertFalse(purged.getString(1).isEmpty());
+                    if (!legacy) {
+                        Assertions.assertTrue(purged.getString(1).contains(":blue:1:green:1"));
+                    }
                 }
                 sql.execute("SET SESSION gtid_next='AUTOMATIC:idle'");
                 sql.execute("INSERT INTO tagged_source VALUES (13)");
