@@ -49,6 +49,7 @@ import io.debezium.connector.postgresql.PostgresSchema;
 import io.debezium.connector.postgresql.PostgresTaskContext;
 import io.debezium.connector.postgresql.PostgresTopicSelector;
 import io.debezium.connector.postgresql.RelationAwarePostgresSchema;
+import io.debezium.connector.postgresql.SourceInfo;
 import io.debezium.connector.postgresql.TypeRegistry;
 import io.debezium.connector.postgresql.connection.PostgresConnection;
 import io.debezium.connector.postgresql.connection.ReplicationConnection;
@@ -89,6 +90,13 @@ import static org.apache.seatunnel.connectors.seatunnel.cdc.postgres.utils.Postg
 
 @Slf4j
 public class PostgresSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
+
+    /**
+     * Key under which Debezium's {@code TransactionContext} stores the id of the transaction in
+     * progress when {@code provide.transaction.metadata} is enabled. The constant is private in
+     * Debezium.
+     */
+    static final String TRANSACTION_METADATA_ID_KEY = "transaction_id";
 
     private static final String CONTEXT_NAME = "postgres-cdc-connector-task";
 
@@ -546,18 +554,55 @@ public class PostgresSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
         Map<String, String> offsetStrMap =
                 Objects.requireNonNull(offset, "offset is null for the sourceSplitBase")
                         .getOffset();
-        // Numeric offsets are stored as strings in split state; the resume operation is an enum.
+        return loader.load(toDebeziumOffset(offsetStrMap));
+    }
+
+    /**
+     * Restores the value types Debezium's offset loader expects. Split state stores every offset
+     * field as a string, while {@code PostgresOffsetContext.Loader} reads the LSNs, txId, timestamp
+     * and per-table event counts as {@link Long} (the timestamp and the counts by cast), the
+     * snapshot flags as {@link Boolean}, and the message type and the transaction metadata id as
+     * strings.
+     */
+    static Map<String, Object> toDebeziumOffset(Map<String, String> offsetStrMap) {
         Map<String, Object> offsetMap = new HashMap<>();
-        for (String key : offsetStrMap.keySet()) {
-            String value = offsetStrMap.get(key);
-            if (value != null) {
-                offsetMap.put(
-                        key,
-                        PostgresOffsetContext.LAST_PROCESSED_MESSAGE_TYPE_KEY.equals(key)
-                                ? value
-                                : Long.parseLong(value));
+        for (Map.Entry<String, String> entry : offsetStrMap.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            if (value == null) {
+                continue;
+            }
+            if (PostgresOffsetContext.LAST_PROCESSED_MESSAGE_TYPE_KEY.equals(key)
+                    || TRANSACTION_METADATA_ID_KEY.equals(key)) {
+                offsetMap.put(key, value);
+            } else if (SourceInfo.SNAPSHOT_KEY.equals(key)
+                    || SourceInfo.LAST_SNAPSHOT_RECORD_KEY.equals(key)) {
+                offsetMap.put(key, parseBooleanOffset(key, value));
+            } else {
+                offsetMap.put(key, parseLongOffset(key, value));
             }
         }
-        return loader.load(offsetMap);
+        return offsetMap;
+    }
+
+    private static Boolean parseBooleanOffset(String key, String value) {
+        if ("true".equalsIgnoreCase(value)) {
+            return Boolean.TRUE;
+        }
+        if ("false".equalsIgnoreCase(value)) {
+            return Boolean.FALSE;
+        }
+        throw new IllegalStateException(
+                String.format("Offset field '%s' must be true or false but was '%s'", key, value));
+    }
+
+    private static Long parseLongOffset(String key, String value) {
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException(
+                    String.format("Offset field '%s' must be a number but was '%s'", key, value),
+                    e);
+        }
     }
 }
