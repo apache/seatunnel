@@ -43,14 +43,27 @@ public final class IpcSettings {
     private final TrafficClass[] classes = new TrafficClass[256];
 
     /**
-     * Create an immutable channel configuration. The classifier is evaluated once for each unsigned
-     * type byte so a later configuration change cannot alter an in-flight frame.
+     * Starts a new configuration with 64 KiB segments, a 64 MiB message limit and four frame slots
+     * per traffic class. The normal queue can hold one maximum-sized payload by default. All
+     * message types use normal traffic until the endpoint selects priority types.
+     *
+     * @return a builder independent of any existing channel
+     */
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    /**
+     * Creates an immutable channel configuration. Prefer {@link #builder()} to distinguish the
+     * frame count from the byte limits at the call site.
      *
      * @param segmentBytes segment size shared by both peers
      * @param maxMessageBytes payload limit, at least one segment
      * @param maxPending frame slots reserved for each outbound traffic class
      * @param maxQueuedBytes normal outbound capacity, at least one maximum-sized payload
      * @param priorityTypes selects the wire types allowed to interrupt a segmented transfer
+     * @throws IllegalArgumentException if a limit is nonpositive or the byte limits conflict
+     * @throws NullPointerException if the classifier is null
      */
     public IpcSettings(
             int segmentBytes,
@@ -83,5 +96,95 @@ public final class IpcSettings {
      */
     public TrafficClass trafficClass(int type) {
         return classes[Objects.checkIndex(type, classes.length)];
+    }
+
+    /**
+     * Collects channel limits in any order. Each call to {@link #build()} creates an independent
+     * snapshot. The builder is mutable and intended for use by one thread during setup.
+     */
+    public static final class Builder {
+        private int segmentBytes = 64 * 1024;
+        private int maxMessageBytes = 64 * 1024 * 1024;
+        private int maxPending = 4;
+        private Integer maxQueuedBytes;
+        private IntPredicate priorityTypes = type -> false;
+
+        private Builder() {}
+
+        /**
+         * Both peers must expect a boundary marker at the same offset in a segmented frame.
+         *
+         * @param segmentBytes bytes per segment and maximum size of a priority payload
+         * @return this builder
+         */
+        public Builder segmentBytes(int segmentBytes) {
+            this.segmentBytes = segmentBytes;
+            return this;
+        }
+
+        /**
+         * Sets the payload limit enforced by both the encoder and the decoder.
+         *
+         * @param maxMessageBytes maximum size of a normal frame, at least one segment
+         * @return this builder
+         */
+        public Builder maxMessageBytes(int maxMessageBytes) {
+            this.maxMessageBytes = maxMessageBytes;
+            return this;
+        }
+
+        /**
+         * Limits outstanding frames from the start of encoding through flush or discard. Even an
+         * empty frame occupies a slot.
+         *
+         * @param maxPending positive number of slots per traffic class
+         * @return this builder
+         */
+        public Builder maxPending(int maxPending) {
+            this.maxPending = maxPending;
+            return this;
+        }
+
+        /**
+         * Sets the normal outbound buffer budget. If omitted, the budget follows the message limit
+         * at build time. Priority traffic always has a separate one-segment allowance.
+         *
+         * @param maxQueuedBytes capacity for at least one maximum-sized normal payload
+         * @return this builder
+         */
+        public Builder maxQueuedBytes(int maxQueuedBytes) {
+            this.maxQueuedBytes = maxQueuedBytes;
+            return this;
+        }
+
+        /**
+         * Selects which wire types may interrupt a segmented transfer. Both peers must use the same
+         * classification. Each build evaluates the predicate once for each unsigned type byte and
+         * stores only the resulting traffic classes.
+         *
+         * @param priorityTypes predicate over wire types from 0 through 255
+         * @return this builder
+         * @throws NullPointerException if the predicate is null
+         */
+        public Builder priorityTypes(IntPredicate priorityTypes) {
+            this.priorityTypes = Objects.requireNonNull(priorityTypes, "priorityTypes");
+            return this;
+        }
+
+        /**
+         * Validates the combined limits before the channel allocates its buffers.
+         *
+         * @return immutable settings unaffected by later changes to this builder or predicate
+         * @throws IllegalArgumentException if a limit is nonpositive, a segment exceeds the message
+         *     limit or the normal queue cannot hold a maximum-sized payload
+         */
+        public IpcSettings build() {
+            return new IpcSettings(
+                    segmentBytes,
+                    maxMessageBytes,
+                    maxPending,
+                    maxQueuedBytes == null ? maxMessageBytes : maxQueuedBytes,
+                    priorityTypes);
+        }
     }
 }

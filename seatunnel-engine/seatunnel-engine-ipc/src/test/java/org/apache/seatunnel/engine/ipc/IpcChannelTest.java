@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.channel.IpcDuplexHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
+import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
@@ -65,7 +66,69 @@ class IpcChannelTest {
     private static final int PRIORITY = 17;
     private static final int SEGMENT = 16;
     private static final IpcSettings SETTINGS =
-            new IpcSettings(SEGMENT, 64, 2, 64, type -> type == PRIORITY);
+            IpcSettings.builder()
+                    .segmentBytes(SEGMENT)
+                    .maxMessageBytes(64)
+                    .maxPending(2)
+                    .maxQueuedBytes(64)
+                    .priorityTypes(type -> type == PRIORITY)
+                    .build();
+
+    @Test
+    void defaultQueueBudgetFollowsTheMessageLimitUntilExplicitlySet() {
+        IpcSettings.Builder builder = IpcSettings.builder();
+        IpcSettings defaults = builder.build();
+        assertEquals(64 * 1024, defaults.segmentBytes);
+        assertEquals(64 * 1024 * 1024, defaults.maxMessageBytes);
+        assertEquals(defaults.maxMessageBytes, defaults.maxQueuedBytes);
+        assertEquals(4, defaults.maxPending);
+        assertEquals(TrafficClass.NORMAL, defaults.trafficClass(PRIORITY));
+
+        // Set the smaller message limit first. Only the final combination needs to be valid.
+        IpcSettings small = builder.maxMessageBytes(64).segmentBytes(SEGMENT).build();
+        assertEquals(64, small.maxQueuedBytes);
+        IpcSettings larger = builder.maxQueuedBytes(256).maxMessageBytes(128).build();
+        assertEquals(256, larger.maxQueuedBytes);
+        assertEquals(64, small.maxMessageBytes);
+    }
+
+    @Test
+    void eachBuildSnapshotsThePriorityTypes() {
+        AtomicInteger selected = new AtomicInteger(255);
+        AtomicInteger evaluations = new AtomicInteger();
+        IpcSettings.Builder builder =
+                IpcSettings.builder()
+                        .priorityTypes(
+                                type -> {
+                                    evaluations.incrementAndGet();
+                                    return type == selected.get();
+                                });
+        IpcSettings first = builder.build();
+        selected.set(0);
+        IpcSettings second = builder.build();
+
+        assertEquals(TrafficClass.PRIORITY, first.trafficClass(255));
+        assertEquals(TrafficClass.NORMAL, first.trafficClass(0));
+        assertEquals(TrafficClass.NORMAL, second.trafficClass(255));
+        assertEquals(TrafficClass.PRIORITY, second.trafficClass(0));
+        assertEquals(2 * 256, evaluations.get());
+    }
+
+    @Test
+    void builderRejectsInvalidLimitsAndMissingClassifier() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> IpcSettings.builder().segmentBytes(0).build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> IpcSettings.builder().maxMessageBytes(1).build());
+        assertThrows(
+                IllegalArgumentException.class, () -> IpcSettings.builder().maxPending(0).build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> IpcSettings.builder().maxQueuedBytes(0).build());
+        assertThrows(NullPointerException.class, () -> IpcSettings.builder().priorityTypes(null));
+    }
 
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 15, 16, 17, 32, 63, 64})

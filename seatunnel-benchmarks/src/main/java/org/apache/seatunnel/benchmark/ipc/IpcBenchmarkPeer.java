@@ -52,7 +52,13 @@ public final class IpcBenchmarkPeer {
      * @return the settings used for this trial
      */
     public static IpcSettings settings(int segmentBytes) {
-        return new IpcSettings(segmentBytes, 64 << 20, 4, 64 << 20, type -> type == PROBE);
+        return IpcSettings.builder()
+                .segmentBytes(segmentBytes)
+                .maxMessageBytes(64 << 20)
+                .maxPending(4)
+                .maxQueuedBytes(64 << 20)
+                .priorityTypes(type -> type == PROBE)
+                .build();
     }
 
     /**
