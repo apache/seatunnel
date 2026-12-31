@@ -225,7 +225,11 @@ public class ConfigImpl {
                 return new ConfigLong(origin, (Long) object, null);
             } else if (object instanceof BigDecimal) {
                 BigDecimal decimal = (BigDecimal) object;
-                return new ConfigDouble(origin, decimal.doubleValue(), decimal.toPlainString());
+                String plainText = decimal.toPlainString();
+                if (plainText.indexOf('.') < 0) {
+                    plainText = plainText + ".0";
+                }
+                return new ConfigDouble(origin, decimal.doubleValue(), plainText);
             } else {
                 return ConfigNumber.newNumber(origin, ((Number) object).doubleValue(), null);
             }

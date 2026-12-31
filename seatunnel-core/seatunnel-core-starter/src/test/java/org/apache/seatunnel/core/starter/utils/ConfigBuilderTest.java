@@ -553,7 +553,9 @@ public class ConfigBuilderTest {
                         + "        field_value = [\n"
                         + "          { rule_type = MAX, rule_value = 9007199254740993.0 },\n"
                         + "          { rule_type = MIN, rule_value = 9007199254740995.0 },\n"
-                        + "          { rule_type = MAX, rule_value = 10.5 }\n"
+                        + "          { rule_type = MAX, rule_value = 10.5 },\n"
+                        + "          { rule_type = MAX, rule_value = 9.007199254740993e15 },\n"
+                        + "          { rule_type = MAX, rule_value = 9.0071992547409930e15 }\n"
                         + "        ]\n"
                         + "      }]\n"
                         + "    }\n"
@@ -580,5 +582,9 @@ public class ConfigBuilderTest {
         Assertions.assertEquals(
                 new BigDecimal("9007199254740995.0"), fieldValues.get(1).get("rule_value"));
         Assertions.assertEquals(10.5, fieldValues.get(2).get("rule_value"));
+        Assertions.assertEquals(
+                new BigDecimal("9007199254740993.0"), fieldValues.get(3).get("rule_value"));
+        Assertions.assertEquals(
+                new BigDecimal("9007199254740993.0"), fieldValues.get(4).get("rule_value"));
     }
 }

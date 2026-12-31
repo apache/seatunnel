@@ -106,7 +106,9 @@ public class ReadonlyConfig implements Serializable {
         if (Double.isFinite(asDouble) && BigDecimal.valueOf(asDouble).compareTo(exact) == 0) {
             return asDouble;
         }
-        return exact;
+        // Keep a decimal marker for scale <= 0 (e.g. 9.007199254740993e15) so subsequent
+        // Config/JSON round-trips do not drop it and fall back to a rounded double or long.
+        return exact.scale() <= 0 ? exact.setScale(1) : exact;
     }
 
     private static boolean isDecimalText(String text) {
