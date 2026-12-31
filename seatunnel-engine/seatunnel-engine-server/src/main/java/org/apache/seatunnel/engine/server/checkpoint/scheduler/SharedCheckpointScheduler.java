@@ -80,7 +80,8 @@ public class SharedCheckpointScheduler implements AutoCloseable {
      * <p>A dispatched body is short-lived in steady state: the barrier work runs on the
      * coordinator's own executor via {@code thenApplyAsync}, and the timeout watchdog hands the
      * expiry of a checkpoint, which drives IMap retries, to the same executor. What is left on a
-     * dispatch thread is atomics, timestamp comparisons, logging and a map put.
+     * dispatch thread is atomics, timestamp comparisons and logging. The exception is a trigger
+     * that throws: its error handling, including those IMap retries, runs on the dispatch thread.
      *
      * <p>One path can still hold a dispatch thread far longer than that. {@code
      * CheckpointCoordinator.startSavepoint} holds the coordinator lock across a sleep-poll until
