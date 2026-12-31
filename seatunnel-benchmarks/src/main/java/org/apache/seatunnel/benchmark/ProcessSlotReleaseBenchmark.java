@@ -62,6 +62,17 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class ProcessSlotReleaseBenchmark extends BenchmarkBase {
 
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
+        Options options =
+                new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
+                        .verbosity(VerboseMode.NORMAL)
+                        .include(ProcessSlotReleaseBenchmark.class.getCanonicalName())
+                        .build();
+
+        new Runner(options).run();
+    }
+
     @Benchmark
     public void releaseSlotBatch(ReleaseBatch state) {
         for (SlotProfile grant : state.grants) {
@@ -113,16 +124,5 @@ public class ProcessSlotReleaseBenchmark extends BenchmarkBase {
         public void tearDown() throws Exception {
             worker.close();
         }
-    }
-
-    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
-        Options options =
-                new OptionsBuilder()
-                        .parent(new CommandLineOptions(args))
-                        .verbosity(VerboseMode.NORMAL)
-                        .include(ProcessSlotReleaseBenchmark.class.getCanonicalName())
-                        .build();
-
-        new Runner(options).run();
     }
 }

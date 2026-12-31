@@ -58,6 +58,17 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class ProcessDeploymentBenchmark extends BenchmarkBase {
 
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
+        Options options =
+                new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
+                        .verbosity(VerboseMode.NORMAL)
+                        .include(ProcessDeploymentBenchmark.class.getCanonicalName())
+                        .build();
+
+        new Runner(options).run();
+    }
+
     /** Includes process creation, bootstrap, channel initialization and the READY reply. */
     @Benchmark
     public long launchToReady(ColdStart state) throws Exception {
@@ -117,16 +128,5 @@ public class ProcessDeploymentBenchmark extends BenchmarkBase {
         public void tearDown() throws Exception {
             executor.close();
         }
-    }
-
-    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
-        Options options =
-                new OptionsBuilder()
-                        .parent(new CommandLineOptions(args))
-                        .verbosity(VerboseMode.NORMAL)
-                        .include(ProcessDeploymentBenchmark.class.getCanonicalName())
-                        .build();
-
-        new Runner(options).run();
     }
 }

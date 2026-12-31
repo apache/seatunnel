@@ -60,6 +60,17 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class PipelineSlotLookupBenchmark extends BenchmarkBase {
 
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
+        Options options =
+                new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
+                        .verbosity(VerboseMode.NORMAL)
+                        .include(PipelineSlotLookupBenchmark.class.getCanonicalName())
+                        .build();
+
+        new Runner(options).run();
+    }
+
     /** Resolve the persisted grants read by deployment. */
     @Benchmark
     public SlotProfile[] deploymentSlots(PipelineState state) {
@@ -95,16 +106,5 @@ public class PipelineSlotLookupBenchmark extends BenchmarkBase {
         public void tearDown() throws Exception {
             worker.close();
         }
-    }
-
-    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
-        Options options =
-                new OptionsBuilder()
-                        .parent(new CommandLineOptions(args))
-                        .verbosity(VerboseMode.NORMAL)
-                        .include(PipelineSlotLookupBenchmark.class.getCanonicalName())
-                        .build();
-
-        new Runner(options).run();
     }
 }

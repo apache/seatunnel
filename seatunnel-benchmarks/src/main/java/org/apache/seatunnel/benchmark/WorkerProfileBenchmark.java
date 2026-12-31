@@ -64,6 +64,17 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class WorkerProfileBenchmark extends BenchmarkBase {
 
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
+        Options options =
+                new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
+                        .verbosity(VerboseMode.NORMAL)
+                        .include(WorkerProfileBenchmark.class.getCanonicalName())
+                        .build();
+
+        new Runner(options).run();
+    }
+
     @Benchmark
     public WorkerProfile snapshot(ProfileState state) {
         return state.snapshot();
@@ -132,16 +143,5 @@ public class WorkerProfileBenchmark extends BenchmarkBase {
         public void tearDown() throws Exception {
             worker.close();
         }
-    }
-
-    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
-        Options options =
-                new OptionsBuilder()
-                        .parent(new CommandLineOptions(args))
-                        .verbosity(VerboseMode.NORMAL)
-                        .include(WorkerProfileBenchmark.class.getCanonicalName())
-                        .build();
-
-        new Runner(options).run();
     }
 }

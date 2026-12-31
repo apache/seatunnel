@@ -62,6 +62,17 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class ProcessSlotGrantBenchmark extends BenchmarkBase {
 
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
+        Options options =
+                new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
+                        .verbosity(VerboseMode.NORMAL)
+                        .include(ProcessSlotGrantBenchmark.class.getCanonicalName())
+                        .build();
+
+        new Runner(options).run();
+    }
+
     public enum Scenario {
         GRANT,
         REPLAY,
@@ -150,16 +161,5 @@ public class ProcessSlotGrantBenchmark extends BenchmarkBase {
         public void tearDown() throws Exception {
             worker.close();
         }
-    }
-
-    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
-        Options options =
-                new OptionsBuilder()
-                        .parent(new CommandLineOptions(args))
-                        .verbosity(VerboseMode.NORMAL)
-                        .include(ProcessSlotGrantBenchmark.class.getCanonicalName())
-                        .build();
-
-        new Runner(options).run();
     }
 }

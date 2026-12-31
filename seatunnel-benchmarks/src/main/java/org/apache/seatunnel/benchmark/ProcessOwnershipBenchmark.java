@@ -61,6 +61,17 @@ import java.util.concurrent.TimeUnit;
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class ProcessOwnershipBenchmark extends BenchmarkBase {
 
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
+        Options options =
+                new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
+                        .verbosity(VerboseMode.NORMAL)
+                        .include(ProcessOwnershipBenchmark.class.getCanonicalName())
+                        .build();
+
+        new Runner(options).run();
+    }
+
     @Benchmark
     public Map<OwnershipClaim, Byte> checkOwnership(OwnershipState state) {
         return state.fixture.check();
@@ -88,16 +99,5 @@ public class ProcessOwnershipBenchmark extends BenchmarkBase {
         public void tearDown() throws Exception {
             worker.close();
         }
-    }
-
-    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
-        Options options =
-                new OptionsBuilder()
-                        .parent(new CommandLineOptions(args))
-                        .verbosity(VerboseMode.NORMAL)
-                        .include(ProcessOwnershipBenchmark.class.getCanonicalName())
-                        .build();
-
-        new Runner(options).run();
     }
 }
