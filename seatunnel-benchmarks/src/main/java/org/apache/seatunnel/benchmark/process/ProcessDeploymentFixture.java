@@ -76,14 +76,13 @@ public final class ProcessDeploymentFixture implements TaskIpcListener, AutoClos
                     new ProcessLauncher(
                             config,
                             serializer,
-                            worker.server().getNodeEngine().getThisAddress().getPort());
+                            worker.server().getNodeEngine().getThisAddress().getPort(),
+                            Optional.empty());
             int heap = config.getJobProcessHeapMb();
             IpcSettings settings =
                     IpcSettings.resolve(
                             config, Runtime.getRuntime().maxMemory(), 1, (long) heap << 20);
-            spec =
-                    new ProcessSpecification(
-                            1L, heap, groupCount, 15_000L, Optional.empty(), settings);
+            spec = new ProcessSpecification(1L, heap, groupCount, 15_000L, settings);
             task = serializer.toData(new DoneTask());
         } catch (Exception | Error failure) {
             closeAfterFailure(failure);

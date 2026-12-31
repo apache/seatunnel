@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.resource.process.worker.executor;
 
-import org.apache.seatunnel.resource.process.client.JobProcessCgroup;
+import org.apache.seatunnel.resource.process.cgroup.JobProcessCgroup;
 import org.apache.seatunnel.resource.process.config.ProcessConfig;
 import org.apache.seatunnel.resource.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.resource.process.ipc.transport.JobProcessReplies;

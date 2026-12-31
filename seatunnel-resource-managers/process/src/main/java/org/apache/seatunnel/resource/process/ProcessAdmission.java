@@ -20,14 +20,14 @@ package org.apache.seatunnel.resource.process;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.resource.process.admission.ProcessCapacity;
-import org.apache.seatunnel.resource.process.admission.SamplingTrigger;
 import org.apache.seatunnel.resource.process.admission.WorkerLoadProtection;
-import org.apache.seatunnel.resource.process.client.JobProcessCgroup;
+import org.apache.seatunnel.resource.process.cgroup.CgroupManager;
 import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
+import org.apache.seatunnel.resource.process.config.AdmissionSettings;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.JobProcessChannel;
+import org.apache.seatunnel.resource.process.monitor.WorkerLoadSnapshot;
 
-import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
@@ -42,49 +42,45 @@ import java.util.concurrent.TimeUnit;
 final class ProcessAdmission {
     private final EngineConfig config;
     private final WorkerLoadProtection load;
-    private final int limit;
+    private final AdmissionSettings limits;
     private final long workerHeap = Runtime.getRuntime().maxMemory();
     private final long ipcPool;
     private final IpcSettings defaultIpc;
-    private final Optional<JobProcessCgroup> groups;
+    private final Optional<CgroupManager> groups;
     private final String member;
     private long sequence;
     private long rejected;
     private volatile long slowRenewal;
 
-    ProcessAdmission(EngineConfig config, String member, Object publicationLock) {
+    ProcessAdmission(EngineConfig config, String member, Optional<CgroupManager> groups) {
         this.config = config;
         this.member = member;
-        this.limit = ProcessCapacity.processLimit(config);
+        this.limits = AdmissionSettings.resolve(config);
         this.ipcPool = (long) (workerHeap * config.getJobProcessIpcConfig().getHeapRatio());
-        this.defaultIpc = resolveIpc(config.getJobProcessHeapMb());
-        this.load = new WorkerLoadProtection(config, publicationLock);
-        this.groups = JobProcessCgroup.from(config);
+        this.defaultIpc = resolveIpc(limits.defaultHeapMb());
+        this.load = new WorkerLoadProtection(limits);
+        this.groups = groups;
     }
 
-    Optional<JobProcessCgroup> groups() {
-        return groups;
+    void update(WorkerLoadSnapshot snapshot) {
+        load.update(snapshot);
     }
 
-    /** Performs potentially blocking cgroup and system reads on a worker I/O thread. */
-    void sample(SamplingTrigger trigger) {
-        if (trigger == SamplingTrigger.HEARTBEAT) {
-            groups.ifPresent(JobProcessCgroup::retryCleanup);
-        }
-        load.sample(leaves(), trigger);
+    void refreshMemory(WorkerLoadSnapshot.Memory memory) {
+        load.refreshMemory(memory);
+    }
+
+    void invalidate() {
+        load.invalidate();
     }
 
     /** Every allocation owns at most one fixed share of the worker pool until removal. */
     IpcSettings settings(int heapMb) {
-        return heapMb == config.getJobProcessHeapMb() ? defaultIpc : resolveIpc(heapMb);
+        return heapMb == limits.defaultHeapMb() ? defaultIpc : resolveIpc(heapMb);
     }
 
     private IpcSettings resolveIpc(int heapMb) {
-        return IpcSettings.resolve(config, workerHeap, limit, (long) heapMb << 20);
-    }
-
-    private Map<Long, Path> leaves() {
-        return groups.map(JobProcessCgroup::snapshot).orElseGet(Map::of);
+        return IpcSettings.resolve(config, workerHeap, limits.processLimit(), (long) heapMb << 20);
     }
 
     void slowRenewal() {
@@ -111,7 +107,7 @@ final class ProcessAdmission {
             if (congested(job)) {
                 return false;
             }
-            capacity.reserve(pendingBytes(job), job.readyAt == 0);
+            reserve(capacity, job);
         }
         return capacity.available() > 0;
     }
@@ -123,14 +119,14 @@ final class ProcessAdmission {
 
     /** Refresh the advertised decision and diagnostics together under the allocation lock. */
     void describe(Map<Long, JobAllocation> jobs, WorkerProfile profile) {
-        ProcessCapacity capacity = capacity(jobs.size(), config.getJobProcessHeapMb());
+        ProcessCapacity capacity = capacity(jobs.size(), limits.defaultHeapMb());
         String reason = pressure();
         Set<Long> reusable = new HashSet<>();
         long reserved = 0, inbound = 0, outbound = 0;
         int pending = 0;
         boolean backlog = false;
         for (JobAllocation job : jobs.values()) {
-            capacity.reserve(pendingBytes(job), job.readyAt == 0);
+            reserve(capacity, job);
             reserved += job.ipc.chargeBytes();
             TaskExecutorProcess process = job.process;
             if (process != null) {
@@ -155,9 +151,9 @@ final class ProcessAdmission {
                 reusable,
                 paused ? reason : capacity.reason());
         profile.recordProcessMemory(
-                config.getJobProcessHeapMb(),
-                config.jobProcessHeapLimitMb(),
-                config.getJobProcessMemoryMb(),
+                limits.defaultHeapMb(),
+                limits.maxHeapMb(),
+                limits.processMemoryMb(),
                 capacity.remainingBytes(),
                 paused ? 0 : capacity.availableStarts());
         for (JobAllocation job : jobs.values()) {
@@ -170,7 +166,7 @@ final class ProcessAdmission {
     }
 
     private boolean canReserve(JobAllocation job) {
-        return job.canReserve() && !load.full(leaf(job.id));
+        return job.canReserve() && (groups.isEmpty() || !load.full(groups.get().current(job.id)));
     }
 
     private String pressure() {
@@ -189,21 +185,14 @@ final class ProcessAdmission {
         return load.busy();
     }
 
-    private Path leaf(long jobId) {
-        return groups.isPresent() ? groups.get().leaf(jobId) : null;
-    }
-
-    private long pendingBytes(JobAllocation job) {
-        return load.pendingBytes(job.heapMb, job.readyAt, leaf(job.id));
+    private void reserve(ProcessCapacity capacity, JobAllocation job) {
+        long used = groups.isPresent() ? load.usageBytes(groups.get().current(job.id)) : 0;
+        capacity.reserve(job.heapMb, job.readyAt, used);
     }
 
     private ProcessCapacity capacity(int allocated, int heapMb) {
-        int starts = config.getJobProcessMaxConcurrentStarts();
         return new ProcessCapacity(
-                limit - allocated,
-                starts == 0 ? Integer.MAX_VALUE : starts,
-                load.availableBytes(),
-                load.reservationBytes(heapMb));
+                limits, allocated, heapMb, load.sampledAt(), load.availableBytes());
     }
 
     /**
@@ -214,19 +203,19 @@ final class ProcessAdmission {
         if (!job.isCurrent()
                 || jobs.get(job.id) != job
                 || pressure() != null
-                || committedHeadroom(jobs) < load.reservationBytes(job.heapMb)) {
+                || !canLaunch(jobs, job.heapMb)) {
             throw new IllegalStateException("Worker unable to start executor for job " + job.id);
         }
         job.launchApproved = true;
     }
 
-    private long committedHeadroom(Map<Long, JobAllocation> jobs) {
-        long remaining = load.availableBytes();
+    private boolean canLaunch(Map<Long, JobAllocation> jobs, int heapMb) {
+        ProcessCapacity capacity = capacity(jobs.size(), heapMb);
         for (JobAllocation job : jobs.values()) {
             if (job.launchApproved) {
-                remaining -= pendingBytes(job);
+                reserve(capacity, job);
             }
         }
-        return remaining;
+        return capacity.hasMemory();
     }
 }

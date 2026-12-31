@@ -51,7 +51,7 @@ slot 决定任务组能否分配到 Worker，`job-process-limit` 限制该 Worke
 
 `JobMaster` 从作业配置读取 `job.process.heap.mb`，只在向进程模式 Worker 申请 slot 时随分配序号发送堆大小。线程模式的请求格式保持不变。作业未指定时，目标 Worker 使用自己的 `job-process-heap-mb`。Worker 按 `job-process-max-heap-mb` 校验上限，确定的堆大小在该 JVM 的生命周期内保持不变。
 
-`WorkerProfile` 分别上报可启动的进程数和剩余内存。即使剩余内存不足以启动默认大小的 JVM，也可能满足较小的堆请求。Master 按最新上报值筛选固定和动态 slot，Worker 端的 `ProcessAdmission` 做最终准入判断。
+`WorkerProfile` 分别上报可启动的进程数和剩余内存。即使剩余内存不足以启动默认大小的 JVM，也可能满足较小的堆请求。Master 按最新上报值筛选固定和动态 slot，Worker 启动时，`AdmissionSettings` 校验配置，并按进程数、CPU 和内存总配额中最严格的限制确定进程上限。每次决策由 `ProcessCapacity` 计算剩余名额和内存，`ProcessAdmission` 再结合进程状态、负载和 IPC 积压决定能否分配。
 
 | 阶段 | Worker 的处理 |
 | --- | --- |
@@ -60,11 +60,15 @@ slot 决定任务组能否分配到 Worker，`job-process-limit` 限制该 Worke
 | 同一作业追加 slot | 堆大小一致时复用已有预留，检查单作业 slot 上限、进程状态、cgroup 用量和通道负载。 |
 | 释放最后一个 slot | 已完成任务仍需接收回调时继续占用进程名额。若子 JVM 已启动，等它退出后再归还容量。 |
 
-未启用作业 cgroup 时，假设 Worker 允许的最大堆为 16 GiB，作业申请 2 GiB，就先预留 2 GiB。这笔启动内存一直预留到首个任务组部署成功后的下一轮采样，届时可用内存已反映运行中 JVM 的用量。启用 cgroup 时按单进程内存上限预留，并扣除采样已计入的实际用量。
+未启用作业 cgroup 时，假设 Worker 允许的最大堆为 16 GiB，作业申请 2 GiB，就先预留 2 GiB。这笔启动内存一直预留到首个任务组部署成功后才开始的下一轮完整采样，届时可用内存已反映运行中 JVM 的用量。启用 cgroup 时按单进程内存上限预留，并扣除采样已计入的实际用量。
 
 ### 负载保护
 
-`WorkerLoadProtection` 在分配锁外采集操作系统和 cgroup 指标。采样缺失或过期、内存或磁盘使用率超限、GC 耗时过长时，立即暂停分配。CPU 或父 JVM 堆使用率连续多次超限才暂停。各项指标连续多次回落到恢复阈值以下后再恢复分配。运行中的任务继续执行。
+`WorkerLoadSampler` 在分配锁外读取操作系统、JVM 和 cgroup 指标。`ProcessResourceManager` 在锁内发布同一轮的 `WorkerLoadSnapshot`，让 slot 申请和 Worker 上报使用一致的可用内存与进程用量。
+
+启动前只刷新内存，不更新完整采样的时间，也不推进 CPU、GC 或恢复计数。此时只扣除已获准启动的作业预留，避免可用内存下降后，多个待启动的作业互相阻塞。
+
+`WorkerLoadProtection` 决定何时暂停和恢复分配。采样缺失或过期、内存或磁盘使用率超限、GC 耗时过长时，立即暂停分配。CPU 或父 JVM 堆使用率连续多次超限才暂停。各项指标连续多次回落到恢复阈值以下后再恢复分配。运行中的任务继续执行。
 
 任一 IPC 通道的在途请求数或字节用量达到阈值时，Worker 暂停接纳新作业，也暂停给该通道所属的作业追加 slot。其他健康作业仍可复用自己的 JVM。Worker 在 `processAdmission` 中上报原因、采样距今时间、IPC 预留字节数、实际用量和在途请求数。
 
@@ -101,7 +105,7 @@ Master
        │    ├─ JobAllocation           记录 slot、执行 ID、取消与待清理的上下文
        │    └─ ProcessResourceManagerDriver
        │         ├─ ProcessLauncher    启动子进程，传入执行配置
-       │         └─ ProcessWatch       监听进程退出，检查 IPC 租约
+       │         └─ ProcessWatch       处理退出通知，检查 IPC 租约
        └─ TaskIpcAdapter               按任务目标转发原有 Operation
             │
             │ JobProcessChannel ↕ 本地双向 IPC
@@ -190,7 +194,8 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 ```
 
 - 同一次执行收到**重复部署**请求时复用部署结果。取消、清理和终态回报要匹配当前执行 ID，旧进程的退出回调按进程实例区分。
-- 为发现**子 JVM 退出或失联**，`ProcessWatch` 监听操作系统退出事件，并检查子 JVM 通过 IPC 续期的租约。租约过期时父 Worker 终止失联进程。意外退出通过 `onWorkerTerminated` 传给资源管理器，只有这个进程内未结束的任务组受到影响。
+- **进程退出**由 `ProcessExitObserver` 从启动起跟踪。`Process.onExit()` 失败时改用 `ProcessHandle.onExit()`，两者都失败才定时检查进程是否存活。监听失败不会释放容量。`ProcessWatch` 检查 IPC 租约并将意外退出通知驱动，只有该进程中未结束的任务组受到影响。
+- **cgroup 回收**由 Worker 的 `CgroupManager` 管理。每次启动对应一个独立的 `JobProcessCgroup`，即使 JobId 相同，旧实例的用量和退出通知也不会影响新实例。清理失败会暂停分配，后续心跳重试。Worker 重启发现旧目录仍有进程时，会等待其退出。
 - 父 Worker 上报失败后，Master 根据作业重试配置和最近可用的 checkpoint 决定是否重新部署。新一轮部署重新申请 slot，子 JVM 不自行重试作业。
 - 父 Worker **主动关闭**时，先取消未完成的申请和释放已知进程，再关闭监听并回收延迟启动的进程。父 Worker 意外退出时，子 JVM 通过管道断开或租约续期失败自行退出。
 - **恢复并发**取决于实际生效的 IPC 消息上限。子 JVM 的堆每能容纳 4 条最大消息，`TaskRestoreLimiter` 就提供一个恢复名额，最少 1 个，最多 8 个。等待中的任务停留在 INIT，尚未向 Master 请求状态。恢复成功、失败或取消后归还名额。枚举器和提交器可独立启动。
@@ -278,18 +283,29 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 
 ### 请求与响应类型
 
-发送方和处理器共用 `TaskCommands` 中的 `IpcCommand<T, R>`。命令负责请求字段的编码和解码。处理器直接接收业务参数，`IpcPromise<R>` 在交付应答前检查返回类型。转发现有 Hazelcast Operation 时，具体返回类型由原操作决定。
+`IpcMessage` 定义固定的 V1 消息编号和本地分发通道。发送方和处理器共用 `TaskCommands` 中的 `IpcCommand<T, R>`。命令负责请求字段的编码和解码。处理器直接接收业务参数，`IpcPromise<R>` 在交付应答前检查返回类型。转发现有 Hazelcast Operation 时，具体返回类型由原操作决定。
 
 | 命令 | 请求类型 | 响应类型 | 接收方 |
 | --- | --- | --- | --- |
+| `READY` | `Long` | `Long` | 子 JVM |
+| `SHUTDOWN` | `Void` | `Void` | 子 JVM |
 | `DEPLOY` | `TaskGroupImmutableInformation` | `TaskDeployState` | 子 JVM |
 | `CANCEL`、`CLEAN` | `TaskAttemptId` | `Void` | 子 JVM |
+| `INVOKE`、`CHECKPOINT_CALLBACK` | `OperationCall` | `Object` | 子 JVM |
+| `MASTER`、`CHECKPOINT_MASTER` | `TracingOperation` | `Object` | 父 Worker |
+| `MEMBER` | `OperationCall` | `Object` | 父 Worker |
 | `STATUS` | `TaskStatusReport` | `Void` | 父 Worker |
-| `REPORT` | `TaskMetricsReport` | `Void` | 父 Worker |
-| `FINAL_METRICS` | `TaskMetricsReport` | `Void` | 父 Worker |
+| `EVENT` | `Event` | `Void` | 父 Worker |
+| `REPORT`、`FINAL_METRICS` | `TaskMetricsReport` | `Void` | 父 Worker |
 | `FINAL_BARRIER` | `FinalBarrierRequest` | `Boolean` | 父 Worker |
 | `ENDED` | `TaskGroupLocation` | `Boolean` | 父 Worker |
 | `LEASE` | `Void` | `Boolean` | 父 Worker |
+| `METRICS` | `TaskLocation` | `SeaTunnelMetricsContext` | 父 Worker |
+| `INITIALIZE` | `CounterUpdate` | `Boolean` | 父 Worker |
+| `GET` | `String` | `Long` | 父 Worker |
+| `ADD` | `CounterUpdate` | `Long` | 父 Worker |
+| `SET` | `CounterUpdate` | `Void` | 父 Worker |
+| `REMOVE` | `String` | `Void` | 父 Worker |
 
 只有 `BUSY` 表示请求尚未进入业务处理器。收到 `FAILURE` 或发生超时后，发送端不能据此认定操作可以安全重试。
 

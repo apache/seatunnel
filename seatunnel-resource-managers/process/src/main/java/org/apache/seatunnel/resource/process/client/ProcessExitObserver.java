@@ -27,8 +27,8 @@ import java.util.function.Supplier;
 
 /** Resolves OS termination even when registration of the primary exit callback fails. */
 @Slf4j
-final class ProcessExit {
-    private ProcessExit() {}
+final class ProcessExitObserver {
+    private ProcessExitObserver() {}
 
     /**
      * Observe OS exit from launch onwards, including a failed bootstrap before registration. A
@@ -37,13 +37,13 @@ final class ProcessExit {
     static CompletableFuture<Void> observe(Process process) {
         CompletableFuture<Void> exit = new CompletableFuture<>();
         Runnable poll = () -> checkExit(process, exit);
-        Runnable useHandle = () -> observe(() -> process.toHandle().onExit(), exit, poll);
-        observe(process::onExit, exit, useHandle);
+        Runnable useHandle = () -> register(() -> process.toHandle().onExit(), exit, poll);
+        register(process::onExit, exit, useHandle);
         return exit;
     }
 
     /** Registration can fail immediately or the OS can fail to deliver the exit event. */
-    private static void observe(
+    private static void register(
             Supplier<CompletionStage<?>> register,
             CompletableFuture<Void> exit,
             Runnable fallback) {

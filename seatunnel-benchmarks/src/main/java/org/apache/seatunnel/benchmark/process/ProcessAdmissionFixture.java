@@ -20,15 +20,17 @@ package org.apache.seatunnel.benchmark.process;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.resource.process.SeaTunnelProcessWorker;
-import org.apache.seatunnel.resource.process.admission.SamplingTrigger;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
+import org.apache.seatunnel.resource.process.monitor.WorkerLoadSampler;
 
+import java.io.IOException;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Constructor;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Benchmark-only access to the package-private admission decision. Model already observed jobs
@@ -54,7 +56,7 @@ public final class ProcessAdmissionFixture {
         nextJob = activeJobs + 1L;
         try {
             accept = prepareAdmission(config, activeJobs);
-        } catch (ReflectiveOperationException e) {
+        } catch (ReflectiveOperationException | IOException e) {
             throw new IllegalStateException("Cannot prepare worker admission benchmark", e);
         }
         admitNewJob();
@@ -63,13 +65,13 @@ public final class ProcessAdmissionFixture {
 
     /** Resolve internal types once. The timed method invokes a bound (long, int) decision. */
     private MethodHandle prepareAdmission(EngineConfig config, int activeJobs)
-            throws ReflectiveOperationException {
+            throws ReflectiveOperationException, IOException {
         String prefix = SeaTunnelProcessWorker.class.getPackageName() + ".";
         Class<?> type = Class.forName(prefix + "ProcessAdmission");
         Constructor<?> constructor =
-                type.getDeclaredConstructor(EngineConfig.class, String.class, Object.class);
+                type.getDeclaredConstructor(EngineConfig.class, String.class, Optional.class);
         constructor.setAccessible(true);
-        Object admission = constructor.newInstance(config, "benchmark", this);
+        Object admission = constructor.newInstance(config, "benchmark", Optional.empty());
         Object settings =
                 ReflectionUtils.invoke(
                         admission, "settings", new Class<?>[] {int.class}, new Object[] {HEAP_MB});
@@ -93,7 +95,8 @@ public final class ProcessAdmissionFixture {
             ReflectionUtils.setField(job, "readyAt", System.nanoTime());
             jobs.put(id, job);
         }
-        ReflectionUtils.invoke(admission, "sample", SamplingTrigger.HEARTBEAT);
+        ReflectionUtils.invoke(
+                admission, "update", new WorkerLoadSampler(Optional.empty()).sample());
         return MethodHandles.lookup()
                 .unreflect(
                         ReflectionUtils.getDeclaredMethod(

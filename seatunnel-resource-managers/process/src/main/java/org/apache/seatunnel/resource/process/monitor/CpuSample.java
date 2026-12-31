@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process.admission;
+package org.apache.seatunnel.resource.process.monitor;
 
 import java.io.IOException;
 import java.nio.file.Files;

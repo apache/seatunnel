@@ -41,8 +41,7 @@ class ProcessConfigTest {
         config.setTimerFlushPoolSize(11);
         config.setStainTraceSampleRate(26);
         ProcessSpecification spec =
-                new ProcessSpecification(
-                        91L, 256, 2, 2000, Optional.empty(), IpcSettings.defaults());
+                new ProcessSpecification(91L, 256, 2, 2000, IpcSettings.defaults());
         for (Optional<Path> leaf :
                 List.of(Optional.<Path>empty(), Optional.of(Path.of("job-91")))) {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();

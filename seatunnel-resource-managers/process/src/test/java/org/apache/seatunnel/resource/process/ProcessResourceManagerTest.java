@@ -56,11 +56,12 @@ import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkRegisterOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.CloseIdleReaderOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
-import org.apache.seatunnel.resource.process.admission.SamplingTrigger;
+import org.apache.seatunnel.resource.process.client.ProcessLauncher;
 import org.apache.seatunnel.resource.process.client.ProcessWatch;
 import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
+import org.apache.seatunnel.resource.process.monitor.WorkerLoadSampler;
 import org.apache.seatunnel.resource.process.task.TaskCommands;
 import org.apache.seatunnel.resource.process.task.TaskOperationRouting;
 import org.apache.seatunnel.resource.process.task.message.TaskMetricsReport;
@@ -80,6 +81,7 @@ import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuil
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.properties.ClusterProperty;
 
+import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -87,6 +89,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
@@ -354,7 +357,7 @@ class ProcessResourceManagerTest {
         config.setSlotNum(2);
         ResourceManagerDriver<TaskExecutorProcess> driver = mock(ResourceManagerDriver.class);
         try (ProcessResourceManager manager =
-                new ProcessResourceManager(server, driver, event -> {})) {
+                new ProcessResourceManager(server, driver, Optional.empty(), event -> {})) {
             manager.init();
             ProcessSlotService slots =
                     new ProcessSlotService(
@@ -420,7 +423,7 @@ class ProcessResourceManagerTest {
         server.getSeaTunnelConfig().getEngineConfig().setJobProcessMaxSlots(2);
         WorkerProfile profile = new WorkerProfile();
         try (ProcessResourceManager manager =
-                new ProcessResourceManager(server, driver, event -> {})) {
+                new ProcessResourceManager(server, driver, Optional.empty(), event -> {})) {
             manager.init();
             assertTrue(manager.reserveSlot(1, "old"));
             manager.describe(profile);
@@ -453,7 +456,7 @@ class ProcessResourceManagerTest {
         WorkerProfile profile = new WorkerProfile();
         try (ProcessResourceManager manager =
                 new ProcessResourceManager(
-                        server, mock(ResourceManagerDriver.class), event -> {})) {
+                        server, mock(ResourceManagerDriver.class), Optional.empty(), event -> {})) {
             manager.init();
             manager.describe(profile);
             long available = Long.parseLong(profile.processSummary().get("remainingMemoryBytes"));
@@ -490,11 +493,11 @@ class ProcessResourceManagerTest {
     }
 
     @Test
-    void ipcBacklogPausesStartsAndOnlyTheCongestedJobUntilDrained() {
+    void ipcBacklogPausesStartsAndOnlyTheCongestedJobUntilDrained() throws IOException {
         EngineConfig config = new EngineConfig();
         config.setJobProcessLimit(3);
-        ProcessAdmission admission = new ProcessAdmission(config, "worker", new Object());
-        admission.sample(SamplingTrigger.HEARTBEAT);
+        ProcessAdmission admission = new ProcessAdmission(config, "worker", Optional.empty());
+        admission.update(new WorkerLoadSampler(Optional.empty()).sample());
         int heap = config.getJobProcessHeapMb();
         JobAllocation slow = new JobAllocation(1, 0, null, null, heap, admission.settings(heap));
         JobAllocation healthy = new JobAllocation(2, 0, null, null, heap, admission.settings(heap));
@@ -527,7 +530,7 @@ class ProcessResourceManagerTest {
         config.setJobProcessMaxConcurrentStarts(1);
         WorkerProfile profile = new WorkerProfile();
         try (ProcessResourceManager manager =
-                new ProcessResourceManager(server, driver, event -> {})) {
+                new ProcessResourceManager(server, driver, Optional.empty(), event -> {})) {
             manager.init();
             assertTrue(manager.reserveSlot(1, "first"));
             assertTrue(manager.reserveSlot(1, "second"));
@@ -558,7 +561,7 @@ class ProcessResourceManagerTest {
         SeaTunnelServer server = workerServer();
         BlockingQueue<TaskExecutionState> events = new LinkedBlockingQueue<>();
         try (ProcessResourceManager manager =
-                new ProcessResourceManager(server, driver, events::add)) {
+                new ProcessResourceManager(server, driver, Optional.empty(), events::add)) {
             manager.init();
             TaskGroupImmutableInformation info = deployment(1);
             assertTrue(manager.reserveSlot(info.getJobId(), "first"));
@@ -850,8 +853,15 @@ class ProcessResourceManagerTest {
         when(node.getSerializationService()).thenReturn(serializer);
         BlockingQueue<TaskExecutionState> events = new LinkedBlockingQueue<>();
         ProcessResourceManagerDriver driver =
-                spy(new ProcessResourceManagerDriver(config.getEngineConfig(), serializer, 5801));
-        ProcessResourceManager manager = new ProcessResourceManager(server, driver, events::add);
+                spy(
+                        new ProcessResourceManagerDriver(
+                                new ProcessLauncher(
+                                        config.getEngineConfig(),
+                                        serializer,
+                                        5801,
+                                        Optional.empty())));
+        ProcessResourceManager manager =
+                new ProcessResourceManager(server, driver, Optional.empty(), events::add);
         WorkerTaskExecutionService tasks = new WorkerTaskExecutionService(server, manager);
         try {
             manager.init();

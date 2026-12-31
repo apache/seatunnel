@@ -18,118 +18,124 @@
 package org.apache.seatunnel.resource.process.admission;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
-import org.apache.seatunnel.resource.process.client.JobProcessCgroup;
-import org.apache.seatunnel.resource.process.config.JobHeap;
+import org.apache.seatunnel.resource.process.config.AdmissionSettings;
+import org.apache.seatunnel.resource.process.monitor.WorkerLoadSnapshot;
+import org.apache.seatunnel.resource.process.monitor.WorkerLoadSnapshot.Memory;
 
 import org.junit.jupiter.api.Test;
 
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WorkerLoadProtectionTest {
+    private static final long FREE = 1536L << 20;
+
     @Test
-    void pressureRecoversOnlyAfterHealthySamplesAndPendingMemoryIsCharged() {
-        EngineConfig config = new EngineConfig();
-        config.setJobProcessLimit(8);
-        config.setJobProcessTotalCpuMillis(2000);
-        config.setJobProcessTotalMemoryMb(3072);
-        config.setJobProcessMemoryMb(1024);
-        config.setJobProcessCpuMillis(1000);
-        assertEquals(2, ProcessCapacity.processLimit(config));
-        config.setJobProcessTotalMemoryMb(1023);
-        assertThrows(IllegalArgumentException.class, () -> ProcessCapacity.processLimit(config));
-        config.setJobProcessTotalMemoryMb(3072);
-        WorkerLoadProtection gate = new WorkerLoadProtection(config);
+    void cpuPressureRecoversOnlyAfterConsecutiveHealthyHeartbeats() {
+        WorkerLoadProtection gate =
+                new WorkerLoadProtection(AdmissionSettings.resolve(new EngineConfig()));
         assertNotNull(gate.busy());
-        long available = 1536L * 1024 * 1024;
         for (int i = 0; i < 3; i++) {
-            gate.update(.9, .2, .4, .5, false, available, Map.of());
+            gate.update(sample(.9, .2, .4, .5, 0));
         }
         assertEquals("CPU load", gate.busy());
         for (int i = 0; i < 5; i++) {
-            gate.update(.2, .2, .4, .5, false, available, Map.of());
+            gate.update(sample(.2, .2, .4, .5, 0));
         }
-        assertNotNull(gate.busy());
-        gate.update(.2, .2, .4, .5, false, available, Map.of());
+        gate.refreshMemory(memory(FREE, .2));
+        assertEquals("CPU load", gate.busy());
+        gate.update(sample(.2, .2, .4, .5, 0));
         assertNull(gate.busy());
-        assertEquals(available, gate.availableBytes());
-        assertEquals(1024L << 20, gate.pendingBytes(192, 0, null));
-        Path leaf = Path.of("job");
-        gate.update(.2, .2, .4, .5, false, available, Map.of(leaf, 512L << 20));
-        assertEquals(512L << 20, gate.pendingBytes(192, 0, leaf));
-        gate.update(.2, .2, .95, .5, false, available, Map.of());
+        assertEquals(FREE, gate.availableBytes());
+    }
+
+    @Test
+    void launchCheckCanOnlyTightenUnboundedHeadroomUntilTheNextHeartbeat() {
+        WorkerLoadProtection gate =
+                new WorkerLoadProtection(AdmissionSettings.resolve(new EngineConfig()));
+        gate.update(sample(.2, .2, .4, .5, 0));
+        long started = gate.sampledAt();
+        gate.refreshMemory(memory(FREE / 2, .6));
+        gate.refreshMemory(memory(FREE, .3));
+        assertEquals(FREE / 2, gate.availableBytes());
+        assertEquals(started, gate.sampledAt());
+        gate.refreshMemory(memory(FREE, .99));
+        gate.refreshMemory(memory(FREE, .3));
+        assertEquals("system memory", gate.busy());
+        assertTrue(gate.availableBytes() < 0);
+        gate.update(sample(.2, .2, .4, .5, 0));
+        assertEquals(FREE, gate.availableBytes());
+    }
+
+    @Test
+    void freshMemoryCannotReplaceAFailedOrExpiredHeartbeat() {
+        AdmissionSettings settings = AdmissionSettings.resolve(new EngineConfig());
+        WorkerLoadProtection gate = new WorkerLoadProtection(settings);
+        gate.update(
+                new WorkerLoadSnapshot(
+                        System.nanoTime() - settings.maxAgeNanos() - 1,
+                        .2,
+                        .2,
+                        .5,
+                        0,
+                        memory(FREE, .4)));
+        gate.refreshMemory(memory(FREE, .1));
+        assertEquals("load sample missing or stale", gate.busy());
+        assertNull(gate.systemLoad());
+        assertTrue(gate.availableBytes() < 0);
+        gate.update(sample(.2, .2, .4, .5, 0));
+        gate.invalidate();
+        gate.refreshMemory(memory(FREE, .1));
+        assertEquals(-1, gate.sampleAgeMillis());
+        assertNotNull(gate.busy());
+        gate.update(sample(.2, .2, .4, .5, 0));
+        assertNull(gate.busy());
+        assertNotNull(gate.systemLoad());
+    }
+
+    @Test
+    void diskAndMemoryPressurePauseImmediately() {
+        WorkerLoadProtection gate =
+                new WorkerLoadProtection(AdmissionSettings.resolve(new EngineConfig()));
+        gate.update(sample(.2, .2, .4, .99, 0));
+        assertEquals("disk usage", gate.busy());
+        assertTrue(gate.availableBytes() < 0);
+        gate.update(sample(.2, .2, .95, .5, 0));
         assertEquals("system memory", gate.busy());
         assertTrue(gate.availableBytes() < 0);
     }
 
     @Test
-    void startupChargeNeedsASampleTakenAfterTheFirstSuccessfulDeployment() {
-        EngineConfig config = new EngineConfig();
-        config.setJobProcessMaxHeapMb(16384);
-        config.setWorkerLoadMinAvailableMemoryMb(256);
-        WorkerLoadProtection gate = new WorkerLoadProtection(config);
-        gate.update(.2, .2, .4, .5, false, 4096L << 20, Map.of());
-        long deployed = System.nanoTime();
-        assertEquals(3840L << 20, gate.availableBytes());
-        assertEquals(2048L << 20, gate.pendingBytes(2048, 0, null));
-        assertEquals(2048L << 20, gate.pendingBytes(2048, deployed, null));
-        gate.update(.2, .2, .4, .5, false, 2048L << 20, Map.of());
-        assertEquals(0, gate.pendingBytes(2048, deployed, null));
-        assertEquals(1792L << 20, gate.availableBytes());
-        assertEquals(512L << 20, gate.pendingBytes(512, 0, null));
-    }
-
-    @Test
-    void customProtectionCountsRequireConsecutiveSamplesAndGcPausesImmediately() {
+    void gcRestartsRecoveryAndHeapPressureRequiresConsecutiveSamples() {
         EngineConfig config = new EngineConfig();
         config.setWorkerLoadOverloadSamples(2);
         config.setWorkerLoadRecoverySamples(2);
-        WorkerLoadProtection gate = new WorkerLoadProtection(config);
-        long available = 2048L << 20;
-        gate.update(.2, .95, .4, .5, false, available, Map.of());
+        AdmissionSettings settings = AdmissionSettings.resolve(config);
+        WorkerLoadProtection gate = new WorkerLoadProtection(settings);
+        gate.update(sample(.2, .95, .4, .5, 0));
         assertNull(gate.busy());
-        gate.update(.2, .95, .4, .5, false, available, Map.of());
+        gate.update(sample(.2, .95, .4, .5, 0));
         assertEquals("worker heap", gate.busy());
-        gate.update(.2, .2, .4, .5, false, available, Map.of());
-        gate.update(.2, .2, .4, .5, true, available, Map.of());
+        gate.update(sample(.2, .2, .4, .5, 0));
+        gate.update(sample(.2, .2, .4, .5, settings.maxGcMillis()));
         assertEquals("worker GC", gate.busy());
-        gate.update(.2, .2, .4, .5, false, available, Map.of());
+        gate.update(sample(.2, .2, .4, .5, 0));
         assertNotNull(gate.busy());
-        gate.update(.2, .2, .4, .5, false, available, Map.of());
+        gate.update(sample(.2, .2, .4, .5, 0));
         assertNull(gate.busy());
-        config.setWorkerLoadMaxSampleAgeMs(config.getWorkerLoadSampleIntervalMs());
-        assertThrows(IllegalArgumentException.class, () -> ProcessCapacity.processLimit(config));
-        config.setWorkerLoadMaxSampleAgeMs(30000);
-        config.setWorkerLoadMaxIpcByteUsage(Double.NaN);
-        assertThrows(IllegalArgumentException.class, () -> ProcessCapacity.processLimit(config));
     }
 
-    @Test
-    void jobHeapRespectsWorkerAndCgroupLimitsWithoutChangingDefaults() {
-        EngineConfig config = new EngineConfig();
+    private static WorkerLoadSnapshot sample(
+            double cpu, double heap, double used, double disk, long gc) {
+        return new WorkerLoadSnapshot(System.nanoTime(), cpu, heap, disk, gc, memory(FREE, used));
+    }
 
-        assertEquals(512, JobHeap.resolve(config, 0));
-        assertEquals(192, JobHeap.resolve(config, 192));
-        assertThrows(IllegalArgumentException.class, () -> JobHeap.resolve(config, 513));
-        config.setJobProcessMaxHeapMb(1024);
-        assertEquals(1024, JobHeap.resolve(config, 1024));
-        assertEquals(512, JobHeap.resolve(config, 0));
-        for (int value : List.of(-1, 1025)) {
-            assertThrows(IllegalArgumentException.class, () -> JobHeap.resolve(config, value));
-        }
-        config.setJobProcessLimit(1);
-        config.setJobProcessCpuMillis(500);
-        config.setJobProcessCgroupRoot("/sys/fs/cgroup/jobs");
-        config.setJobProcessMemoryMb(1024);
-        assertThrows(IllegalArgumentException.class, () -> JobProcessCgroup.from(config));
-        config.setJobProcessMaxHeapMb(256);
-        assertThrows(IllegalArgumentException.class, config::jobProcessHeapLimitMb);
+    private static Memory memory(long available, double used) {
+        return new Memory(available, used, List.of(), Map.of());
     }
 }

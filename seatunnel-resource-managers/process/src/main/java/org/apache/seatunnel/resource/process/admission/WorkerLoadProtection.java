@@ -17,241 +17,134 @@
 
 package org.apache.seatunnel.resource.process.admission;
 
-import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
+import org.apache.seatunnel.resource.process.cgroup.JobProcessCgroup;
+import org.apache.seatunnel.resource.process.config.AdmissionSettings;
+import org.apache.seatunnel.resource.process.monitor.WorkerLoadSnapshot;
+import org.apache.seatunnel.resource.process.monitor.WorkerLoadSnapshot.Memory;
 
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.IOException;
-import java.nio.file.Path;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Worker-local pressure gate. Heartbeat sampling may block on the OS, so allocation and lease
- * handlers consult only the last immutable sample. This gate never stops an existing process.
+ * Decides whether worker pressure pauses new allocations. The allocation monitor guards all state,
+ * including the memory reading used by the next capacity calculation.
  */
 @Slf4j
 public final class WorkerLoadProtection {
-
-    private static final long MIB = 1024L * 1024;
-    private final long maxAge;
-
-    private final EngineConfig config;
-    private final WorkerLoadSampler sampler;
-    private final long perProcess;
-    private volatile LoadSample latest;
-    // An OS read may span a grant. Publish under the same short monitor as admission so
-    // headroom and per-leaf credits always come from the same sampling round.
-    private final Object publicationLock;
-    // Only the sampler changes the hysteresis counters.
+    private final AdmissionSettings settings;
+    private long sampledAt;
+    private double cpu;
+    private Memory memory;
+    private long available;
     private int high;
     private int low;
     private String pressure;
-    private boolean sampleFailed;
+    private boolean memoryExhausted;
+    private boolean diskExhausted;
 
-    WorkerLoadProtection(EngineConfig config) {
-        this(config, new Object());
+    public WorkerLoadProtection(AdmissionSettings settings) {
+        this.settings = settings;
     }
 
-    public WorkerLoadProtection(EngineConfig config, Object publicationLock) {
-        this.publicationLock = publicationLock;
-        this.config = config;
-        this.sampler = new WorkerLoadSampler(config);
-        this.maxAge = TimeUnit.MILLISECONDS.toNanos(config.getWorkerLoadMaxSampleAgeMs());
-        this.perProcess = config.getJobProcessMemoryMb() * MIB;
-    }
-
-    /** Charge the full cgroup limit or the actual child heap when running without a cgroup. */
-    public long reservationBytes(int heapMb) {
-        return perProcess == 0 ? heapMb * MIB : perProcess;
-    }
-
-    /** Serialize the deltas across sampling rounds. No OS access holds the allocation lock. */
-    public synchronized void sample(Map<Long, Path> leaves, SamplingTrigger trigger) {
-        try {
-            WorkerLoadSampler.Reading reading = sampler.read(leaves, trigger);
-            if (trigger == SamplingTrigger.HEARTBEAT) {
-                update(
-                        reading.cpu,
-                        reading.heap,
-                        reading.used,
-                        reading.disk,
-                        reading.gcPressure,
-                        reading.available,
-                        reading.usage,
-                        reading.startedAt);
-                sampleFailed = false;
-            } else {
-                refreshMemory(reading, trigger);
-            }
-        } catch (IOException | RuntimeException ex) {
-            if (!sampleFailed) {
-                log.warn("Pausing new worker allocations: cannot sample load", ex);
-            }
-            sampleFailed = true;
-            high = 0;
-            synchronized (publicationLock) {
-                latest = null;
-            }
-            low = 0;
-        }
-    }
-
-    /** A pre-fork memory check must never renew or clear a stale or unhealthy heartbeat. */
-    private void refreshMemory(WorkerLoadSampler.Reading reading, SamplingTrigger trigger) {
-        synchronized (publicationLock) {
-            LoadSample previous = latest;
-            if (previous == null) {
-                return;
-            }
-            long available = reading.available;
-            // Without a cgroup only a full heartbeat or a confirmed exit can replenish capacity.
-            if (trigger == SamplingTrigger.LAUNCH && perProcess == 0) {
-                available = Math.min(available, previous.available);
-            }
-            boolean exhausted = reading.used > config.getWorkerLoadMaxSystemMemoryUsage();
-            latest =
-                    new LoadSample(
-                            previous.timestamp,
-                            exhausted ? "system memory" : previous.reason,
-                            exhausted || previous.unsafeToStart,
-                            available,
-                            reading.usage,
-                            previous.cpu,
-                            reading.used);
-        }
-    }
-
-    // A sample started before the deployment acknowledgement can still contain pre-launch
-    // free memory, even if it was published after the acknowledgement.
-    public boolean observed(long readyAt) {
-        LoadSample view = latest;
-        return view != null && view.timestamp - readyAt >= 0;
-    }
-
-    public long sampleAgeMillis() {
-        LoadSample view = latest;
-        return view == null
-                ? -1
-                : TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - view.timestamp);
-    }
-
-    /**
-     * Memory exhaustion is immediate. Consecutive hot CPU/heap samples pause admission and healthy
-     * samples below the lower thresholds restore it. GC time is per sample interval.
-     */
-    void update(
-            double cpu,
-            double heap,
-            double used,
-            double disk,
-            boolean gcPressure,
-            long available,
-            Map<Path, Long> usage) {
-        update(
-                cpu,
-                heap,
-                used,
-                disk,
-                gcPressure,
-                available - config.getWorkerLoadMinAvailableMemoryMb() * MIB,
-                usage,
-                System.nanoTime());
-    }
-
-    private void update(
-            double cpu,
-            double heap,
-            double used,
-            double disk,
-            boolean gcPressure,
-            long available,
-            Map<Path, Long> usage,
-            long startedAt) {
-        double cpuLimit = config.getWorkerLoadMaxSystemCpuUsage();
-        double heapLimit = config.getWorkerLoadMaxJvmHeapUsage();
-        double memoryLimit = config.getWorkerLoadMaxSystemMemoryUsage();
-        double diskLimit = config.getWorkerLoadMaxDiskUsage();
-        boolean hot = cpu > cpuLimit || heap > heapLimit;
+    /** Only a full heartbeat advances the overload and recovery counters. */
+    public void update(WorkerLoadSnapshot sample) {
+        sampledAt = sample.startedAt();
+        memory = sample.memory();
+        available = ProcessCapacity.headroom(settings, memory);
+        cpu = sample.cpu();
+        memoryExhausted = memory.used() > settings.memoryLimit();
+        diskExhausted = sample.disk() > settings.diskLimit();
+        boolean gcPressure = sample.gcMillis() >= settings.maxGcMillis();
+        boolean hot = cpu > settings.cpuLimit() || sample.heap() > settings.heapLimit();
         boolean cool =
-                cpu < lower(cpuLimit, .10)
-                        && heap < lower(heapLimit, .10)
-                        && used < lower(memoryLimit, .10)
-                        && disk < lower(diskLimit, .05)
+                cpu < lower(settings.cpuLimit(), .10)
+                        && sample.heap() < lower(settings.heapLimit(), .10)
+                        && memory.used() < lower(settings.memoryLimit(), .10)
+                        && sample.disk() < lower(settings.diskLimit(), .05)
                         && !gcPressure;
         high = hot ? high + 1 : 0;
         low = cool ? low + 1 : 0;
         String previous = pressure;
-        if (used > memoryLimit) {
+        if (memoryExhausted) {
             pressure = "system memory";
-        } else if (disk > diskLimit) {
+        } else if (diskExhausted) {
             pressure = "disk usage";
         } else if (gcPressure) {
             pressure = "worker GC";
-        } else if (high >= config.getWorkerLoadOverloadSamples()) {
-            pressure = cpu > cpuLimit ? "CPU load" : "worker heap";
-        } else if (low >= config.getWorkerLoadRecoverySamples()) {
+        } else if (high >= settings.overloadSamples()) {
+            pressure = cpu > settings.cpuLimit() ? "CPU load" : "worker heap";
+        } else if (low >= settings.recoverySamples()) {
             pressure = null;
         }
         if (!Objects.equals(previous, pressure)) {
             log.info("Worker load protection: {} -> {}", previous, pressure);
         }
-        synchronized (publicationLock) {
-            latest =
-                    new LoadSample(
-                            startedAt,
-                            pressure,
-                            used > memoryLimit || disk > diskLimit,
-                            available,
-                            usage,
-                            cpu,
-                            used);
+    }
+
+    /**
+     * A launch check cannot renew a stale heartbeat or clear a pause. Without per-generation
+     * measurements, only a full sample may replenish the available memory.
+     */
+    public void refreshMemory(Memory reading) {
+        if (memory == null) {
+            return;
         }
+        memory = reading;
+        long headroom = ProcessCapacity.headroom(settings, reading);
+        available = settings.processMemoryMb() == 0 ? Math.min(available, headroom) : headroom;
+        memoryExhausted |= reading.used() > settings.memoryLimit();
+    }
+
+    /** Discard the failed sample and require a full heartbeat before admitting work again. */
+    public void invalidate() {
+        memory = null;
+        high = 0;
+        low = 0;
     }
 
     private static double lower(double threshold, double margin) {
         return Math.max(threshold / 2, threshold - margin);
     }
 
+    private boolean stale() {
+        return memory == null || System.nanoTime() - sampledAt > settings.maxAgeNanos();
+    }
+
+    public long sampledAt() {
+        return sampledAt;
+    }
+
+    public long sampleAgeMillis() {
+        return memory == null ? -1 : TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - sampledAt);
+    }
+
     public SystemLoadInfo systemLoad() {
-        LoadSample view = latest;
-        return view == null || System.nanoTime() - view.timestamp > maxAge
-                ? null
-                : new SystemLoadInfo(view.used, view.cpu);
+        return stale() ? null : new SystemLoadInfo(memory.used(), cpu);
     }
 
     public String busy() {
-        LoadSample view = latest;
-        if (view == null || System.nanoTime() - view.timestamp > maxAge) {
+        if (stale()) {
             return "load sample missing or stale";
         }
-        return view.available < 0 ? "minimum available memory" : view.reason;
-    }
-
-    /** Available bytes before outstanding grants. Never use stale samples to authorize a launch. */
-    public long availableBytes() {
-        LoadSample view = latest;
-        return view == null || view.unsafeToStart || System.nanoTime() - view.timestamp > maxAge
-                ? -1
-                : view.available;
-    }
-
-    /** A fresh sample already includes running JVMs. For cgroups reserve the unused portion too. */
-    public long pendingBytes(int heapMb, long readyAt, Path leaf) {
-        if (perProcess > 0) {
-            return perProcess - usage(leaf);
+        if (available < 0) {
+            return "minimum available memory";
         }
-        return readyAt == 0 || !observed(readyAt) ? reservationBytes(heapMb) : 0;
+        return memoryExhausted ? "system memory" : pressure;
     }
 
-    public long usage(Path leaf) {
-        LoadSample view = latest;
-        return view == null || leaf == null ? 0 : view.usage.getOrDefault(leaf, 0L);
+    public long availableBytes() {
+        return stale() || memoryExhausted || diskExhausted ? -1 : available;
     }
 
-    public boolean full(Path leaf) {
-        return usage(leaf) > perProcess * config.getWorkerLoadMaxSystemMemoryUsage();
+    public long usageBytes(JobProcessCgroup group) {
+        return memory == null ? 0 : memory.usageBytes(group);
+    }
+
+    public boolean full(JobProcessCgroup group) {
+        return usageBytes(group)
+                > ((long) settings.processMemoryMb() << 20) * settings.memoryLimit();
     }
 }

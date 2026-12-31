@@ -51,7 +51,7 @@ While both reservations are in use, the master skips worker 1 for job C. Jobs A 
 
 `JobMaster` reads `job.process.heap.mb` from the submitted job. It includes the requested heap in sequenced slot requests to process workers. Thread workers keep their original request format. If the job omits the heap, the worker supplies its `job-process-heap-mb` default. The worker enforces its `job-process-max-heap-mb` ceiling and fixes the heap for the lifetime of the allocation.
 
-`WorkerProfile` reports available starts and remaining bytes separately. A worker with too little memory for another default JVM can still fit a smaller request. The master checks both fixed and dynamic slots against the latest profile. `ProcessAdmission` makes the final decision on the worker.
+`WorkerProfile` reports available starts and remaining bytes separately. A worker with too little memory for another default JVM can still fit a smaller request. The master checks both fixed and dynamic slots against the latest profile. At startup, `AdmissionSettings` validates the configuration and applies the tightest process, CPU and memory limits. For each decision, `ProcessCapacity` calculates remaining permits and bytes. `ProcessAdmission` checks that capacity against process state, worker pressure and IPC backlog.
 
 | Stage | Worker decision |
 | --- | --- |
@@ -60,11 +60,15 @@ While both reservations are in use, the master skips worker 1 for job C. Jobs A 
 | More slots for this job | Reuse the allocation with the same heap. Check the per-job slot limit, process health, cgroup usage and channel pressure. |
 | Last slot released | Retain the reservation while finished tasks still need callbacks. For a running JVM, reclaim capacity after exit. |
 
-Without a job cgroup, a 2 GiB request under a 16 GiB ceiling reserves 2 GiB until a sample taken after the first successful deployment reflects the running JVM. With a cgroup, the worker reserves the full per-process memory limit and deducts usage already counted in the sample.
+Without a job cgroup, a 2 GiB request under a 16 GiB ceiling reserves 2 GiB until a full sample that started after the first successful deployment reflects the running JVM. With a cgroup, the worker reserves the full per-process memory limit and deducts usage already counted in the sample.
 
 ### Load protection
 
-`WorkerLoadProtection` samples the OS and cgroups outside the allocation lock. Missing or stale samples, memory or disk pressure, and excessive GC time pause grants immediately. CPU and worker heap pressure require consecutive high samples. Recovery requires consecutive healthy samples below lower thresholds. This pauses new grants while running tasks continue.
+`WorkerLoadSampler` reads OS, JVM and cgroup metrics outside the allocation lock. `ProcessResourceManager` publishes one `WorkerLoadSnapshot` under the lock so slot requests and worker profiles use free memory and process usage from the same sampling round.
+
+The pre-fork check refreshes only memory. It preserves the heartbeat timestamp, CPU and GC intervals, and recovery count. Only jobs already approved for launch count against this check. If free memory drops, pending grants cannot block each other.
+
+`WorkerLoadProtection` decides when to pause and resume admission. Missing or stale samples, memory or disk pressure, and excessive GC time pause grants immediately. CPU and worker heap pressure require consecutive high samples. Recovery requires consecutive healthy samples below lower thresholds. This pauses new grants while running tasks continue.
 
 When a channel reaches its pending request or byte usage threshold, the worker stops admitting new jobs and granting more slots to the affected job. Other healthy jobs can reuse their JVMs. The worker reports the reason, sample age, reserved IPC bytes, actual byte counts and pending requests in `processAdmission`.
 
@@ -101,7 +105,7 @@ Parent worker (cluster member)
        │    ├─ JobAllocation           Track slots, execution IDs and retained task contexts
        │    └─ ProcessResourceManagerDriver
        │         ├─ ProcessLauncher    Start the child and pass task settings
-       │         └─ ProcessWatch       Observe OS exits and check IPC leases
+       │         └─ ProcessWatch       Handle exit notifications and check IPC leases
        └─ TaskIpcAdapter               Route existing operations to the target task
             │
             │ JobProcessChannel ↕ local bidirectional IPC
@@ -190,7 +194,8 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 ```
 
 - **Duplicate deployments** reuse the result for the same execution ID. Cancellation, cleanup and terminal reports check that ID. Exit notifications identify the exact process instance.
-- **ProcessWatch** observes OS exit events and checks leases renewed by the child over IPC. The parent terminates a child whose lease expires. The driver reports unexpected exits through `onWorkerTerminated`. Only unfinished groups in that process are affected.
+- **Process exit** is tracked by `ProcessExitObserver` from launch. If `Process.onExit()` fails, it tries `ProcessHandle.onExit()` before falling back to polling. A failed callback never releases capacity. `ProcessWatch` checks IPC leases and reports unexpected exits to the driver. Only unfinished groups in that JVM are affected.
+- **Cgroup cleanup** belongs to the worker's `CgroupManager`. Each launch gets a separate `JobProcessCgroup`. Usage and exit notifications from an old generation cannot affect a replacement with the same job ID. Failed cleanup pauses admission until a heartbeat retries successfully. A restarted worker waits for previous generations to exit.
 - **Recovery** remains with the master. It uses the retry policy and available checkpoints to decide when to redeploy. Recovery requests slots again.
 - **Worker shutdown** cancels outstanding requests, releases known processes, stops the watch and drains late launches. A child that loses its parent exits on IPC disconnect or lease renewal failure.
 - **Restore concurrency** depends on the effective IPC message limit. `TaskRestoreLimiter` grants one permit per four maximum-sized messages that fit in the child heap, bounded to 1–8 permits. Tasks wait in INIT before requesting state. Success, failure or cancellation releases the permit. Enumerators and committers initialize independently.
@@ -285,18 +290,29 @@ Parent worker receives reply              ▼
 
 ### Request and response types
 
-The sender and the handler share an `IpcCommand<T, R>` from `TaskCommands`. Each command encodes and decodes its own fields. Handlers receive typed values and `IpcPromise<R>` checks the result before completing the call. Forwarded Hazelcast operations determine their own result type at runtime.
+`IpcMessage` assigns fixed V1 codes and local dispatch lanes. The sender and the handler share an `IpcCommand<T, R>` from `TaskCommands`. Each command encodes and decodes its own fields. Handlers receive typed values and `IpcPromise<R>` checks the result before completing the call. Forwarded Hazelcast operations determine their own result type at runtime.
 
 | Command | Request | Response | Receiver |
 | --- | --- | --- | --- |
+| `READY` | `Long` | `Long` | Child JVM |
+| `SHUTDOWN` | `Void` | `Void` | Child JVM |
 | `DEPLOY` | `TaskGroupImmutableInformation` | `TaskDeployState` | Child JVM |
 | `CANCEL`, `CLEAN` | `TaskAttemptId` | `Void` | Child JVM |
+| `INVOKE`, `CHECKPOINT_CALLBACK` | `OperationCall` | `Object` | Child JVM |
+| `MASTER`, `CHECKPOINT_MASTER` | `TracingOperation` | `Object` | Parent worker |
+| `MEMBER` | `OperationCall` | `Object` | Parent worker |
 | `STATUS` | `TaskStatusReport` | `Void` | Parent worker |
-| `REPORT` | `TaskMetricsReport` | `Void` | Parent worker |
-| `FINAL_METRICS` | `TaskMetricsReport` | `Void` | Parent worker |
+| `EVENT` | `Event` | `Void` | Parent worker |
+| `REPORT`, `FINAL_METRICS` | `TaskMetricsReport` | `Void` | Parent worker |
 | `FINAL_BARRIER` | `FinalBarrierRequest` | `Boolean` | Parent worker |
 | `ENDED` | `TaskGroupLocation` | `Boolean` | Parent worker |
 | `LEASE` | `Void` | `Boolean` | Parent worker |
+| `METRICS` | `TaskLocation` | `SeaTunnelMetricsContext` | Parent worker |
+| `INITIALIZE` | `CounterUpdate` | `Boolean` | Parent worker |
+| `GET` | `String` | `Long` | Parent worker |
+| `ADD` | `CounterUpdate` | `Long` | Parent worker |
+| `SET` | `CounterUpdate` | `Void` | Parent worker |
+| `REMOVE` | `String` | `Void` | Parent worker |
 
 Only `BUSY` guarantees that the application handler never started. Neither a `FAILURE` reply nor a timeout establishes that an operation is safe to retry.
 

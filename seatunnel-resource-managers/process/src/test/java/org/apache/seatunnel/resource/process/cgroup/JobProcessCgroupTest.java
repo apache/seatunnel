@@ -15,9 +15,11 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.resource.process.client;
+package org.apache.seatunnel.resource.process.cgroup;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.resource.process.client.ProcessLauncher;
+import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.config.ProcessSpecification;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 
@@ -51,21 +53,21 @@ class JobProcessCgroupTest {
         config.setJobProcessCpuMillis(500);
         config.setJobProcessHeapMb(192);
         config.setJobProcessMemoryMb(512);
-        JobProcessCgroup groups = JobProcessCgroup.from(config).orElseThrow();
+        CgroupManager groups = CgroupManager.from(config).orElseThrow();
         ProcessSpecification spec =
                 new ProcessSpecification(
                         31L,
                         192,
                         1,
                         15000L,
-                        Optional.of(groups),
                         IpcSettings.resolve(
                                 config, Runtime.getRuntime().maxMemory(), 1, 192L << 20));
         InternalSerializationService serializer =
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
         try {
-            TaskExecutorProcess child = new ProcessLauncher(config, serializer, 5801).launch(spec);
-            Path leaf = groups.snapshot().get(31L);
+            TaskExecutorProcess child =
+                    new ProcessLauncher(config, serializer, 5801, Optional.of(groups)).launch(spec);
+            Path leaf = groups.current(31L).path();
             try {
                 assertNotNull(leaf);
                 assertEquals("50000 100000", Files.readString(leaf.resolve("cpu.max")).trim());

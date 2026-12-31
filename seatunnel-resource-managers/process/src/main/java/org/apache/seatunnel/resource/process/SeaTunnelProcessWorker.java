@@ -22,8 +22,12 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.resource.process.cgroup.CgroupManager;
+import org.apache.seatunnel.resource.process.client.ProcessLauncher;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
+
+import java.util.Optional;
 
 /**
  * Parent member for process execution. Only the worker services change. A combined member retains
@@ -45,15 +49,18 @@ public final class SeaTunnelProcessWorker extends SeaTunnelServer {
     @Override
     protected TaskExecutionService createTaskExecutionService() {
         EngineConfig config = getSeaTunnelConfig().getEngineConfig();
-        ProcessResourceManagerDriver driver =
-                new ProcessResourceManagerDriver(
+        Optional<CgroupManager> groups = CgroupManager.from(config);
+        ProcessLauncher launcher =
+                new ProcessLauncher(
                         config,
                         (InternalSerializationService) getNodeEngine().getSerializationService(),
-                        getNodeEngine().getThisAddress().getPort());
+                        getNodeEngine().getThisAddress().getPort(),
+                        groups);
         manager =
                 new ProcessResourceManager(
                         this,
-                        driver,
+                        new ProcessResourceManagerDriver(launcher),
+                        groups,
                         state ->
                                 getTaskExecutionService()
                                         .notifyTaskStatusToMaster(

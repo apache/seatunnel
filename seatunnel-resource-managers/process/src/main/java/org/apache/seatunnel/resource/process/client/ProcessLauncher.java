@@ -21,6 +21,8 @@ import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.resource.process.cgroup.CgroupManager;
+import org.apache.seatunnel.resource.process.cgroup.JobProcessCgroup;
 import org.apache.seatunnel.resource.process.config.ProcessConfig;
 import org.apache.seatunnel.resource.process.config.ProcessSpecification;
 import org.apache.seatunnel.resource.process.ipc.transport.JobProcessReplies;
@@ -40,9 +42,14 @@ public final class ProcessLauncher {
     private final EngineConfig config;
     private final InternalSerializationService serializer;
     private final int workerPort;
+    private final Optional<CgroupManager> groups;
 
     public ProcessLauncher(
-            EngineConfig config, InternalSerializationService serializer, int workerPort) {
+            EngineConfig config,
+            InternalSerializationService serializer,
+            int workerPort,
+            Optional<CgroupManager> groups) {
+        this.groups = groups;
         this.config = config;
         this.serializer = serializer;
         this.workerPort = workerPort;
@@ -52,17 +59,17 @@ public final class ProcessLauncher {
      * Starts one dedicated process and prepares its return channel before sending task settings.
      * Bootstrap failure terminates the child before control returns to the driver.
      *
-     * @param spec job identity, heap, lease deadline and optional delegated cgroup
+     * @param spec job identity, heap, lease deadline and IPC settings
      * @return unbound process handle ready for watch registration
      * @throws IOException if process creation or bootstrap fails
      */
     public TaskExecutorProcess launch(ProcessSpecification spec) throws IOException {
         ProcessBuilder builder = command(spec);
-        Optional<JobProcessCgroup> groups = spec.getGroups();
-        Optional<Path> leaf =
+        Optional<JobProcessCgroup> group =
                 groups.isPresent()
                         ? Optional.of(groups.get().prepare(spec.getJobId()))
                         : Optional.empty();
+        Optional<Path> leaf = group.map(JobProcessCgroup::path);
         Process process;
         try {
             process =
@@ -70,15 +77,18 @@ public final class ProcessLauncher {
                             ? JobProcessReplies.start(builder, leaf.get())
                             : JobProcessReplies.start(builder);
         } catch (IOException | RuntimeException | Error failure) {
-            groups.ifPresent(group -> group.release(spec.getJobId(), leaf.orElseThrow()));
+            group.ifPresent(JobProcessCgroup::close);
             throw failure;
         }
 
         // Arm observation before writing the bootstrap. Only a confirmed exit can release the leaf.
-        CompletableFuture<Void> terminated = ProcessExit.observe(process);
-        if (groups.isPresent()) {
+        CompletableFuture<Void> terminated = ProcessExitObserver.observe(process);
+        if (group.isPresent()) {
+            // Never block the OS process reaper while descendants leave the cgroup.
             terminated =
-                    groups.get().releaseOnExit(spec.getJobId(), leaf.orElseThrow(), terminated);
+                    new CompletableFuture<>(
+                            terminated.thenRunAsync(
+                                    group.get()::close, CompletableFuture.EXECUTOR));
         }
         try {
             SupplierWithException<InputStream, IOException> replies =

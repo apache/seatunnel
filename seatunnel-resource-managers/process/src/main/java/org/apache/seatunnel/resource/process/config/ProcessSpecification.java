@@ -18,13 +18,10 @@
 package org.apache.seatunnel.resource.process.config;
 
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
-import org.apache.seatunnel.resource.process.client.JobProcessCgroup;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
-
-import java.util.Optional;
 
 /** Resources for one job JVM. The parent owns scheduling and the delegated cgroup subtree. */
 @Getter
@@ -33,20 +30,13 @@ public final class ProcessSpecification extends WorkerSpecification {
     private final long jobId;
     private final IpcSettings ipc;
     private final long haltMillis;
-    private final Optional<JobProcessCgroup> groups;
 
     public ProcessSpecification(
-            long jobId,
-            int heapMb,
-            int slots,
-            long haltMillis,
-            Optional<JobProcessCgroup> groups,
-            IpcSettings ipc) {
+            long jobId, int heapMb, int slots, long haltMillis, IpcSettings ipc) {
 
         super(heapMb, Runtime.getRuntime().availableProcessors(), Math.max(1, slots));
         this.jobId = jobId;
         this.ipc = ipc;
         this.haltMillis = haltMillis;
-        this.groups = groups;
     }
 }

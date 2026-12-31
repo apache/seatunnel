@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.resource.process;
 
-import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceEventHandler;
@@ -26,8 +25,6 @@ import org.apache.seatunnel.resource.process.client.ProcessLauncher;
 import org.apache.seatunnel.resource.process.client.ProcessWatch;
 import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.config.ProcessSpecification;
-
-import com.hazelcast.internal.serialization.InternalSerializationService;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -55,9 +52,8 @@ final class ProcessResourceManagerDriver implements ResourceManagerDriver<TaskEx
 
     private boolean closed;
 
-    ProcessResourceManagerDriver(
-            EngineConfig config, InternalSerializationService serializer, int workerPort) {
-        this.launcher = new ProcessLauncher(config, serializer, workerPort);
+    ProcessResourceManagerDriver(ProcessLauncher launcher) {
+        this.launcher = launcher;
     }
 
     /**

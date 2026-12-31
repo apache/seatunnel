@@ -17,80 +17,69 @@
 
 package org.apache.seatunnel.resource.process.admission;
 
-import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.WorkerServerConfigOptions;
+import org.apache.seatunnel.resource.process.config.AdmissionSettings;
+import org.apache.seatunnel.resource.process.monitor.WorkerLoadSnapshot;
 
-/** Computes the cold-start budget independently of reuse by an already admitted job. */
-/** Remaining cold-start budget for one decision under the worker allocation lock. */
+/** One capacity calculation for a slot decision, a heartbeat or the last check before fork. */
 public final class ProcessCapacity {
     private final int processes;
+    private final long processBytes;
+    private final long requiredBytes;
+    private final long sampledAt;
     private int starts;
     private long remainingBytes;
-    private final long requiredBytes;
 
-    public ProcessCapacity(int processes, int starts, long remainingBytes, long requiredBytes) {
-        this.processes = processes;
-        this.starts = starts;
-        this.remainingBytes = remainingBytes;
-        this.requiredBytes = requiredBytes;
+    public ProcessCapacity(
+            AdmissionSettings settings,
+            int allocated,
+            int heapMb,
+            long sampledAt,
+            long availableBytes) {
+        this.processes = settings.processLimit() - allocated;
+        this.starts = settings.concurrentStarts();
+        this.processBytes = (long) settings.processMemoryMb() << 20;
+        this.requiredBytes = reservationBytes(heapMb);
+        this.sampledAt = sampledAt;
+        this.remainingBytes = availableBytes;
     }
 
-    /** Aggregate budgets use full per-process cgroup limits, never heap or free slot counts. */
-    public static int processLimit(EngineConfig config) {
-        int totalMemory = config.getJobProcessTotalMemoryMb();
-        int totalCpu = config.getJobProcessTotalCpuMillis();
-        int limit = config.getJobProcessLimit();
-        config.jobProcessHeapLimitMb();
-        if (config.getWorkerLoadSampleIntervalMs() <= 0
-                || config.getWorkerLoadMaxSampleAgeMs() <= config.getWorkerLoadSampleIntervalMs()
-                || config.getWorkerLoadMaxGcTimeMs() <= 0
-                || config.getWorkerLoadOverloadSamples() <= 0
-                || config.getWorkerLoadRecoverySamples() <= 0) {
-            throw new IllegalArgumentException(
-                    "worker-load-protection requires positive intervals and counts, with max-sample-age-ms greater than sample-interval-ms");
+    /**
+     * The free-memory reserve and the usage ceiling protect overlapping bytes in each container.
+     */
+    static long headroom(AdmissionSettings settings, WorkerLoadSnapshot.Memory memory) {
+        long reserve = settings.memoryReserveBytes();
+        long available = memory.availableBytes() - reserve;
+        for (WorkerLoadSnapshot.Limit limit : memory.limits()) {
+            long margin = limit.totalBytes() - (long) (settings.memoryLimit() * limit.totalBytes());
+            long free = limit.freeBytes();
+            available = Math.min(available, Math.min(free - reserve, Math.max(0, free - margin)));
         }
-        if (totalMemory < 0
-                || totalCpu < 0
-                || config.getJobProcessMaxConcurrentStarts() < 0
-                || config.getJobProcessMaxSlots() < 0
-                || config.getWorkerLoadMinAvailableMemoryMb() < 0) {
-            throw new IllegalArgumentException("Worker admission limits must not be negative");
-        }
-        if (totalMemory > 0) {
-            limit = Math.min(limit, totalMemory / Math.max(1, config.getJobProcessMemoryMb()));
-        }
-        if (totalCpu > 0) {
-            limit = Math.min(limit, totalCpu / Math.max(1, config.getJobProcessCpuMillis()));
-        }
-        if ((totalMemory > 0 || totalCpu > 0)
-                && (config.getJobProcessMemoryMb() <= 0
-                        || config.getJobProcessCpuMillis() <= 0
-                        || limit < 1)) {
-            throw new IllegalArgumentException(
-                    "Aggregate budgets require cgroup limits and room for at least one job process");
-        }
-        for (double value :
-                new double[] {
-                    config.getWorkerLoadMaxSystemCpuUsage(),
-                    config.getWorkerLoadMaxSystemMemoryUsage(),
-                    config.getWorkerLoadMaxJvmHeapUsage(),
-                    config.getWorkerLoadMaxDiskUsage(),
-                    config.getWorkerLoadMaxIpcPendingRatio(),
-                    config.getWorkerLoadMaxIpcByteUsage()
-                }) {
-            if (!(value > 0 && value <= 1)) {
-                throw new IllegalArgumentException("Worker load thresholds must be in (0, 1]");
-            }
-        }
-        return limit;
+        return available;
     }
 
-    /** Account for a grant exactly once, including those waiting for a JVM to become ready. */
-    public void reserve(long bytes, boolean starting) {
-        remainingBytes -= bytes;
-        if (starting) {
+    private long reservationBytes(int heapMb) {
+        return processBytes > 0 ? processBytes : (long) heapMb << 20;
+    }
+
+    /**
+     * A cgroup's measured usage has already reduced free memory. Reserve only the unused limit.
+     * Without a cgroup, charge the requested heap until a sample starts after the first deployment.
+     */
+    public void reserve(int heapMb, long readyAt, long usedBytes) {
+        if (readyAt == 0) {
             starts--;
         }
+        if (processBytes > 0) {
+            remainingBytes -= processBytes - Math.min(processBytes, usedBytes);
+        } else if (readyAt == 0 || sampledAt - readyAt < 0) {
+            remainingBytes -= reservationBytes(heapMb);
+        }
+    }
+
+    /** A granted job already owns its process and launch slots. Only memory needs rechecking. */
+    public boolean hasMemory() {
+        return remainingBytes >= requiredBytes;
     }
 
     public int availableStarts() {
@@ -114,7 +103,7 @@ public final class ProcessCapacity {
         if (starts <= 0) {
             return WorkerServerConfigOptions.JOB_PROCESS_MAX_CONCURRENT_STARTS.key();
         }
-        if (remainingBytes < requiredBytes) {
+        if (!hasMemory()) {
             return "insufficient memory";
         }
         return null;

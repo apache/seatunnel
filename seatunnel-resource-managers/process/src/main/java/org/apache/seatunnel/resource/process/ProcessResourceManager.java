@@ -18,6 +18,7 @@
 package org.apache.seatunnel.resource.process;
 
 import org.apache.seatunnel.common.utils.ExceptionUtils;
+import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
@@ -32,17 +33,19 @@ import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
-import org.apache.seatunnel.resource.process.admission.SamplingTrigger;
+import org.apache.seatunnel.resource.process.cgroup.CgroupManager;
 import org.apache.seatunnel.resource.process.client.TaskExecutorProcess;
 import org.apache.seatunnel.resource.process.config.JobHeap;
 import org.apache.seatunnel.resource.process.config.ProcessSpecification;
 import org.apache.seatunnel.resource.process.lease.WorkerOwnership;
+import org.apache.seatunnel.resource.process.monitor.WorkerLoadSampler;
 import org.apache.seatunnel.resource.process.worker.TaskIpcAdapter;
 
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
 import java.io.Serializable;
 import java.net.URL;
 import java.util.ArrayList;
@@ -50,6 +53,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -79,6 +83,9 @@ final class ProcessResourceManager
     private final TaskGroupReports reports;
     private final ResourceManagerDriver<TaskExecutorProcess> driver;
     private final ProcessAdmission admission;
+    private final Optional<CgroupManager> groups;
+    private final WorkerLoadSampler sampler;
+    private boolean sampleFailed;
     private final AtomicBoolean sampling = new AtomicBoolean();
     private final WorkerOwnership ownership;
 
@@ -96,12 +103,16 @@ final class ProcessResourceManager
      *
      * @param server parent worker and owner of the connector package client
      * @param driver process driver whose lifecycle belongs to this manager
+     * @param groups optional worker subtree shared with the launcher and sampler
      * @param notifyMaster reports terminal states through the parent member
      */
     ProcessResourceManager(
             SeaTunnelServer server,
             ResourceManagerDriver<TaskExecutorProcess> driver,
+            Optional<CgroupManager> groups,
             Consumer<TaskExecutionState> notifyMaster) {
+        this.groups = groups;
+        this.sampler = new WorkerLoadSampler(groups);
         this.server = server;
         this.nodeEngine = server.getNodeEngine();
         this.engineConfig = server.getSeaTunnelConfig().getEngineConfig();
@@ -109,7 +120,7 @@ final class ProcessResourceManager
         this.driver = driver;
         int limit = engineConfig.getJobProcessLimit();
         String memberId = nodeEngine.getLocalMember().getUuid().toString();
-        this.admission = new ProcessAdmission(engineConfig, memberId, this);
+        this.admission = new ProcessAdmission(engineConfig, memberId, groups);
         this.ownership = new WorkerOwnership(server, admission::slowRenewal);
         this.mainThreadExecutor =
                 Executors.newSingleThreadScheduledExecutor(
@@ -138,7 +149,7 @@ final class ProcessResourceManager
                     ioExecutor,
                     () -> nodeEngine.getMasterAddress().toString());
             ownership.start(mainThreadExecutor);
-            admission.sample(SamplingTrigger.HEARTBEAT);
+            heartbeat();
             int interval = engineConfig.getWorkerLoadSampleIntervalMs();
             mainThreadExecutor.scheduleWithFixedDelay(
                     this::sampleLoad, interval, interval, TimeUnit.MILLISECONDS);
@@ -170,8 +181,7 @@ final class ProcessResourceManager
     /** Leave the event thread free to observe exits while the OS sampler is running. */
     private void sampleLoad() {
         if (sampling.compareAndSet(false, true)) {
-            CompletableFuture.runAsync(
-                            () -> admission.sample(SamplingTrigger.HEARTBEAT), ioExecutor)
+            CompletableFuture.runAsync(this::heartbeat, ioExecutor)
                     .whenComplete(
                             (unused, failure) -> {
                                 sampling.set(false);
@@ -182,9 +192,40 @@ final class ProcessResourceManager
         }
     }
 
+    private void heartbeat() {
+        groups.ifPresent(CgroupManager::retryCleanup);
+        sample(sampler::sample, admission::update);
+    }
+
+    /**
+     * Serialize blocking reads and their publication so an older reading cannot win a race with a
+     * launch. Slot requests take only the allocation monitor and never wait for OS I/O.
+     */
+    private <T> void sample(SupplierWithException<T, IOException> read, Consumer<T> publish) {
+        synchronized (sampler) {
+            T reading;
+            try {
+                reading = read.get();
+            } catch (IOException | RuntimeException failure) {
+                synchronized (this) {
+                    admission.invalidate();
+                }
+                if (!sampleFailed) {
+                    log.warn("Pausing new worker allocations: cannot sample load", failure);
+                }
+                sampleFailed = true;
+                return;
+            }
+            synchronized (this) {
+                publish.accept(reading);
+            }
+            sampleFailed = false;
+        }
+    }
+
     /** Recheck free memory outside the allocation lock. The grant already owns its channel. */
     private ProcessSpecification specification(JobAllocation job) {
-        admission.sample(SamplingTrigger.LAUNCH);
+        sample(sampler::sampleMemory, admission::refreshMemory);
         synchronized (this) {
             admission.approveLaunch(jobs, job);
         }
@@ -193,7 +234,6 @@ final class ProcessResourceManager
                 job.heapMb,
                 engineConfig.getSlotServiceConfig().getSlotNum(),
                 ownership.haltMillis(),
-                admission.groups(),
                 job.ipc);
     }
 
