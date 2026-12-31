@@ -157,9 +157,9 @@ public class CoordinatorService {
     /** One durable registration per job ID, shared across coordinator activations. */
     private IMap<Long, JobInfo> runningJobInfoIMap;
 
-    // The restore scan runs alongside submissions. A registration is visible before init
-    // creates the job state and places the new master in the pending queue.
-    private final Set<Long> initializingJobs = ConcurrentHashMap.newKeySet();
+    // A new registration is visible before init publishes the job state. A concurrent duplicate
+    // must not hide the previous master's registration from the one-time recovery scan.
+    private final Map<Long, Long> initializingRegistrations = new ConcurrentHashMap<>();
 
     /**
      * IMap key is one of jobId {@link
@@ -1224,7 +1224,9 @@ public class CoordinatorService {
 
     /** Waiting for workers may span a cleanup and a new submission of the same job ID. */
     void restoreScannedJob(long jobId, JobInfo scanned) {
-        if (initializingJobs.contains(jobId) || getJobMaster(jobId) != null) {
+        Long initializing = initializingRegistrations.get(jobId);
+        if ((initializing != null && initializing == scanned.getRegistrationId())
+                || getJobMaster(jobId) != null) {
             return;
         }
         JobInfo current = runningJobInfoIMap.get(jobId);
@@ -1671,14 +1673,18 @@ public class CoordinatorService {
         MDCExecutorService mdcExecutorService = MDCTracer.tracing(jobId, executorService);
         mdcExecutorService.submit(
                 () -> {
-                    if (!initializingJobs.add(jobId)) {
-                        jobSubmitFuture.completeExceptionally(
-                                new JobException("Job " + jobId + " is being initialized"));
-                        return;
-                    }
                     JobMaster jobMaster;
                     JobInfo submittedJobInfo = null;
+                    boolean publicationAttempted = false;
                     try {
+                        submittedJobInfo =
+                                newRegistration(
+                                        System.currentTimeMillis(), jobImmutableInformation);
+                        if (initializingRegistrations.putIfAbsent(
+                                        jobId, submittedJobInfo.getRegistrationId())
+                                != null) {
+                            throw new JobException("Job " + jobId + " is being initialized");
+                        }
                         JobImmutableInformation submittedJobImmutableInformation =
                                 deserializeJobImmutableInformation(jobImmutableInformation);
                         validateCheckpointRestoreSourceJobIsTerminal(
@@ -1724,11 +1730,8 @@ public class CoordinatorService {
                                             "The job id %s has already been submitted and is not starting with a savepoint.",
                                             jobId));
                         }
-                        submittedJobInfo =
-                                newRegistration(
-                                        System.currentTimeMillis(), jobImmutableInformation);
-                        // Concurrent submits can both pass the local check before a master is
-                        // queued.
+                        // A failed distributed write may still have reached the owner.
+                        publicationAttempted = true;
                         if (runningJobInfoIMap.putIfAbsent(jobId, submittedJobInfo) != null) {
                             throw new JobException("Job " + jobId + " is already registered");
                         }
@@ -1738,7 +1741,7 @@ public class CoordinatorService {
                     } catch (Throwable e) {
                         // Only the failed registration can be withdrawn. Another submission may
                         // already own the pending queue entry or the running master.
-                        if (submittedJobInfo != null) {
+                        if (publicationAttempted) {
                             try {
                                 runningJobInfoIMap.remove(jobId, submittedJobInfo);
                             } catch (Exception cleanupFailure) {
@@ -1750,7 +1753,10 @@ public class CoordinatorService {
                         jobSubmitFuture.completeExceptionally(new JobException(errorMsg));
                         return;
                     } finally {
-                        initializingJobs.remove(jobId);
+                        if (submittedJobInfo != null) {
+                            initializingRegistrations.remove(
+                                    jobId, submittedJobInfo.getRegistrationId());
+                        }
                     }
                     // A caller observing success must already be able to resolve the master.
                     jobSubmitFuture.complete(null);

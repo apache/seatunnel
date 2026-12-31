@@ -42,6 +42,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import com.hazelcast.internal.nio.IOUtil;
@@ -143,6 +145,53 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
             states.remove(id);
             states.remove(pipeline);
             cleanup.remove(id);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void recoverySkipsOnlyTheRegistrationBeingInitialized(boolean duplicate) throws Exception {
+        CoordinatorService service = server.getCoordinatorService();
+        long jobId = System.currentTimeMillis();
+        IMap<Long, JobInfo> registrations =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> states =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        Data data = createJobData(jobId, false, "stream_fake_to_console.conf");
+        JobInfo original = service.newRegistration(jobId, data);
+        if (duplicate) {
+            registrations.put(jobId, original);
+            states.put(jobId, JobStatus.RUNNING);
+        }
+
+        // Run the scan after the map decides the winner, before the submitter sees the result.
+        IMap<Long, JobInfo> concurrent = Mockito.spy(registrations);
+        Mockito.doAnswer(
+                        call -> {
+                            JobInfo previous =
+                                    registrations.putIfAbsent(jobId, call.getArgument(1));
+                            service.restoreScannedJob(jobId, registrations.get(jobId));
+                            return previous;
+                        })
+                .when(concurrent)
+                .putIfAbsent(Mockito.eq(jobId), Mockito.any(JobInfo.class));
+        ReflectionUtils.setField(service, "runningJobInfoIMap", concurrent);
+        try {
+            var submission = service.submitJob(jobId, data, false);
+            if (duplicate) {
+                CompletionException rejected =
+                        Assertions.assertThrows(CompletionException.class, submission::join);
+                Assertions.assertTrue(
+                        rejected.getCause().getMessage().contains("already registered"));
+                Assertions.assertEquals(original, registrations.get(jobId));
+            } else {
+                submission.join();
+                Assertions.assertNotNull(registrations.get(jobId));
+            }
+            Assertions.assertNotNull(service.getJobMaster(jobId));
+        } finally {
+            ReflectionUtils.setField(service, "runningJobInfoIMap", registrations);
+            service.cancelJob(jobId).join();
         }
     }
 

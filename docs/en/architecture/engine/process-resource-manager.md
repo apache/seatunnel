@@ -198,7 +198,7 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 - **Failure cleanup** starts with a FAILING report. The parent preserves the first error and waits for a terminal report. If connector cleanup exceeds 30 seconds, the parent rejects the next lease renewal. It reclaims capacity after process exit and reports the original error.
 - **Reader snapshots** have a separate pool with the same permit count. The child acquires a permit before allocating state. Cancellation interrupts queued work. Running snapshots release their permits on exit.
 - **Final checkpoint handover** applies only to pipelines assigned at least one slot on a process worker. The master records the execution IDs, barrier timestamp and commit phase. Thread-only pipelines and regular checkpoints keep their existing paths. The child validates the barrier with its parent through `FINAL_BARRIER` before preparing a transaction. A new master can accept a confirmed checkpoint for the same executions and wait for delayed terminal reports. If the sink may have committed and the outcome is unknown, the job fails without an automatic retry. Check the external sink before restarting.
-- **Task startup during master failover** follows the original allocation. The new master checks for a persisted handover record for each pipeline. For thread-only pipelines, it keeps any `WAITING_RESTORE` and `READY_START` reports it receives while adopting slots. A running task group can still be waiting for the start notification.
+- **Task startup during master failover** follows the original allocation. A running task group may still be waiting for its start notification. The new master accepts `WAITING_RESTORE` and `READY_START` reports from thread tasks while adopting slots. If reading the handover record fails, it holds the latest report per task until a successful read confirms a thread-only pipeline. Newer reports take precedence. Process pipelines follow final checkpoint handover.
 - **Cancellation during master failover** retains `CANCELING`. The new master resumes cancellation and releases the existing slots without requesting another grant.
 - **Final metrics** cover just the completing group. They use the control lane before the terminal status. The parent ignores older samples for that execution and flushes the counters to the master before the job moves to history.
 - **Master takeover** uses the execution ID persisted by `PhysicalVertex`. Both thread and process workers include the execution ID in terminal reports. The parent worker retains each child terminal report until the master acknowledges it, even if the child has exited. A recovering master waits only for the matching execution. A delayed report cannot release a replacement's slot. With `WAIT`, a restoring job that already holds slots can resume behind a blocked request without changing the queue order.
@@ -221,6 +221,9 @@ The existing ID generator assigns a registration ID to each submission. The mast
 from `JobInfo` after a switch. Submissions in the same millisecond have different IDs while
 `initializationTimestamp` retains the wall time. Delayed cleanup checks the registration and
 blocks replacement of the same job ID until the previous state has been removed.
+
+The recovery scan skips a registration still being initialized locally. A concurrent submission
+with the same job ID has a different registration ID, so it cannot hide the original job from recovery.
 
 New slot sequences bind grants to the worker member UUID even when an address is reused.
 Renewal also checks the deployment ID and phase. A retained callback cannot renew a running
