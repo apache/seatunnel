@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.resource.process.worker.executor;
 
+import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.protocol.IpcFrameHeader;
 
 import org.junit.jupiter.api.Assertions;
@@ -65,6 +67,23 @@ class TaskRestoreLimiterTest {
         second.completeExceptionally(new IllegalStateException("restore failed"));
         assertTrue(limiter.tryAcquire(CompletableFuture.completedFuture(null)));
         assertTrue(limiter.tryAcquire(new CompletableFuture<>()));
+    }
+
+    @Test
+    void capacityUsesTheResolvedFrameSizeOnSmallHeaps() {
+        EngineConfig config = new EngineConfig();
+        long heap = 192L << 20;
+        IpcSettings defaults = IpcSettings.resolve(config, 1L << 30, 1, heap);
+        TaskRestoreLimiter two = new TaskRestoreLimiter(heap, defaults.maxMessageBytes());
+        assertTrue(two.tryAcquire(new CompletableFuture<>()));
+        assertTrue(two.tryAcquire(new CompletableFuture<>()));
+        assertFalse(two.tryAcquire(new CompletableFuture<>()));
+
+        config.getJobProcessIpcConfig().setControlInflightMb(16);
+        IpcSettings largerFrames = IpcSettings.resolve(config, 1L << 30, 1, heap);
+        TaskRestoreLimiter one = new TaskRestoreLimiter(heap, largerFrames.maxMessageBytes());
+        assertTrue(one.tryAcquire(new CompletableFuture<>()));
+        assertFalse(one.tryAcquire(new CompletableFuture<>()));
     }
 
     @Test

@@ -940,7 +940,7 @@ public class JobCheckpointIsolationIT {
                 RESTORING_READERS,
                 count(events(NEIGHBOUR_PROBE), CheckpointIsolationProbeLog.RESTORED));
         if (processLimit > 0) {
-            // At 192 MiB only one restore may hold state. Every writer must return before
+            // The replacement has one restore permit. Every writer must return before
             // another writer enters, even when all 33 data tasks are deployed together.
             int restoring = 0;
             for (Event event : events(NEIGHBOUR_PROBE)) {
@@ -1260,6 +1260,11 @@ public class JobCheckpointIsolationIT {
         if (processLimit > 0) {
             worker.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
             worker.getEngineConfig().setJobProcessLimit(processLimit);
+            if (parallel) {
+                // A 192 MiB child normally fits two restores. Give checkpoint frames more of
+                // the IPC budget so eight maximum frames no longer fit and only one can restore.
+                worker.getEngineConfig().getJobProcessIpcConfig().setControlInflightMb(16);
+            }
         }
         return SeaTunnelServerStarter.createWorkerHazelcastInstance(worker);
     }
