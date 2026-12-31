@@ -191,6 +191,13 @@ public class DeploymentFailureRetryIT {
                                                 JobStatus.RUNNING,
                                                 status,
                                                 "the recovered job must be RUNNING");
+                                        // The master can show an older slot count until the next
+                                        // worker heartbeat, so wait for both slots here.
+                                        Assertions.assertEquals(
+                                                PIPELINE_SLOTS,
+                                                assigned,
+                                                "the master does not show both fixed slots of the"
+                                                        + " recovered pipeline");
                                     });
 
                     log.warn(
