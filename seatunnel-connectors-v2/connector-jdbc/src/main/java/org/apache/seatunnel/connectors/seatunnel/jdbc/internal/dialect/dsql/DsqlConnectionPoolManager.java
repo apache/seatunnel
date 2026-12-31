@@ -137,6 +137,23 @@ public class DsqlConnectionPoolManager {
         return connectionMap.remove(index);
     }
 
+    public void evictConnection(int index) {
+        Connection removed = connectionMap.remove(index);
+        if (removed == null) {
+            return;
+        }
+        try {
+            connectionPool.evictConnection(removed);
+        } catch (Exception e) {
+            log.debug("Failed to evict an unusable DSQL connection from the pool", e);
+        }
+        try {
+            removed.close();
+        } catch (SQLException e) {
+            log.debug("Failed to close an unusable DSQL connection, discarding it anyway", e);
+        }
+    }
+
     public String getPoolName() {
         return connectionPool.getPoolName();
     }

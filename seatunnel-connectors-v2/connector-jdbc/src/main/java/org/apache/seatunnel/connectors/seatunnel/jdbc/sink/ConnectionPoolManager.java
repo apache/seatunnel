@@ -81,7 +81,7 @@ public class ConnectionPoolManager {
                     if (cached != null) {
                         logReplacement(i);
                     }
-                    closeQuietly(cached);
+                    evictAndCloseQuietly(cached);
                     try {
                         return connectionPool.getConnection();
                     } catch (SQLException e) {
@@ -156,6 +156,18 @@ public class ConnectionPoolManager {
         return configured > 0 ? configured : DEFAULT_VALIDATION_TIMEOUT_MILLIS;
     }
 
+    private void evictAndCloseQuietly(Connection connection) {
+        if (connection == null) {
+            return;
+        }
+        try {
+            connectionPool.evictConnection(connection);
+        } catch (Exception e) {
+            log.debug("Failed to evict an unusable connection from the pool", e);
+        }
+        closeQuietly(connection);
+    }
+
     private void closeQuietly(Connection connection) {
         if (connection == null) {
             return;
@@ -165,6 +177,15 @@ public class ConnectionPoolManager {
         } catch (SQLException e) {
             log.debug("Failed to close an unusable connection, discarding it anyway", e);
         }
+    }
+
+    /**
+     * Removes and evicts the cached connection for this queue index from HikariCP so that the next
+     * borrow does not re-acquire the same broken physical connection within HikariCP's alive-bypass
+     * window.
+     */
+    public void evictConnection(int index) {
+        evictAndCloseQuietly(connectionMap.remove(index));
     }
 
     /**

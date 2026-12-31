@@ -59,9 +59,10 @@ public class DdsqlJdbcConnectionPoolProviderProxy implements JdbcConnectionProvi
 
     @Override
     public void closeConnection() {
-        if (poolManager.containsConnection(queueIndex)) {
+        Connection removed = poolManager.remove(queueIndex);
+        if (removed != null) {
             try {
-                poolManager.remove(queueIndex).close();
+                removed.close();
             } catch (SQLException e) {
                 log.warn("JDBC connection close failed.", e);
             }
@@ -70,7 +71,7 @@ public class DdsqlJdbcConnectionPoolProviderProxy implements JdbcConnectionProvi
 
     @Override
     public Connection reestablishConnection() {
-        closeConnection();
+        poolManager.evictConnection(queueIndex);
         return getOrEstablishConnection();
     }
 }

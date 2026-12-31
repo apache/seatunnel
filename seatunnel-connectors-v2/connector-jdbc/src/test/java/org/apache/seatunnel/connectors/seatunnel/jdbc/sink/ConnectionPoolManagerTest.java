@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.jdbc.sink;
 
+import org.apache.seatunnel.shade.com.zaxxer.hikari.HikariConfig;
 import org.apache.seatunnel.shade.com.zaxxer.hikari.HikariDataSource;
 
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
@@ -26,9 +27,12 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.Simple
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import javax.sql.DataSource;
+
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -80,7 +84,8 @@ class ConnectionPoolManagerTest {
         Assertions.assertSame(fresh, manager.getConnection(0));
 
         verify(pool, times(2)).getConnection();
-        // The dead one is handed back rather than leaked.
+        // The dead one is evicted from the pool and closed rather than returned for reuse.
+        verify(pool, times(1)).evictConnection(stale);
         verify(stale, times(1)).close();
     }
 
@@ -256,5 +261,107 @@ class ConnectionPoolManagerTest {
         Assertions.assertNotNull(tableA);
         Assertions.assertSame(tableA, tableB);
         Assertions.assertNotSame(tableA, otherQueue);
+    }
+
+    @Test
+    void evictsCachedConnectionOnReestablish() throws SQLException {
+        Connection broken = mock(Connection.class);
+        when(broken.isClosed()).thenReturn(false);
+        when(broken.isValid(anyInt())).thenReturn(true);
+
+        Connection fresh = mock(Connection.class);
+        when(fresh.isClosed()).thenReturn(false);
+        when(fresh.isValid(anyInt())).thenReturn(true);
+
+        HikariDataSource pool = mock(HikariDataSource.class);
+        when(pool.getConnection()).thenReturn(broken, fresh);
+
+        ConnectionPoolManager manager = new ConnectionPoolManager(pool);
+        JdbcConnectionConfig config = JdbcConnectionConfig.builder().url("jdbc:test").build();
+        SimpleJdbcConnectionPoolProviderProxy proxy =
+                new SimpleJdbcConnectionPoolProviderProxy(manager, config, 0);
+
+        Assertions.assertSame(broken, proxy.getOrEstablishConnection());
+        Assertions.assertSame(fresh, proxy.reestablishConnection());
+
+        verify(pool, times(1)).evictConnection(broken);
+        verify(broken, times(1)).close();
+        verify(pool, times(2)).getConnection();
+    }
+
+    @Test
+    void reestablishWithRealHikariPoolDoesNotReborrowEvictedConnection() throws SQLException {
+        // With maximumPoolSize=1 and an immediate re-borrow inside HikariCP's 500ms
+        // aliveBypassWindowMs, a plain close() returns physical1 to the pool and getConnection()
+        // hands physical1 right back. Evicting it forces HikariCP to create physical2.
+        Connection physical1 = mockPhysicalConnection("conn-1", new AtomicBoolean(true));
+        Connection physical2 = mockPhysicalConnection("conn-2", new AtomicBoolean(true));
+
+        DataSource backingDataSource = mock(DataSource.class);
+        when(backingDataSource.getConnection()).thenReturn(physical1, physical2);
+
+        HikariConfig hikariConfig = new HikariConfig();
+        hikariConfig.setDataSource(backingDataSource);
+        hikariConfig.setMaximumPoolSize(1);
+        hikariConfig.setMinimumIdle(0);
+        hikariConfig.setInitializationFailTimeout(-1);
+        hikariConfig.setPoolName("test-evict-reestablish");
+
+        try (HikariDataSource pool = new HikariDataSource(hikariConfig)) {
+            ConnectionPoolManager manager = new ConnectionPoolManager(pool);
+            JdbcConnectionConfig config = JdbcConnectionConfig.builder().url("jdbc:test").build();
+            SimpleJdbcConnectionPoolProviderProxy proxy =
+                    new SimpleJdbcConnectionPoolProviderProxy(manager, config, 0);
+
+            Connection first = proxy.getOrEstablishConnection();
+            Assertions.assertEquals("conn-1", first.getSchema());
+
+            Connection second = proxy.reestablishConnection();
+            Assertions.assertEquals("conn-2", second.getSchema());
+            verify(backingDataSource, times(2)).getConnection();
+            verify(physical1, times(1)).close();
+        }
+    }
+
+    @Test
+    void staleConnectionWithRealHikariPoolIsEvictedAndReplaced() throws SQLException {
+        AtomicBoolean physical1Valid = new AtomicBoolean(true);
+        Connection physical1 = mockPhysicalConnection("conn-1", physical1Valid);
+        Connection physical2 = mockPhysicalConnection("conn-2", new AtomicBoolean(true));
+
+        DataSource backingDataSource = mock(DataSource.class);
+        when(backingDataSource.getConnection()).thenReturn(physical1, physical2);
+
+        HikariConfig hikariConfig = new HikariConfig();
+        hikariConfig.setDataSource(backingDataSource);
+        hikariConfig.setMaximumPoolSize(1);
+        hikariConfig.setMinimumIdle(0);
+        hikariConfig.setInitializationFailTimeout(-1);
+        hikariConfig.setPoolName("test-evict-stale");
+
+        try (HikariDataSource pool = new HikariDataSource(hikariConfig)) {
+            ConnectionPoolManager manager = new ConnectionPoolManager(pool);
+
+            Connection first = manager.getConnection(0);
+            Assertions.assertEquals("conn-1", first.getSchema());
+
+            // Simulate a silently dead connection whose isValid() starts returning false.
+            physical1Valid.set(false);
+
+            Connection second = manager.getConnection(0);
+            Assertions.assertEquals("conn-2", second.getSchema());
+            verify(backingDataSource, times(2)).getConnection();
+            verify(physical1, times(1)).close();
+        }
+    }
+
+    private static Connection mockPhysicalConnection(String id, AtomicBoolean valid)
+            throws SQLException {
+        Connection connection = mock(Connection.class);
+        when(connection.isClosed()).thenReturn(false);
+        when(connection.isValid(anyInt())).thenAnswer(invocation -> valid.get());
+        when(connection.getAutoCommit()).thenReturn(true);
+        when(connection.getSchema()).thenReturn(id);
+        return connection;
     }
 }
