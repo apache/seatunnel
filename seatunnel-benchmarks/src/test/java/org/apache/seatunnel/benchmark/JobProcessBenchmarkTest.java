@@ -57,6 +57,25 @@ class JobProcessBenchmarkTest {
     }
 
     @Test
+    void concurrentAcknowledgementsShareOneChannelAndReleaseTheWindow() throws Exception {
+        JobProcessIpcBenchmark.Acknowledgements batch =
+                new JobProcessIpcBenchmark.Acknowledgements();
+        batch.segmentKiB = 32;
+        batch.producers = 3;
+        batch.totalMiB = 1;
+        JobProcessIpcBenchmark benchmark = new JobProcessIpcBenchmark();
+        batch.setUp();
+        try {
+            batch.prepare();
+            long checksum = benchmark.concurrentTaskAcknowledgements(batch);
+            assertEquals(checksum, benchmark.concurrentTaskAcknowledgements(batch));
+            assertTrue(benchmark.leaseIdle(batch));
+        } finally {
+            batch.tearDown();
+        }
+    }
+
+    @Test
     void admissionKeepsTheSameNumberOfJobsBetweenCalls() {
         ProcessAdmissionFixture fixture = new ProcessAdmissionFixture(3);
         for (int i = 0; i < 3; i++) {

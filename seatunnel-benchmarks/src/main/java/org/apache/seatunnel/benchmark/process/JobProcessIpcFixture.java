@@ -126,10 +126,10 @@ public final class JobProcessIpcFixture implements AutoCloseable {
             expected = JobProcessIpcPeer.checksum(data);
             // Retain just one copy of the state in either trial.
             bytes = format == CheckpointFormat.BYTES ? data : null;
-            acknowledgement = format == CheckpointFormat.TASK_ACK ? taskAck(data) : null;
+            acknowledgement = format == CheckpointFormat.TASK_ACK ? taskAck(data, seed) : null;
         }
 
-        private static TaskAcknowledgeOperation taskAck(byte[] data) {
+        private static TaskAcknowledgeOperation taskAck(byte[] data, int task) {
             int blockSize = 64 * 1024;
             List<byte[]> blocks = new ArrayList<>();
             for (int offset = 0; offset < data.length; offset += blockSize) {
@@ -138,7 +138,7 @@ public final class JobProcessIpcFixture implements AutoCloseable {
                                 data, offset, Math.min(offset + blockSize, data.length)));
             }
             return new TaskAcknowledgeOperation(
-                    new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 0, 0),
+                    new TaskLocation(new TaskGroupLocation(1L, 1, task + 1L), 0, 0),
                     new CheckpointBarrier(1L, 0L, CheckpointType.CHECKPOINT_TYPE),
                     List.of(new ActionSubtaskState(new ActionStateKey("benchmark"), 0, blocks)));
         }

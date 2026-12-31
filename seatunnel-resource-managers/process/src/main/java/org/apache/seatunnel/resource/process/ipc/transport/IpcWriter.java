@@ -38,6 +38,9 @@ final class IpcWriter implements AutoCloseable {
     private Thread thread;
     private volatile boolean closed;
     private boolean lastWasRenewal;
+    // Count only replies in the ordinary FIFO. Large checkpoint segments can then skip the
+    // queue scan entirely while tasks are uploading requests in the same direction.
+    private int smallReplies;
 
     IpcWriter(OutputStream output, int capacity) {
         this.output = new DataOutputStream(output);
@@ -55,7 +58,14 @@ final class IpcWriter implements AutoCloseable {
             frame.written();
             throw new IOException("IPC writer is closed or overloaded");
         }
-        (frame.isRenewal() ? renewals : calls).addLast(frame);
+        if (frame.isRenewal()) {
+            renewals.addLast(frame);
+        } else {
+            calls.addLast(frame);
+            if (frame.isSmallReply()) {
+                smallReplies++;
+            }
+        }
         if (thread == null) {
             thread = new Thread(() -> drain(disconnect), "job-ipc-writer");
             thread.setDaemon(true);
@@ -73,7 +83,14 @@ final class IpcWriter implements AutoCloseable {
             return null;
         }
         lastWasRenewal = !renewals.isEmpty() && (!lastWasRenewal || calls.isEmpty());
-        return lastWasRenewal ? renewals.removeFirst() : calls.removeFirst();
+        if (lastWasRenewal) {
+            return renewals.removeFirst();
+        }
+        OutboundFrame frame = calls.removeFirst();
+        if (frame.isSmallReply()) {
+            smallReplies--;
+        }
+        return frame;
     }
 
     /** A reply is matched by ID and can unblock a peer waiting inside a nested call. */
@@ -81,11 +98,15 @@ final class IpcWriter implements AutoCloseable {
         if (!renewals.isEmpty()) {
             return renewals.removeFirst();
         }
+        if (smallReplies == 0) {
+            return null;
+        }
         Iterator<OutboundFrame> pending = calls.iterator();
         while (pending.hasNext()) {
             OutboundFrame frame = pending.next();
             if (frame.isSmallReply()) {
                 pending.remove();
+                smallReplies--;
                 return frame;
             }
         }
@@ -120,6 +141,7 @@ final class IpcWriter implements AutoCloseable {
         calls.forEach(OutboundFrame::written);
         renewals.forEach(OutboundFrame::written);
         calls.clear();
+        smallReplies = 0;
         renewals.clear();
         if (thread != null && thread != Thread.currentThread()) {
             thread.interrupt();

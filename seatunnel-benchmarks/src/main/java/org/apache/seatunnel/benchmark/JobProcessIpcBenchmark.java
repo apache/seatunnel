@@ -43,6 +43,12 @@ import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
 import org.openjdk.jmh.runner.options.VerboseMode;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -98,6 +104,64 @@ public class JobProcessIpcBenchmark extends BenchmarkBase {
         return checkpoint.ipc.checkpoint(checkpoint.payload);
     }
 
+    /** A sample covers a fixed amount of state, through the last reply on the shared pipe. */
+    @Benchmark
+    public long concurrentTaskAcknowledgements(Acknowledgements batch) throws Exception {
+        long checksum = 0;
+        for (Future<Long> reply : batch.senders.invokeAll(batch.calls)) {
+            checksum += reply.get();
+        }
+        return checksum;
+    }
+
+    @State(Scope.Benchmark)
+    public static class Acknowledgements extends Channel {
+        @Param({"1", "4", "8", "16"})
+        int producers;
+
+        @Param({"8", "48"})
+        int totalMiB;
+
+        private ExecutorService senders;
+        private final List<Callable<Long>> calls = new ArrayList<>();
+
+        @Override
+        CheckpointFormat format() {
+            return CheckpointFormat.TASK_ACK;
+        }
+
+        @Setup(Level.Trial)
+        public void prepare(BenchmarkParams params) {
+            if (params.getThreads() != 1) {
+                throw new IllegalArgumentException("Use -p producers to vary ACK concurrency");
+            }
+            prepare();
+        }
+
+        void prepare() {
+            int bytes = Math.multiplyExact(totalMiB, 1024 * 1024);
+            if (producers < 1 || producers > bytes) {
+                throw new IllegalArgumentException("Each producer needs at least one byte");
+            }
+            calls.clear();
+            for (int i = 0; i < producers; i++) {
+                int size = bytes / producers + (i < bytes % producers ? 1 : 0);
+                Payload payload = new Payload(size, i, format());
+                calls.add(() -> ipc.checkpoint(payload));
+            }
+            senders = Executors.newFixedThreadPool(producers);
+        }
+
+        @Override
+        @TearDown(Level.Trial)
+        public void tearDown() throws Exception {
+            if (senders != null) {
+                senders.shutdownNow();
+            }
+            super.tearDown();
+        }
+    }
+
     /** Use the same lease operation on an idle channel as a latency reference. */
     @Benchmark
     public boolean leaseIdle(Channel channel) throws Exception {
@@ -116,7 +180,7 @@ public class JobProcessIpcBenchmark extends BenchmarkBase {
     @State(Scope.Benchmark)
     public static class Channel {
         @Param({"64"})
-        private int segmentKiB;
+        int segmentKiB;
 
         JobProcessIpcFixture ipc;
 
