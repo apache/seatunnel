@@ -51,6 +51,8 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -809,6 +811,138 @@ public class CheckpointCoordinatorTest
         } finally {
             coordinator.cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
             executor.shutdownNow();
+        }
+    }
+
+    private static PendingCheckpoint pendingForReaders(
+            ActionState action, TaskLocation first, TaskLocation second) {
+        Map<Long, TaskStatistics> statistics = new HashMap<>();
+        CheckpointCoordinator.getPipelineTasks(Set.of(first, second))
+                .forEach(
+                        (id, parallelism) ->
+                                statistics.put(id, new TaskStatistics(id, parallelism)));
+        return new PendingCheckpoint(
+                1L,
+                1,
+                1L,
+                100L,
+                CheckpointType.CHECKPOINT_TYPE,
+                new HashSet<>(statistics.keySet()),
+                statistics,
+                Map.of(action.getStateKey(), action));
+    }
+
+    @Test
+    void parallelAcknowledgementsCountUniqueReportsAndActualBytes() {
+        TaskGroupLocation group = new TaskGroupLocation(1L, 1, 1);
+        TaskLocation first = new TaskLocation(group, 0, 0);
+        TaskLocation second = new TaskLocation(group, 0, 1);
+        ActionStateKey key = new ActionStateKey("reader");
+        ActionState action = new ActionState(key, 2);
+        PendingCheckpoint pending = pendingForReaders(action, first, second);
+
+        // Count more than Integer.MAX_VALUE bytes without allocating a multi-gigabyte payload.
+        ActionSubtaskState large =
+                new ActionSubtaskState(key, 1, Collections.nCopies(2048, new byte[1 << 20]));
+        pending.acknowledgeTask(second, List.of(large), SubtaskStatus.RUNNING);
+        pending.acknowledgeTask(
+                second,
+                List.of(new ActionSubtaskState(key, 1, List.of(new byte[3]))),
+                SubtaskStatus.RUNNING);
+        Assertions.assertEquals(2, pending.getTotalSubtasks());
+        Assertions.assertEquals(1, pending.getAcknowledgedSubtasks());
+        Assertions.assertFalse(pending.isFullyAcknowledged());
+
+        ActionSubtaskState small =
+                new ActionSubtaskState(key, 0, Arrays.asList(new byte[7], null, new byte[4]));
+        pending.acknowledgeTask(first, List.of(small), SubtaskStatus.RUNNING);
+        CompletedCheckpoint checkpoint = pending.getCompletableFuture().join();
+        Assertions.assertEquals(2, pending.getAcknowledgedSubtasks());
+        Assertions.assertEquals(List.of(small, large), action.getSubtaskStates());
+        TaskStatistics stats = checkpoint.getTaskStatistics().get(second.getTaskVertexId());
+        Assertions.assertEquals(1, stats.getSubtaskStats().get(0).getSubtaskIndex());
+        Assertions.assertEquals(
+                (1L << 31) + 11, CheckpointMonitorService.calculateStateSize(checkpoint));
+    }
+
+    @Test
+    void statisticsWithMultipleEntriesStillValidateEachIndex() {
+        TaskStatistics stats = new TaskStatistics(1L, 2);
+        SubtaskStatistics second = new SubtaskStatistics(1, 100, 17, SubtaskStatus.RUNNING);
+        Assertions.assertTrue(stats.reportSubtaskStatistics(second));
+        Assertions.assertSame(second, stats.getSubtaskStats().get(1));
+        Assertions.assertFalse(stats.reportSubtaskStatistics(second));
+        Assertions.assertFalse(
+                stats.reportSubtaskStatistics(
+                        new SubtaskStatistics(2, 101, 20, SubtaskStatus.RUNNING)));
+        Assertions.assertEquals(1, stats.getNumAcknowledgedSubtasks());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void lastAcknowledgementWaitsForStateButTimeoutCanStillWin(boolean timeout) throws Exception {
+        TaskGroupLocation group = new TaskGroupLocation(1L, 1, 1);
+        TaskLocation first = new TaskLocation(group, 0, 0);
+        TaskLocation second = new TaskLocation(group, 0, 1);
+        ActionStateKey key = new ActionStateKey("reader");
+        CountDownLatch writing = new CountDownLatch(1);
+        CompletableFuture<Void> release = new CompletableFuture<>();
+        ActionState action =
+                new ActionState(key, 2) {
+                    @Override
+                    public void reportState(int index, ActionSubtaskState state) {
+                        if (index == 0) {
+                            writing.countDown();
+                            release.orTimeout(20, TimeUnit.SECONDS).join();
+                        }
+                        super.reportState(index, state);
+                    }
+                };
+        PendingCheckpoint pending = pendingForReaders(action, first, second);
+        var result = pending.getCompletableFuture();
+        var callbackHeldLock = result.thenApply(checkpoint -> Thread.holdsLock(pending));
+        ExecutorService writers = Executors.newFixedThreadPool(2);
+        try {
+            ActionSubtaskState left = new ActionSubtaskState(key, 0, List.of(new byte[4]));
+            ActionSubtaskState right = new ActionSubtaskState(key, 1, List.of(new byte[5]));
+            Future<?> a =
+                    writers.submit(
+                            () ->
+                                    pending.acknowledgeTask(
+                                            first, List.of(left), SubtaskStatus.RUNNING));
+            Assertions.assertTrue(writing.await(5, TimeUnit.SECONDS));
+            CompletableFuture<Thread> started = new CompletableFuture<>();
+            Future<?> b =
+                    writers.submit(
+                            () -> {
+                                started.complete(Thread.currentThread());
+                                pending.acknowledgeTask(
+                                        second, List.of(right), SubtaskStatus.RUNNING);
+                            });
+            Thread writer = started.get(5, TimeUnit.SECONDS);
+            org.awaitility.Awaitility.await()
+                    .atMost(5, TimeUnit.SECONDS)
+                    .until(() -> b.isDone() || writer.getState() == Thread.State.BLOCKED);
+            Assertions.assertFalse(result.isDone());
+            Assertions.assertFalse(pending.isFullyAcknowledged());
+            if (timeout) {
+                pending.abortCheckpoint(CheckpointCloseReason.CHECKPOINT_EXPIRED, null);
+                Assertions.assertTrue(result.isCompletedExceptionally());
+            }
+            release.complete(null);
+            a.get(5, TimeUnit.SECONDS);
+            b.get(5, TimeUnit.SECONDS);
+            if (timeout) {
+                Assertions.assertTrue(result.isCompletedExceptionally());
+            } else {
+                Assertions.assertFalse(callbackHeldLock.get(5, TimeUnit.SECONDS));
+                Assertions.assertEquals(List.of(left, right), action.getSubtaskStates());
+                Assertions.assertEquals(2, pending.getAcknowledgedSubtasks());
+                Assertions.assertTrue(pending.isFullyAcknowledged());
+            }
+        } finally {
+            release.complete(null);
+            writers.shutdownNow();
         }
     }
 

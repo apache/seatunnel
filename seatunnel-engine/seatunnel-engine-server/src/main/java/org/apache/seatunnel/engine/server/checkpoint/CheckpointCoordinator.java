@@ -1161,7 +1161,7 @@ public class CheckpointCoordinator {
         return plan.getPipelineSubtasks().stream()
                 .filter(e -> !closedIdleTask.contains(e))
                 .map(TaskLocation::getTaskID)
-                .collect(Collectors.toCollection(CopyOnWriteArraySet::new));
+                .collect(Collectors.toCollection(HashSet::new));
     }
 
     private Map<ActionStateKey, ActionState> getActionStates() {

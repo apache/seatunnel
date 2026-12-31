@@ -50,6 +50,11 @@ public class TaskStatistics implements Serializable {
     boolean reportSubtaskStatistics(SubtaskStatistics subtask) {
         checkNotNull(subtask, "Subtask stats");
         int subtaskIndex = subtask.getSubtaskIndex();
+        // The coordinator keys each task vertex by an ID that already includes its parallel
+        // index. A single-entry bucket stores that report at zero, retaining its original index.
+        if (subtaskIndex > 0 && subtaskStats.size() == 1) {
+            subtaskIndex = 0;
+        }
 
         if (subtaskIndex < 0 || subtaskIndex >= subtaskStats.size()) {
             return false;

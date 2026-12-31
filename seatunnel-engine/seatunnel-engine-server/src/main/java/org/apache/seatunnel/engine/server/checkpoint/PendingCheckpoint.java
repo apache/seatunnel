@@ -31,10 +31,8 @@ import com.beust.jcommander.internal.Nullable;
 import lombok.Getter;
 import lombok.Setter;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ScheduledFuture;
 import java.util.function.BooleanSupplier;
@@ -51,7 +49,11 @@ public class PendingCheckpoint implements Checkpoint {
 
     private final CheckpointType checkpointType;
 
+    // The coordinator transfers this set to one checkpoint. Only ACK writers touch it.
     private final Set<Long> notYetAcknowledgedTasks;
+    private final int totalSubtasks;
+    private volatile int acknowledgedSubtasks;
+    private volatile boolean fullyAcknowledged;
 
     private final Map<Long, TaskStatistics> taskStatistics;
 
@@ -78,7 +80,11 @@ public class PendingCheckpoint implements Checkpoint {
         this.triggerTimestamp = triggerTimestamp;
         this.checkpointType = checkpointType;
         this.notYetAcknowledgedTasks = notYetAcknowledgedTasks;
+        this.fullyAcknowledged = notYetAcknowledgedTasks.isEmpty();
         this.taskStatistics = taskStatistics;
+        // Idle tasks may have statistics without owing an acknowledgement.
+        this.totalSubtasks =
+                taskStatistics.values().stream().mapToInt(TaskStatistics::getParallelism).sum();
         this.actionStates = actionStates;
         this.completableFuture = new CompletableFuture<>();
     }
@@ -148,37 +154,50 @@ public class PendingCheckpoint implements Checkpoint {
             List<ActionSubtaskState> states,
             SubtaskStatus subtaskStatus) {
         LOG.debug("acknowledgeTask states [{}]", states);
-        boolean exist = notYetAcknowledgedTasks.remove(taskLocation.getTaskID());
-        if (!exist) {
-            return;
-        }
-        TaskStatistics statistics = taskStatistics.get(taskLocation.getTaskVertexId());
-
-        long stateSize = 0;
-        for (ActionSubtaskState state : states) {
-            ActionState actionState = actionStates.get(state.getStateKey());
-            if (actionState == null) {
-                continue;
+        synchronized (this) {
+            Long taskId = taskLocation.getTaskID();
+            if (completableFuture.isDone() || !notYetAcknowledgedTasks.contains(taskId)) {
+                return;
             }
-            stateSize +=
-                    state.getState().stream().filter(Objects::nonNull).map(s -> s.length).count();
-            actionState.reportState(state.getIndex(), state);
-        }
-        statistics.reportSubtaskStatistics(
-                new SubtaskStatistics(
-                        taskLocation.getTaskIndex(),
-                        Instant.now().toEpochMilli(),
-                        stateSize,
-                        subtaskStatus));
 
-        if (isFullyAcknowledged()) {
-            LOG.debug("checkpoint is full ack!");
-            completableFuture.complete(toCompletedCheckpoint());
+            long stateSize = 0;
+            for (ActionSubtaskState state : states) {
+                ActionState actionState = actionStates.get(state.getStateKey());
+                if (actionState == null) {
+                    continue;
+                }
+                for (byte[] bytes : state.getState()) {
+                    if (bytes != null) {
+                        stateSize += bytes.length;
+                    }
+                }
+                actionState.reportState(state.getIndex(), state);
+            }
+            TaskStatistics statistics = taskStatistics.get(taskLocation.getTaskVertexId());
+            if (statistics.reportSubtaskStatistics(
+                    new SubtaskStatistics(
+                            taskLocation.getTaskIndex(),
+                            System.currentTimeMillis(),
+                            stateSize,
+                            subtaskStatus))) {
+                acknowledgedSubtasks++;
+            }
+
+            // Publish completion only after every participant's state and statistics are visible.
+            notYetAcknowledgedTasks.remove(taskId);
+            if (!notYetAcknowledgedTasks.isEmpty()) {
+                return;
+            }
+            fullyAcknowledged = true;
         }
+
+        // A completion callback may enter the coordinator or wait for task notifications.
+        LOG.debug("checkpoint is full ack!");
+        completableFuture.complete(toCompletedCheckpoint());
     }
 
     protected boolean isFullyAcknowledged() {
-        return notYetAcknowledgedTasks.isEmpty();
+        return fullyAcknowledged;
     }
 
     private CompletedCheckpoint toCompletedCheckpoint() {
@@ -222,12 +241,10 @@ public class PendingCheckpoint implements Checkpoint {
     }
 
     public int getAcknowledgedSubtasks() {
-        return taskStatistics.values().stream()
-                .mapToInt(TaskStatistics::getNumAcknowledgedSubtasks)
-                .sum();
+        return acknowledgedSubtasks;
     }
 
     public int getTotalSubtasks() {
-        return taskStatistics.values().stream().mapToInt(TaskStatistics::getParallelism).sum();
+        return totalSubtasks;
     }
 }
