@@ -260,11 +260,6 @@ source {
     }
     format = "json"
     content_field = "$.[*]"
-    json_field = {
-      id = "$.id"
-      name = "$.name"
-      visibility = "$.visibility"
-    }
     schema = {
       fields {
         id = int
@@ -275,6 +270,11 @@ source {
   }
 }
 ```
+
+> Note: `json_field` is ignored when `content_field` is configured — the reader applies
+> `content_field` first and parses the selected fragment with `schema`. Configure either
+> `content_field` or `json_field`, not both. The example above keeps `content_field` because
+> the project list is a top-level JSON array.
 
 ## Changelog
 

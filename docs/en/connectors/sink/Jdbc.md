@@ -315,10 +315,13 @@ If the `dialect` option is not set and no dialect matches the url, SeaTunnel use
 | IRIS      | Presto       | Highgo   |
 | DSQL      |              |          |
 | YashanDB  | CockroachDB  |          |
-| DuckDB    |              |          |
+| DuckDB    | Sybase       |          |
+| GoldenDB  | Generic      |          |
 ### database [string]
 
 The target database or catalog used in generated SQL mode. This option is required when `generate_sink_sql = true` and must not be combined with `query`.
+
+For Dameng, an instance exposes exactly one database and cannot create one, so `schema_save_mode` / `data_save_mode` accept either the instance database name or an existing schema name here. A name that matches neither still fails, because SeaTunnel cannot create a Dameng database. Schemas are resolved through the schema catalog (`ALL_OBJECTS` with `OBJECT_TYPE = 'SCH'`), so a schema created with `CREATE SCHEMA ... AUTHORIZATION ...` and owned by a different user is recognized even without a homonymous user. If the account cannot read the dynamic view `v$database`, the schema lookup still runs. When the value names a schema, the save-mode catalog operations (table existence check, create, truncate, drop) resolve a non-dotted `table` in that schema regardless of the connection user's current schema, matching the generated DML; an explicit `schema` option or a dotted `schema.table` still takes priority. Dameng cannot drop a database, so `dropDatabase` on an existing name fails with `UnsupportedOperationException`.
 
 ### multi_table_sink_replica [int]
 
@@ -433,6 +436,8 @@ When checkpointing is disabled, the transaction is committed after every success
 The field "field_ide" is used to identify whether the field needs to be converted to uppercase or lowercase when
 synchronizing from the source to the sink. "ORIGINAL" indicates no conversion is needed, "UPPERCASE" indicates
 conversion to uppercase, and "LOWERCASE" indicates conversion to lowercase.
+
+The conversion uses a locale-independent rule (`Locale.ROOT`), so it gives the same result on every worker, whatever its default locale. For example, "UPPERCASE" turns `user_id` into `USER_ID` on a worker with a Turkish default locale too.
 
 ### properties
 
@@ -649,6 +654,8 @@ Sorts standard primary-key upsert and delete entries in each flush by a determin
 
 Use `COPY ${table} FROM STDIN` statement to import data. Only drivers with `getCopyAPI()` method connections are supported.  e.g.: Postgresql driver `org.postgresql.Driver`.
 
+PostgreSQL COPY preserves supplementary Unicode characters, including emoji, across driver read chunks.
+
 NOTICE: `MAP`, `ARRAY`, `ROW` types are not supported.
 
 ### oracle_insert_mode [Enum]
@@ -661,7 +668,7 @@ When set to `APPEND_VALUES`, SeaTunnel adds the Oracle `APPEND_VALUES` hint to g
 INSERT /*+ APPEND_VALUES */ INTO ...
 ```
 
-This option is only supported for Oracle JDBC sink insert-only writes. It requires `generate_sink_sql = true`, `auto_commit = true`, no custom `query`, no `primary_keys`, `is_exactly_once = false`, and `support_upsert_by_insert_only = false`. Oracle sink still uses manual commit internally when writing data.
+This option is only supported for Oracle JDBC sink insert-only writes. It requires `generate_sink_sql = true`, `auto_commit = true`, no custom `query`, no `primary_keys`, `is_exactly_once = false`, `support_upsert_by_insert_only = false`, and `use_copy_statement = false` (copy statement rejects `APPEND_VALUES`). Oracle sink still uses manual commit internally when writing data.
 
 ### create_index [boolean]
 
@@ -1071,10 +1078,6 @@ sink {
 `dialect = "Dsql"` selects Amazon Aurora DSQL. Set `username` to the database role. The connector uses
 `access_key_id`, `secret_access_key`, and `region` to generate the IAM token it supplies as the JDBC password.
 Leave `is_exactly_once` at its default of `false` because Aurora DSQL does not support XA.
-
-### multi_table_sink_replica [int]
-
-The replica number of the multi-table sink writer. Must be at least 1. The default value is `1`.
 
 ## Troubleshooting
 

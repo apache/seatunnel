@@ -831,7 +831,7 @@ DAY_OF_MONTH(CREATED)
 
 ```DAY_OF_WEEK(dateAndTime) -> INT```
 
-Returns the day of the week (1-7) (Monday-Sunday), locale-specific.
+Returns the day of the week (1-7) (Monday-Sunday). The result is always ISO-based (Monday is 1, Sunday is 7) and does not depend on the system locale.
 
 Example:
 
@@ -849,9 +849,9 @@ DAY_OF_YEAR(CREATED)
 
 ### EXTRACT
 
-```EXTRACT(datetimeField FROM dateAndTime) -> INT | NUMERIC```
+```EXTRACT(datetimeField FROM dateAndTime) -> INT```
 
-Returns a value of the specific time unit from a date/time value. This method returns a numeric value with EPOCH field and an int for all other fields.
+Returns a value of the specific time unit from a date/time value. Every field, including EPOCH, is returned as an `INT`. Note that EPOCH seconds are truncated to a 32-bit integer, so timestamps after 2038-01-19 (UTC) overflow.
 
 The following are valid field names for EXTRACT:
 
@@ -864,14 +864,14 @@ The following are valid field names for EXTRACT:
 - `HOUR`: The hour field (0-23)
 - `ISODOW`: The day of the week as Monday (1) to Sunday (7), matching ISO 8601
 - `ISOYEAR`: The ISO 8601 week-numbering year
-- `MICROSECONDS`: The seconds field, including fractional parts, multiplied by 1,000,000
+- `MICROSECONDS`: The microseconds field within the current second (0-999999); whole seconds are not included
 - `MILLENNIUM`: The millennium; for interval values, the year field divided by 1000
-- `MILLISECONDS`: The seconds field, including fractional parts, multiplied by 1,000
+- `MILLISECOND`: The milliseconds field within the current second (0-999); whole seconds are not included
 - `MINUTE`: The minutes field (0-59)
 - `MONTH`: The number of the month within the year (1-12); for interval values, the number of months modulo 12 (0-11)
 - `QUARTER`: The quarter of the year (1-4) that the date is in
 - `SECOND`: The seconds field, including any fractional seconds
-- `WEEK`: The number of the ISO 8601 week-numbering week of the year (1-53)
+- `WEEK`: The week-of-year using the ISO week definition (weeks start on Monday and week 1 is the first week with at least 4 days in the new year, so it can start in the previous December); the days in early January that belong to the last ISO week of the previous year return 0 (0-53)
 - `YEAR`: The year field
 
 The EXTRACT function supports all four DateTime literal types:
@@ -912,6 +912,10 @@ EXTRACT(DOW FROM eventTime)
 ```FORMATDATETIME(dateAndTime, formatString) -> STRING```
 
 Formats a date, time or timestamp as a string. The most important format characters are: y year, M month, d day, H hour, m minute, s second. For details of the format, see java.time.format.DateTimeFormatter.
+
+Month, weekday, era, quarter and am/pm names are always rendered in English, so the result does not depend on the default locale of the worker that runs the transform. `FORMATDATETIME(dt, 'EEEE')` therefore agrees with `DAYNAME(dt)`, and `FORMATDATETIME(dt, 'MMMM')` with `MONTHNAME(dt)`.
+
+The same fixed locale also decides the week rules, so the localized fields `Y` (week based year), `w`, `W` and the numeric weekday `e` and `c` are resolved with the week starting on Sunday and one day being enough to make the first week, on every worker. Use `y`, `M`, `d` and the day of year `D` for values that must not depend on week rules at all.
 
 Example:
 
@@ -1082,9 +1086,9 @@ SECOND(CREATED)
 
 ```WEEK(dateAndTime) -> INT```
 
-Returns the week (1-53) from a date/time value.
+Returns the week-of-year (0-53) from a date/time value.
 
-This function uses the current system locale.
+The calculation uses the ISO week definition (a week starts on Monday and week 1 is the first week with at least 4 days in the new year, so it can start in the previous December), so the days in early January that belong to the last ISO week of the previous year return 0. For example, 2020-01-01 returns 1 because its week already has four days in 2020, while 2021-01-01 returns 0 because its week belongs to 2020. The result does not depend on the system locale.
 
 Example:
 
@@ -1111,6 +1115,8 @@ The most important format characters are: y year, M month, d day, H hour, m minu
 Text pattern letters (such as `MMM`, `EEE`) are interpreted in English, independent of the worker JVM locale.
 
 `timeZone` is optional, default value is system's time zone. `timezone` value can be a `UTC+ timezone offset`, for example, `UTC+8` represents the Asia/Shanghai time zone, see  https://en.wikipedia.org/wiki/List_of_tz_database_time_zones .
+
+As in `FORMATDATETIME`, the localized week fields `Y`, `w`, `W`, `e` and `c` follow the fixed English week rules.
 
 
 Example:
@@ -1337,6 +1343,17 @@ Example:
 
 NULLIF(A, B)
 
+
+### IF
+```IF(condition, trueValue, falseValue) -> type(of values)```
+
+Returns `trueValue` if the condition is true, otherwise `falseValue`. A null condition is treated as false, so a null condition returns `falseValue`. A non-boolean condition is an error. Only the selected branch is evaluated.
+
+The two value branches may have different types: the result type is their common type. When one branch is a string, the result is a string and the other branch value is converted following CAST semantics; otherwise the wider numeric type is used. A `NULL` branch keeps the other branch's type.
+
+Example:
+
+IF(A > 1, 'A', 'B')
 
 ### MULTI_IF
 ```MULTI_IF(condition1, value1, condition2, value2,... conditionN, valueN, bValue) -> type(of values)```

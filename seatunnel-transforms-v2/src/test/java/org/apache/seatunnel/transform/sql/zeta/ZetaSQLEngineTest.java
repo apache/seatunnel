@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.transform.calcite.engine.CalciteSQLEngine;
 import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Assertions;
@@ -84,6 +85,77 @@ public class ZetaSQLEngineTest {
         Assertions.assertNotNull(outAdult);
         Assertions.assertEquals(1, outAdult.size());
         Assertions.assertEquals(2, outAdult.get(0).getField(0));
+    }
+
+    @Test
+    public void testNullOperandsInWhere() {
+        assertKeptIds("name <> 'Bob'", 1, 4);
+        assertKeptIds("'Bob' <> name", 1, 4);
+        assertKeptIds("age <> 20", 1);
+        assertKeptIds("name <> CAST(NULL AS VARCHAR)");
+        assertKeptIds("name <> 'Bob' OR name IS NULL", 1, 3, 4, 5);
+
+        assertKeptIds("name IN ('Alice', 'Bob')", 1, 2, 4);
+        assertKeptIds("name IN ('Alice', CAST(NULL AS VARCHAR))", 1, 4);
+        assertKeptIds("name IN (CAST(NULL AS VARCHAR), 'Alice')", 1, 4);
+        assertKeptIds("name IN ('Carol', CAST(NULL AS VARCHAR))");
+
+        assertKeptIds("name NOT IN ('Bob', 'Carol')", 1, 4);
+        assertKeptIds("name NOT IN ('Bob', CAST(NULL AS VARCHAR))");
+        assertKeptIds("name NOT IN (CAST(NULL AS VARCHAR), 'Bob')");
+        assertKeptIds("age NOT IN (20, CAST(NULL AS INT))");
+
+        assertKeptIds("name <> 'Bob' AND age <> 20", 1);
+        assertKeptIds("name <> 'Bob' OR age = 20", 1, 2, 4, 5);
+    }
+
+    @Test
+    public void testNullOperandsInConditions() {
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {3, null, null});
+        for (String expression :
+                new String[] {
+                    "CASE WHEN name <> 'Bob' THEN 'yes' ELSE 'no' END",
+                    "CASE WHEN name NOT IN ('Bob') THEN 'yes' ELSE 'no' END",
+                    "CASE WHEN age IN (20, CAST(NULL AS INT)) THEN 'yes' ELSE 'no' END",
+                    "IF(name <> 'Bob', 'yes', 'no')",
+                    "IF(age IN (20, CAST(NULL AS INT)), 'yes', 'no')",
+                    "MULTI_IF(name <> 'Bob', 'yes', 'no')"
+                }) {
+            ZetaSQLEngine engine = new ZetaSQLEngine();
+            engine.init(
+                    "test", "test", simpleRowType(), "select " + expression + " as v from test");
+            SeaTunnelRowType outType = engine.typeMapping(new ArrayList<>());
+            Assertions.assertEquals(
+                    "no", engine.transformBySQL(row, outType).get(0).getField(0), expression);
+        }
+    }
+
+    /** Checks which rows a condition keeps, and that the Calcite transform keeps the same rows. */
+    private void assertKeptIds(String condition, Integer... expectedIds) {
+        String sql = "select id from test where " + condition;
+        ZetaSQLEngine engine = new ZetaSQLEngine();
+        engine.init("test", "test", simpleRowType(), sql);
+        SeaTunnelRowType outType = engine.typeMapping(new ArrayList<>());
+        CalciteSQLEngine calciteEngine = new CalciteSQLEngine(sql, "test", simpleRowType());
+        calciteEngine.init();
+
+        List<Object> ids = new ArrayList<>();
+        List<Object> calciteIds = new ArrayList<>();
+        Object[][] rows = {
+            {1, "Alice", 10}, {2, "Bob", 20}, {3, null, null}, {4, "Alice", null}, {5, null, 20}
+        };
+        for (Object[] fields : rows) {
+            List<SeaTunnelRow> kept = engine.transformBySQL(new SeaTunnelRow(fields), outType);
+            if (kept != null) {
+                kept.forEach(row -> ids.add(row.getField(0)));
+            }
+            calciteEngine
+                    .execute(new SeaTunnelRow(fields))
+                    .forEach(row -> calciteIds.add(row.getField(0)));
+        }
+        calciteEngine.close();
+        Assertions.assertEquals(Arrays.asList(expectedIds), ids, condition);
+        Assertions.assertEquals(Arrays.asList(expectedIds), calciteIds, "Calcite: " + condition);
     }
 
     @Test

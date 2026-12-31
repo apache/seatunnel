@@ -54,9 +54,9 @@ If you want to validate your installation in the shortest path:
 ### Path B: I already know the job I want to build
 
 - [Job Configuration Guide](./job-configuration-guide.md)
-- [Source Connectors](../connectors/source)
-- [Sink Connectors](../connectors/sink)
-- [Transforms](../transforms)
+- [Source Connectors](../connectors/source-overview.md)
+- [Sink Connectors](../connectors/sink-overview.md)
+- [Transforms](../transforms/overview.md)
 - [Scenario Recipes](./recipes/overview.md)
 
 ### Path C: I need to understand architecture first

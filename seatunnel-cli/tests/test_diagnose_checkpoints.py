@@ -53,17 +53,25 @@ def _by_rule(findings, rule):
     return next(f for f in findings if f.rule == rule)
 
 
-def _history(durations, *, state_sizes=None, interval_ms=600_000, status="COMPLETED"):
+def _history(durations, *, state_sizes=None, interval_ms=600_000, status="COMPLETED",
+             types=None):
     """Build a newest-first history array.
 
     ``durations`` is given newest first, matching the wire format, so a test
     that wants "recently slow" puts the large values at the front.
+
+    ``checkpointType`` carries the engine's wire value, which is
+    ``CheckpointType.getName()`` -- ``"checkpoint"``, ``"savepoint"``,
+    ``"completed-point"`` -- not the enum constant name. This fixture said
+    ``"CHECKPOINT_TYPE"`` before, a value the engine never sends, so a rule
+    keyed on the real values would have looked correct here and matched
+    nothing in production.
     """
     entries = []
     for index, duration in enumerate(durations):
         checkpoint = {
             "checkpointId": 1000 - index,
-            "checkpointType": "CHECKPOINT_TYPE",
+            "checkpointType": (types[index] if types else "checkpoint"),
             "status": status,
             # Newest first, so each successive entry is older.
             "triggerTimestamp": NOW - index * interval_ms,
@@ -574,3 +582,93 @@ def test_identical_timestamps_do_not_divide_by_zero():
     )
 
     assert "checkpoint_bound" not in _rules(findings)
+
+
+# ─── savepoints must not be read as a slowdown ───
+#
+# `CheckpointMonitorService.onCheckpointCompleted` records a savepoint with
+# `status` COMPLETED and adds it to the same history as every incremental
+# checkpoint, so filtering on status alone keeps it. A savepoint is a
+# user-triggered full snapshot and is far slower and larger than the
+# checkpoints around it, and with MIN_TREND_SAMPLES at 6 each half of the
+# window holds three samples -- so one savepoint can become that half's
+# median and report a steady job as degrading.
+
+_MB = 1024 * 1024
+
+
+def test_a_savepoint_does_not_make_a_steady_job_look_slower():
+    # Incremental checkpoints never change: 4s throughout. The only slow
+    # entries are two deliberate savepoints.
+    types = ["savepoint", "savepoint"] + ["checkpoint"] * 6
+    history = _history([60_000, 60_000] + [4_000] * 6, types=types)
+
+    findings = diagnose_checkpoints(_overview({"pipelineId": 1, "history": history}), now_ms=NOW)
+
+    assert "checkpoint_duration_growing" not in _rules(findings)
+
+
+def test_a_savepoint_does_not_make_a_steady_state_look_like_growth():
+    types = ["savepoint", "savepoint"] + ["checkpoint"] * 6
+    sizes = [400 * _MB, 400 * _MB] + [12 * _MB] * 6
+    history = _history([4_000] * 8, state_sizes=sizes, types=types)
+
+    findings = diagnose_checkpoints(_overview({"pipelineId": 1, "history": history}), now_ms=NOW)
+
+    assert "checkpoint_state_growing" not in _rules(findings)
+
+
+def test_a_completed_point_is_excluded_too():
+    # The single checkpoint taken as a job finishes is a one-off, not part of
+    # the periodic rhythm either.
+    types = ["completed-point"] + ["checkpoint"] * 7
+    history = _history([90_000] + [4_000] * 7, types=types)
+
+    findings = diagnose_checkpoints(_overview({"pipelineId": 1, "history": history}), now_ms=NOW)
+
+    assert "checkpoint_duration_growing" not in _rules(findings)
+
+
+def test_a_real_slowdown_is_still_reported_when_savepoints_are_present():
+    # The fix must not be a way of silencing the rule: here the incremental
+    # checkpoints themselves degraded from 4s to 40s, with a savepoint also in
+    # the window.
+    types = ["savepoint"] + ["checkpoint"] * 8
+    history = _history([60_000] + [40_000] * 4 + [4_000] * 4, types=types)
+
+    findings = diagnose_checkpoints(_overview({"pipelineId": 1, "history": history}), now_ms=NOW)
+
+    finding = _by_rule(findings, "checkpoint_duration_growing")
+    # The savepoint's 60s must not appear in the reported medians.
+    assert "40.0s" in finding.detail
+
+
+def test_schema_change_checkpoints_stay_in_the_trend():
+    # Automatic and part of ordinary operation, so excluding them would hide a
+    # real slowdown that happens around schema changes.
+    types = ["schema-change-before-point", "schema-change-after-point"] + ["checkpoint"] * 6
+    history = _history([40_000, 40_000] + [4_000] * 6, types=types)
+
+    findings = diagnose_checkpoints(_overview({"pipelineId": 1, "history": history}), now_ms=NOW)
+
+    assert "checkpoint_duration_growing" in _rules(findings)
+
+
+def test_an_entry_without_a_type_is_kept():
+    # An engine that does not publish `checkpointType` must keep getting the
+    # trend rules rather than silently losing them.
+    history = _history([40_000] * 4 + [4_000] * 4)
+    for entry in history:
+        del entry["checkpoint"]["checkpointType"]
+
+    findings = diagnose_checkpoints(_overview({"pipelineId": 1, "history": history}), now_ms=NOW)
+
+    assert "checkpoint_duration_growing" in _rules(findings)
+
+
+def test_an_unrecognised_type_is_kept():
+    history = _history([40_000] * 4 + [4_000] * 4, types=["future-kind"] * 8)
+
+    findings = diagnose_checkpoints(_overview({"pipelineId": 1, "history": history}), now_ms=NOW)
+
+    assert "checkpoint_duration_growing" in _rules(findings)
