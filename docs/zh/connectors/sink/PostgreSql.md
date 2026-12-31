@@ -79,7 +79,11 @@ PostgreSQL Sink 连接器通过 JDBC 驱动将行写入 PostgreSQL 数据库。�
 | TIMESTAMPTZ(s)                                                                                   | TIMESTAMP_TZ(s)                                                                                                                                |
 | TIME<br/>                                                                                        | TIME                                                                                                                                           |
 | DATE<br/>                                                                                        | DATE                                                                                                                                           |
-| 其他数据类型                                                                                     | 目前不支持                                                                                                                                    |
+| MONEY<br/>                                                                                       | DECIMAL(30, 2)                                                                                                                                 |
+| TIMETZ                                                                                           | TIME                                                                                                                                           |
+| XML<br/>INET<br/>INTERVAL<br/>CIDR<br/>MACADDR<br/>MACADDR8                                      | STRING                                                                                                                                         |
+| 其他用户自定义类型（JDBC 驱动报告为 `Types.OTHER`，例如枚举类型）                                  | STRING                                                                                                                                         |
+| 其他未列出的数据类型                                                                             | 目前不支持                                                                                                                                    |
 
 ## 选项
 

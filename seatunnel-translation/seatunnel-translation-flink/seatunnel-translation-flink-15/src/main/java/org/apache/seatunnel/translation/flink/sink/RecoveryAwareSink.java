@@ -189,6 +189,10 @@ public final class RecoveryAwareSink<InputT, CommT, StateT>
 
         @Override
         public Optional<SimpleVersionedSerializer<CommitWrapper<C>>> getCommittableSerializer() {
+            if (delegate.commitsInSinkSubtasks()) {
+                // No global committer restores these committables, so none is marked recovered.
+                return delegate.getCommittableSerializer();
+            }
             return delegate.getCommittableSerializer()
                     .map(serializer -> new RecoveryCommitSerializer<>(serializer, tracker()));
         }

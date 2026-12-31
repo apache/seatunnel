@@ -254,6 +254,57 @@ class FilterFieldTransformTest {
         }
     }
 
+    @Test
+    void testExcludeWithDuplicateFields() {
+        Map<String, Object> singleConfig = new HashMap<>();
+        singleConfig.put(
+                FilterFieldTransformConfig.EXCLUDE_FIELDS.key(), Collections.singletonList("key3"));
+        FilterFieldTransform singleTransform =
+                new FilterFieldTransform(ReadonlyConfig.fromMap(singleConfig), catalogTable);
+
+        Map<String, Object> duplicateConfig = new HashMap<>();
+        duplicateConfig.put(
+                FilterFieldTransformConfig.EXCLUDE_FIELDS.key(), Arrays.asList("key3", "key3"));
+        FilterFieldTransform duplicateTransform =
+                new FilterFieldTransform(ReadonlyConfig.fromMap(duplicateConfig), catalogTable);
+
+        TableSchema singleSchema = singleTransform.transformTableSchema();
+        TableSchema duplicateSchema = duplicateTransform.transformTableSchema();
+        Assertions.assertEquals(
+                Arrays.asList("key1", "key2", "key4", "key5"),
+                Arrays.asList(singleSchema.getFieldNames()));
+        Assertions.assertEquals(
+                Arrays.asList(singleSchema.getFieldNames()),
+                Arrays.asList(duplicateSchema.getFieldNames()));
+
+        SeaTunnelRow input = new SeaTunnelRow(values);
+        SeaTunnelRow singleOutput = singleTransform.transformRow(input);
+        SeaTunnelRow duplicateOutput = duplicateTransform.transformRow(input);
+        Assertions.assertArrayEquals(
+                new Object[] {"value1", "value2", "value4", "value5"}, singleOutput.getFields());
+        Assertions.assertArrayEquals(singleOutput.getFields(), duplicateOutput.getFields());
+
+        // Regression test where excludeFields.size() == inputColumns.size()
+        SeaTunnelRowType twoColType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "age"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, BasicType.INT_TYPE});
+        CatalogTable twoColTable =
+                CatalogTableUtil.getCatalogTable("catalog", "test", null, "users", twoColType);
+        Map<String, Object> twoColConfig = new HashMap<>();
+        twoColConfig.put(
+                FilterFieldTransformConfig.EXCLUDE_FIELDS.key(), Arrays.asList("age", "age"));
+        FilterFieldTransform twoColTransform =
+                new FilterFieldTransform(ReadonlyConfig.fromMap(twoColConfig), twoColTable);
+
+        TableSchema twoColSchema = twoColTransform.transformTableSchema();
+        Assertions.assertEquals(
+                Collections.singletonList("id"), Arrays.asList(twoColSchema.getFieldNames()));
+        SeaTunnelRow twoColOutput =
+                twoColTransform.transformRow(new SeaTunnelRow(new Object[] {1, 20}));
+        Assertions.assertArrayEquals(new Object[] {1}, twoColOutput.getFields());
+    }
+
     /** Tables without a matching {@code table_transform} entry must stay unchanged. */
     @Test
     void testMultiTableRulesOnlyLeavesUnlistedTablesUnchanged() {

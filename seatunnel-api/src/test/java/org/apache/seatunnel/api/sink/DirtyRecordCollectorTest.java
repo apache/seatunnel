@@ -30,6 +30,7 @@ import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.SchemaChangePolicy;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
@@ -86,21 +87,24 @@ public class DirtyRecordCollectorTest {
         ExecutorService executorService = Executors.newFixedThreadPool(threadCount);
         CountDownLatch countDownLatch = new CountDownLatch(threadCount);
 
-        for (int i = 0; i < threadCount; i++) {
-            executorService.submit(
-                    () -> {
-                        try {
-                            for (int j = 0; j < recordsPerThread; j++) {
-                                collector.collect(0, new SeaTunnelRow(new Object[] {j}), null);
+        try {
+            for (int i = 0; i < threadCount; i++) {
+                executorService.submit(
+                        () -> {
+                            try {
+                                for (int j = 0; j < recordsPerThread; j++) {
+                                    collector.collect(0, new SeaTunnelRow(new Object[] {j}), null);
+                                }
+                            } finally {
+                                countDownLatch.countDown();
                             }
-                        } finally {
-                            countDownLatch.countDown();
-                        }
-                    });
-        }
+                        });
+            }
 
-        Assertions.assertTrue(countDownLatch.await(30, TimeUnit.SECONDS));
-        executorService.shutdownNow();
+            Assertions.assertTrue(countDownLatch.await(30, TimeUnit.SECONDS));
+        } finally {
+            executorService.shutdownNow();
+        }
         Assertions.assertEquals(threadCount * recordsPerThread, collector.getDirtyRecordCount());
     }
 
@@ -163,7 +167,7 @@ public class DirtyRecordCollectorTest {
                             () -> {
                                 Assertions.assertEquals(
                                         Collections.singletonList(
-                                                "Dirty record collected (user rule) - SubTask: 0, Table: db.schema.users, Count: 1, Record: [id=1, secret_info=***], Reason: locale-mask"),
+                                                "Dirty record collected (user rule) - SubTask: 0, Table: db.schema.users, Count: 1, Record: [id=1, secret_info=***], Reason: <redacted>"),
                                         messages);
                                 Assertions.assertFalse(messages.get(0).contains("private-value"));
                             });
@@ -231,16 +235,14 @@ public class DirtyRecordCollectorTest {
                     LogDirtyRecordCollector collector = new LogDirtyRecordCollector();
                     collector.init(
                             ConfigFactory.parseString(
-                                    "log_level=DEBUG\nlog_payload=full\nthreshold=2\nfail_on_threshold=true"));
+                                    "log_level=DEBUG\nlog_payload=full\ninclude_stack_trace=true\nthreshold=2\nfail_on_threshold=true"));
                     collector.collect(0, row, exception, "rule", null);
-                    RuntimeException failure =
+                    DirtyRecordThresholdExceededException failure =
                             Assertions.assertThrows(
-                                    RuntimeException.class,
+                                    DirtyRecordThresholdExceededException.class,
                                     () -> collector.collectFromUserRule(0, row, "rule", null));
-                    Assertions.assertEquals(RuntimeException.class, failure.getCause().getClass());
                     Assertions.assertEquals(
-                            "Dirty record threshold exceeded: 2 >= 2",
-                            failure.getCause().getMessage());
+                            "Dirty record threshold exceeded: 2 >= 2", failure.getMessage());
                     Assertions.assertEquals(2L, collector.getDirtyRecordCount());
                     Assertions.assertEquals(0, renders.get());
                     Assertions.assertEquals(0, exceptionMessages.get());
@@ -403,7 +405,6 @@ public class DirtyRecordCollectorTest {
             for (int i = 0; i < 4; i++) {
                 collector.collectFromUserRule(0, new SeaTunnelRow(new Object[] {i}), "rule", null);
             }
-            collector.checkThreshold();
             Awaitility.await()
                     .atMost(Duration.ofSeconds(5))
                     .untilAsserted(
@@ -542,6 +543,130 @@ public class DirtyRecordCollectorTest {
 
         Assertions.assertEquals("delegate-close", exception.getMessage());
         Assertions.assertTrue(collector.closed);
+    }
+
+    @Test
+    void testAbortPrepareClosesCollectorOnceEvenWhenCloseFollows() throws Exception {
+        AtomicInteger collectorCloseCalls = new AtomicInteger();
+        AtomicInteger validatorCloseCalls = new AtomicInteger();
+        DirtyRecordCollector collector =
+                new CloseTrackingCollector() {
+                    @Override
+                    public void close() {
+                        super.close();
+                        collectorCloseCalls.incrementAndGet();
+                    }
+                };
+        DirtyDataValidator validator =
+                new DirtyDataValidator() {
+                    @Override
+                    public ValidationResult validate(SeaTunnelRow record, CatalogTable table) {
+                        return ValidationResult.clean();
+                    }
+
+                    @Override
+                    public void close() {
+                        validatorCloseCalls.incrementAndGet();
+                    }
+                };
+        SinkWriter<String, Void, Void> writer =
+                DirtyDataAwareSinkWriter.wrap(
+                        new NoOpWriter(),
+                        new ValidatingDirtyRecordCollector(collector, validator),
+                        0,
+                        null,
+                        null);
+
+        writer.abortPrepare();
+        writer.abortPrepare();
+        writer.close();
+
+        Assertions.assertEquals(1, collectorCloseCalls.get());
+        Assertions.assertEquals(1, validatorCloseCalls.get());
+    }
+
+    @Test
+    void testBaseWrapperPreservesDeprecatedSchemaChangeDetection() throws Exception {
+        SinkWriter<String, Void, Void> plainWrapped =
+                DirtyDataAwareSinkWriter.wrap(
+                        new NoOpWriter(), new TestCountingCollector(), 0, null, null);
+        Assertions.assertFalse(
+                SchemaChangePolicy.overridesDeprecatedSchemaChangeMethod(plainWrapped));
+
+        AtomicInteger legacyCalls = new AtomicInteger();
+        SinkWriter<SeaTunnelRow, Void, Void> legacyRaw =
+                new SinkWriter<SeaTunnelRow, Void, Void>() {
+                    @Override
+                    public void write(SeaTunnelRow element) {}
+
+                    @Override
+                    @SuppressWarnings("deprecation")
+                    public void applySchemaChange(SchemaChangeEvent event) {
+                        legacyCalls.incrementAndGet();
+                    }
+
+                    @Override
+                    public Optional<Void> prepareCommit() {
+                        return Optional.empty();
+                    }
+
+                    @Override
+                    public void abortPrepare() {}
+
+                    @Override
+                    public void close() {}
+                };
+        CatalogTable initialTable =
+                catalogTable(
+                        column("id", BasicType.INT_TYPE),
+                        column("password", BasicType.STRING_TYPE));
+        List<CatalogTable> observedTables = new ArrayList<>();
+        DirtyDataValidator validator =
+                (row, table) -> {
+                    observedTables.add(table);
+                    return DirtyDataValidator.ValidationResult.dirty("legacy-ddl");
+                };
+        SinkWriter<SeaTunnelRow, Void, Void> legacyWrapped =
+                DirtyDataAwareSinkWriter.wrap(
+                        legacyRaw,
+                        new ValidatingDirtyRecordCollector(new TestCountingCollector(), validator),
+                        0,
+                        initialTable,
+                        null);
+
+        Assertions.assertTrue(
+                SchemaChangePolicy.overridesDeprecatedSchemaChangeMethod(legacyWrapped));
+        AlterTableAddColumnEvent addFirst =
+                AlterTableAddColumnEvent.addFirst(
+                        initialTable.getTableId(), column("tenant", BasicType.STRING_TYPE));
+        legacyWrapped.applySchemaChange(addFirst);
+        legacyWrapped.write(new SeaTunnelRow(new Object[] {"acme", 1, "secret"}));
+        Assertions.assertEquals(1, legacyCalls.get());
+        Assertions.assertEquals(
+                Arrays.asList("tenant", "id", "password"),
+                Arrays.asList(observedTables.get(0).getTableSchema().getFieldNames()));
+    }
+
+    @Test
+    void testLogCollectorRejectsUnknownKeysNullValuesAndInvalidOptions() {
+        for (String invalidConfig :
+                new String[] {
+                    "mask_field=[password]",
+                    "fail_on_treshold=true",
+                    "fail_on_threshold=true",
+                    "threshold=0\nfail_on_threshold=true",
+                    "log_level=TRACE",
+                    "log_payload=summary",
+                    "mask_fields=[\"\"]",
+                    "mask_fields=null"
+                }) {
+            Assertions.assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                            new LogDirtyRecordCollector()
+                                    .init(ConfigFactory.parseString(invalidConfig)),
+                    "Expected invalid config to fail fast: " + invalidConfig);
+        }
     }
 
     @Test
@@ -693,7 +818,7 @@ public class DirtyRecordCollectorTest {
                                     () -> {
                                         Assertions.assertEquals(
                                                 Collections.singletonList(
-                                                        "Dirty record collected (user rule) - SubTask: 0, Table: db.schema.users, Count: 1, Record: [field_0=***, field_1=***], Reason: arity-mismatch"),
+                                                        "Dirty record collected (user rule) - SubTask: 0, Table: db.schema.users, Count: 1, Record: [field_0=***, field_1=***], Reason: <redacted>"),
                                                 messages);
                                         Assertions.assertFalse(
                                                 messages.get(0).contains("top-secret"));
@@ -721,7 +846,7 @@ public class DirtyRecordCollectorTest {
                                     () -> {
                                         Assertions.assertEquals(
                                                 Collections.singletonList(
-                                                        "Dirty record collected (user rule) - SubTask: 0, Table: unknown, Count: 1, Record: [field_0=***, field_1=***], Reason: no-schema"),
+                                                        "Dirty record collected (user rule) - SubTask: 0, Table: unknown, Count: 1, Record: [field_0=***, field_1=***], Reason: <redacted>"),
                                                 messages);
                                         Assertions.assertFalse(
                                                 messages.get(0).contains("top-secret"));
@@ -775,7 +900,7 @@ public class DirtyRecordCollectorTest {
                                     () -> {
                                         Assertions.assertEquals(
                                                 Collections.singletonList(
-                                                        "Dirty record collected (user rule) - SubTask: 0, Table: db.schema.users, Count: 1, Record: [tenant=acme, id=7, password=***], Reason: post-ddl"),
+                                                        "Dirty record collected (user rule) - SubTask: 0, Table: db.schema.users, Count: 1, Record: [tenant=acme, id=7, password=***], Reason: <redacted>"),
                                                 messages);
                                         Assertions.assertFalse(messages.get(0).contains("s3cr3t"));
                                     });
@@ -831,7 +956,7 @@ public class DirtyRecordCollectorTest {
                                     () -> {
                                         Assertions.assertEquals(
                                                 Collections.singletonList(
-                                                        "Dirty record collected (user rule) - SubTask: 0, Table: db.schema.users, Count: 1, Record: [id=1, password=***], Reason: still-v1"),
+                                                        "Dirty record collected (user rule) - SubTask: 0, Table: db.schema.users, Count: 1, Record: [id=1, password=***], Reason: <redacted>"),
                                                 messages);
                                         Assertions.assertFalse(messages.get(0).contains("s3cr3t"));
                                     });
@@ -874,11 +999,94 @@ public class DirtyRecordCollectorTest {
                                     () -> {
                                         Assertions.assertEquals(
                                                 Collections.singletonList(
-                                                        "Dirty record collected (user rule) - SubTask: 0, Table: unknown, Count: 1, Record: [field_0=***, field_1=***], Reason: unknown-ddl"),
+                                                        "Dirty record collected (user rule) - SubTask: 0, Table: unknown, Count: 1, Record: [field_0=***, field_1=***], Reason: <redacted>"),
                                                 messages);
                                         Assertions.assertFalse(messages.get(0).contains("s3cr3t"));
                                     });
                 });
+    }
+
+    @Test
+    void testDefaultDiagnosticsAndMaskFieldsProtectMaskedValuesAndWarnUnmatched() throws Exception {
+        List<String> messages = new CopyOnWriteArrayList<>();
+        withLogMessages(
+                messages,
+                () -> {
+                    LogDirtyRecordCollector defaultCollector = new LogDirtyRecordCollector();
+                    defaultCollector.init(ConfigFactory.empty());
+                    defaultCollector.collectFromUserRule(
+                            0,
+                            new SeaTunnelRow(new Object[] {"123-45-6789"}),
+                            new NumberFormatException("For input string: \"123-45-6789\""),
+                            "invalid format",
+                            null);
+                    Assertions.assertEquals(1, messages.size());
+                    Assertions.assertFalse(messages.get(0).contains("123-45-6789"));
+                });
+
+        Logger logger = (Logger) LogManager.getLogger(LogDirtyRecordCollector.class);
+        Level previousLevel = logger.getLevel();
+        List<String> maskedMessages = new CopyOnWriteArrayList<>();
+        List<String> warnings = new CopyOnWriteArrayList<>();
+        AbstractAppender appender =
+                new AbstractAppender(
+                        "mask-trim-warn-test",
+                        null,
+                        PatternLayout.createDefaultLayout(),
+                        true,
+                        Property.EMPTY_ARRAY) {
+                    @Override
+                    public void append(LogEvent event) {
+                        if (event.getLevel() == Level.WARN) {
+                            warnings.add(event.getMessage().getFormattedMessage());
+                        } else if (event.getLevel() == Level.ERROR) {
+                            maskedMessages.add(event.getMessage().getFormattedMessage());
+                        }
+                    }
+                };
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.WARN);
+        try {
+            LogDirtyRecordCollector collector = new LogDirtyRecordCollector();
+            collector.init(
+                    ConfigFactory.parseString(
+                            "log_payload=full\ninclude_stack_trace=true\nmask_fields=[\" ssn \", \"missing_col\"]"));
+            CatalogTable table =
+                    catalogTable(
+                            column("id", BasicType.INT_TYPE), column("ssn", BasicType.STRING_TYPE));
+            collector.collectFromUserRule(
+                    0,
+                    new SeaTunnelRow(new Object[] {1, "123-45-6789"}),
+                    new NumberFormatException("For input string: \"123-45-6789\""),
+                    "bad ssn: 123-45-6789",
+                    table);
+            collector.collectFromUserRule(
+                    0,
+                    new SeaTunnelRow(new Object[] {2, "999-99-9999"}),
+                    null,
+                    "bad ssn: 999-99-9999",
+                    table);
+            Assertions.assertEquals(2, maskedMessages.size());
+            Assertions.assertTrue(maskedMessages.get(0).contains("ssn=***"));
+            Assertions.assertTrue(maskedMessages.get(0).contains("Reason: <redacted>"));
+            Assertions.assertTrue(
+                    maskedMessages.get(0).contains("Exception: java.lang.NumberFormatException"));
+            Assertions.assertFalse(maskedMessages.get(0).contains("123-45-6789"));
+            Assertions.assertFalse(maskedMessages.get(1).contains("999-99-9999"));
+            long unmatchedWarns =
+                    warnings.stream()
+                            .filter(
+                                    msg ->
+                                            msg.contains("missing_col")
+                                                    && msg.contains("do not match"))
+                            .count();
+            Assertions.assertEquals(1L, unmatchedWarns);
+        } finally {
+            logger.removeAppender(appender);
+            appender.stop();
+            logger.setLevel(previousLevel);
+        }
     }
 
     private static Column column(

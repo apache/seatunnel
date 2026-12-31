@@ -20,7 +20,7 @@ more.
 | inference_columns          | list   | no                                    |               |
 | model                      | string | yes                                   |               |
 | api_key                    | string | conditional (required for OPENAI, DOUBAO, MICROSOFT) |             |
-| api_path                   | string | no                                    |               |
+| api_path                   | string | no                                    | provider-specific, see below |
 | process_batch_size         | int    | no                                    | 100           |
 | custom_config              | map    | conditional (required for CUSTOM)     |               |
 | custom_response_parse      | string | no                                    |               |
@@ -39,7 +39,7 @@ more.
 The model provider to use. The available options are:
 OPENAI, DOUBAO, DEEPSEEK, KIMIAI, MICROSOFT, ZHIPU, CUSTOM
 
-> Note: QIANFAN is accepted by the option enum but the LLM transform does not implement it and fails at initialization; it is only supported by the embedding transform.
+> Note: QIANFAN, AMAZON and LOCAL are accepted by the option enum, but the LLM transform does not implement them and fails at initialization. QIANFAN and AMAZON are only supported by the embedding transform; LOCAL is not implemented by either transform.
 
 > tips: If you use Microsoft, please make sure api_path cannot be empty
 ### output_data_type
@@ -133,6 +133,14 @@ This option is not used when `model_provider` is `CUSTOM`; in that case the requ
 
 The API path to use for the model provider. In most cases, you do not need to change this configuration. If you
 are using an API agent's service, you may need to configure it to the agent's API address.
+
+When unset, a provider-specific built-in default path is used, for example OPENAI
+`https://api.openai.com/v1/chat/completions`, DOUBAO
+`https://ark.cn-beijing.volces.com/api/v3/chat/completions`, KIMIAI
+`https://api.moonshot.cn/v1/chat/completions`, DEEPSEEK `https://api.deepseek.com/chat/completions`
+and ZHIPU `https://open.bigmodel.cn/api/paas/v4/chat/completions`. Among the supported LLM
+providers, MICROSOFT and CUSTOM have no built-in default and require this option to be set
+(for MICROSOFT it is mandatory, see the tip above).
 
 ### custom_config
 
