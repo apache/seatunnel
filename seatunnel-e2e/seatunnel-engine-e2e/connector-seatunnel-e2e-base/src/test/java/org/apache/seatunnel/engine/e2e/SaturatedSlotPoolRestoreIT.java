@@ -166,15 +166,18 @@ public class SaturatedSlotPoolRestoreIT {
             // test would silently stop guarding the contract.
             awaitSaturatedPool(workerNode);
             SaturatedSlotProbe.Recorder recorder = SaturatedSlotProbe.recorder(probeKey);
-            Assertions.assertEquals(
-                    1,
-                    recorder.openCount(),
-                    "The pipeline must start with exactly one writer before the injected failure");
 
             // Wait until the pipeline has snapshotted several checkpoints. Every snapshot is the
             // writer state of one checkpoint; at least one of them is necessarily stored before
             // the failure below, which is what the restore can resume from.
             awaitSnapshotCount(recorder, SNAPSHOTS_BEFORE_FAILURE);
+
+            // The pool can be fully assigned while the sink is still initializing, so check the
+            // writer count only after the first writer has taken snapshots.
+            Assertions.assertEquals(
+                    1,
+                    recorder.openCount(),
+                    "The pipeline must start with exactly one writer before the injected failure");
 
             // Sample the live slot pool and the job-level status across the failure and restore
             // window. Reading the worker's slot service directly (instead of the master's

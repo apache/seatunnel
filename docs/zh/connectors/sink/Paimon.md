@@ -90,6 +90,7 @@ libfb303-xxx.jar
 | paimon.table.primary-keys    | String | 否    | -                            | 主键字段列表，联合主键使用逗号分隔(注意：分区字段需要包含在主键字段中)                                                                 |
 | paimon.table.partition-keys  | String | 否    | -                            | 分区字段列表，多字段使用逗号分隔                                                                                     |
 | paimon.table.write-props     | Map  | 否    | -                            | Paimon 表初始化及运行时动态写入属性（不可变属性仅在自动建表时生效，其余动态属性会在写入已存在表时生效），[参考](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions) |
+| paimon.database.props        | Map  | 否    | -                            | 建库时透传给 Paimon Catalog 的数据库属性（如 `comment`、`owner`、`location` 或自定义库属性）。详见下文。 |
 | table_options                | Map  | 否    | -                            | Sink 侧表属性，仅用于 SaveMode 自动建表（不进入运行时 write-props）。详见下文。                                          |
 | paimon.hadoop.conf           | Map  | 否    | -                            | Hadoop配置文件属性信息                                                                                       |
 | paimon.hadoop.conf-path      | String  | 否    | -                            | Hadoop配置文件目录，用于加载'core-site.xml', 'hdfs-site.xml', 'hive-site.xml'文件配置                               |
@@ -123,6 +124,36 @@ sink {
     # 同名键时覆盖 table_options
     paimon.table.write-props = {
       bucket = "8"
+    }
+  }
+}
+```
+
+### paimon.database.props [Map]
+
+创建新数据库时透传给 Paimon Catalog（`Catalog#createDatabase(name, ignoreIfExists, properties)`）的数据库属性。仅在目标数据库不存在且触发自动建库时生效，**不会**修改已存在的数据库。
+
+SeaTunnel 不维护键名白名单：任意合法键值对都会原样透传给底层 Paimon Catalog（例如 `comment`、`owner`、`location`、`table-default.*` 或自定义 Hive Metastore `DBPROPERTIES`）。空白键、包含首尾空白的键、null 值以及空白的 `owner` 值会在配置校验阶段被拒绝。在 HOCON 配置中，包含 `.` 的键名需要使用双引号包裹（例如 `"table-default.file.format" = "parquet"`）。
+
+当未配置 `paimon.database.props` 或其为空时，SeaTunnel 保持原有的两参数 `Catalog#createDatabase(name, ignoreIfExists)` 调用并沿用底层 Catalog 默认建库元数据（包括 Hive Metastore 默认 owner）。如需在 Hive 或其他 Catalog 上显式指定数据库 owner，请在 `paimon.database.props` 中配置 `owner`。
+
+> 注意：
+> Paimon 的 `filesystem` catalog 不持久化数据库属性：配置 `location` 会在 Paimon 建库时抛错，其余属性会被 Paimon 告警并忽略。
+
+示例：
+
+```hocon
+sink {
+  Paimon {
+    catalog_type = "hive"
+    catalog_uri = "thrift://localhost:9083"
+    warehouse = "hdfs://nameservice1/warehouse/paimon"
+    database = "orders_db"
+    table = "orders"
+    paimon.database.props = {
+      owner = "data_owner"
+      comment = "Orders database"
+      "table-default.file.format" = "parquet"
     }
   }
 }

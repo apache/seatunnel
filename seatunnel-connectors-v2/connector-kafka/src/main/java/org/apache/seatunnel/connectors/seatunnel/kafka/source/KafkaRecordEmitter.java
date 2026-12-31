@@ -47,7 +47,6 @@ public class KafkaRecordEmitter
 
     private static final Logger logger = LoggerFactory.getLogger(KafkaRecordEmitter.class);
     private final Map<TablePath, ConsumerMetadata> mapMetadata;
-    private final OutputCollector<SeaTunnelRow> outputCollector;
     private final MessageFormatErrorHandleWay messageFormatErrorHandleWay;
 
     public KafkaRecordEmitter(
@@ -55,7 +54,6 @@ public class KafkaRecordEmitter
             MessageFormatErrorHandleWay messageFormatErrorHandleWay) {
         this.mapMetadata = mapMetadata;
         this.messageFormatErrorHandleWay = messageFormatErrorHandleWay;
-        this.outputCollector = new OutputCollector<>();
     }
 
     @Override
@@ -64,7 +62,7 @@ public class KafkaRecordEmitter
             Collector<SeaTunnelRow> collector,
             KafkaSourceSplitState splitState)
             throws Exception {
-        outputCollector.output = collector;
+        OutputCollector<SeaTunnelRow> outputCollector = new OutputCollector<>(collector);
         // todo there is an additional loss in this place for non-multi-table scenarios
         ConsumerMetadata consumerMetadata = mapMetadata.get(splitState.getTablePath());
         DeserializationSchema<SeaTunnelRow> deserializationSchema =
@@ -97,6 +95,7 @@ public class KafkaRecordEmitter
                 deserializationSchema.deserialize(consumerRecord.value(), outputCollector);
             }
         } catch (Exception e) {
+            outputCollector.checkDelivery();
             if (this.messageFormatErrorHandleWay == MessageFormatErrorHandleWay.SKIP) {
                 logger.warn(
                         "Skipping Kafka record after deserialization failure, topic: {}, partition: {}, offset: {}, error: {}",
@@ -108,6 +107,7 @@ public class KafkaRecordEmitter
                 throw failureWithRecordContext(e, consumerRecord);
             }
         }
+        outputCollector.checkDelivery();
         // consumerRecord.offset + 1 is the offset commit to Kafka and also the start offset
         // for the next run
         splitState.setCurrentOffset(consumerRecord.offset() + 1);
@@ -186,31 +186,60 @@ public class KafkaRecordEmitter
     }
 
     private static class OutputCollector<T> implements Collector<T> {
-        private Collector<T> output;
+        private final Collector<T> output;
+        private RuntimeException deliveryFailure;
+
+        private OutputCollector(Collector<T> output) {
+            this.output = output;
+        }
+
+        // A format can wrap a collector exception as a parse error or suppress it entirely.
+        // Keep the original failure for this record so neither path commits its offset.
+        private void checkDelivery() {
+            if (deliveryFailure != null) {
+                throw deliveryFailure;
+            }
+        }
+
+        private void deliver(Runnable action) {
+            checkDelivery();
+            try {
+                action.run();
+            } catch (RuntimeException failure) {
+                deliveryFailure = failure;
+                throw failure;
+            }
+        }
 
         @Override
         public void collect(T record) {
-            output.collect(record);
+            deliver(() -> output.collect(record));
         }
 
         @Override
         public void collect(SchemaChangeEvent event) {
-            output.collect(event);
+            deliver(() -> output.collect(event));
         }
 
         @Override
         public void markSchemaChangeBeforeCheckpoint() {
-            output.markSchemaChangeBeforeCheckpoint();
+            deliver(output::markSchemaChangeBeforeCheckpoint);
         }
 
         @Override
         public void markSchemaChangeAfterCheckpoint() {
-            output.markSchemaChangeAfterCheckpoint();
+            deliver(output::markSchemaChangeAfterCheckpoint);
         }
 
         @Override
         public Object getCheckpointLock() {
-            return output.getCheckpointLock();
+            checkDelivery();
+            try {
+                return output.getCheckpointLock();
+            } catch (RuntimeException failure) {
+                deliveryFailure = failure;
+                throw failure;
+            }
         }
     }
 }

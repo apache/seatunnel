@@ -644,6 +644,11 @@ source {
 ```
 注意：key/value是byte[]类型。
 
+### 格式错误与下游写入失败
+
+`format_error_handle_way = skip` 仅跳过无法解析的消息。如果源端收集器在发送数据时抛出异常，任务会失败，SeaTunnel 分片的位点保持不变。
+重试时，同一条消息中已发送的行可能会再次发送。
+
 ### 墓碑消息（tombstone）
 
 墓碑消息是只有 key、没有 value 的 Kafka 记录，压缩主题用它标记某个 key 已被删除。对于 `json`、`text`、`canal_json`、

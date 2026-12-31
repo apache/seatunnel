@@ -460,6 +460,51 @@ public class KafkaSourceConfigTest {
     }
 
     @Test
+    void testDeliveryFailureDoesNotAdvanceOffset() throws Exception {
+        for (String format : CDC_FORMATS) {
+            for (String policy : Arrays.asList("skip", "fail")) {
+                KafkaSourceConfig config = cdcConfig(format, policy, false);
+                KafkaRecordEmitter emitter =
+                        new KafkaRecordEmitter(
+                                config.getMapMetadata(), config.getMessageFormatErrorHandleWay());
+                KafkaSourceSplitState state = emitterState();
+                state.setCurrentOffset(7L);
+                boolean multiRow = "canal_json".equals(format);
+                byte[] value =
+                        multiRow
+                                ? bytes("{\"type\":\"INSERT\",\"data\":[{\"id\":3},{\"id\":4}]}")
+                                : insert(format);
+                ConsumerRecord<byte[], byte[]> message =
+                        new ConsumerRecord<>("test", 0, 7L, null, value);
+                IllegalStateException failure = new IllegalStateException("downstream failure");
+                RowCollector rejecting =
+                        new RowCollector() {
+                            @Override
+                            public void collect(SeaTunnelRow row) {
+                                if (multiRow && Integer.valueOf(3).equals(row.getField(0))) {
+                                    super.collect(row);
+                                    return;
+                                }
+                                throw failure;
+                            }
+                        };
+                Assertions.assertSame(
+                        failure,
+                        Assertions.assertThrows(
+                                IllegalStateException.class,
+                                () -> emitter.emitRecord(message, rejecting, state),
+                                format + policy));
+                Assertions.assertEquals(multiRow ? 1 : 0, rejecting.rows.size());
+                Assertions.assertEquals(7L, state.getCurrentOffset());
+                RowCollector retry = new RowCollector();
+                emitter.emitRecord(message, retry, state);
+                Assertions.assertEquals(multiRow ? 2 : 1, retry.rows.size());
+                Assertions.assertEquals(8L, state.getCurrentOffset());
+            }
+        }
+    }
+
+    @Test
     void testCanalConvertsTheWholeMessageBeforeEmittingRows() throws Exception {
         byte[] bad = bytes("{\"type\":\"INSERT\",\"data\":[{\"id\":2},{\"id\":\"bad\"}]}");
         byte[] good = bytes("{\"type\":\"INSERT\",\"data\":[{\"id\":3},{\"id\":4}]}");

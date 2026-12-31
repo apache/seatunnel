@@ -21,8 +21,10 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.io.Serializable;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Getter
 @Setter
@@ -32,4 +34,15 @@ public class TableStoreSourceState implements Serializable {
     private static final long serialVersionUID = -2942147037830134078L;
     private boolean shouldEnumerate;
     private Map<Integer, List<TableStoreSourceSplit>> pendingSplits;
+    private Set<Integer> pendingNoMoreSplits;
+
+    public TableStoreSourceState(
+            boolean shouldEnumerate, Map<Integer, List<TableStoreSourceSplit>> pendingSplits) {
+        this(shouldEnumerate, pendingSplits, Collections.emptySet());
+    }
+
+    public Set<Integer> getPendingNoMoreSplits() {
+        // Checkpoints written before deferred reassignment have no completion markers.
+        return pendingNoMoreSplits == null ? Collections.emptySet() : pendingNoMoreSplits;
+    }
 }

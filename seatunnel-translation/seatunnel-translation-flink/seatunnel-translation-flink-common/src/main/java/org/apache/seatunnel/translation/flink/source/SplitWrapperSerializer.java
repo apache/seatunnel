@@ -36,6 +36,10 @@ import java.io.IOException;
 public class SplitWrapperSerializer<SplitT extends SourceSplit>
         implements SimpleVersionedSerializer<SplitWrapper<SplitT>> {
 
+    private static final int LEGACY_VERSION = 0;
+    private static final int CURRENT_VERSION = 1;
+    private static final int LEGACY_PAUSED_CHECKPOINTS = 2;
+
     private final Serializer<SplitT> serializer;
 
     public SplitWrapperSerializer(Serializer<SplitT> serializer) {
@@ -44,7 +48,7 @@ public class SplitWrapperSerializer<SplitT extends SourceSplit>
 
     @Override
     public int getVersion() {
-        return 0;
+        return CURRENT_VERSION;
     }
 
     @Override
@@ -54,6 +58,7 @@ public class SplitWrapperSerializer<SplitT extends SourceSplit>
             byte[] serialize = serializer.serialize(obj.getSourceSplit());
             out.writeInt(serialize.length);
             out.write(serialize);
+            out.writeInt(obj.getPendingSchemaCheckpoints());
             out.flush();
             return baos.toByteArray();
         }
@@ -61,13 +66,18 @@ public class SplitWrapperSerializer<SplitT extends SourceSplit>
 
     @Override
     public SplitWrapper<SplitT> deserialize(int version, byte[] serialized) throws IOException {
+        if (version != LEGACY_VERSION && version != CURRENT_VERSION) {
+            throw new IOException("Unsupported SplitWrapperSerializer version: " + version);
+        }
         try (final ByteArrayInputStream bais = new ByteArrayInputStream(serialized);
                 final DataInputStream in = new DataInputStream(bais)) {
             final int size = in.readInt();
             final byte[] stateBytes = new byte[size];
-            in.read(stateBytes);
+            in.readFully(stateBytes);
             SplitT split = serializer.deserialize(stateBytes);
-            return new SplitWrapper<>(split);
+            int pendingSchemaCheckpoints =
+                    version < CURRENT_VERSION ? LEGACY_PAUSED_CHECKPOINTS : in.readInt();
+            return new SplitWrapper<>(split, pendingSchemaCheckpoints);
         }
     }
 }

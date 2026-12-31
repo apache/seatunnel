@@ -653,6 +653,12 @@ The returned data is as follows:
 ```
 Note：key/value is of type byte[].
 
+### Format errors and downstream failures
+
+`format_error_handle_way = skip` skips records that cannot be decoded. If the source collector
+throws while delivering rows, the job fails and the SeaTunnel split offset stays unchanged. A retry can deliver earlier rows
+from the same record again.
+
 ### Tombstone records
 
 A tombstone is a Kafka record that has a key and no value, which compacted topics use to mark a

@@ -17,17 +17,84 @@
 
 package org.apache.seatunnel.connectors.seatunnel.elasticsearch.source;
 
-import lombok.AllArgsConstructor;
 import lombok.Getter;
 
 import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
-@AllArgsConstructor
 @Getter
 public class ElasticsearchSourceState implements Serializable {
     private static final long serialVersionUID = 3883532547289760508L;
     private boolean shouldEnumerate;
     private Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit;
+    private Set<String> restoredSplitKeys;
+    private Map<String, Integer> restoredSplitCounts;
+
+    public ElasticsearchSourceState(
+            boolean shouldEnumerate, Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit) {
+        this(shouldEnumerate, pendingSplit, Collections.emptySet(), Collections.emptyMap());
+    }
+
+    public ElasticsearchSourceState(
+            boolean shouldEnumerate,
+            Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit,
+            Collection<String> restoredSplitKeys) {
+        this(shouldEnumerate, pendingSplit, restoredSplitKeys, Collections.emptyMap());
+    }
+
+    public ElasticsearchSourceState(
+            boolean shouldEnumerate,
+            Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit,
+            Collection<String> restoredSplitKeys,
+            Map<String, Integer> restoredSplitCounts) {
+        this.shouldEnumerate = shouldEnumerate;
+        this.pendingSplit = copyPendingSplits(pendingSplit);
+        this.restoredSplitKeys = copyRestoredSplitKeys(restoredSplitKeys);
+        this.restoredSplitCounts = copyRestoredSplitCounts(restoredSplitCounts);
+    }
+
+    public Set<String> getRestoredSplitKeys() {
+        return restoredSplitKeys == null ? Collections.emptySet() : restoredSplitKeys;
+    }
+
+    public Map<String, Integer> getRestoredSplitCounts() {
+        return restoredSplitCounts == null ? Collections.emptyMap() : restoredSplitCounts;
+    }
+
+    private static Map<String, Integer> copyRestoredSplitCounts(
+            Map<String, Integer> restoredSplitCounts) {
+        if (restoredSplitCounts == null || restoredSplitCounts.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return Collections.unmodifiableMap(new HashMap<>(restoredSplitCounts));
+    }
+
+    private static Set<String> copyRestoredSplitKeys(Collection<String> restoredSplitKeys) {
+        if (restoredSplitKeys == null || restoredSplitKeys.isEmpty()) {
+            return Collections.emptySet();
+        }
+        return Collections.unmodifiableSet(new HashSet<>(restoredSplitKeys));
+    }
+
+    private static Map<Integer, List<ElasticsearchSourceSplit>> copyPendingSplits(
+            Map<Integer, List<ElasticsearchSourceSplit>> pendingSplit) {
+        if (pendingSplit == null || pendingSplit.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Integer, List<ElasticsearchSourceSplit>> copy = new HashMap<>(pendingSplit.size());
+        for (Map.Entry<Integer, List<ElasticsearchSourceSplit>> entry : pendingSplit.entrySet()) {
+            List<ElasticsearchSourceSplit> splits = entry.getValue();
+            if (splits != null) {
+                copy.put(entry.getKey(), Collections.unmodifiableList(new ArrayList<>(splits)));
+            }
+        }
+        return Collections.unmodifiableMap(copy);
+    }
 }
