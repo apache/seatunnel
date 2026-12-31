@@ -17,19 +17,17 @@
 
 package org.apache.seatunnel.benchmark;
 
-import org.apache.seatunnel.resource.process.ProcessAdmissionFixture;
+import org.apache.seatunnel.benchmark.process.ProcessAdmissionFixture;
 
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
 import org.openjdk.jmh.annotations.Level;
-import org.openjdk.jmh.annotations.Measurement;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Param;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.Threads;
-import org.openjdk.jmh.annotations.Warmup;
 import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.RunnerException;
 import org.openjdk.jmh.runner.options.CommandLineOptionException;
@@ -40,16 +38,31 @@ import org.openjdk.jmh.runner.options.VerboseMode;
 
 import java.util.concurrent.TimeUnit;
 
-/** Measures the worker's slot eligibility decision against a fixed set of existing allocations. */
+/**
+ * Measures the worker's slot eligibility decision against a fixed set of existing allocations. Each
+ * trial samples load once and prepares one occupied slot per job. The timed calls consult the same
+ * reservations without assigning more slots or launching job JVMs.
+ */
 @Threads(1)
 @Fork(
         value = 3,
-        jvmArgsAppend = {"-Xmx2g", "-XX:ActiveProcessorCount=4"})
-@Warmup(iterations = 3, time = 2)
-@Measurement(iterations = 5, time = 3)
+        jvmArgsAppend = {
+            "-Xms4g",
+            "-Xmx4g",
+            "-XX:+UseG1GC",
+            "-XX:+AlwaysPreTouch",
+            "-XX:+DisableExplicitGC",
+            "-XX:ActiveProcessorCount=4",
+            "-Djava.net.preferIPv4Stack=true"
+        })
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class ProcessAdmissionBenchmark extends BenchmarkBase {
+
+    @Param({"1", "10", "50", "100"})
+    private int activeJobs;
+
+    private ProcessAdmissionFixture fixture;
 
     public static void main(String[] args) throws RunnerException, CommandLineOptionException {
         Options options =
@@ -62,13 +75,8 @@ public class ProcessAdmissionBenchmark extends BenchmarkBase {
         new Runner(options).run();
     }
 
-    @Param({"1", "10", "50", "100"})
-    private int activeJobs;
-
-    private ProcessAdmissionFixture fixture;
-
     @Setup(Level.Trial)
-    public void start() {
+    public void setUp() {
         fixture = new ProcessAdmissionFixture(activeJobs);
     }
 

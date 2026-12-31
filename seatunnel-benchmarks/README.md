@@ -96,17 +96,38 @@ Override the row width with `-p columns=40`.
 JAR=seatunnel-benchmarks/target/benchmarks.jar
 java -jar "$JAR" 'JobProcessIpcBenchmark.ipc(RoundTrip|NestedCall)$' \
   -t 8 -p messageBytes=1024,65536 -bm sample -tu us -foe true
-java -jar "$JAR" 'JobProcessIpcBenchmark.(checkpointTransfer|leaseDuringCheckpoint)$' \
-  -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.leaseIdle$' \
+  -t 1 -p segmentKiB=64,256 -bm sample -tu us -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.leaseDuringCheckpoint$' \
+  -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -p checkpointFormat=BYTES,TASK_ACK \
+  -bm sample -tu us -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.checkpointTransfer$' \
+  -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -p checkpointFormat=BYTES,TASK_ACK \
+  -bm thrpt -tu s -foe true
 java -jar "$JAR" ProcessAdmissionBenchmark -p activeJobs=1,10,50,100 -foe true
 ```
 
-IPC uses two JVMs with 2 GiB maximum heap each and the worker's production transport.
-The RPC examples sample latency on one shared channel. Omit `-bm sample -tu us` for throughput.
-Keep `-t 1` for checkpoint runs so each timed lease competes with exactly one upload.
-Compare lease p99 alongside checkpoint MiB/s. Admission measures the decision to accept a new
-job or reuse an existing allocation, excluding process startup. See the
+Both benchmarks default to average time in ns/op with one caller and three JMH forks.
+Each fork pre-touches a 4 GiB G1 heap. IPC trials also start a peer JVM with a 2 GiB heap limit.
+The examples override `-bm` and `-tu` for latency percentiles in µs and throughput in ops/s.
+Keep `-t 1` when comparing idle leases with leases queued behind a checkpoint segment.
+`BYTES` (default) sends a byte array. `TASK_ACK` sends the same data as 64 KiB blocks in a
+`TaskAcknowledgeOperation`. Both use synthetic responses. The JMH parent initiates each upload,
+reversing the production process direction. Compare lease p99 alongside checkpoint MiB/s.
+Admission measures the decision to accept a new job or reuse an existing allocation, excluding
+process startup. See the
 [measurement details](../docs/en/engines/zeta/benchmark.md#job-process-ipc-and-admission).
+
+## Run the checkpoint acknowledgement benchmark
+
+Measure one complete set of decoded task acknowledgements in ns per checkpoint. The timed
+operation includes progress reads after every report and completion of the last ACK.
+
+```bash
+java -jar seatunnel-benchmarks/target/benchmarks.jar \
+  'CheckpointAcknowledgementBenchmark.aggregateAcknowledgements$' \
+  -p parallelism=1,64,1024 -foe true
+```
 
 ## Run Zeta full-pipeline benchmarks
 

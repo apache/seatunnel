@@ -19,26 +19,32 @@ package org.apache.seatunnel.benchmark.process;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
 import org.apache.seatunnel.resource.process.ipc.JobProcessChannel;
-import org.apache.seatunnel.resource.process.ipc.protocol.IpcCommand;
-import org.apache.seatunnel.resource.process.ipc.protocol.IpcMessage;
 import org.apache.seatunnel.resource.process.ipc.transport.JobProcessReplies;
 import org.apache.seatunnel.resource.process.task.TaskCommands;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 
-import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.zip.CRC32;
 
 /**
  * Two real process channels on the worker transport. The JMH fork drives the executor side so
@@ -46,14 +52,12 @@ import java.util.zip.CRC32;
  * handles synthetic payloads without starting a cluster, connectors or checkpoint storage.
  */
 public final class JobProcessIpcFixture implements AutoCloseable {
-    private static final IpcCommand<byte[], Long> DIRECT =
-            IpcCommand.single(IpcMessage.MASTER, byte[].class, Long.class);
-    private static final IpcCommand<byte[], Long> NESTED =
-            IpcCommand.single(IpcMessage.MEMBER, byte[].class, Long.class);
-    private static final IpcCommand<Long, Long> CALLBACK =
-            IpcCommand.single(IpcMessage.INVOKE, Long.class, Long.class);
-    private static final IpcCommand<byte[], Long> CHECKPOINT =
-            IpcCommand.single(IpcMessage.CHECKPOINT_MASTER, byte[].class, Long.class);
+    private static final int WORKER_HEAP_MIB = 2048;
+
+    public enum CheckpointFormat {
+        BYTES,
+        TASK_ACK
+    }
 
     private final InternalSerializationService serializer;
     private final Process peer;
@@ -61,18 +65,20 @@ public final class JobProcessIpcFixture implements AutoCloseable {
     private final JobProcessChannel channel;
 
     /** Resolve both endpoint budgets once per trial, then wait for a complete RPC before timing. */
-    public JobProcessIpcFixture(int segmentKiB) throws Exception {
+    public JobProcessIpcFixture(int segmentKiB, CheckpointFormat format) throws Exception {
         EngineConfig config = new EngineConfig();
         config.getJobProcessIpcConfig().setSegmentSizeKb(segmentKiB);
-        IpcSettings settings = IpcSettings.resolve(config, 2L << 30, 1, 2L << 30);
+        IpcSettings settings =
+                IpcSettings.resolve(
+                        config, (long) WORKER_HEAP_MIB << 20, 1, Runtime.getRuntime().maxMemory());
         ProcessBuilder builder =
                 new ProcessBuilder(
                         Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                        "-Xmx2g",
+                        "-Xmx" + WORKER_HEAP_MIB + "m",
                         "-XX:ActiveProcessorCount=4",
                         "-cp",
                         System.getProperty("java.class.path"),
-                        JobProcessIpcFixture.class.getName());
+                        JobProcessIpcPeer.class.getName());
         serializer = new DefaultSerializationServiceBuilder().build();
         Process launched = null;
         try {
@@ -82,10 +88,11 @@ public final class JobProcessIpcFixture implements AutoCloseable {
             var replies = JobProcessReplies.worker(peer);
             DataOutputStream bootstrap = new DataOutputStream(peer.getOutputStream());
             settings.write(bootstrap);
+            bootstrap.writeBoolean(format == CheckpointFormat.TASK_ACK);
             bootstrap.flush();
             gate = new SegmentGate(peer.getOutputStream(), settings.segmentBytes());
             channel = new JobProcessChannel(serializer, replies, gate, cause -> {}, settings);
-            channel.start(handlers -> handlers.addLast(CALLBACK, n -> n + 1));
+            channel.start(handlers -> handlers.addLast(JobProcessIpcPeer.CALLBACK, n -> n + 1));
             if (!channel.request(TaskCommands.LEASE).get(30, TimeUnit.SECONDS)) {
                 throw new IllegalStateException("Peer rejected the initial lease");
             }
@@ -98,50 +105,48 @@ public final class JobProcessIpcFixture implements AutoCloseable {
         }
     }
 
-    /** Entry point for the peer JVM. Closing the parent pipe also terminates an orphaned peer. */
-    public static void main(String[] args) throws Exception {
-        OutputStream output = JobProcessReplies.child();
-        DataInputStream input = new DataInputStream(System.in);
-        IpcSettings settings = IpcSettings.read(input);
-        CountDownLatch stopped = new CountDownLatch(1);
-        InternalSerializationService serializer = new DefaultSerializationServiceBuilder().build();
-        try (JobProcessChannel endpoint =
-                new JobProcessChannel(
-                        serializer, input, output, cause -> stopped.countDown(), settings)) {
-            endpoint.start(
-                    handlers ->
-                            handlers.addLast(TaskCommands.LEASE, ignored -> true)
-                                    .addLast(DIRECT, JobProcessIpcFixture::checksum)
-                                    .addLast(
-                                            NESTED,
-                                            bytes ->
-                                                    endpoint.request(CALLBACK, checksum(bytes))
-                                                            .get(30, TimeUnit.SECONDS))
-                                    .addLast(CHECKPOINT, JobProcessIpcFixture::checksum));
-            stopped.await();
-        } finally {
-            serializer.dispose();
-        }
-    }
-
-    private static long checksum(byte[] bytes) {
-        CRC32 crc = new CRC32();
-        crc.update(bytes);
-        return crc.getValue();
-    }
-
     /** Reuse the same payload and expected reply across calls without re-generating input. */
     public static final class Payload {
-        private final byte[] bytes;
+        private final int size;
         private final long expected;
+        private final byte[] bytes;
+        private final TaskAcknowledgeOperation acknowledgement;
 
         public Payload(int size, int seed) {
+            this(size, seed, CheckpointFormat.BYTES);
+        }
+
+        public Payload(int size, int seed, CheckpointFormat format) {
             if (size <= 0) {
                 throw new IllegalArgumentException("Payload size must be positive");
             }
-            bytes = new byte[size];
-            new Random(seed).nextBytes(bytes);
-            expected = checksum(bytes);
+            this.size = size;
+            byte[] data = new byte[size];
+            new Random(seed).nextBytes(data);
+            expected = JobProcessIpcPeer.checksum(data);
+            // Retain just one copy of the state in either trial.
+            bytes = format == CheckpointFormat.BYTES ? data : null;
+            acknowledgement = format == CheckpointFormat.TASK_ACK ? taskAck(data) : null;
+        }
+
+        private static TaskAcknowledgeOperation taskAck(byte[] data) {
+            int blockSize = 64 * 1024;
+            List<byte[]> blocks = new ArrayList<>();
+            for (int offset = 0; offset < data.length; offset += blockSize) {
+                blocks.add(
+                        Arrays.copyOfRange(
+                                data, offset, Math.min(offset + blockSize, data.length)));
+            }
+            return new TaskAcknowledgeOperation(
+                    new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 0, 0),
+                    new CheckpointBarrier(1L, 0L, CheckpointType.CHECKPOINT_TYPE),
+                    List.of(new ActionSubtaskState(new ActionStateKey("benchmark"), 0, blocks)));
+        }
+
+        private CompletableFuture<?> upload(JobProcessChannel channel) {
+            return acknowledgement == null
+                    ? channel.request(JobProcessIpcPeer.CHECKPOINT, bytes)
+                    : channel.request(TaskCommands.CHECKPOINT_MASTER, acknowledgement);
         }
 
         private long verify(long result) {
@@ -153,26 +158,29 @@ public final class JobProcessIpcFixture implements AutoCloseable {
     }
 
     public long roundTrip(Payload payload) throws Exception {
-        return payload.verify(channel.request(DIRECT, payload.bytes).get(30, TimeUnit.SECONDS));
+        return payload.verify(
+                channel.request(JobProcessIpcPeer.DIRECT, payload.bytes).get(30, TimeUnit.SECONDS));
     }
 
     public long nestedCall(Payload payload) throws Exception {
-        return payload.verify(channel.request(NESTED, payload.bytes).get(30, TimeUnit.SECONDS) - 1);
+        return payload.verify(
+                channel.request(JobProcessIpcPeer.NESTED, payload.bytes).get(30, TimeUnit.SECONDS)
+                        - 1);
     }
 
     public long checkpoint(Payload payload) throws Exception {
-        return payload.verify(channel.request(CHECKPOINT, payload.bytes).get(30, TimeUnit.SECONDS));
+        return payload.verify((Long) payload.upload(channel).get(30, TimeUnit.SECONDS));
     }
 
     /** Park the writer immediately before the first complete segment, outside the timed method. */
     public void beginUpload(Payload payload) throws Exception {
-        if (payload.bytes.length <= gate.segmentBytes) {
+        if (payload.size <= gate.segmentBytes) {
             throw new IllegalArgumentException("Lease benchmark needs a multi-segment payload");
         }
         gate.entered = new CountDownLatch(1);
         gate.resume = new CountDownLatch(1);
         gate.armed = true;
-        gate.upload = channel.request(CHECKPOINT, payload.bytes);
+        gate.upload = payload.upload(channel);
         CountDownLatch entered = gate.entered;
         gate.upload.whenComplete((result, error) -> entered.countDown());
         if (!gate.entered.await(30, TimeUnit.SECONDS)) {
@@ -184,7 +192,7 @@ public final class JobProcessIpcFixture implements AutoCloseable {
         }
     }
 
-    /** Measure the wait behind one segment, dispatch, and the reply across the real pipe. */
+    /** Release any paused upload only after the lease has entered the same writer. */
     public boolean renewLease() throws Exception {
         CompletableFuture<Boolean> lease = channel.request(TaskCommands.LEASE);
         gate.resume.countDown();
@@ -197,7 +205,7 @@ public final class JobProcessIpcFixture implements AutoCloseable {
     /** Finish draining the large transfer before another invocation reuses its byte budget. */
     public void finishUpload(Payload payload) throws Exception {
         gate.resume.countDown();
-        payload.verify(gate.upload.get(30, TimeUnit.SECONDS));
+        payload.verify((Long) gate.upload.get(30, TimeUnit.SECONDS));
     }
 
     @Override
@@ -220,7 +228,7 @@ public final class JobProcessIpcFixture implements AutoCloseable {
         private volatile boolean armed;
         private CountDownLatch entered;
         private CountDownLatch resume = new CountDownLatch(0);
-        private CompletableFuture<Long> upload;
+        private CompletableFuture<?> upload;
 
         private SegmentGate(OutputStream out, int segmentBytes) {
             super(out);

@@ -18,13 +18,13 @@
 package org.apache.seatunnel.benchmark;
 
 import org.apache.seatunnel.benchmark.process.JobProcessIpcFixture;
+import org.apache.seatunnel.benchmark.process.JobProcessIpcFixture.CheckpointFormat;
 import org.apache.seatunnel.benchmark.process.JobProcessIpcFixture.Payload;
 
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
 import org.openjdk.jmh.annotations.Level;
-import org.openjdk.jmh.annotations.Measurement;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Param;
@@ -33,7 +33,6 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 import org.openjdk.jmh.annotations.Threads;
-import org.openjdk.jmh.annotations.Warmup;
 import org.openjdk.jmh.infra.BenchmarkParams;
 import org.openjdk.jmh.infra.ThreadParams;
 import org.openjdk.jmh.runner.Runner;
@@ -46,14 +45,25 @@ import org.openjdk.jmh.runner.options.VerboseMode;
 
 import java.util.concurrent.TimeUnit;
 
-/** Job process RPCs on a shared channel with one dedicated peer JVM per trial. */
+/**
+ * Measures one IPC exchange over a shared job process channel. The JMH fork plays the executor and
+ * starts a dedicated worker peer before the trial. The endpoints use the production codecs and
+ * transport with local replies so the timed calls exclude cluster coordination and storage.
+ */
 @Threads(1)
 @Fork(
         value = 3,
-        jvmArgsAppend = {"-Xmx2g", "-XX:ActiveProcessorCount=4"})
-@Warmup(iterations = 3, time = 2)
-@Measurement(iterations = 5, time = 3)
-@OutputTimeUnit(TimeUnit.SECONDS)
+        jvmArgsAppend = {
+            "-Xms4g",
+            "-Xmx4g",
+            "-XX:+UseG1GC",
+            "-XX:+AlwaysPreTouch",
+            "-XX:+DisableExplicitGC",
+            "-XX:ActiveProcessorCount=4",
+            "-Djava.net.preferIPv4Stack=true"
+        })
+@BenchmarkMode(Mode.AverageTime)
+@OutputTimeUnit(TimeUnit.NANOSECONDS)
 public class JobProcessIpcBenchmark extends BenchmarkBase {
 
     public static void main(String[] args) throws RunnerException, CommandLineOptionException {
@@ -79,18 +89,28 @@ public class JobProcessIpcBenchmark extends BenchmarkBase {
         return channel.ipc.nestedCall(request.payload);
     }
 
-    /** Include the entire checkpoint transfer and its acknowledgement on the IPC channel. */
+    /**
+     * Transfer a byte array or a task acknowledgement containing the same state in 64 KiB blocks.
+     * The peer decodes the command and returns a CRC32 without forwarding it to a coordinator.
+     */
     @Benchmark
-    public long checkpointTransfer(Channel channel, Checkpoint checkpoint) throws Exception {
-        return channel.ipc.checkpoint(checkpoint.payload);
+    public long checkpointTransfer(Checkpoint checkpoint) throws Exception {
+        return checkpoint.ipc.checkpoint(checkpoint.payload);
     }
 
-    /** Sample the lease round trip while a checkpoint occupies the same outbound stream. */
+    /** Use the same lease operation on an idle channel as a latency reference. */
     @Benchmark
-    @BenchmarkMode(Mode.SampleTime)
-    @OutputTimeUnit(TimeUnit.MICROSECONDS)
-    public boolean leaseDuringCheckpoint(Channel channel, Upload upload) throws Exception {
+    public boolean leaseIdle(Channel channel) throws Exception {
         return channel.ipc.renewLease();
+    }
+
+    /**
+     * Queue a lease behind one full segment on the shared writer. Upload setup and verification run
+     * outside the timed call. Compare with {@link #leaseIdle(Channel)} for the idle case.
+     */
+    @Benchmark
+    public boolean leaseDuringCheckpoint(Checkpoint checkpoint, Upload upload) throws Exception {
+        return checkpoint.ipc.renewLease();
     }
 
     @State(Scope.Benchmark)
@@ -98,15 +118,19 @@ public class JobProcessIpcBenchmark extends BenchmarkBase {
         @Param({"64"})
         private int segmentKiB;
 
-        private JobProcessIpcFixture ipc;
+        JobProcessIpcFixture ipc;
+
+        CheckpointFormat format() {
+            return CheckpointFormat.BYTES;
+        }
 
         @Setup(Level.Trial)
-        public void start() throws Exception {
-            ipc = new JobProcessIpcFixture(segmentKiB);
+        public void setUp() throws Exception {
+            ipc = new JobProcessIpcFixture(segmentKiB, format());
         }
 
         @TearDown(Level.Trial)
-        public void stop() throws Exception {
+        public void tearDown() throws Exception {
             if (ipc != null) {
                 ipc.close();
             }
@@ -127,7 +151,15 @@ public class JobProcessIpcBenchmark extends BenchmarkBase {
     }
 
     @State(Scope.Benchmark)
-    public static class Checkpoint {
+    public static class Checkpoint extends Channel {
+        @Param({"BYTES"})
+        private CheckpointFormat checkpointFormat;
+
+        @Override
+        CheckpointFormat format() {
+            return checkpointFormat;
+        }
+
         @Param({"1", "16", "48"})
         private int checkpointMiB;
 
@@ -138,7 +170,9 @@ public class JobProcessIpcBenchmark extends BenchmarkBase {
             if (params.getThreads() != 1) {
                 throw new IllegalArgumentException("Run checkpoint transfers with -t 1");
             }
-            payload = new Payload(Math.multiplyExact(checkpointMiB, 1024 * 1024), 42);
+            payload =
+                    new Payload(
+                            Math.multiplyExact(checkpointMiB, 1024 * 1024), 42, checkpointFormat);
         }
     }
 
@@ -146,13 +180,13 @@ public class JobProcessIpcBenchmark extends BenchmarkBase {
     @State(Scope.Thread)
     public static class Upload {
         @Setup(Level.Invocation)
-        public void begin(Channel channel, Checkpoint checkpoint) throws Exception {
-            channel.ipc.beginUpload(checkpoint.payload);
+        public void begin(Checkpoint checkpoint) throws Exception {
+            checkpoint.ipc.beginUpload(checkpoint.payload);
         }
 
         @TearDown(Level.Invocation)
-        public void drain(Channel channel, Checkpoint checkpoint) throws Exception {
-            channel.ipc.finishUpload(checkpoint.payload);
+        public void drain(Checkpoint checkpoint) throws Exception {
+            checkpoint.ipc.finishUpload(checkpoint.payload);
         }
     }
 }

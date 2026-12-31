@@ -18,16 +18,44 @@
 package org.apache.seatunnel.benchmark;
 
 import org.apache.seatunnel.benchmark.process.JobProcessIpcFixture;
+import org.apache.seatunnel.benchmark.process.JobProcessIpcFixture.CheckpointFormat;
 import org.apache.seatunnel.benchmark.process.JobProcessIpcFixture.Payload;
-import org.apache.seatunnel.resource.process.ProcessAdmissionFixture;
+import org.apache.seatunnel.benchmark.process.ProcessAdmissionFixture;
 
 import org.junit.jupiter.api.Test;
+import org.openjdk.jmh.annotations.BenchmarkMode;
+import org.openjdk.jmh.annotations.Fork;
+import org.openjdk.jmh.annotations.Mode;
+import org.openjdk.jmh.annotations.OutputTimeUnit;
+import org.openjdk.jmh.annotations.Threads;
 
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JobProcessBenchmarkTest {
+    @Test
+    void shouldMeasureAverageTimeWithTheStandardForkSettings() {
+        for (Class<?> benchmark :
+                List.of(JobProcessIpcBenchmark.class, ProcessAdmissionBenchmark.class)) {
+            assertEquals(1, benchmark.getAnnotation(Threads.class).value());
+            assertArrayEquals(
+                    new Mode[] {Mode.AverageTime},
+                    benchmark.getAnnotation(BenchmarkMode.class).value());
+            assertEquals(
+                    TimeUnit.NANOSECONDS, benchmark.getAnnotation(OutputTimeUnit.class).value());
+            Fork fork = benchmark.getAnnotation(Fork.class);
+            assertEquals(3, fork.value());
+            assertArrayEquals(
+                    SeaTunnelPipelineBenchmark.class.getAnnotation(Fork.class).jvmArgsAppend(),
+                    fork.jvmArgsAppend());
+        }
+    }
+
     @Test
     void admissionKeepsTheSameNumberOfJobsBetweenCalls() {
         ProcessAdmissionFixture fixture = new ProcessAdmissionFixture(3);
@@ -39,18 +67,24 @@ class JobProcessBenchmarkTest {
 
     @Test
     void roundTripsAndLeasesShareOnePeerAcrossRepeatedTransfers() throws Exception {
-        try (JobProcessIpcFixture ipc = new JobProcessIpcFixture(32)) {
-            Payload small = new Payload(1024, 1);
-            assertEquals(ipc.roundTrip(small), ipc.nestedCall(small));
-            assertThrows(IllegalArgumentException.class, () -> ipc.beginUpload(small));
-            Payload large = new Payload(1024 * 1024 + 17, 2);
-            ipc.checkpoint(large);
-            for (int i = 0; i < 3; i++) {
-                ipc.beginUpload(large);
+        for (CheckpointFormat format : CheckpointFormat.values()) {
+            try (JobProcessIpcFixture ipc = new JobProcessIpcFixture(32, format)) {
                 assertTrue(ipc.renewLease());
-                ipc.finishUpload(large);
+                Payload small = new Payload(1024, 1);
+                assertEquals(ipc.roundTrip(small), ipc.nestedCall(small));
+                assertThrows(IllegalArgumentException.class, () -> ipc.beginUpload(small));
+                // Include a partial final block in the checksum comparison.
+                int size = 1024 * 1024 + 17;
+                Payload large = new Payload(size, 2, format);
+                assertEquals(ipc.roundTrip(new Payload(size, 2)), ipc.checkpoint(large));
+                for (int i = 0; i < 3; i++) {
+                    ipc.beginUpload(large);
+                    assertTrue(ipc.renewLease());
+                    ipc.finishUpload(large);
+                }
+                assertTrue(ipc.renewLease());
+                assertEquals(ipc.roundTrip(small), ipc.nestedCall(small));
             }
-            assertEquals(ipc.roundTrip(small), ipc.nestedCall(small));
         }
     }
 }
