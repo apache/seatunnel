@@ -53,6 +53,7 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
@@ -240,6 +241,96 @@ public class CheckpointCoordinatorTest
             coordinator.cancelCheckpoint();
             executor.shutdownNow();
             finalCheckpoints().removeIfOwned(PIPELINE, 1L);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"WAITING_RESTORE, false", "READY_START, false", "WAITING_RESTORE, true"})
+    void threadStartupSurvivesAnOwnershipReadFailure(
+            SeaTunnelTaskState deferred, boolean readyBeforeResume) throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        FinalCheckpointStateStore store = Mockito.mock(FinalCheckpointStateStore.class);
+        Mockito.when(store.get(PIPELINE))
+                .thenThrow(new IllegalStateException("read timed out"))
+                .thenReturn(null);
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.getPipelineState()).thenReturn(PipelineStatus.RUNNING);
+        TaskLocation source = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+        CheckpointCoordinator coordinator =
+                takeoverCoordinator(store, Mockito.mock(IMap.class), pipeline, source, executor);
+        try {
+            CheckpointManager manager =
+                    (CheckpointManager)
+                            ReflectionUtils.getField(coordinator, "checkpointManager")
+                                    .orElseThrow();
+            Mockito.doReturn(new InvocationFuture<?>[0]).when(coordinator).notifyTaskStart();
+            Mockito.doNothing().when(coordinator).tryTriggerPendingCheckpoint(Mockito.any());
+            coordinator.getFinalCheckpoint().prepare(pipeline);
+            coordinator.reportedTask(new TaskReportStatusOperation(source, deferred));
+            // A repeated or delayed restore request must not regress an already ready task.
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(source, SeaTunnelTaskState.WAITING_RESTORE));
+            executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            Mockito.verify(manager, Mockito.never())
+                    .sendOperationToMemberNode(Mockito.any(NotifyTaskRestoreOperation.class));
+            Mockito.verify(coordinator, Mockito.never()).notifyTaskStart();
+
+            Assertions.assertFalse(pipeline.recoverFinalCheckpoint(coordinator));
+            if (readyBeforeResume) {
+                coordinator.reportedTask(
+                        new TaskReportStatusOperation(source, SeaTunnelTaskState.READY_START));
+            }
+            coordinator.restoreCoordinator(true);
+            executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            // A retry can also arrive after buffered reports have been dispatched.
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(source, SeaTunnelTaskState.WAITING_RESTORE));
+            executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            boolean needsRestore =
+                    deferred == SeaTunnelTaskState.WAITING_RESTORE && !readyBeforeResume;
+            Mockito.verify(manager, Mockito.times(needsRestore ? 1 : 0))
+                    .sendOperationToMemberNode(Mockito.any(NotifyTaskRestoreOperation.class));
+            if (needsRestore) {
+                coordinator.reportedTask(
+                        new TaskReportStatusOperation(source, SeaTunnelTaskState.READY_START));
+            }
+            executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            Mockito.verify(coordinator).notifyTaskStart();
+        } finally {
+            coordinator.cancelCheckpoint();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void resetDiscardsDeferredReportsFromThePriorAttempt() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        FinalCheckpointStateStore store = Mockito.mock(FinalCheckpointStateStore.class);
+        Mockito.when(store.get(PIPELINE))
+                .thenThrow(new IllegalStateException("read timed out"))
+                .thenReturn(null);
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        Mockito.when(pipeline.getPipelineState()).thenReturn(PipelineStatus.RUNNING);
+        TaskLocation source = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
+        CheckpointCoordinator coordinator =
+                takeoverCoordinator(store, Mockito.mock(IMap.class), pipeline, source, executor);
+        try {
+            Mockito.doReturn(new InvocationFuture<?>[0]).when(coordinator).notifyTaskStart();
+            Mockito.doNothing().when(coordinator).tryTriggerPendingCheckpoint(Mockito.any());
+            coordinator.getFinalCheckpoint().prepare(pipeline);
+            coordinator.reportedTask(
+                    new TaskReportStatusOperation(source, SeaTunnelTaskState.READY_START));
+            CheckpointAttempt original = coordinator.getCurrentAttempt();
+            Assertions.assertFalse(pipeline.recoverFinalCheckpoint(coordinator));
+            coordinator.restoreCoordinator(false);
+            Assertions.assertTrue(original.isClosed());
+            coordinator.restoreCoordinator(true);
+            executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+            Assertions.assertTrue(coordinator.getPipelineTaskStatus().isEmpty());
+            Mockito.verify(coordinator, Mockito.never()).notifyTaskStart();
+        } finally {
+            coordinator.cancelCheckpoint();
+            executor.shutdownNow();
         }
     }
 

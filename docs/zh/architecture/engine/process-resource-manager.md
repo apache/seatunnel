@@ -209,7 +209,7 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 - **失败清理**开始时，子 JVM 先上报 FAILING。父 Worker 记录首个错误并等待终态。如果连接器清理超过 30 秒，父 Worker 会在下一次续租时撤销该 JVM 的租约。进程退出后，父 Worker 会保留原始错误并回收容量。
 - **Reader 快照**使用独立的许可池，名额数与恢复相同。子 JVM 在分配快照状态前先申请许可。取消操作可中断等待，正在运行的快照退出后才归还许可。
 - **最终检查点交接**仅用于至少有一个 Slot 分配到进程模式 Worker 的 Pipeline。Master 记录执行 ID、屏障时间戳和提交阶段。纯线程 Pipeline、常规检查点和 Savepoint 沿用现有的存储与通知流程。子 JVM 通过 `FINAL_BARRIER` 向父 Worker 校验屏障，再准备事务。切主时，已确认提交且执行 ID 匹配的 Pipeline 继续等待原任务的终态报告。若 Sink 可能已提交且无法确认结果，作业失败并停止自动重试，重启前需检查外部系统的提交记录。
-- **任务启动期间切主**时，新 Master 根据各 Pipeline 已持久化的交接记录识别原执行模式。任务组进入 `RUNNING` 后，组内任务仍可能在等启动通知。对于纯线程 Pipeline，新 Master 会保留接管 Slot 期间收到的 `WAITING_RESTORE` 和 `READY_START`，等任务全部就绪后再通知启动。
+- **任务启动期间切主**时，新 Master 根据各 Pipeline 已持久化的交接记录识别原执行模式。任务组进入 `RUNNING` 后，组内任务仍可能在等启动通知。对于纯线程 Pipeline，新 Master 会保留接管 Slot 期间收到的 `WAITING_RESTORE` 和 `READY_START`，等任务全部就绪后再通知启动。若首次读取失败，协调器为每个任务暂存一条启动上报。重新读取并确认是线程模式后，协调器继续本次启动。已就绪的任务不会因迟到的恢复请求再次恢复。重置和取消会清空暂存的上报。
 - **取消期间切主**保留 `CANCELING`，新 Master 继续释放原有 slot，避免重新排队申请资源。
 - **最终指标**只包含结束的任务组，通过控制通道先于终态送达。父 Worker 忽略同一执行迟到的周期快照，在 Master 归档作业前提交最终计数。
 - **Master 切换**时，`PhysicalVertex` 读取已持久化的执行 ID。线程模式和进程模式的 Worker 上报终态时都携带执行 ID。即使子 JVM 已退出，父 Worker 仍保留终态，直到 Master 确认。新 Master 只等待相同执行 ID 的回执，旧回执不能释放新执行的 Slot。使用 `WAIT` 时，如果队首请求因资源不足而阻塞，已持有 Slot 的作业可以先恢复，原有排队顺序不变。
@@ -226,7 +226,6 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 | --- | --- | --- |
 | 同一 `JobId` 在同一毫秒内重新提交 | 两次提交的 `initializationTimestamp` 相同，旧作业的延迟清理可能误删新作业的终态和 Pipeline 状态 | 延迟执行旧清理，确认新作业状态完整。让重复提交与切主扫描并发，确认新 Master 仍能恢复原作业 |
 | Worker 重启后复用原地址 | 旧节点的离线事件可能误伤新任务，新节点也可能接收发给旧节点的 Slot 请求 | 在新节点分配 Slot 后投递旧消息，确认任务继续运行，Slot 分配不变 |
-| 线程任务启动时切主，首次读取最终检查点交接记录失败 | 若丢失一次性的 `WAITING_RESTORE` 或 `READY_START` 上报，任务组即使显示 `RUNNING`，任务仍可能卡在启动阶段 | 注入一次读取失败，确认读取恢复后任务能启动，且不会重复恢复或覆盖更新的上报 |
 
 ## 5. 父子进程间的双向 IPC
 

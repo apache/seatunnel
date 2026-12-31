@@ -130,6 +130,10 @@ public class CheckpointCoordinator {
 
     private final Map<Long, SeaTunnelTaskState> pipelineTaskStatus;
 
+    // Guarded by lock. A transient ownership read failure can delay a thread pipeline's
+    // one-shot startup reports until its slots have been adopted.
+    private final Map<TaskLocation, SeaTunnelTaskState> deferredStartupReports = new HashMap<>();
+
     private final CheckpointPlan plan;
 
     /**
@@ -333,22 +337,47 @@ public class CheckpointCoordinator {
      * @param operation the task status report containing task location and status
      */
     protected void reportedTask(TaskReportStatusOperation operation) {
+        TaskLocation location = operation.getLocation();
+        SeaTunnelTaskState status = operation.getStatus();
         CheckpointAttempt attempt;
         synchronized (lock) {
             attempt = currentAttempt;
-            if (attempt.isClosed() || finalCheckpoint.isRecovering()) {
+            if (attempt.isClosed()) {
                 return;
             }
-            pipelineTaskStatus.put(operation.getLocation().getTaskID(), operation.getStatus());
+            // Keep collecting through the gap between resolving ownership and adopting slots.
+            // READY_START supersedes WAITING_RESTORE, even when reports arrive out of order.
+            if (finalCheckpoint.isRecovering() || !deferredStartupReports.isEmpty()) {
+                if (status == READY_START) {
+                    deferredStartupReports.put(location, status);
+                } else if (status == SeaTunnelTaskState.WAITING_RESTORE) {
+                    deferredStartupReports.putIfAbsent(location, status);
+                }
+                return;
+            }
+            // An RPC retry can arrive after replay. Only a new attempt can need another restore.
+            if (status == SeaTunnelTaskState.WAITING_RESTORE
+                    && pipelineTaskStatus.containsKey(location.getTaskID())) {
+                return;
+            }
+            pipelineTaskStatus.put(location.getTaskID(), status);
         }
+        handleTaskReport(attempt, location, status);
+    }
+
+    private void handleTaskReport(
+            CheckpointAttempt attempt, TaskLocation location, SeaTunnelTaskState status) {
         CompletableFuture.runAsync(
                         () -> {
                             if (attempt.isClosed()) {
                                 return;
                             }
-                            switch (operation.getStatus()) {
+                            switch (status) {
                                 case WAITING_RESTORE:
-                                    restoreTaskState(operation.getLocation());
+                                    // A newer ready report can overtake a queued restore.
+                                    if (pipelineTaskStatus.get(location.getTaskID()) == status) {
+                                        restoreTaskState(location);
+                                    }
                                     break;
                                 case READY_START:
                                     allTaskReady();
@@ -780,16 +809,36 @@ public class CheckpointCoordinator {
 
         Set<TaskLocation> restoredReadyToClose = loadReadyToCloseStartingTask();
 
+        CheckpointAttempt attempt;
+        Map<TaskLocation, SeaTunnelTaskState> replay = null;
         synchronized (lock) {
-            // RUNNING vertices only prove deployment. The new master may already be handling
-            // one-shot thread task reports. Keep their attempt, including queued restore calls.
-            if (alreadyStarted
-                    && !finalCheckpoint.isRecovering()
-                    && !currentAttempt.isClosed()
-                    && !pipelineTaskStatus.isEmpty()) {
-                return;
+            attempt = currentAttempt;
+            // RUNNING vertices only prove deployment. Preserve this attempt's pending handshake.
+            if (alreadyStarted && !finalCheckpoint.isRecovering() && !attempt.isClosed()) {
+                if (!deferredStartupReports.isEmpty() && finalCheckpoint.owner() == null) {
+                    replay = new HashMap<>();
+                    for (Map.Entry<TaskLocation, SeaTunnelTaskState> entry :
+                            deferredStartupReports.entrySet()) {
+                        TaskLocation task = entry.getKey();
+                        if (pipelineTaskStatus.putIfAbsent(task.getTaskID(), entry.getValue())
+                                == null) {
+                            replay.put(task, entry.getValue());
+                        }
+                    }
+                }
+                deferredStartupReports.clear();
+                if (replay == null && !pipelineTaskStatus.isEmpty()) {
+                    return;
+                }
             }
-            cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+            if (replay == null) {
+                cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
+            }
+        }
+        if (replay != null) {
+            // Do not submit restore RPCs or start notifications under the coordinator lock.
+            replay.forEach((location, status) -> handleTaskReport(attempt, location, status));
+            return;
         }
         if (checkpointMonitorService != null) {
             checkpointMonitorService.clearInProgress(jobId, pipelineId);
@@ -1279,6 +1328,7 @@ public class CheckpointCoordinator {
                 pending.abortCheckpoint(closedReason, null);
             }
             pipelineTaskStatus.clear();
+            deferredStartupReports.clear();
             if (closedReason != CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET
                     || !finalCheckpoint.isRecovering()) {
                 readyToCloseStartingTask.clear();
