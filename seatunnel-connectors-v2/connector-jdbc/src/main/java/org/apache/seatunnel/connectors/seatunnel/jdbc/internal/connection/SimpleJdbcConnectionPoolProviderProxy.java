@@ -66,18 +66,24 @@ public class SimpleJdbcConnectionPoolProviderProxy implements JdbcConnectionProv
 
     @Override
     public void closeConnection() {
-        if (poolManager.containsConnection(queueIndex)) {
-            try {
-                poolManager.remove(queueIndex).close();
-            } catch (SQLException e) {
-                log.warn("JDBC connection close failed.", e);
+        closeConnection(false);
+    }
+
+    private void closeConnection(boolean evict) {
+        try (Connection connection = poolManager.remove(queueIndex)) {
+            if (evict && connection != null) {
+                // A failed isValid() probe need not throw a SQLException that marks the lease
+                // broken. Hikari can otherwise lend the same dead session back on immediate retry.
+                poolManager.getConnectionPool().evictConnection(connection);
             }
+        } catch (SQLException e) {
+            log.warn("JDBC connection close failed.", e);
         }
     }
 
     @Override
     public Connection reestablishConnection() {
-        closeConnection();
+        closeConnection(true);
         return getOrEstablishConnection();
     }
 
