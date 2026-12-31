@@ -20,8 +20,8 @@ package org.apache.seatunnel.resource.process.ipc.protocol;
 import java.io.IOException;
 
 /**
- * Fixed message IDs shared by both frame versions. Never derive IDs from enum order or reuse a
- * retired ID. The high bit is reserved for replies. The execution lane is local dispatch policy.
+ * Fixed message IDs for protocol version 1. Never derive IDs from enum order or reuse a retired ID.
+ * The high bit is reserved for replies. The execution lane is local dispatch policy.
  */
 public enum IpcMessage {
     READY(0x01),

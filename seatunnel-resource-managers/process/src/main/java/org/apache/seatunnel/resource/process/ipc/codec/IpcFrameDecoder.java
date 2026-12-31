@@ -79,20 +79,14 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
         }
         try {
             byte[] payload = new byte[header.length];
-            if (header.segmented) {
-                for (int offset = 0;
-                        offset < header.length;
-                        offset += IpcFrameHeader.SEGMENT_BYTES) {
-                    if (offset > 0) {
-                        readBoundary(input, ctx);
-                    }
-                    input.readFully(
-                            payload,
-                            offset,
-                            Math.min(IpcFrameHeader.SEGMENT_BYTES, header.length - offset));
+            for (int offset = 0; offset < header.length; offset += IpcFrameHeader.SEGMENT_BYTES) {
+                if (offset != 0) {
+                    readBoundary(input, ctx);
                 }
-            } else {
-                input.readFully(payload);
+                input.readFully(
+                        payload,
+                        offset,
+                        Math.min(header.length - offset, IpcFrameHeader.SEGMENT_BYTES));
             }
             return new InboundFrame(
                     header, serializer.createObjectDataInput(payload), inboundBytes);

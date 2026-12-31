@@ -189,18 +189,18 @@ Each child JVM shares one duplex connection with its parent worker. During boots
 
 ### Frame format
 
-Both versions use an 18-byte header with multibyte integers in network byte order. Message codes are independent of Java enum declaration order.
+Every frame has an 18-byte header with multibyte integers in network byte order. Message codes are independent of Java enum declaration order.
 
 | Offset | Bytes | Field | Meaning |
 | ---: | ---: | --- | --- |
 | 0 | 4 | Magic | ASCII `STIP` |
-| 4 | 1 | Version | `1` for contiguous data, `2` for segmented data |
+| 4 | 1 | Version | Always `1` |
 | 5 | 1 | Type | Request code or reply code `RESPONSE`, `FAILURE` or `BUSY` |
 | 6 | 8 | Request ID | Positive ID assigned by the sender and echoed by the peer |
 | 14 | 4 | Length | Logical payload size from 0 to 64 MiB |
-| 18 | Variable | Payload | Serialized arguments or reply data, with boundaries in version 2 |
+| 18 | Variable | Payload | Serialized arguments or reply data |
 
-The writer uses version 1 for payloads up to 64 KiB. Larger payloads use version 2 with 64 KiB segments. Between segments, `0` continues the payload and `1` inserts one complete frame with up to 64 KiB of data. The outer length excludes these markers and inserted frames. The reader also accepts large version 1 frames.
+Both endpoints use `Length` to determine where to split the payload. Payloads up to 64 KiB have no markers. Larger payloads use 64 KiB segments with a one-byte marker between segments. A `0` continues the payload immediately. A `1` tells the reader to process one complete frame with up to 64 KiB of data before continuing. `Length` excludes markers and inserted frames.
 
 Renewals and their replies have first priority at each boundary. A small reply can also pass to unblock a nested call. Other requests keep their original order. To fit in one segment, failure diagnostics longer than 16,384 UTF-16 code units are shortened at a code point boundary and marked with `...`.
 

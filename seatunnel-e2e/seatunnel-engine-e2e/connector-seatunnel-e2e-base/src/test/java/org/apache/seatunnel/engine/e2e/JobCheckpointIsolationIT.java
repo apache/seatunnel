@@ -1047,7 +1047,9 @@ public class JobCheckpointIsolationIT {
     }
 
     private static final class LargeSplitSource extends FakeSource {
-        private final int stateBytes = (Files.exists(RESTORE_SPLITS) ? 2 : 40) * 1024 * 1024;
+        // Restore a non-aligned split and verify the checkpoint ID at the very end of its payload.
+        private final int stateBytes =
+                Files.exists(RESTORE_SPLITS) ? 2 * 1024 * 1024 : 40 * 1024 * 1024 + 1;
         private final MultipleTableFakeSourceConfig config;
 
         LargeSplitSource(ReadonlyConfig options) {

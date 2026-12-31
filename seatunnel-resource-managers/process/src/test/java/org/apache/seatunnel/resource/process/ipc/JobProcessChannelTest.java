@@ -673,20 +673,42 @@ class JobProcessChannelTest {
         assertEquals(0, dispatched.get());
     }
 
-    @Test
-    void versionOnePayloadsRemainContiguousAcrossSegmentBoundaries() throws Exception {
-        int length = IpcFrameHeader.SEGMENT_BYTES + 1;
-        ByteBuffer bytes = ByteBuffer.allocate(18 + length);
-        bytes.putInt(0x53544950)
-                .put((byte) 1)
-                .put((byte) IpcMessage.DEPLOY.code)
-                .putLong(1)
-                .putInt(length);
-        bytes.put(bytes.capacity() - 1, (byte) 99);
-        try (InboundFrame frame = decoder.read(stream(bytes.array()))) {
-            frame.data.skipBytes(IpcFrameHeader.SEGMENT_BYTES);
-            assertEquals(99, frame.data.readByte());
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, IpcFrameHeader.SEGMENT_BYTES})
+    void versionOneReadsMarkersOnlyBetweenSegments(int tailBytes) throws Exception {
+        byte[] payload = new byte[IpcFrameHeader.SEGMENT_BYTES + tailBytes];
+        new Random(42).nextBytes(payload);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream output = new DataOutputStream(bytes);
+        new IpcFrameHeader(1, IpcMessage.DEPLOY, payload.length).writeTo(output);
+        output.write(payload, 0, IpcFrameHeader.SEGMENT_BYTES);
+        if (tailBytes > 0) {
+            output.writeByte(0);
+            output.write(payload, IpcFrameHeader.SEGMENT_BYTES, tailBytes);
         }
+        new IpcFrameHeader(2, IpcMessage.LEASE, 0).writeTo(output);
+
+        byte[] wire = bytes.toByteArray();
+        assertEquals(1, wire[4]);
+        DataInputStream input = stream(wire);
+        try (InboundFrame frame = decoder.read(input);
+                InboundFrame next = decoder.read(input)) {
+            byte[] actual = new byte[payload.length];
+            frame.data.readFully(actual);
+            assertArrayEquals(payload, actual);
+            assertEquals(IpcMessage.LEASE, next.type);
+            assertEquals(0, input.available());
+        }
+    }
+
+    @Test
+    void rejectsVersionTwoEvenForLargePayloads() throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        new IpcFrameHeader(1, IpcMessage.DEPLOY, IpcFrameHeader.SEGMENT_BYTES + 1)
+                .writeTo(new DataOutputStream(bytes));
+        byte[] header = bytes.toByteArray();
+        header[4] = 2;
+        assertThrows(IOException.class, () -> IpcFrameHeader.readFrom(stream(header)));
     }
 
     @Test
