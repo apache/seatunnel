@@ -23,6 +23,8 @@ import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.resource.process.ipc.IpcSettings;
@@ -34,6 +36,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -48,12 +51,82 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class JobAllocationTest {
+    @Test
+    void supersededActiveAndCallbackBatchesCannotDecideForTheReplacement() {
+        WorkerOwnership ownership = mock(WorkerOwnership.class);
+        try (TaskGroupReports reports = new TaskGroupReports(event -> {})) {
+            JobAllocation job =
+                    new JobAllocation(1, 0, reports, ownership, 512, IpcSettings.defaults());
+            assertTrue(job.reserveSlot("shared"));
+            TaskGroupDeployment old = job.claim(new TaskGroupDeployment(deployment(11), "shared"));
+            old.dispatched = true;
+            job.complete(old, TaskDeployState.success());
+            TaskGroupDeployment next = new TaskGroupDeployment(deployment(12), "shared");
+            when(ownership.renew(any()))
+                    .thenAnswer(
+                            call -> {
+                                assertEquals(Set.of(old.claim), call.getArgument(0));
+                                job.onStatus(
+                                        old.id,
+                                        new TaskExecutionState(old.group, ExecutionState.FINISHED));
+                                return Map.of(old.claim, OwnershipStatus.OWNED);
+                            })
+                    .thenAnswer(
+                            call -> {
+                                assertEquals(Set.of(old.claim.forCallback()), call.getArgument(0));
+                                job.claim(next);
+                                next.dispatched = true;
+                                job.complete(next, TaskDeployState.success());
+                                return Map.of(old.claim.forCallback(), OwnershipStatus.REVOKED);
+                            })
+                    .thenReturn(Map.of(next.claim, OwnershipStatus.OWNED))
+                    .thenReturn(Map.of(next.claim, OwnershipStatus.REVOKED));
+            assertThrows(IllegalStateException.class, job::renewOwnership);
+            assertFalse(job.isActive(old.group));
+            assertThrows(IllegalStateException.class, job::renewOwnership);
+            assertTrue(job.isActive(next.group));
+            assertTrue(job.renewOwnership());
+            assertFalse(job.renewOwnership());
+        }
+    }
+
+    @Test
+    void retainedReplyCannotCoverANewGroupEvenIfTheCallbackIsStillValid() {
+        WorkerOwnership ownership = mock(WorkerOwnership.class);
+        try (TaskGroupReports reports = new TaskGroupReports(event -> {})) {
+            JobAllocation job =
+                    new JobAllocation(1, 0, reports, ownership, 512, IpcSettings.defaults());
+            assertTrue(job.reserveSlot("slot"));
+            TaskGroupDeployment original =
+                    job.claim(new TaskGroupDeployment(deployment(1), "slot"));
+            original.dispatched = true;
+            job.complete(original, TaskDeployState.success());
+            job.onStatus(
+                    original.id, new TaskExecutionState(original.group, ExecutionState.FINISHED));
+            OwnershipClaim callback = original.claim.forCallback();
+            when(ownership.renew(any()))
+                    .thenReturn(Map.of(callback, OwnershipStatus.OWNED))
+                    .thenAnswer(
+                            call -> {
+                                TaskGroupImmutableInformation info = deployment(2);
+                                info.setTaskGroupLocation(new TaskGroupLocation(1, 1, 2));
+                                job.claim(new TaskGroupDeployment(info, "slot")).dispatched = true;
+                                return Map.of(callback, OwnershipStatus.OWNED);
+                            });
+            assertTrue(job.renewOwnership());
+            assertFalse(job.isActive(original.group));
+            assertThrows(IllegalStateException.class, job::renewOwnership);
+        }
+    }
+
     @Test
     void terminalReportSurvivesOverloadAndIsClearedOnlyAfterAcknowledgement() throws Exception {
         TaskGroupDeployment attempt = new TaskGroupDeployment(deployment(11), "grant");

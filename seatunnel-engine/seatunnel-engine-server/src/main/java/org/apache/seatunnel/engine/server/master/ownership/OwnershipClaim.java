@@ -21,9 +21,18 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 import lombok.Value;
 
-/** The slot assignment a worker must still own to renew a task group's write lease. */
+/**
+ * One execution and its permission on a grant. All four fields participate in batch deduplication.
+ * A finished execution may receive checkpoint callbacks but cannot authorize a deployment.
+ */
 @Value
 public class OwnershipClaim {
     TaskGroupLocation location;
     String sequence;
+    long executionId;
+    boolean retained;
+
+    public OwnershipClaim forCallback() {
+        return retained ? this : new OwnershipClaim(location, sequence, executionId, true);
+    }
 }

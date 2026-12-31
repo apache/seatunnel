@@ -77,6 +77,7 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
@@ -105,6 +106,7 @@ import lombok.Getter;
 import lombok.NonNull;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -665,12 +667,23 @@ public class CoordinatorService {
      * Check a worker's assignments across jobs against the current scheduling and recovery state.
      *
      * @param worker local member or remote invocation caller
-     * @param claims task groups and their original allocation sequences
+     * @param claims task groups, original grants, execution IDs and callback permissions
      * @return one ownership status per claim in request order
      */
     public byte[] checkTaskGroupOwnership(Address worker, List<OwnershipClaim> claims) {
-        return TaskGroupOwnershipChecker.check(
-                worker, claims, this::getJobMaster, this::isJobRestoreInProgress);
+        // An address can become master again while a slot read from its former term is blocked.
+        long epoch = pendingJobScheduleEpoch.get();
+        if (isActive) {
+            byte[] result =
+                    TaskGroupOwnershipChecker.check(
+                            worker, claims, this::getJobMaster, this::isJobRestoreInProgress);
+            if (isPendingJobSchedulerCurrent(epoch)) {
+                return result;
+            }
+        }
+        byte[] retry = new byte[claims.size()];
+        Arrays.fill(retry, OwnershipStatus.RETRYABLE);
+        return retry;
     }
 
     /** A missing owner during coordinator recovery cannot definitively revoke a worker lease. */

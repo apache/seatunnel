@@ -51,7 +51,7 @@ public final class TaskGroupDeployment {
         this.id = info.getExecutionId();
         this.group = info.getTaskGroupLocation();
         this.sequence = sequence;
-        this.claim = new OwnershipClaim(group, sequence);
+        this.claim = new OwnershipClaim(group, sequence, id, false);
     }
 
     /** A replay of the same deployment observes the original result. */

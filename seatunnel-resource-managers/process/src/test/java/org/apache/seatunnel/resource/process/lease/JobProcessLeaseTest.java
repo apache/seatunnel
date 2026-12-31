@@ -28,6 +28,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -35,6 +36,27 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JobProcessLeaseTest {
+    @Test
+    @Timeout(10)
+    void childDiscardsBothKindsOfReplyQueuedAcrossExecutionChanges() {
+        long start = System.nanoTime();
+        long duration = TimeUnit.SECONDS.toNanos(3);
+        JobProcessLease lease = new JobProcessLease(duration, start, () -> {});
+        AtomicInteger calls = new AtomicInteger();
+        lease.watch(
+                () -> {
+                    int request = calls.incrementAndGet();
+                    if (request <= 2) {
+                        lease.executionsChanged();
+                    }
+                    // A queued grant, a queued revocation, then a current revocation.
+                    return CompletableFuture.completedFuture(request == 1);
+                });
+        assertEquals(3, calls.get());
+        assertEquals(duration, lease.remaining(start));
+        assertThrows(CancellationException.class, lease::awaitPermission);
+    }
+
     @Test
     void queuedRepliesCannotResurrectAnExpiredWriter() {
         JobProcessLease lease = new JobProcessLease(100, 0, () -> {});

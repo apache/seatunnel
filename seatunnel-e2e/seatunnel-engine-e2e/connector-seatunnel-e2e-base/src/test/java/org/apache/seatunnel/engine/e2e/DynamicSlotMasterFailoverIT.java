@@ -42,6 +42,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.checkpoint.handover.FinalCheckpointStatus;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -461,7 +462,14 @@ public class DynamicSlotMasterFailoverIT {
                 Map.Entry<TaskGroupLocation, SlotProfile> live =
                         published.entrySet().iterator().next();
                 OwnershipClaim claim =
-                        new OwnershipClaim(live.getKey(), live.getValue().getSequence());
+                        new OwnershipClaim(
+                                live.getKey(),
+                                live.getValue().getSequence(),
+                                (Long)
+                                        workerNode
+                                                .getMap(Constant.IMAP_RUNNING_JOB_STATE)
+                                                .get(PhysicalVertex.executionIdKey(live.getKey())),
+                                false);
                 Assertions.assertEquals(
                         OwnershipStatus.RETRYABLE,
                         getServer(standbyMaster)

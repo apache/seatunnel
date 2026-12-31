@@ -43,6 +43,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
+import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceEventHandler;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
@@ -86,6 +88,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -268,17 +271,31 @@ class ProcessResourceManagerTest {
         Address local = new Address("127.0.0.1", 5801);
         ClusterService cluster = mock(ClusterService.class);
         when(cluster.getThisAddress()).thenReturn(local);
+        when(cluster.getMember(local)).thenReturn(member);
         when(node.getClusterService()).thenReturn(cluster);
         when(node.getThisAddress()).thenReturn(local);
         when(node.getMasterAddress()).thenReturn(local);
         when(node.isRunning()).thenReturn(true);
         CoordinatorService coordinator = mock(CoordinatorService.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
-        when(coordinator.checkTaskGroupOwnership(any(), any())).thenCallRealMethod();
+        when(coordinator.checkTaskGroupOwnership(any(), any()))
+                .thenAnswer(
+                        call ->
+                                TaskGroupOwnershipChecker.check(
+                                        call.getArgument(0),
+                                        call.getArgument(1),
+                                        coordinator::getJobMaster,
+                                        () -> false));
         JobMaster jobMaster = mock(JobMaster.class);
         when(coordinator.getJobMaster(any())).thenReturn(jobMaster);
-        when(jobMaster.filterOwnedTaskGroups(anyInt(), any(), eq(local)))
-                .thenAnswer(call -> Set.copyOf(call.<Collection<OwnershipClaim>>getArgument(1)));
+        when(jobMaster.checkTaskGroupOwnership(anyInt(), any(), eq(local)))
+                .thenAnswer(
+                        call -> {
+                            Map<OwnershipClaim, Byte> decisions = new HashMap<>();
+                            call.<Collection<OwnershipClaim>>getArgument(1)
+                                    .forEach(claim -> decisions.put(claim, OwnershipStatus.OWNED));
+                            return decisions;
+                        });
         return server;
     }
 
@@ -287,13 +304,14 @@ class ProcessResourceManagerTest {
         SeaTunnelServer server = workerServer();
         WorkerOwnership ownership = new WorkerOwnership(server, () -> {});
         TaskGroupLocation group = new TaskGroupLocation(1, 1, 1);
-        OwnershipClaim first = new OwnershipClaim(group, "first");
-        OwnershipClaim replacement = new OwnershipClaim(group, "replacement");
+        OwnershipClaim first = new OwnershipClaim(group, "first", 1, false);
+        OwnershipClaim replacement = new OwnershipClaim(group, "replacement", 2, false);
         JobMaster master = server.getCoordinatorService().getJobMaster(1L);
         Address worker = server.getNodeEngine().getThisAddress();
-        when(master.filterOwnedTaskGroups(eq(1), any(), eq(worker)))
-                .thenReturn(Set.of(first))
-                .thenReturn(Set.of(replacement));
+        when(master.checkTaskGroupOwnership(eq(1), any(), eq(worker)))
+                .thenReturn(Map.of(first, OwnershipStatus.OWNED))
+                .thenReturn(Map.of(replacement, OwnershipStatus.OWNED));
+        assertFalse(ownership.authorize(first.forCallback()));
         assertTrue(ownership.authorize(first));
         assertFalse(ownership.authorize(first));
         assertTrue(ownership.authorize(replacement));
@@ -307,14 +325,32 @@ class ProcessResourceManagerTest {
         Address replacement = new Address("127.0.0.1", 5802);
         when(node.getMasterAddress()).thenReturn(previous, replacement);
         WorkerOwnership ownership = new WorkerOwnership(server, () -> {});
-        OwnershipClaim claim = new OwnershipClaim(new TaskGroupLocation(1, 1, 1), "grant");
+        OwnershipClaim claim =
+                new OwnershipClaim(new TaskGroupLocation(1, 1, 1), "grant", 11L, false);
 
         CompletionException failure =
                 assertThrows(CompletionException.class, () -> ownership.authorize(claim));
 
         assertTrue(failure.getCause().getMessage().contains("Master changed"));
         verify(server.getCoordinatorService().getJobMaster(1L))
-                .filterOwnedTaskGroups(eq(1), eq(List.of(claim)), eq(previous));
+                .checkTaskGroupOwnership(eq(1), eq(List.of(claim)), eq(previous));
+    }
+
+    @Test
+    void sameAddressMasterReplacementInvalidatesTheOutstandingReply() throws Exception {
+        SeaTunnelServer server = workerServer();
+        NodeEngineImpl node = server.getNodeEngine();
+        Address local = node.getThisAddress();
+        MemberImpl original = node.getClusterService().getMember(local);
+        MemberImpl replacement = mock(MemberImpl.class);
+        when(replacement.getUuid()).thenReturn(UUID.randomUUID());
+        when(node.getClusterService().getMember(local)).thenReturn(original, replacement);
+        WorkerOwnership ownership = new WorkerOwnership(server, () -> {});
+        OwnershipClaim claim =
+                new OwnershipClaim(new TaskGroupLocation(1, 1, 1), "grant", 11L, false);
+        CompletionException failure =
+                assertThrows(CompletionException.class, () -> ownership.authorize(claim));
+        assertTrue(failure.getCause().getMessage().contains("Master changed"));
     }
 
     @Test

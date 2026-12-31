@@ -233,7 +233,6 @@ outcome of an external commit is unknown.
 | --- | --- | --- |
 | Two submissions reuse a job ID in the same millisecond | Both have the same `initializationTimestamp`. Delayed cleanup may delete the new job's terminal and pipeline state. | Delay cleanup until after resubmission and verify the new state survives. Race a duplicate submission with the recovery scan and verify the new master still restores the original job. |
 | A worker restarts at the same address | A delayed departure event or slot request may affect the replacement member. | Deliver old messages after the replacement receives a slot. Its registration, tasks and slot assignments must remain intact. |
-| A lease check spans redeployment, a transition to retained checkpoint callbacks, or a master switch | The task group, worker address and slot sequence alone may not distinguish a reply from a previous execution or master. | Delay the reply. It must neither renew the new execution nor revoke its grant. Retained callbacks must not resume task processing. |
 | The first final checkpoint ownership read fails during master takeover while thread tasks are starting | A one-time `WAITING_RESTORE` or `READY_START` report can be dropped. The group may be `RUNNING` while its tasks still wait for startup. | Fail one read. After recovery, the tasks must start without a second restore or overwriting a newer report. |
 
 ## 5. Bidirectional worker IPC
@@ -361,6 +360,8 @@ By default, an endpoint allows 256 outstanding requests. Ordinary traffic can us
 2. `WorkerOwnership` uses the worker event loop to flush pending renewals through `JobProcessOwnershipBatcher`. Idle ticks send no RPC. Each worker has at most one query in flight. The master reads one assignment snapshot per pipeline. The worker discards a result if the master changed during the query.
 3. A confirmed renewal takes effect from the time the request was sent. An unresolved lookup during master recovery or a timeout leaves the previous deadline unchanged. An explicit revocation stops the old executor.
 4. The write window lasts at most five seconds. Once it expires, a sink waits for a fresh grant before its next write, flush, commit or abort. The hard stop deadline is the smaller of 15 seconds and half of the cluster heartbeat timeout. A process resuming from suspension checks the same deadline.
+
+A claim includes the execution ID and whether the finished execution is retained for checkpoint callbacks. A retained context cannot authorize deployment. The coordinator checks its active term across the lookup. The parent checks the master address and member UUID and rechecks the executions covered by the batch. The child also discards replies that crossed a local execution change while queued on the pipe. Stale grants and revocations both require a fresh check within the original deadline.
 
 The guard cannot undo writes that an external system already accepted. End-to-end delivery guarantees still depend on the connector's transaction or idempotency semantics.
 

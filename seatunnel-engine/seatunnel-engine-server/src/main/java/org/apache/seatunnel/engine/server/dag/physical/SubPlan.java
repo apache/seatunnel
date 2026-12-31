@@ -427,7 +427,7 @@ public class SubPlan {
         vertices.addAll(getCoordinatorVertexList());
         for (PhysicalVertex vertex : vertices) {
             long group = vertex.getTaskGroupLocation().getTaskGroupId();
-            Long execution = vertex.executionForCheckpoint();
+            Long execution = vertex.currentDeploymentId();
             if (execution == null || execution < 0 || executions.put(group, execution) != null) {
                 return Map.of();
             }

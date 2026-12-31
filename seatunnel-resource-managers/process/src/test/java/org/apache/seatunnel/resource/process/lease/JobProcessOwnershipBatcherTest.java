@@ -45,7 +45,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class JobProcessOwnershipBatcherTest {
 
     private static OwnershipClaim claim(long job, int pipeline, long group) {
-        return new OwnershipClaim(new TaskGroupLocation(job, pipeline, group), "grant-" + group);
+        return new OwnershipClaim(
+                new TaskGroupLocation(job, pipeline, group), "grant-" + group, group, false);
+    }
+
+    @Test
+    void sameGrantKeepsExecutionAndCallbackDecisionsSeparate() {
+        OwnershipClaim active = claim(1, 1, 1);
+        OwnershipClaim next =
+                new OwnershipClaim(active.getLocation(), active.getSequence(), 2, false);
+        JobProcessOwnershipBatcher batcher =
+                new JobProcessOwnershipBatcher(
+                        claims -> {
+                            byte[] result = new byte[claims.size()];
+                            result[claims.indexOf(next)] = OWNED;
+                            return CompletableFuture.completedFuture(result);
+                        },
+                        0);
+        assertEquals(
+                Map.of(active, REVOKED, next, OWNED, next.forCallback(), REVOKED),
+                batcher.check(List.of(active, next, next.forCallback())).join());
     }
 
     @Test
@@ -84,7 +103,8 @@ class JobProcessOwnershipBatcherTest {
         OwnershipClaim b = claim(2L, 1, 1L);
         // The same location is now owned by a different allocation. Its verdict must stay
         // independent.
-        OwnershipClaim c = new OwnershipClaim(b.getLocation(), "replacement");
+        OwnershipClaim c =
+                new OwnershipClaim(b.getLocation(), "replacement", b.getExecutionId(), false);
 
         List<List<OwnershipClaim>> sent = new ArrayList<>();
         List<CompletableFuture<byte[]>> replies = new ArrayList<>();

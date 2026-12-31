@@ -236,8 +236,8 @@ public final class JobAllocation implements TaskIpcListener {
     }
 
     /**
-     * Confirms all live attempts against the master. Ignore a result if that attempt completed
-     * during the RPC. Retained checkpoint contexts require at least one surviving grant only when
+     * Confirms all live attempts against the master. Retry a changed batch without advancing the
+     * lease deadline. Retained checkpoint contexts require at least one surviving grant only when
      * there is no active task left in this JVM.
      */
     @Override
@@ -269,39 +269,49 @@ public final class JobAllocation implements TaskIpcListener {
             if (retained) {
                 for (TaskGroupDeployment attempt : groups.values()) {
                     if (attempt.retained) {
-                        claims.put(attempt.claim, attempt);
+                        claims.put(attempt.claim.forCallback(), attempt);
                     }
                 }
             }
-        }
-        if (claims.isEmpty()) {
-            return isCurrent();
+            // The child also checks in during bootstrap, before the first dispatch.
+            if (claims.isEmpty()) {
+                return true;
+            }
         }
         Map<OwnershipClaim, Byte> statuses = ownership.renew(claims.keySet());
         synchronized (this) {
             if (retiring) {
                 return false;
             }
+            boolean changed = false;
             boolean retry = false;
-            boolean checked = false;
-            for (TaskGroupDeployment attempt : claims.values()) {
-                if (groups.get(attempt.group) != attempt || attempt.terminal != retained) {
+            boolean callbackOwned = false;
+            int checked = 0;
+            for (TaskGroupDeployment attempt : groups.values()) {
+                boolean active = attempt.dispatched && !attempt.terminal;
+                if (!active && !(retained && attempt.retained)) {
                     continue;
                 }
-                checked = true;
-                byte status = statuses.getOrDefault(attempt.claim, OwnershipStatus.REVOKED);
-                if (status == OwnershipStatus.OWNED && retained) {
-                    return true;
+                OwnershipClaim claim = active ? attempt.claim : attempt.claim.forCallback();
+                if (claims.get(claim) != attempt) {
+                    // This JVM gained a new execution or switched back from callback-only mode.
+                    changed = true;
+                    continue;
                 }
-                if (status == OwnershipStatus.REVOKED && !retained) {
+                checked++;
+                byte status = statuses.getOrDefault(claim, OwnershipStatus.RETRYABLE);
+                if (active && status == OwnershipStatus.REVOKED) {
                     return false;
                 }
+                callbackOwned |= !active && status == OwnershipStatus.OWNED;
                 retry |= status == OwnershipStatus.RETRYABLE;
             }
-            if (retry) {
-                throw new IllegalStateException("Master is recovering job " + id);
+            // A callback reply cannot retire or authorize a replacement, even when the original
+            // batch still contains other valid grants. The watchdog retains its original deadline.
+            if (changed || checked != claims.size() || (retry && !callbackOwned)) {
+                throw new IllegalStateException("Pending ownership confirmation for job " + id);
             }
-            return !retained || !checked;
+            return !retained || callbackOwned;
         }
     }
 

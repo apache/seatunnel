@@ -17,23 +17,24 @@
 
 package org.apache.seatunnel.engine.server.master.ownership;
 
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import com.hazelcast.cluster.Address;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /**
  * Verifies task assignments on the active coordinator, for local workers and remote callers alike.
- * A grant is identified by its task group, worker address and slot sequence.
+ * Each check covers the grant, the execution occupying it and the requested permission.
  */
 @Slf4j
 public final class TaskGroupOwnershipChecker {
@@ -95,14 +96,45 @@ public final class TaskGroupOwnershipChecker {
             int pipeline = claim.getLocation().getPipelineId();
             pipelines.computeIfAbsent(pipeline, ignored -> new ArrayList<>()).add(claim);
         }
-        Set<OwnershipClaim> owned = new HashSet<>();
+        Map<OwnershipClaim, Byte> decisions = new HashMap<>();
         pipelines.forEach(
                 (pipeline, groups) ->
-                        owned.addAll(master.filterOwnedTaskGroups(pipeline, groups, worker)));
+                        decisions.putAll(master.checkTaskGroupOwnership(pipeline, groups, worker)));
         for (int index : indices) {
-            if (owned.contains(claims.get(index))) {
-                result[index] = OwnershipStatus.OWNED;
-            }
+            result[index] = decisions.getOrDefault(claims.get(index), OwnershipStatus.REVOKED);
         }
+    }
+
+    /**
+     * Read the published execution without taking the vertex monitor. A vertex can be holding that
+     * monitor while waiting for this very deployment to be authorized by the worker.
+     */
+    public static byte checkAssignment(
+            OwnershipClaim claim, Address worker, SlotProfile slot, PhysicalVertex vertex) {
+        if (slot == null
+                || vertex == null
+                || !worker.equals(slot.getWorker())
+                || claim.getSequence() == null
+                || !claim.getSequence().equals(slot.getSequence())) {
+            return OwnershipStatus.REVOKED;
+        }
+        Long execution = vertex.currentDeploymentId();
+        if (execution == null || execution != claim.getExecutionId()) {
+            return OwnershipStatus.REVOKED;
+        }
+        ExecutionState state = vertex.getExecutionState();
+        if (!execution.equals(vertex.currentDeploymentId())) {
+            return OwnershipStatus.REVOKED;
+        }
+        if (state == ExecutionState.DEPLOYING || state == ExecutionState.RUNNING) {
+            // A fast group may have finished locally before its report reaches the master.
+            return claim.isRetained() ? OwnershipStatus.RETRYABLE : OwnershipStatus.OWNED;
+        }
+        if (state == ExecutionState.CANCELING || state == ExecutionState.FAILING) {
+            return OwnershipStatus.RETRYABLE;
+        }
+        return state == ExecutionState.FINISHED && claim.isRetained()
+                ? OwnershipStatus.OWNED
+                : OwnershipStatus.REVOKED;
     }
 }

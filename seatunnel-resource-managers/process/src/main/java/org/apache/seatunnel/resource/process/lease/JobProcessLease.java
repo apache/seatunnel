@@ -40,6 +40,8 @@ public final class JobProcessLease implements TaskExecutionLease {
     // Terminal even when termination is still in progress. Transitions under this monitor
     // so no delayed renewal can wake a writer after revocation.
     private volatile boolean stopped;
+    // Local to this child. A reply may already be queued on the pipe when a group changes.
+    private volatile long executionVersion;
     private final Runnable terminate;
     /**
      * Monotonic {@link System#nanoTime()} timestamp at which the last confirmed renewal request was
@@ -71,6 +73,11 @@ public final class JobProcessLease implements TaskExecutionLease {
                 TimeUnit.MILLISECONDS.toNanos(haltMillis),
                 System.nanoTime(),
                 terminate);
+    }
+
+    /** Invalidate in-flight grants and revocations without extending either deadline. */
+    public synchronized void executionsChanged() {
+        executionVersion++;
     }
 
     /** Starts the independent watchdog before accepting task deployments. */
@@ -156,6 +163,7 @@ public final class JobProcessLease implements TaskExecutionLease {
             long delay = duration / 5;
             while (!stopped) {
                 TimeUnit.NANOSECONDS.sleep(Math.min(delay, untilHalt(System.nanoTime())));
+                long version = executionVersion;
                 long sent = System.nanoTime();
                 long budget = untilHalt(sent);
                 if (budget <= 0) {
@@ -165,14 +173,19 @@ public final class JobProcessLease implements TaskExecutionLease {
                 try {
                     // Serialization shares a lock with task RPCs. Do not block the watchdog
                     // itself waiting to enqueue a request.
-                    if (!CompletableFuture.supplyAsync(renewLease)
-                            .thenCompose(reply -> reply)
-                            .get(budget, TimeUnit.NANOSECONDS)) {
-                        return;
-                    }
-                    if (!renew(sent, System.nanoTime())) {
-                        // Discard a stale response and recheck immediately within the same budget.
-                        delay = 0;
+                    boolean granted =
+                            CompletableFuture.supplyAsync(renewLease)
+                                    .thenCompose(reply -> reply)
+                                    .get(budget, TimeUnit.NANOSECONDS);
+                    synchronized (this) {
+                        if (version != executionVersion) {
+                            delay = 0;
+                        } else if (!granted) {
+                            return;
+                        } else if (!renew(sent, System.nanoTime())) {
+                            // Discard a stale response and recheck within the same budget.
+                            delay = 0;
+                        }
                     }
                 } catch (ExecutionException retryable) {
                     // A transient RPC failure cannot extend the previous grant.

@@ -77,6 +77,8 @@ public class CheckTaskGroupOwnershipOperation extends Operation
             out.writeInt(group.getPipelineId());
             out.writeLong(group.getTaskGroupId());
             out.writeString(claim.getSequence());
+            out.writeLong(claim.getExecutionId());
+            out.writeBoolean(claim.isRetained());
         }
     }
 
@@ -92,7 +94,9 @@ public class CheckTaskGroupOwnershipOperation extends Operation
             groups.add(
                     new OwnershipClaim(
                             new TaskGroupLocation(in.readLong(), in.readInt(), in.readLong()),
-                            in.readString()));
+                            in.readString(),
+                            in.readLong(),
+                            in.readBoolean()));
         }
         this.taskGroups = groups;
     }

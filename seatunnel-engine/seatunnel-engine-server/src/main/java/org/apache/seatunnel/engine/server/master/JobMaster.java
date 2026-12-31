@@ -81,6 +81,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -130,6 +131,10 @@ public class JobMaster {
     private final Object metricsLock = new Object();
 
     private PhysicalPlan physicalPlan;
+
+    // Built on the first process ownership request. Vertices survive pipeline retries. Their
+    // execution IDs and states are read afresh for every check, never cached in this index.
+    private volatile Map<TaskGroupLocation, PhysicalVertex> ownershipVertices;
 
     private final Data jobImmutableInformationData;
 
@@ -1045,26 +1050,34 @@ public class JobMaster {
                 "can't find task group address from taskGroupLocation: " + taskGroupLocation);
     }
 
-    /** Checks each assignment token and worker address against one pipeline snapshot. */
-    public Set<OwnershipClaim> filterOwnedTaskGroups(
-            int pipelineId, Collection<OwnershipClaim> taskGroups, Address worker) {
-        PipelineLocation pipelineLocation =
-                new PipelineLocation(jobImmutableInformation.getJobId(), pipelineId);
-        Map<TaskGroupLocation, SlotProfile> profiles = ownedSlotProfilesIMap.get(pipelineLocation);
-        if (profiles == null || profiles.isEmpty()) {
-            return Collections.emptySet();
+    /** Resolve one grant snapshot per pipeline and index vertices only for process jobs. */
+    public Map<OwnershipClaim, Byte> checkTaskGroupOwnership(
+            int pipelineId, Collection<OwnershipClaim> claims, Address worker) {
+        Map<TaskGroupLocation, SlotProfile> slots =
+                getPipelineSlots(
+                        new PipelineLocation(jobImmutableInformation.getJobId(), pipelineId));
+        if (slots.isEmpty()) {
+            return Collections.emptyMap();
         }
-        Set<OwnershipClaim> owned = new HashSet<>();
-        for (OwnershipClaim claim : taskGroups) {
-            SlotProfile slotProfile = profiles.get(claim.getLocation());
-            if (slotProfile != null
-                    && worker.equals(slotProfile.getWorker())
-                    && claim.getSequence() != null
-                    && claim.getSequence().equals(slotProfile.getSequence())) {
-                owned.add(claim);
-            }
+        Map<TaskGroupLocation, PhysicalVertex> index = ownershipVertices;
+        if (index == null) {
+            // Publishing equivalent indexes from concurrent first requests avoids taking the
+            // job monitor on the deployment path.
+            Map<TaskGroupLocation, PhysicalVertex> built = new HashMap<>();
+            physicalPlan.getPipelineList().stream()
+                    .flatMap(JobMaster::vertices)
+                    .forEach(vertex -> built.put(vertex.getTaskGroupLocation(), vertex));
+            ownershipVertices = index = built;
         }
-        return owned;
+        Map<OwnershipClaim, Byte> decisions = new HashMap<>();
+        for (OwnershipClaim claim : claims) {
+            TaskGroupLocation group = claim.getLocation();
+            decisions.put(
+                    claim,
+                    TaskGroupOwnershipChecker.checkAssignment(
+                            claim, worker, slots.get(group), index.get(group)));
+        }
+        return decisions;
     }
 
     public synchronized void cancelJob() {

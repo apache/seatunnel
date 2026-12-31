@@ -28,11 +28,11 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
-import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.execution.policy.TaskExecutionPolicy;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.resource.process.lease.JobProcessLease;
 import org.apache.seatunnel.resource.process.task.message.TaskMetricsReport;
 
 import com.hazelcast.internal.serialization.InternalSerializationService;
@@ -48,13 +48,14 @@ final class ExecutorTaskService extends TaskExecutionService {
     private final TaskExecutionPolicy policy;
     private final TaskRestoreLimiter stateTransfers;
     private final TaskIpcClient client;
+    private final JobProcessLease lease;
     private final Map<TaskGroupLocation, TaskGroupExecution> groups = new ConcurrentHashMap<>();
 
     ExecutorTaskService(
             SeaTunnelConfig config,
             InternalSerializationService serializer,
             TaskIpcClient client,
-            TaskExecutionLease lease) {
+            JobProcessLease lease) {
         super(
                 config,
                 new DefaultClassLoaderService(
@@ -69,6 +70,7 @@ final class ExecutorTaskService extends TaskExecutionService {
                         lease,
                         client.getStateStores()::acceptsFinalBarrier);
         this.client = client;
+        this.lease = lease;
     }
 
     /**
@@ -82,6 +84,7 @@ final class ExecutorTaskService extends TaskExecutionService {
                         group,
                         (location, current) -> {
                             if (current == null) {
+                                lease.executionsChanged();
                                 return new TaskGroupExecution(info, this);
                             }
                             if (current.executionId() != info.getExecutionId()) {
@@ -189,6 +192,8 @@ final class ExecutorTaskService extends TaskExecutionService {
                 || !execution.complete(state.getExecutionState())) {
             return;
         }
+        // A retained context only serves callbacks. Discard any preceding active reply.
+        lease.executionsChanged();
         client.reportStatus(executionId, state);
     }
 
