@@ -177,6 +177,29 @@ public class TimerFlushIT {
     void testRejectsHalfConfiguredWindowAtSubmission() throws Exception {
         Common.setDeployMode(DeployMode.CLIENT);
         Path jobFile = windowJobFile(200, "start = \"23:00\", timezone = \"UTC\"");
+        assertRejectedAtSubmission(jobFile, "sink.flush.window.end");
+    }
+
+    @Test
+    void testRejectsInvalidFileTimerSettingsWithoutSdkOptions() throws Exception {
+        Common.setDeployMode(DeployMode.CLIENT);
+        String fixture =
+                new String(
+                        Files.readAllBytes(
+                                Paths.get(TestUtils.getResource("timer_flush_enabled.conf"))),
+                        StandardCharsets.UTF_8);
+        Path file = tempDir.resolve("invalid-timer.conf");
+        for (String option :
+                new String[] {"sink.flush.window = null", "sink.flush.interval = bad"}) {
+            Files.write(
+                    file,
+                    fixture.replace("sink.flush.interval = 200", option)
+                            .getBytes(StandardCharsets.UTF_8));
+            assertRejectedAtSubmission(file, option.split(" ")[0]);
+        }
+    }
+
+    private void assertRejectedAtSubmission(Path jobFile, String option) throws Exception {
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName("invalid-timer-flush-window");
         ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
@@ -194,8 +217,7 @@ public class TimerFlushIT {
                                                 .execute();
                                 job.cancelJob();
                             });
-            Assertions.assertTrue(
-                    error.toString().contains("sink.flush.window.end"), error::toString);
+            Assertions.assertTrue(error.toString().contains(option), error::toString);
             Assertions.assertEquals(0, TimerFlushTestSinkWriter.WRITE_COUNT.get());
         }
     }
@@ -284,6 +306,9 @@ public class TimerFlushIT {
         jobConfig.setName("timer-flush-window");
         if (sdkInterval != null) {
             jobConfig.getEnvOptions().put("sink.flush.interval", sdkInterval);
+            // A file setting overrides an invalid SDK value even when the keys are nested
+            // differently.
+            jobConfig.getEnvOptions().put("sink.flush.window.timezone", "invalid-sdk-zone");
         }
         if (checkpoint) {
             String contents = new String(Files.readAllBytes(jobFile), StandardCharsets.UTF_8);

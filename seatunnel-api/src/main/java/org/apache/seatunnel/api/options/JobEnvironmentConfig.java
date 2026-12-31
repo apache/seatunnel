@@ -40,11 +40,19 @@ public final class JobEnvironmentConfig {
     public static Map<String, Object> mergeAndValidate(
             Map<String, Object> sdkEnv, Map<String, Object> fileEnv) {
         Map<String, Object> merged = TimerFlushOptions.merge(sdkEnv, fileEnv);
-        Map<String, Object> validationEnv = new HashMap<>(fileEnv);
-        validationEnv.putAll(TimerFlushOptions.fromJobEnv(merged).getSourceMap());
-        ConfigValidator.of(validationView(ReadonlyConfig.fromMap(validationEnv)))
+        ConfigValidator.of(validationView(ReadonlyConfig.fromMap(validationEnv(fileEnv, merged))))
                 .validate(new EnvOptionRule().optionRule());
         return merged;
+    }
+
+    /**
+     * Supply the parser with effective timer values while leaving SDK-only settings in JobConfig.
+     */
+    public static Map<String, Object> validationEnv(
+            Map<String, Object> fileEnv, Map<String, Object> merged) {
+        Map<String, Object> validationEnv = new HashMap<>(fileEnv);
+        validationEnv.putAll(TimerFlushOptions.fromJobEnv(merged).getSourceMap());
+        return validationEnv;
     }
 
     /** Checks options that may also be supplied directly by SDK jobs without a job file. */

@@ -84,7 +84,7 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
             }
         }
         return new MultipleTableJobConfigParser(
-                seaTunnelJobConfig,
+                prepareJobConfig(seaTunnelJobConfig),
                 idGenerator,
                 jobConfig,
                 commonPluginJars,

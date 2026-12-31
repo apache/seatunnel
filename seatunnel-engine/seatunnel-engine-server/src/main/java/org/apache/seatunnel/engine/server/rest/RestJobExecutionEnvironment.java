@@ -162,7 +162,7 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
         MetadataConfig metaDataConfig =
                 seaTunnelServer.getSeaTunnelConfig().getEngineConfig().getMetadataConfig();
         return new MultipleTableJobConfigParser(
-                seaTunnelJobConfig,
+                prepareJobConfig(seaTunnelJobConfig),
                 idGenerator,
                 jobConfig,
                 commonPluginJars,

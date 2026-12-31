@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.core.job;
 
-import org.apache.seatunnel.api.options.JobEnvironmentConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
@@ -112,10 +111,6 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
             @NonNull LogicalDag logicalDag,
             @NonNull List<URL> pluginJarsUrls,
             @NonNull List<ConnectorJarIdentifier> connectorJarIdentifiers) {
-        JobConfig config = logicalDag.getJobConfig();
-        if (config != null) {
-            JobEnvironmentConfig.validateSubmission(config.getEnvOptions());
-        }
         this.createTime = System.currentTimeMillis();
         this.jobId = jobId;
         this.jobName = jobName;
@@ -130,7 +125,7 @@ public class JobImmutableInformation implements IdentifiedDataSerializable {
                             logicalVertexJarsList.add(v.getAction().getJarUrls());
                         });
         this.logicalDag = serializationService.toData(logicalDag);
-        this.jobConfig = config;
+        this.jobConfig = logicalDag.getJobConfig();
         this.pluginJarsUrls = pluginJarsUrls;
         this.connectorJarIdentifiers = connectorJarIdentifiers;
     }
