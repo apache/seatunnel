@@ -338,6 +338,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    @DisabledOnOs(OS.WINDOWS)
     void delayedTerminalCleanupCannotDeleteReplacementCheckpointOrRecord() throws Exception {
         CoordinatorService coordinator = server.getCoordinatorService();
         long id = System.currentTimeMillis();

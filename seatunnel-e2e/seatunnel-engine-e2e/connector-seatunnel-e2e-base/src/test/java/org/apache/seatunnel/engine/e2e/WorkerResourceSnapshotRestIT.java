@@ -1153,7 +1153,11 @@ public class WorkerResourceSnapshotRestIT {
             SlotProfile next =
                     server.getCoordinatorService()
                             .getResourceManager()
-                            .applyResource(jobId, new ResourceProfile(), Collections.emptyMap())
+                            .applyResource(
+                                    jobId,
+                                    new ResourceProfile(),
+                                    Collections.emptyMap(),
+                                    owner.getRunIdentity())
                             .get(30, TimeUnit.SECONDS);
             Assertions.assertEquals(old.getWorker(), next.getWorker());
             Assertions.assertNotEquals(old.getSequence(), next.getSequence());
