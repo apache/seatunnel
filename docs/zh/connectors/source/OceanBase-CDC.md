@@ -59,6 +59,7 @@ OceanBase Binlog Service 提供增量订阅能力。
 2. OceanBase Binlog Service 已部署并开启增量订阅能力。
 3. JDBC `url` 指向 SeaTunnel 可用于快照读取的 MySQL 兼容端点。
 4. 配置账号同时具备快照读取和增量订阅所需权限。
+5. 使用 `timestamp` 或 `earliest` 时，请用作业账号连接 Binlog Service，执行 `SHOW BINARY LOGS`，确认能列出保留的日志文件。
 
 ## 源端可选项
 

@@ -246,7 +246,8 @@ class SeaTunnelContainerThreadExemptionTest {
                 "Log4j2-TF-1-ExecCtx",
                 "commons-pool-evictor",
                 "qtp123456-42",
-                "heartbeat-checker"
+                "heartbeat-checker",
+                "seatunnel-resource-manager-retry-scheduler"
             })
     void isSystemThread_existingGlobalThreads_stillReturnsTrue(String threadName) throws Exception {
         assertTrue(
