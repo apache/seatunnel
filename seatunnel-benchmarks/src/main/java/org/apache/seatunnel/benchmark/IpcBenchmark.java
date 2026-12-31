@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.benchmark;
 
-import org.apache.seatunnel.benchmark.ipc.IpcBenchmarkFixture;
+import org.apache.seatunnel.benchmark.ipc.IpcBenchmarkFixture.RoundTripFixture;
+import org.apache.seatunnel.benchmark.ipc.IpcBenchmarkFixture.UploadFixture;
+import org.apache.seatunnel.benchmark.ipc.SeaTunnelIpcEnvironmentContext;
 
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
@@ -70,20 +72,19 @@ public class IpcBenchmark extends BenchmarkBase {
 
     /** Measures a data frame and its checksum receipt, including transfers across segments. */
     @Benchmark
-    public long roundTrip(IpcBenchmarkFixture fixture, IpcBenchmarkFixture.Message message)
-            throws Exception {
-        return fixture.roundTrip(message);
+    public long roundTrip(RoundTripFixture fixture) throws Exception {
+        return fixture.execute();
     }
 
     /** Baseline for the same priority probe without a competing transfer. */
     @Benchmark
-    public long priorityIdle(IpcBenchmarkFixture fixture) throws Exception {
-        return fixture.probe();
+    public long priorityIdle(SeaTunnelIpcEnvironmentContext context) throws Exception {
+        return context.probe();
     }
 
     /** Times the probe while the fixture verifies the competing transfer outside the sample. */
     @Benchmark
-    public long priorityDuringTransfer(IpcBenchmarkFixture.Upload upload) throws Exception {
-        return upload.probe();
+    public long priorityDuringTransfer(UploadFixture fixture) throws Exception {
+        return fixture.execute();
     }
 }

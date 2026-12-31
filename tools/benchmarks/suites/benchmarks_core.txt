@@ -20,5 +20,10 @@ SeaTunnelPipelineBenchmark.sourceTransformSinkWithObservabilityAndTrace$
 MultiTableSinkBenchmark.recordHandoff$
 MultiTableSinkBenchmark.timerFlush$
 
+# IPC round trips and priority latency with and without a competing transfer.
+IpcBenchmark.roundTrip$
+IpcBenchmark.priorityIdle$
+IpcBenchmark.priorityDuringTransfer$
+
 # Checkpoint coordination.
 CheckpointingTimeBenchmark.checkpointSingleInput$
