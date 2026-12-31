@@ -101,6 +101,10 @@ This is a count rather than a duration, so how much time it covers depends on ea
 
 The history is stored in the cluster-wide checkpoint overview map, and every checkpoint event rewrites that whole entry, so a larger window costs master CPU, network and backup traffic as well as heap. The value is read once at master startup, so changing it requires a restart.
 
+**tolerable-failed-checkpoints**
+
+How many consecutive periodic checkpoint failures a job may tolerate before it fails, defaulting to 0 (the job fails on the first checkpoint failure). While the limit is not exceeded, the coordinator aborts the failed in-flight checkpoint and keeps the job running without rewinding sources; for 2PC sinks backed by `SinkAggregatedCommitter`, commit infos already prepared for the tolerated checkpoint are retained in checkpoint-ID order, persisted in the next checkpoint's aggregated committer state, and committed together when the next checkpoint completes or is restored. Sinks using legacy direct `SinkCommitter` do not support `tolerable-failed-checkpoints > 0` when checkpointing is enabled and are rejected at job initialization (set `checkpoint.tolerable-failed-checkpoints = 0` in `env` for those jobs). The counter resets to 0 when a checkpoint completes or the coordinator resets. Savepoints, final checkpoints, and schema-change checkpoints are not tolerated and fail immediately. For 2PC sinks with external pre-commit transaction timeouts, configure the downstream timeout above `(tolerable-failed-checkpoints + 1) * checkpoint.interval + checkpoint.timeout`. The same limit can be overridden per job with `checkpoint.tolerable-failed-checkpoints` in `env`.
+
 Example
 
 ```yaml
@@ -115,6 +119,7 @@ seatunnel:
             timeout: 10000
             min-pause: 5000
             monitor-history-size: 32
+            tolerable-failed-checkpoints: 0
 
 ```
 

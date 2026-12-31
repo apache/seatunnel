@@ -82,11 +82,28 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
 
     private Map<Long, Address> writerAddressMap;
 
+    /**
+     * Individually prepared per-writer commit infos indexed by checkpoint ID before aggregation.
+     * Entries are promoted into {@link #checkpointCommitInfoMap} and removed atomically once a
+     * checkpoint barrier completes across all active writers, including any earlier partial writer
+     * contributions whose checkpoint was tolerated before all writers reached that barrier.
+     */
     private ConcurrentMap<Long, List<CommandInfoT>> commitInfoCache;
 
+    /**
+     * Combined commit batches indexed by checkpoint ID awaiting checkpoint persistence and commit.
+     * Each snapshot persists all entries with {@code id <= barrier.getId()} in ascending order so
+     * carried-forward batches survive recovery; entries with {@code id <= checkpointId} are removed
+     * and delivered to {@link SinkAggregatedCommitter#commit(List)} in ascending order upon {@link
+     * #notifyCheckpointComplete(long)}.
+     */
     private ConcurrentMap<Long, List<AggregatedCommitInfoT>> checkpointCommitInfoMap;
 
     private Map<Long, Integer> checkpointBarrierCounter;
+    // Serializable monitor coordinating state transitions between commitInfoCache (individually
+    // prepared), checkpointCommitInfoMap (combined pending persistence/commit), and barrier
+    // counters.
+    private final byte[] commitStateLock = new byte[0];
     private CompletableFuture<Void> completableFuture;
 
     private volatile boolean receivedSinkWriter;
@@ -220,24 +237,16 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
             this.prepareCloseBarrierId.set(barrier.getId());
         }
         if (barrier.snapshot()) {
-            if (commitInfoCache.containsKey(barrier.getId())) {
-                log.debug("commitInfoCache contains Key [{}]", barrier.getId());
-                AggregatedCommitInfoT aggregatedCommitInfoT =
-                        aggregatedCommitter.combine(commitInfoCache.get(barrier.getId()));
-                log.debug("get the aggregatedCommitInfoT [{}]", aggregatedCommitInfoT);
-                checkpointCommitInfoMap.put(
-                        barrier.getId(), Collections.singletonList(aggregatedCommitInfoT));
+            List<AggregatedCommitInfoT> pendingCommitInfos;
+            synchronized (commitStateLock) {
+                combinePendingCommitInfosUpToLocked(barrier.getId());
+                pendingCommitInfos = collectPendingCommitInfosUpToLocked(barrier.getId());
             }
-            List<AggregatedCommitInfoT> orDefault =
-                    checkpointCommitInfoMap.getOrDefault(barrier.getId(), Collections.emptyList());
-            log.debug("final store commit info size [{}]", orDefault.size());
-            log.debug("final store commit info [{}]", orDefault);
+            log.debug("final store commit info size [{}]", pendingCommitInfos.size());
+            log.debug("final store commit info [{}]", pendingCommitInfos);
 
             List<byte[]> states =
-                    serializeStates(
-                            aggregatedCommitInfoSerializer,
-                            checkpointCommitInfoMap.getOrDefault(
-                                    barrier.getId(), Collections.emptyList()));
+                    serializeStates(aggregatedCommitInfoSerializer, pendingCommitInfos);
             this.getExecutionContext()
                     .sendToMaster(
                             new TaskAcknowledgeOperation(
@@ -286,8 +295,11 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                 "received writer commit infos checkpoint id [{}], commitInfos [{}]",
                 checkpointID,
                 commitInfos);
-        commitInfoCache.computeIfAbsent(checkpointID, id -> new CopyOnWriteArrayList<>());
-        commitInfoCache.get(checkpointID).add(commitInfos);
+        synchronized (commitStateLock) {
+            commitInfoCache
+                    .computeIfAbsent(checkpointID, id -> new CopyOnWriteArrayList<>())
+                    .add(commitInfos);
+        }
     }
 
     @Override
@@ -303,16 +315,21 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
     @Override
     public void notifyCheckpointComplete(long checkpointId) throws Exception {
         List<AggregatedCommitInfoT> aggregatedCommitInfo = new ArrayList<>();
-        checkpointBarrierCounter.keySet().removeIf(key -> key <= checkpointId);
-        checkpointCommitInfoMap.forEach(
-                (key, value) -> {
-                    if (key > checkpointId) {
-                        return;
-                    }
+        synchronized (commitStateLock) {
+            List<Long> completedCheckpointIds =
+                    checkpointCommitInfoMap.keySet().stream()
+                            .filter(key -> key <= checkpointId)
+                            .sorted()
+                            .collect(Collectors.toList());
+            for (Long key : completedCheckpointIds) {
+                List<AggregatedCommitInfoT> value = checkpointCommitInfoMap.remove(key);
+                if (value != null) {
                     aggregatedCommitInfo.addAll(value);
-                    checkpointCommitInfoMap.remove(key);
-                    commitInfoCache.remove(key);
-                });
+                }
+                commitInfoCache.remove(key);
+            }
+            checkpointBarrierCounter.keySet().removeIf(key -> key <= checkpointId);
+        }
         List<AggregatedCommitInfoT> commit = aggregatedCommitter.commit(aggregatedCommitInfo);
         tryClose(checkpointId);
         if (!CollectionUtils.isEmpty(commit)) {
@@ -323,10 +340,68 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
 
     @Override
     public void notifyCheckpointAborted(long checkpointId) throws Exception {
-        aggregatedCommitter.abort(checkpointCommitInfoMap.get(checkpointId));
-        checkpointCommitInfoMap.remove(checkpointId);
-        commitInfoCache.remove(checkpointId);
-        checkpointBarrierCounter.remove(checkpointId);
+        List<AggregatedCommitInfoT> aborted;
+        synchronized (commitStateLock) {
+            aborted = checkpointCommitInfoMap.remove(checkpointId);
+            List<CommandInfoT> uncombined = commitInfoCache.remove(checkpointId);
+            if (aborted == null && CollectionUtils.isNotEmpty(uncombined)) {
+                AggregatedCommitInfoT aggregated =
+                        aggregatedCommitter.combine(new ArrayList<>(uncombined));
+                if (aggregated != null) {
+                    aborted = Collections.singletonList(aggregated);
+                }
+            }
+            checkpointBarrierCounter.remove(checkpointId);
+        }
+        if (aborted != null) {
+            aggregatedCommitter.abort(aborted);
+        }
         tryClose(checkpointId);
+    }
+
+    /**
+     * Combines all individually prepared writer commit infos with {@code id <= checkpointId} in
+     * ascending checkpoint order and promotes them into {@link #checkpointCommitInfoMap}. Because
+     * {@link #triggerBarrier(Barrier)} reaches this point only once every active writer has
+     * delivered {@code checkpointId} (and each writer forwards barriers synchronously in order),
+     * any earlier uncombined entries represent partial writer contributions from a tolerated
+     * checkpoint whose barrier did not reach every writer.
+     */
+    private void combinePendingCommitInfosUpToLocked(long checkpointId) {
+        List<Long> uncombinedCheckpointIds =
+                commitInfoCache.keySet().stream()
+                        .filter(key -> key <= checkpointId)
+                        .sorted()
+                        .collect(Collectors.toList());
+        for (Long id : uncombinedCheckpointIds) {
+            List<CommandInfoT> writerCommitInfos = commitInfoCache.get(id);
+            if (CollectionUtils.isNotEmpty(writerCommitInfos)) {
+                log.debug("commitInfoCache contains Key [{}]", id);
+                AggregatedCommitInfoT aggregatedCommitInfoT =
+                        aggregatedCommitter.combine(new ArrayList<>(writerCommitInfos));
+                log.debug("get the aggregatedCommitInfoT [{}]", aggregatedCommitInfoT);
+                if (aggregatedCommitInfoT != null) {
+                    checkpointCommitInfoMap
+                            .computeIfAbsent(id, k -> new CopyOnWriteArrayList<>())
+                            .add(aggregatedCommitInfoT);
+                }
+            }
+            commitInfoCache.remove(id);
+        }
+    }
+
+    private List<AggregatedCommitInfoT> collectPendingCommitInfosUpToLocked(long checkpointId) {
+        List<AggregatedCommitInfoT> result = new ArrayList<>();
+        checkpointCommitInfoMap.keySet().stream()
+                .filter(key -> key <= checkpointId)
+                .sorted()
+                .forEach(
+                        key -> {
+                            List<AggregatedCommitInfoT> infos = checkpointCommitInfoMap.get(key);
+                            if (infos != null) {
+                                result.addAll(infos);
+                            }
+                        });
+        return result;
     }
 }

@@ -17,18 +17,29 @@
 
 package org.apache.seatunnel.engine.server.task;
 
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+
 import java.lang.reflect.Field;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -232,6 +243,233 @@ public class SinkAggregatedCommitterTaskTest {
 
         Assertions.assertTrue(checkpointCommitInfoMap.containsKey(2L));
         Assertions.assertTrue(checkpointCommitInfoMap.containsKey(3L));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testTriggerBarrierCarriesUncompletedCheckpointsAndCommitsInOrder() throws Exception {
+        DefaultSerializer<String> serializer = new DefaultSerializer<>();
+        Field serializerField =
+                SinkAggregatedCommitterTask.class.getDeclaredField(
+                        "aggregatedCommitInfoSerializer");
+        serializerField.setAccessible(true);
+        serializerField.set(task, serializer);
+
+        Field writerAddressMapField =
+                SinkAggregatedCommitterTask.class.getDeclaredField("writerAddressMap");
+        writerAddressMapField.setAccessible(true);
+        writerAddressMapField.set(task, new java.util.concurrent.ConcurrentHashMap<>());
+
+        TaskExecutionContext executionContext = Mockito.mock(TaskExecutionContext.class);
+        InvocationFuture<Object> completedFuture = Mockito.mock(InvocationFuture.class);
+        Mockito.when(executionContext.sendToMaster(Mockito.any())).thenReturn(completedFuture);
+        task.setTaskExecutionContext(executionContext);
+
+        Mockito.when(mockAggregatedCommitter.combine(Collections.singletonList("commitInfo1")))
+                .thenReturn("aggregated1");
+        Mockito.when(mockAggregatedCommitter.combine(Collections.singletonList("commitInfo2")))
+                .thenReturn("aggregated2");
+
+        // Checkpoint 1 is prepared (e.g. timed out and tolerated on coordinator), then checkpoint 2
+        // arrives before checkpoint 1 is notified complete.
+        task.receivedWriterCommitInfo(1L, "commitInfo1");
+        task.triggerBarrier(new CheckpointBarrier(1L, 100L, CheckpointType.CHECKPOINT_TYPE));
+
+        task.receivedWriterCommitInfo(2L, "commitInfo2");
+        task.triggerBarrier(new CheckpointBarrier(2L, 200L, CheckpointType.CHECKPOINT_TYPE));
+
+        ArgumentCaptor<TaskAcknowledgeOperation> ackCaptor =
+                ArgumentCaptor.forClass(TaskAcknowledgeOperation.class);
+        Mockito.verify(executionContext, Mockito.times(2)).sendToMaster(ackCaptor.capture());
+
+        // Checkpoint 2 state must persist BOTH checkpoint 1 and checkpoint 2 in ascending order so
+        // restore commits both if a crash happens before notifyCheckpointComplete(2).
+        TaskAcknowledgeOperation cp2Ack = ackCaptor.getAllValues().get(1);
+        Assertions.assertEquals(2L, cp2Ack.getBarrier().getId());
+        List<ActionSubtaskState> states = cp2Ack.getStates();
+        Assertions.assertEquals(1, states.size());
+        List<byte[]> serializedInfos = states.get(0).getState();
+        Assertions.assertEquals(2, serializedInfos.size());
+        Assertions.assertEquals("aggregated1", serializer.deserialize(serializedInfos.get(0)));
+        Assertions.assertEquals("aggregated2", serializer.deserialize(serializedInfos.get(1)));
+
+        // Completing checkpoint 2 commits [aggregated1, aggregated2] in ascending checkpoint order.
+        task.notifyCheckpointComplete(2L);
+        ArgumentCaptor<List<String>> commitCaptor = ArgumentCaptor.forClass(List.class);
+        Mockito.verify(mockAggregatedCommitter).commit(commitCaptor.capture());
+        Assertions.assertEquals(
+                Arrays.asList("aggregated1", "aggregated2"), commitCaptor.getValue());
+        Assertions.assertTrue(getCheckpointCommitInfoMap().isEmpty());
+        Assertions.assertTrue(getCommitInfoCache().isEmpty());
+        Assertions.assertTrue(getCheckpointBarrierCounter().isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testDroppedBarrierOnOneWriterPreservesPartialCommitInfoAcrossLaterCheckpointAndRestore()
+            throws Exception {
+        Mockito.when(mockSinkAction.getParallelism()).thenReturn(2);
+        TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 1);
+        task =
+                new SinkAggregatedCommitterTask<>(
+                        1L, taskLocation, mockSinkAction, mockAggregatedCommitter);
+        initInternalMapsForTest(task);
+
+        DefaultSerializer<String> serializer = new DefaultSerializer<>();
+        TaskExecutionContext executionContext = attachSerializerAndContext(task, serializer);
+
+        Mockito.when(mockAggregatedCommitter.combine(Collections.singletonList("writer0-cp1")))
+                .thenReturn("aggregated-partial-cp1");
+        Mockito.when(mockAggregatedCommitter.combine(Arrays.asList("writer0-cp2", "writer1-cp2")))
+                .thenReturn("aggregated-cp2");
+        Mockito.when(mockAggregatedCommitter.restoreCommit(Mockito.anyList()))
+                .thenReturn(Collections.emptyList());
+
+        // Writer 0 prepares checkpoint 1 and delivers its barrier, while writer 1 never reaches
+        // checkpoint 1 (dropped barrier). Checkpoint 1 remains uncombined in commitInfoCache.
+        task.receivedWriterCommitInfo(1L, "writer0-cp1");
+        task.triggerBarrier(new CheckpointBarrier(1L, 100L, CheckpointType.CHECKPOINT_TYPE));
+
+        Mockito.verify(executionContext, Mockito.never()).sendToMaster(Mockito.any());
+        Assertions.assertTrue(getCommitInfoCache().containsKey(1L));
+        Assertions.assertFalse(getCheckpointCommitInfoMap().containsKey(1L));
+
+        // Checkpoint 1 is tolerated; both writers now reach checkpoint 2.
+        task.receivedWriterCommitInfo(2L, "writer0-cp2");
+        task.triggerBarrier(new CheckpointBarrier(2L, 200L, CheckpointType.CHECKPOINT_TYPE));
+        Mockito.verify(executionContext, Mockito.never()).sendToMaster(Mockito.any());
+
+        task.receivedWriterCommitInfo(2L, "writer1-cp2");
+        task.triggerBarrier(new CheckpointBarrier(2L, 200L, CheckpointType.CHECKPOINT_TYPE));
+
+        ArgumentCaptor<TaskAcknowledgeOperation> ackCaptor =
+                ArgumentCaptor.forClass(TaskAcknowledgeOperation.class);
+        Mockito.verify(executionContext, Mockito.times(1)).sendToMaster(ackCaptor.capture());
+
+        // Checkpoint 2 must promote and persist BOTH the partial checkpoint 1 contribution and
+        // checkpoint 2 in ascending order, leaving no uncombined entry behind.
+        TaskAcknowledgeOperation cp2Ack = ackCaptor.getValue();
+        Assertions.assertEquals(2L, cp2Ack.getBarrier().getId());
+        List<ActionSubtaskState> states = cp2Ack.getStates();
+        Assertions.assertEquals(1, states.size());
+        List<byte[]> serializedInfos = states.get(0).getState();
+        Assertions.assertEquals(2, serializedInfos.size());
+        Assertions.assertEquals(
+                "aggregated-partial-cp1", serializer.deserialize(serializedInfos.get(0)));
+        Assertions.assertEquals("aggregated-cp2", serializer.deserialize(serializedInfos.get(1)));
+        Assertions.assertTrue(getCommitInfoCache().isEmpty());
+
+        // Verify recovery from checkpoint 2 restores both batches in ascending order.
+        SinkAggregatedCommitterTask<String, String> restoredTask =
+                new SinkAggregatedCommitterTask<>(
+                        1L, taskLocation, mockSinkAction, mockAggregatedCommitter);
+        initInternalMapsForTest(restoredTask);
+        attachSerializerAndContext(restoredTask, serializer);
+        restoredTask.restoreState(states);
+        ArgumentCaptor<List<String>> restoreCaptor = ArgumentCaptor.forClass(List.class);
+        Mockito.verify(mockAggregatedCommitter).restoreCommit(restoreCaptor.capture());
+        Assertions.assertEquals(
+                Arrays.asList("aggregated-partial-cp1", "aggregated-cp2"),
+                restoreCaptor.getValue());
+
+        // Verify normal completion of checkpoint 2 commits both batches in ascending order.
+        task.notifyCheckpointComplete(2L);
+        ArgumentCaptor<List<String>> commitCaptor = ArgumentCaptor.forClass(List.class);
+        Mockito.verify(mockAggregatedCommitter).commit(commitCaptor.capture());
+        Assertions.assertEquals(
+                Arrays.asList("aggregated-partial-cp1", "aggregated-cp2"), commitCaptor.getValue());
+        Assertions.assertTrue(getCheckpointCommitInfoMap().isEmpty());
+        Assertions.assertTrue(getCommitInfoCache().isEmpty());
+        Assertions.assertTrue(getCheckpointBarrierCounter().isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testDroppedBarrierPartialCommitInfoCarriedForwardWhenNextCheckpointHasNoWrites()
+            throws Exception {
+        Mockito.when(mockSinkAction.getParallelism()).thenReturn(2);
+        TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 1);
+        task =
+                new SinkAggregatedCommitterTask<>(
+                        1L, taskLocation, mockSinkAction, mockAggregatedCommitter);
+        initInternalMapsForTest(task);
+
+        DefaultSerializer<String> serializer = new DefaultSerializer<>();
+        TaskExecutionContext executionContext = attachSerializerAndContext(task, serializer);
+
+        Mockito.when(mockAggregatedCommitter.combine(Collections.singletonList("writer0-cp1")))
+                .thenReturn("aggregated-partial-cp1");
+
+        // Writer 0 prepares checkpoint 1 while writer 1 drops checkpoint 1.
+        task.receivedWriterCommitInfo(1L, "writer0-cp1");
+        task.triggerBarrier(new CheckpointBarrier(1L, 100L, CheckpointType.CHECKPOINT_TYPE));
+
+        // Both writers reach checkpoint 2 with no new prepared commit infos.
+        task.triggerBarrier(new CheckpointBarrier(2L, 200L, CheckpointType.CHECKPOINT_TYPE));
+        task.triggerBarrier(new CheckpointBarrier(2L, 200L, CheckpointType.CHECKPOINT_TYPE));
+
+        ArgumentCaptor<TaskAcknowledgeOperation> ackCaptor =
+                ArgumentCaptor.forClass(TaskAcknowledgeOperation.class);
+        Mockito.verify(executionContext, Mockito.times(1)).sendToMaster(ackCaptor.capture());
+
+        List<byte[]> serializedInfos = ackCaptor.getValue().getStates().get(0).getState();
+        Assertions.assertEquals(1, serializedInfos.size());
+        Assertions.assertEquals(
+                "aggregated-partial-cp1", serializer.deserialize(serializedInfos.get(0)));
+
+        task.notifyCheckpointComplete(2L);
+        ArgumentCaptor<List<String>> commitCaptor = ArgumentCaptor.forClass(List.class);
+        Mockito.verify(mockAggregatedCommitter).commit(commitCaptor.capture());
+        Assertions.assertEquals(
+                Collections.singletonList("aggregated-partial-cp1"), commitCaptor.getValue());
+        Assertions.assertTrue(getCheckpointCommitInfoMap().isEmpty());
+        Assertions.assertTrue(getCommitInfoCache().isEmpty());
+        Assertions.assertTrue(getCheckpointBarrierCounter().isEmpty());
+    }
+
+    private void initInternalMapsForTest(SinkAggregatedCommitterTask<String, String> target)
+            throws Exception {
+        Field commitInfoCacheField =
+                SinkAggregatedCommitterTask.class.getDeclaredField("commitInfoCache");
+        commitInfoCacheField.setAccessible(true);
+        commitInfoCacheField.set(target, new java.util.concurrent.ConcurrentHashMap<>());
+
+        Field checkpointBarrierCounterField =
+                SinkAggregatedCommitterTask.class.getDeclaredField("checkpointBarrierCounter");
+        checkpointBarrierCounterField.setAccessible(true);
+        checkpointBarrierCounterField.set(target, new java.util.concurrent.ConcurrentHashMap<>());
+
+        Field checkpointCommitInfoMapField =
+                SinkAggregatedCommitterTask.class.getDeclaredField("checkpointCommitInfoMap");
+        checkpointCommitInfoMapField.setAccessible(true);
+        checkpointCommitInfoMapField.set(target, new java.util.concurrent.ConcurrentHashMap<>());
+
+        Field restoreCompleteField = AbstractTask.class.getDeclaredField("restoreComplete");
+        restoreCompleteField.setAccessible(true);
+        restoreCompleteField.set(target, new CompletableFuture<>());
+    }
+
+    @SuppressWarnings("unchecked")
+    private TaskExecutionContext attachSerializerAndContext(
+            SinkAggregatedCommitterTask<String, String> target,
+            DefaultSerializer<String> serializer)
+            throws Exception {
+        Field serializerField =
+                SinkAggregatedCommitterTask.class.getDeclaredField(
+                        "aggregatedCommitInfoSerializer");
+        serializerField.setAccessible(true);
+        serializerField.set(target, serializer);
+
+        Field writerAddressMapField =
+                SinkAggregatedCommitterTask.class.getDeclaredField("writerAddressMap");
+        writerAddressMapField.setAccessible(true);
+        writerAddressMapField.set(target, new java.util.concurrent.ConcurrentHashMap<>());
+
+        TaskExecutionContext executionContext = Mockito.mock(TaskExecutionContext.class);
+        InvocationFuture<Object> completedFuture = Mockito.mock(InvocationFuture.class);
+        Mockito.when(executionContext.sendToMaster(Mockito.any())).thenReturn(completedFuture);
+        target.setTaskExecutionContext(executionContext);
+        return executionContext;
     }
 
     @SuppressWarnings("unchecked")

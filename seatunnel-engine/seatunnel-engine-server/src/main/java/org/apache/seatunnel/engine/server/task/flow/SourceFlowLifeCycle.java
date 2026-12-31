@@ -136,6 +136,11 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
     private transient volatile ScheduledFuture<?> flushFuture;
 
+    // Guarded by collector.getCheckpointLock(). Tracks the highest snapshot barrier ID already
+    // injected downstream so a delayed older barrier from a tolerated checkpoint cannot overtake
+    // a newer checkpoint barrier and re-inject stale checkpoint IDs into the sink writer.
+    private long lastSnapshotBarrierId = -1L;
+
     public SourceFlowLifeCycle(
             SourceAction<T, SplitT, ?> sourceAction,
             int indexID,
@@ -533,6 +538,14 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         try {
             // Block the reader from adding barrier to the collector.
             synchronized (collector.getCheckpointLock()) {
+                if (barrier.snapshot() && barrier.getId() <= lastSnapshotBarrierId) {
+                    log.warn(
+                            "Skip stale checkpoint barrier [{}] because newer barrier [{}] was already injected on task [{}]",
+                            barrier.getId(),
+                            lastSnapshotBarrierId,
+                            currentTaskLocation);
+                    return;
+                }
                 if (barrier.prepareClose(this.currentTaskLocation)) {
                     this.prepareClose = true;
                 }
@@ -545,6 +558,9 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                 runningTask.ack(barrier);
                 log.debug("source ack barrier finished, taskId: [{}]", runningTask.getTaskID());
                 collector.sendRecordToNext(new Record<>(barrier));
+                if (barrier.snapshot()) {
+                    lastSnapshotBarrierId = barrier.getId();
+                }
                 log.debug("send record to next finished, taskId: [{}]", runningTask.getTaskID());
             }
         } finally {
