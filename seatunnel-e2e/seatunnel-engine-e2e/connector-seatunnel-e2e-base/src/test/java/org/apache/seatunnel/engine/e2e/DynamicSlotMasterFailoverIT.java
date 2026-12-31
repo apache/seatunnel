@@ -21,7 +21,6 @@ import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
-import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.Constant;
@@ -42,11 +41,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
-import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.handover.FinalCheckpointStatus;
-import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
-import org.apache.seatunnel.engine.server.common.statestore.checkpoint.FinalCheckpointStateStore;
-import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -84,7 +79,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
@@ -166,11 +160,6 @@ public class DynamicSlotMasterFailoverIT {
     }
 
     @Test
-    void threadTasksStartAfterAnOwnershipReadFailureDuringFailover() throws Exception {
-        verifyFailover(false, FailoverPoint.STARTING_THREAD_READ_FAILURE, null);
-    }
-
-    @Test
     public void jobProcessReusesDynamicSlotsAcrossMasterFailover() throws Exception {
         verifyFailover(true, FailoverPoint.RUNNING, null);
     }
@@ -238,7 +227,6 @@ public class DynamicSlotMasterFailoverIT {
     private enum FailoverPoint {
         RUNNING,
         STARTING_THREAD,
-        STARTING_THREAD_READ_FAILURE,
         SLOT_RELEASE_TIMEOUT,
         CANCELING,
         FINAL_REPORTS,
@@ -259,8 +247,6 @@ public class DynamicSlotMasterFailoverIT {
     private void verifyFailover(boolean process, FailoverPoint point, Path batch) throws Exception {
         CountDownLatch release = new CountDownLatch(1);
         TakeoverGate fault = new TakeoverGate();
-        boolean failOwnershipRead = point == FailoverPoint.STARTING_THREAD_READ_FAILURE;
-        boolean startingThread = point == FailoverPoint.STARTING_THREAD || failOwnershipRead;
         Queue<Runnable> restores = new ConcurrentLinkedQueue<>();
         Queue<TaskExecutionState> held = new ConcurrentLinkedQueue<>();
         String testClusterName = "DynamicSlotMasterFailoverIT_" + System.currentTimeMillis();
@@ -299,7 +285,7 @@ public class DynamicSlotMasterFailoverIT {
             Assertions.assertEquals(process, workerServer instanceof SeaTunnelProcessWorker);
             if (batch != null) {
                 holdTerminalReports(workerServer, held, release);
-            } else if (startingThread) {
+            } else if (point == FailoverPoint.STARTING_THREAD) {
                 holdInitialRestores(workerServer, restores, release);
             }
 
@@ -378,7 +364,7 @@ public class DynamicSlotMasterFailoverIT {
             awaitJobStatus(jobProxy, JobStatus.RUNNING);
             PipelineLocation pipeline = new PipelineLocation(jobId, 1);
             long checkpointBeforeFailover;
-            if (startingThread) {
+            if (point == FailoverPoint.STARTING_THREAD) {
                 // All tasks have reported WAITING_RESTORE. None has sent READY_START yet.
                 IMap<Object, Object> states = activeMaster.getMap(Constant.IMAP_RUNNING_JOB_STATE);
                 Awaitility.await()
@@ -439,47 +425,29 @@ public class DynamicSlotMasterFailoverIT {
                 fault.orphanJobId = jobId + 1;
             }
 
-            if (failOwnershipRead) {
-                failFirstOwnershipRead(getServer(standbyMaster), pipeline);
-            }
-
             // Kill the active master while the worker keeps the job's tasks and slots running.
             activeMaster.shutdown();
             awaitCoordinatorActive(standbyMaster, 60);
 
-            if (startingThread) {
+            if (point == FailoverPoint.STARTING_THREAD) {
                 // The replacement JobMaster is visible to RPCs, but restorePipelineState has
                 // not run. Let the worker send its one-shot READY_START reports in this window.
                 Assertions.assertTrue(fault.entered.await(SLOT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
                 release.countDown();
                 JobMaster promoted =
                         getServer(standbyMaster).getCoordinatorService().getJobMaster(jobId);
-                CheckpointManager manager = promoted.getCheckpointManager();
                 Map<Long, SeaTunnelTaskState> reports =
-                        manager.getCheckpointCoordinator(1).getPipelineTaskStatus();
-                CountDownLatch received = new CountDownLatch(1);
-                if (failOwnershipRead) {
-                    Assertions.assertTrue(
-                            manager.getCheckpointCoordinator(1)
-                                    .getFinalCheckpoint()
-                                    .isRecovering());
-                    observeReadyReport(promoted, manager, received);
-                }
+                        promoted.getCheckpointManager()
+                                .getCheckpointCoordinator(1)
+                                .getPipelineTaskStatus();
                 // Keep one restore pending across restorePipelineState. A RUNNING vertex does not
                 // mean all its tasks have received the start notification.
                 while (restores.size() > 1) {
                     restores.remove().run();
                 }
-                if (failOwnershipRead) {
-                    Assertions.assertTrue(received.await(20, TimeUnit.SECONDS));
-                    ReflectionUtils.setField(promoted, "checkpointManager", manager);
-                    Assertions.assertTrue(
-                            reports.isEmpty(), "Startup must wait for ownership resolution");
-                } else {
-                    Awaitility.await()
-                            .atMost(20, TimeUnit.SECONDS)
-                            .until(() -> reports.containsValue(SeaTunnelTaskState.READY_START));
-                }
+                Awaitility.await()
+                        .atMost(20, TimeUnit.SECONDS)
+                        .until(() -> reports.containsValue(SeaTunnelTaskState.READY_START));
                 fault.acknowledge.complete(null);
                 Awaitility.await()
                         .atMost(SLOT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -493,22 +461,13 @@ public class DynamicSlotMasterFailoverIT {
                 Map.Entry<TaskGroupLocation, SlotProfile> live =
                         published.entrySet().iterator().next();
                 OwnershipClaim claim =
-                        new OwnershipClaim(
-                                live.getKey(),
-                                live.getValue().getSequence(),
-                                (Long)
-                                        workerNode
-                                                .getMap(Constant.IMAP_RUNNING_JOB_STATE)
-                                                .get(PhysicalVertex.executionIdKey(live.getKey())),
-                                false);
+                        new OwnershipClaim(live.getKey(), live.getValue().getSequence());
                 Assertions.assertEquals(
                         OwnershipStatus.RETRYABLE,
                         getServer(standbyMaster)
                                 .getCoordinatorService()
                                 .checkTaskGroupOwnership(
-                                        live.getValue().getWorker(),
-                                        workerNode.getCluster().getLocalMember().getUuid(),
-                                        List.of(claim))[0],
+                                        live.getValue().getWorker(), List.of(claim))[0],
                         "A release timeout must not revoke a running task's lease");
                 fault.acknowledge.complete(null);
             }
@@ -578,38 +537,6 @@ public class DynamicSlotMasterFailoverIT {
                 }
             }
         }
-    }
-
-    private static void failFirstOwnershipRead(SeaTunnelServer standby, PipelineLocation pipeline) {
-        var stores = standby.getEngineContext().getStateStores().authoritative();
-        FinalCheckpointStateStore original = stores.finalCheckpointStore().orElseThrow();
-        FinalCheckpointStateStore unreliable =
-                Mockito.mock(
-                        FinalCheckpointStateStore.class, AdditionalAnswers.delegatesTo(original));
-        Mockito.doThrow(new IllegalStateException("Injected ownership read timeout"))
-                .doAnswer(call -> original.get(pipeline))
-                .when(unreliable)
-                .get(pipeline);
-        ReflectionUtils.setField(stores, "finalCheckpointStore", Optional.of(unreliable));
-    }
-
-    // With ownership unresolved a received report must not yet appear in the active task state.
-    private static void observeReadyReport(
-            JobMaster master, CheckpointManager manager, CountDownLatch received) {
-        CheckpointManager relay =
-                Mockito.mock(CheckpointManager.class, AdditionalAnswers.delegatesTo(manager));
-        Mockito.doAnswer(
-                        call -> {
-                            TaskReportStatusOperation report = call.getArgument(0);
-                            manager.reportedTask(report);
-                            if (report.getStatus() == SeaTunnelTaskState.READY_START) {
-                                received.countDown();
-                            }
-                            return null;
-                        })
-                .when(relay)
-                .reportedTask(Mockito.any(TaskReportStatusOperation.class));
-        ReflectionUtils.setField(master, "checkpointManager", relay);
     }
 
     /** Pause the promoted master's slot adoption or orphan release at a deterministic boundary. */

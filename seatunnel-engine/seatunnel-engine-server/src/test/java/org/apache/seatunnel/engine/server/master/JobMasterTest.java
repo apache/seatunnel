@@ -286,7 +286,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                 .put(new PipelineLocation(jobId, 1), PipelineStatus.FINISHED);
         Assertions.assertThrows(
                 UnknownPhysicalPlanException.class,
-                () -> jobMaster.init(new JobInfo(System.currentTimeMillis(), null), false));
+                () -> jobMaster.init(System.currentTimeMillis(), false));
     }
 
     @Test
@@ -332,8 +332,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
 
         runningJobStateIMap.put(new PipelineLocation(jobId, 1), PipelineStatus.FINISHED);
 
-        Assertions.assertDoesNotThrow(
-                () -> jobMaster.init(new JobInfo(System.currentTimeMillis(), null), true));
+        Assertions.assertDoesNotThrow(() -> jobMaster.init(System.currentTimeMillis(), true));
         Assertions.assertEquals(1, jobMaster.getPhysicalPlan().getPipelineList().size());
     }
 
@@ -352,7 +351,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                         false,
                         envOptions);
 
-        jobMaster.init(new JobInfo(System.currentTimeMillis(), null), false);
+        jobMaster.init(System.currentTimeMillis(), false);
 
         CheckpointConfig jobCheckpointConfig =
                 ReflectionUtils.getField(jobMaster, "jobCheckpointConfig")
@@ -381,7 +380,7 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
                         Collections.emptyMap(),
                         engineConfig);
 
-        jobMaster.init(new JobInfo(System.currentTimeMillis(), null), false);
+        jobMaster.init(System.currentTimeMillis(), false);
 
         CheckpointConfig jobCheckpointConfig =
                 ReflectionUtils.getField(jobMaster, "jobCheckpointConfig")

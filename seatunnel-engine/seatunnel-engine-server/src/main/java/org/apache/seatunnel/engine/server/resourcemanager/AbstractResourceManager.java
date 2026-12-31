@@ -332,19 +332,10 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 "Node heartbeat timeout, disconnected for resource manager. "
                         + "Node Address: "
                         + event.getMember().getAddress());
-        Member departed = event.getMember();
-        Address workerAddress = departed.getAddress();
-        slotRequestTracker.onWorkerRemoved(departed.getUuid());
-        registerWorker.compute(
-                workerAddress,
-                (address, current) -> {
-                    Member live = lookupMember(address);
-                    if (live != null && !live.getUuid().equals(departed.getUuid())) {
-                        return current;
-                    }
-                    releaseFixedSlotReservationsForWorker(address);
-                    return null;
-                });
+        Address workerAddress = event.getMember().getAddress();
+        registerWorker.remove(workerAddress);
+        slotRequestTracker.onWorkerRemoved(event.getMember().getUuid());
+        releaseFixedSlotReservationsForWorker(workerAddress);
     }
 
     @Override

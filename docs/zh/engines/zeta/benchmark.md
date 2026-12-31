@@ -277,7 +277,7 @@ java -jar "$JAR" 'ProcessTaskMetricsBenchmark.*' -p tasksPerGroup=1,2,8 -p worke
 | `ProcessSlotGrantBenchmark` 和 `ProcessSlotReleaseBenchmark` | 整批 Slot 的申请、重复申请、拒绝回滚，或有无终态回调时的释放 |
 | `PipelineSlotLookupBenchmark` | 整条 Pipeline 的部署查表和接管查表。接管时还会逐项检查 Worker 上的分配 |
 | `WorkerProfileBenchmark` | 分开测量资源快照构造、序列化和反序列化 |
-| `ProcessOwnershipBenchmark` | 本地批量校验，在 `stale=true` 时每四个请求有一个执行 ID 过期 |
+| `ProcessOwnershipBenchmark` | 本地批量校验，在 `stale=true` 时每四个请求有一个携带过期的 Slot 分配序号 |
 | `ProcessTaskMetricsBenchmark` | 单组终态指标和 Worker 汇总上报的编解码，不含网络及存储 |
 
 比较时固定每批大小。`groupCount` 表示任务组数量，与 Source 并行度无一一对应关系。使用 `-prof gc` 时，准备和清理阶段的分配也可能计入每次操作的字节数。

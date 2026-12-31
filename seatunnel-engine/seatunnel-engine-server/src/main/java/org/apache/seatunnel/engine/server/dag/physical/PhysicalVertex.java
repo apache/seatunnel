@@ -139,8 +139,7 @@ public class PhysicalVertex {
     // A reset must fence the previous attempt even before the replacement is dispatched.
     private volatile boolean awaitingDeployment;
 
-    /** A reset fences the old attempt even before the replacement is deployed. */
-    public Long currentDeploymentId() {
+    Long executionForCheckpoint() {
         return awaitingDeployment ? null : currentExecutionId;
     }
 

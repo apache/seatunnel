@@ -159,12 +159,7 @@ public class DefaultSlotService implements SlotService {
 
     @Override
     public SlotAndWorkerProfile requestSlot(long jobId, ResourceProfile resourceProfile) {
-        return requestSlot(
-                jobId,
-                resourceProfile,
-                SlotProfile.allocationSequence(
-                        UUID.randomUUID().toString(),
-                        nodeEngine.getLocalMember().getUuid().toString()));
+        return requestSlot(jobId, resourceProfile, UUID.randomUUID().toString());
     }
 
     @Override
@@ -176,10 +171,6 @@ public class DefaultSlotService implements SlotService {
     @Override
     public synchronized SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile, String sequence, int requestedHeapMb) {
-        // A request may reach the next worker listening on this address.
-        if (!SlotProfile.matchesMember(sequence, nodeEngine.getLocalMember().getUuid())) {
-            return new SlotAndWorkerProfile(getWorkerProfile(), null);
-        }
         SlotProfile slot = allocateSlot(jobId, resourceProfile, sequence, requestedHeapMb);
         if (LOGGER.isFineEnabled()) {
             LOGGER.fine(

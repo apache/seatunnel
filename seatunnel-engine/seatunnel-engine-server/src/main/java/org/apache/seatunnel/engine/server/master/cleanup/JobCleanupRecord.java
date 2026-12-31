@@ -36,7 +36,7 @@ import java.util.Set;
 @AllArgsConstructor
 public class JobCleanupRecord implements IdentifiedDataSerializable {
 
-    private long registrationId;
+    private long ownerInitializationTimestamp;
     private JobStatus finalStatus;
     private Set<Object> stateKeys = new LinkedHashSet<>();
     private Set<Object> timestampKeys = new LinkedHashSet<>();
@@ -54,7 +54,7 @@ public class JobCleanupRecord implements IdentifiedDataSerializable {
 
     @Override
     public void writeData(ObjectDataOutput out) throws IOException {
-        out.writeLong(registrationId);
+        out.writeLong(ownerInitializationTimestamp);
         out.writeString(finalStatus == null ? null : finalStatus.name());
         writeSet(out, stateKeys);
         writeSet(out, timestampKeys);
@@ -63,7 +63,7 @@ public class JobCleanupRecord implements IdentifiedDataSerializable {
 
     @Override
     public void readData(ObjectDataInput in) throws IOException {
-        registrationId = in.readLong();
+        ownerInitializationTimestamp = in.readLong();
         String statusName = in.readString();
         finalStatus = statusName == null ? null : JobStatus.valueOf(statusName);
         stateKeys = readSet(in);

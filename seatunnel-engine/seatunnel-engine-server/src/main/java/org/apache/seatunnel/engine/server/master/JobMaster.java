@@ -81,7 +81,6 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
-import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -114,7 +113,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -151,7 +149,7 @@ public class JobMaster {
 
     private JobImmutableInformation jobImmutableInformation;
 
-    @Getter private long registrationId;
+    private long initializationTimestamp;
 
     // Zero leaves the choice of the job JVM heap to the selected worker.
     private int requestedHeapMb;
@@ -247,13 +245,8 @@ public class JobMaster {
         this.releasedSlotWhenTaskGroupFinished = new ConcurrentHashMap<>();
     }
 
-    public boolean ownsRegistration() {
-        JobInfo current = runningJobInfoIMap.get(jobId);
-        return current != null && current.getRegistrationId() == registrationId;
-    }
-
-    public synchronized void init(JobInfo registration, boolean restart) throws Exception {
-        this.registrationId = registration.getRegistrationId();
+    public synchronized void init(long initializationTimestamp, boolean restart) throws Exception {
+        this.initializationTimestamp = initializationTimestamp;
         this.masterFailoverRestore = restart;
         jobImmutableInformation =
                 nodeEngine.getSerializationService().toObject(jobImmutableInformationData);
@@ -322,7 +315,7 @@ public class JobMaster {
                             logicalDag,
                             nodeEngine,
                             jobImmutableInformation,
-                            registration.getInitializationTimestamp(),
+                            initializationTimestamp,
                             executorService,
                             seaTunnelServer.getClassLoaderService(),
                             flakeIdGenerator,
@@ -598,7 +591,7 @@ public class JobMaster {
                             ? physicalPlan.getPipelineList()
                             : Collections.singletonList(subPlan),
                     ResourceUtils.resolvePipelineExecutionModes(resourceManager, grants),
-                    registrationId);
+                    initializationTimestamp);
         } catch (RuntimeException failure) {
             releaseNewSlots(grants.values(), reusedSlotProfiles);
             throw new JobFailedException(
@@ -869,7 +862,7 @@ public class JobMaster {
                             }
                         });
         return new JobCleanupRecord(
-                registrationId,
+                initializationTimestamp,
                 physicalPlan.getJobStatus(),
                 stateKeys,
                 timestampKeys,
@@ -881,16 +874,7 @@ public class JobMaster {
         JobCleanupRecord cleanupRecord = createJobCleanupRecord();
         IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
-        // A delayed completion must not overwrite the next submission's cleanup record.
-        runningJobInfoIMap.lock(jobId);
-        try {
-            if (!ownsRegistration()) {
-                return;
-            }
-            pendingJobCleanupIMap.put(jobId, cleanupRecord);
-        } finally {
-            runningJobInfoIMap.unlock(jobId);
-        }
+        pendingJobCleanupIMap.put(jobId, cleanupRecord);
 
         CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
         if (coordinatorService == null) {
@@ -1061,24 +1045,26 @@ public class JobMaster {
                 "can't find task group address from taskGroupLocation: " + taskGroupLocation);
     }
 
-    /** Read one slot snapshot for the entire pipeline, including coordinator groups. */
-    public Map<OwnershipClaim, Byte> checkTaskGroupOwnership(
-            int pipelineId, Collection<OwnershipClaim> claims, Address worker, UUID member) {
-        PipelineLocation location = new PipelineLocation(jobId, pipelineId);
-        Map<TaskGroupLocation, SlotProfile> slots = ownedSlotProfilesIMap.get(location);
-        if (slots == null || slots.isEmpty()) {
-            return Collections.emptyMap();
+    /** Checks each assignment token and worker address against one pipeline snapshot. */
+    public Set<OwnershipClaim> filterOwnedTaskGroups(
+            int pipelineId, Collection<OwnershipClaim> taskGroups, Address worker) {
+        PipelineLocation pipelineLocation =
+                new PipelineLocation(jobImmutableInformation.getJobId(), pipelineId);
+        Map<TaskGroupLocation, SlotProfile> profiles = ownedSlotProfilesIMap.get(pipelineLocation);
+        if (profiles == null || profiles.isEmpty()) {
+            return Collections.emptySet();
         }
-        for (SubPlan pipeline : physicalPlan.getPipelineList()) {
-            if (pipeline.getPipelineId() == pipelineId) {
-                Map<TaskGroupLocation, PhysicalVertex> byGroup = new HashMap<>();
-                vertices(pipeline)
-                        .forEach(vertex -> byGroup.put(vertex.getTaskGroupLocation(), vertex));
-                return TaskGroupOwnershipChecker.checkPipeline(
-                        slots, byGroup, claims, worker, member);
+        Set<OwnershipClaim> owned = new HashSet<>();
+        for (OwnershipClaim claim : taskGroups) {
+            SlotProfile slotProfile = profiles.get(claim.getLocation());
+            if (slotProfile != null
+                    && worker.equals(slotProfile.getWorker())
+                    && claim.getSequence() != null
+                    && claim.getSequence().equals(slotProfile.getSequence())) {
+                owned.add(claim);
             }
         }
-        return Collections.emptyMap();
+        return owned;
     }
 
     public synchronized void cancelJob() {

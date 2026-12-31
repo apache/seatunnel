@@ -50,9 +50,9 @@ public final class FinalCheckpointHandover {
     public static FinalCheckpointHandover create(
             FinalCheckpointStateStore store,
             PipelineLocation pipeline,
-            long registrationId,
+            long initializationTimestamp,
             Supplier<Map<Long, Long>> deployments) {
-        FinalCheckpointRecord initial = FinalCheckpointRecord.open(registrationId, 0);
+        FinalCheckpointRecord initial = FinalCheckpointRecord.open(initializationTimestamp, 0);
         if (!store.create(pipeline, initial)) {
             throw new IllegalStateException("Final checkpoint already exists for " + pipeline);
         }
@@ -166,7 +166,7 @@ public final class FinalCheckpointHandover {
                 || !publish(
                         previous,
                         FinalCheckpointRecord.open(
-                                previous.getRegistrationId(), previous.getTimestamp()))) {
+                                previous.getInitializationTimestamp(), previous.getTimestamp()))) {
             throw new IllegalStateException("Cannot restart final checkpoint for " + pipeline);
         }
     }

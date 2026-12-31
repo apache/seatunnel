@@ -290,18 +290,18 @@ public class CheckpointManager {
      *
      * @param pipelines pipelines being scheduled together
      * @param executionModes execution modes of the workers that granted slots in this round
-     * @param registrationId identifies the original job across master switches
+     * @param initializationTimestamp identifies the original job across master switches
      */
     public void prepareForDeployment(
             List<SubPlan> pipelines,
             Map<Integer, WorkerExecutionMode> executionModes,
-            long registrationId) {
+            long initializationTimestamp) {
         for (SubPlan pipeline : pipelines) {
             int pipelineId = pipeline.getPipelineId();
             if (executionModes.get(pipelineId) == WorkerExecutionMode.PROCESS) {
                 getCheckpointCoordinator(pipelineId)
                         .getFinalCheckpoint()
-                        .enable(pipeline, registrationId);
+                        .enable(pipeline, initializationTimestamp);
             }
         }
     }

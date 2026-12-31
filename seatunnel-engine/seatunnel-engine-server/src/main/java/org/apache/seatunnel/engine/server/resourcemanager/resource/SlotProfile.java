@@ -26,7 +26,6 @@ import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 import java.util.Objects;
-import java.util.UUID;
 
 /** Describes a slot's resources, owner, and identity for its current allocation. */
 public class SlotProfile implements IdentifiedDataSerializable {
@@ -116,22 +115,6 @@ public class SlotProfile implements IdentifiedDataSerializable {
     @Override
     public int hashCode() {
         return Objects.hash(worker, slotID, sequence);
-    }
-
-    /** Preserve the serialized slot layout while binding new grants to one worker incarnation. */
-    public static String allocationSequence(String token, String workerId) {
-        return token + "@" + workerId;
-    }
-
-    /** Legacy allocations have no member suffix and retain address-based matching. */
-    public boolean matchesMember(UUID member) {
-        return matchesMember(sequence, member);
-    }
-
-    public static boolean matchesMember(String sequence, UUID member) {
-        return sequence == null
-                || sequence.indexOf('@') < 0
-                || (member != null && sequence.endsWith("@" + member));
     }
 
     public String getSequence() {

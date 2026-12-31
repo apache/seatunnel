@@ -49,7 +49,7 @@ final class TaskGroupDeployment {
         this.id = info.getExecutionId();
         this.group = info.getTaskGroupLocation();
         this.sequence = sequence;
-        this.claim = new OwnershipClaim(group, sequence, id, false);
+        this.claim = new OwnershipClaim(group, sequence);
     }
 
     /** Duplicate failure reports cannot extend the original cleanup window. */

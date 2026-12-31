@@ -293,7 +293,7 @@ A rejection or an invalid IPC reply fails the benchmark.
 | `ProcessSlotGrantBenchmark` and `ProcessSlotReleaseBenchmark` | Request, replay or roll back a batch of slots, or release it with or without retained callbacks |
 | `PipelineSlotLookupBenchmark` | Look up all grants in a pipeline. Takeover also checks each grant against the live worker |
 | `WorkerProfileBenchmark` | Measure snapshot construction, serialization and deserialization separately |
-| `ProcessOwnershipBenchmark` | Check a local batch of claims. With `stale=true` one in four execution IDs is stale |
+| `ProcessOwnershipBenchmark` | Check a local batch of claims. With `stale=true`, one in four claims has a stale slot sequence |
 | `ProcessTaskMetricsBenchmark` | Encode and decode final group metrics or a worker report, excluding transport and storage |
 
 Keep batch sizes fixed between runs. `groupCount` counts task groups and can differ from source parallelism. Allocation figures from `-prof gc` can include setup and cleanup.

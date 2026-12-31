@@ -197,8 +197,8 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 - **协作线程取消**只中断该次部署正在执行的调用。任务退出调用后即可复用线程，旧部署的取消请求无法中断后续任务。
 - **失败清理**开始时，子 JVM 先上报 FAILING。父 Worker 记录首个错误并等待终态。如果连接器清理超过 30 秒，父 Worker 会在下一次续租时撤销该 JVM 的租约。进程退出后，父 Worker 会保留原始错误并回收容量。
 - **Reader 快照**使用独立的许可池，名额数与恢复相同。子 JVM 在分配快照状态前先申请许可。取消操作可中断等待，正在运行的快照退出后才归还许可。
-- **最终检查点交接**仅用于至少有一个 Slot 分配到进程模式 Worker 的 Pipeline。Master 记录执行 ID、屏障时间戳和提交阶段。纯线程 Pipeline 和常规检查点沿用现有流程。子 JVM 通过 `FINAL_BARRIER` 向父 Worker 校验屏障，再准备事务。切主时，已确认提交且执行 ID 匹配的 Pipeline 继续等待原任务的终态报告。若 Sink 可能已提交且无法确认结果，作业失败并停止自动重试，重启前需检查外部系统的提交记录。
-- **任务启动期间切主**时，已进入 `RUNNING` 的任务组仍可能在等启动通知。新 Master 接管 Slot 期间仍接收线程任务的 `WAITING_RESTORE` 和 `READY_START` 上报。如果读取交接记录失败，先按任务保留最近一次上报。重读成功并确认是纯线程 Pipeline 后，再处理尚未被新状态覆盖的上报。进程模式继续走最终检查点交接流程。
+- **最终检查点交接**仅用于至少有一个 Slot 分配到进程模式 Worker 的 Pipeline。Master 记录执行 ID、屏障时间戳和提交阶段。纯线程 Pipeline、常规检查点和 Savepoint 沿用现有的存储与通知流程。子 JVM 通过 `FINAL_BARRIER` 向父 Worker 校验屏障，再准备事务。切主时，已确认提交且执行 ID 匹配的 Pipeline 继续等待原任务的终态报告。若 Sink 可能已提交且无法确认结果，作业失败并停止自动重试，重启前需检查外部系统的提交记录。
+- **任务启动期间切主**时，新 Master 根据各 Pipeline 已持久化的交接记录识别原执行模式。任务组进入 `RUNNING` 后，组内任务仍可能在等启动通知。对于纯线程 Pipeline，新 Master 会保留接管 Slot 期间收到的 `WAITING_RESTORE` 和 `READY_START`，等任务全部就绪后再通知启动。
 - **取消期间切主**保留 `CANCELING`，新 Master 继续释放原有 slot，避免重新排队申请资源。
 - **最终指标**只包含结束的任务组，通过控制通道先于终态送达。父 Worker 忽略同一执行迟到的周期快照，在 Master 归档作业前提交最终计数。
 - **Master 切换**时，`PhysicalVertex` 读取已持久化的执行 ID。线程模式和进程模式的 Worker 上报终态时都携带执行 ID。即使子 JVM 已退出，父 Worker 仍保留终态，直到 Master 确认。新 Master 只等待相同执行 ID 的回执，旧回执不能释放新执行的 Slot。使用 `WAIT` 时，如果队首请求因资源不足而阻塞，已持有 Slot 的作业可以先恢复，原有排队顺序不变。
@@ -209,13 +209,14 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 
 后续需要区分请求尚未发出、请求已发出但确认未收齐、全部 Pipeline 已确认但任务终态未收齐这三种情况。恢复时应避免重复发送屏障、将部分成功误判为作业成功，或在外部提交结果不明时自动重试。
 
-### 同一 JobId 的重提与回收
+### 作业重提与故障恢复的已知限制
 
-每次提交使用现有 ID 生成器分配注册号，随 `JobInfo` 持久化。切主复用注册号，同毫秒重提也会换号。`initializationTimestamp` 保留真实提交时间。延迟清理比较注册号，删除旧状态时阻止同一 JobId 的新注册穿插进来。
-
-切主扫描按注册号识别本机正在初始化的作业。并发提交即使使用相同的 JobId，注册号也不同，扫描仍会恢复原作业。
-
-Worker 地址可以复用。新 Slot 的序列号绑定成员 UUID。续约还要匹配部署的执行 ID 和阶段。任务结束后保留的回调不能给运行任务续租，旧 Master 或旧部署的迟到回复也不能撤销新分配。
+| 触发条件 | 风险 | 后续验证目标 |
+| --- | --- | --- |
+| 同一 `JobId` 在同一毫秒内重新提交 | 两次提交的 `initializationTimestamp` 相同，旧作业的延迟清理可能误删新作业的终态和 Pipeline 状态 | 延迟执行旧清理，确认新作业状态完整。让重复提交与切主扫描并发，确认新 Master 仍能恢复原作业 |
+| Worker 重启后复用原地址 | 旧节点的离线事件可能误伤新任务，新节点也可能接收发给旧节点的 Slot 请求 | 在新节点分配 Slot 后投递旧消息，确认任务继续运行，Slot 分配不变 |
+| 子进程等待续租回复时，任务重新部署、结束后保留检查点回调，或发生切主 | 仅凭任务组、地址和 Slot 分配序号，可能无法识别旧执行或旧 Master 的迟到回复 | 延迟旧回复，确认它不能给新执行续租或撤销新分配。保留的回调不能让任务恢复运行 |
+| 线程任务启动时切主，首次读取最终检查点交接记录失败 | 若丢失一次性的 `WAITING_RESTORE` 或 `READY_START` 上报，任务组即使显示 `RUNNING`，任务仍可能卡在启动阶段 | 注入一次读取失败，确认读取恢复后任务能启动，且不会重复恢复或覆盖更新的上报 |
 
 ## 5. 父子进程间的双向 IPC
 
@@ -327,7 +328,7 @@ sequenceDiagram
 
 `ProcessWatch` 负责检查本机进程是否存活。写入还需要确认 Master 仍将任务组分配给当前 Worker。即使任务回到同一个地址和同一个 Slot，新的分配序号也会使旧授权失效。
 
-1. 部署前父 Worker 先核对本地分配序号，再向 Master 确认。混合节点在本地调用 `CoordinatorService.checkTaskGroupOwnership`，独立 Worker 通过 `CheckTaskGroupOwnershipOperation` 调用同一方法。协调器按作业和流水线对请求分组，由各作业的 JobMaster 核对任务组、Worker 地址与成员 UUID、Slot 分配序号、执行 ID 和当前阶段。
+1. 部署前父 Worker 先核对本地分配序号，再向 Master 确认。混合节点在本地调用 `CoordinatorService.checkTaskGroupOwnership`，独立 Worker 通过 `CheckTaskGroupOwnershipOperation` 调用同一方法。协调器按作业和流水线对请求分组，由各作业的 JobMaster 核对任务组、Worker 地址和分配序号。
 2. `WorkerOwnership` 复用 Worker 的事件线程，定期把等待续租的请求交给 `JobProcessOwnershipBatcher` 合并。没有请求时不发 RPC。每台 Worker 同时最多执行一次归属查询，Master 对每条流水线读取一次分配快照。查询期间 Master 切换时，父 Worker 丢弃旧结果。
 3. Master 确认仍归属该 Worker 时，子 JVM 以请求发出时间为基准续租。Master 正在恢复或请求超时时，原授权不延长。明确撤销时，旧子 JVM 退出。
 4. 写入窗口最长 5 秒。窗口到期后，Sink 在下一次写入、刷新、提交或回滚前等待新的授权。立即退出的硬期限取 15 秒和集群无心跳超时一半中的较小值。暂停后恢复的进程也要先检查期限。

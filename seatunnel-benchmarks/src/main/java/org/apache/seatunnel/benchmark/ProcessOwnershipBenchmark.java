@@ -82,7 +82,7 @@ public class ProcessOwnershipBenchmark extends BenchmarkBase {
         @Param({"16", "64", "256"})
         int groupCount;
 
-        /** In the mixed batch, every fourth claim comes from a superseded deployment. */
+        /** In the mixed batch, every fourth claim carries a stale slot sequence. */
         @Param({"false", "true"})
         boolean stale;
 

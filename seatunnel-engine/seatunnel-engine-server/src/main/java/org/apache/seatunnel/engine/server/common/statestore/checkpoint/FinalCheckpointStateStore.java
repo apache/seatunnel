@@ -37,7 +37,7 @@ public interface FinalCheckpointStateStore {
             PipelineLocation pipeline, FinalCheckpointRecord expected, FinalCheckpointRecord next);
 
     /** Clear only the job incarnation that scheduled cleanup, even when a job ID was reused. */
-    void removeIfOwned(PipelineLocation pipeline, long registrationId);
+    void removeIfOwned(PipelineLocation pipeline, long initializationTimestamp);
 
     /** Verify ownership of a final barrier before allowing a task to prepare its transaction. */
     boolean acceptsBarrier(TaskGroupLocation group, long executionId, long timestamp);

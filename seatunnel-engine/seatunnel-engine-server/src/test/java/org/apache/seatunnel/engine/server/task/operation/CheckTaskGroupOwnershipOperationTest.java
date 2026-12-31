@@ -22,7 +22,6 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
-import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -36,8 +35,7 @@ import com.hazelcast.spi.impl.operationservice.OperationAccessor;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
-import java.util.UUID;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus.OWNED;
@@ -55,11 +53,8 @@ import static org.mockito.Mockito.when;
 
 class CheckTaskGroupOwnershipOperationTest {
 
-    private static final UUID MEMBER = UUID.randomUUID();
-
     private static OwnershipClaim claim(long job, int pipeline, long group) {
-        return new OwnershipClaim(
-                new TaskGroupLocation(job, pipeline, group), "grant-" + group, group, false);
+        return new OwnershipClaim(new TaskGroupLocation(job, pipeline, group), "grant-" + group);
     }
 
     @Test
@@ -68,8 +63,8 @@ class CheckTaskGroupOwnershipOperationTest {
                 (InternalSerializationService) new DefaultSerializationServiceBuilder().build();
         Address worker = new Address("127.0.0.1", 5801);
         OwnershipClaim g1 = claim(10L, 1, 1L);
-        OwnershipClaim g2 = new OwnershipClaim(g1.getLocation(), "replacement", 12L, false);
-        OwnershipClaim g3 = claim(10L, 2, 1L).forCallback();
+        OwnershipClaim g2 = new OwnershipClaim(g1.getLocation(), "replacement");
+        OwnershipClaim g3 = claim(10L, 2, 1L);
         OwnershipClaim missingJob = claim(99L, 1, 1L);
 
         CheckTaskGroupOwnershipOperation original =
@@ -81,32 +76,21 @@ class CheckTaskGroupOwnershipOperationTest {
         CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
         JobMaster jobMaster = Mockito.mock(JobMaster.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
-        when(coordinator.checkTaskGroupOwnership(any(), any(), any()))
-                .thenAnswer(
-                        call ->
-                                TaskGroupOwnershipChecker.check(
-                                        call.getArgument(0),
-                                        call.getArgument(1),
-                                        call.getArgument(2),
-                                        coordinator::getJobMaster,
-                                        coordinator::isJobRestoreInProgress));
+        when(coordinator.checkTaskGroupOwnership(any(), any())).thenCallRealMethod();
         when(coordinator.isJobRestoreInProgress()).thenReturn(false);
         when(coordinator.getJobMaster(10L)).thenReturn(jobMaster);
         when(coordinator.getJobMaster(99L)).thenReturn(null);
-        when(jobMaster.checkTaskGroupOwnership(eq(1), any(), eq(worker), eq(MEMBER)))
-                .thenReturn(Map.of(g1, OWNED));
-        when(jobMaster.checkTaskGroupOwnership(eq(2), any(), eq(worker), eq(MEMBER)))
-                .thenReturn(Map.of(g3, OWNED));
+        when(jobMaster.filterOwnedTaskGroups(eq(1), any(), eq(worker))).thenReturn(Set.of(g1));
+        when(jobMaster.filterOwnedTaskGroups(eq(2), any(), eq(worker))).thenReturn(Set.of(g3));
 
         op.setService(server);
         OperationAccessor.setCallerAddress(op, worker);
-        op.setCallerUuid(MEMBER);
         op.run();
 
         assertArrayEquals(new byte[] {OWNED, REVOKED, OWNED, REVOKED}, (byte[]) op.getResponse());
         // Exactly one lookup per pipeline even though pipeline 1 had two groups.
-        verify(jobMaster, times(1)).checkTaskGroupOwnership(eq(1), any(), eq(worker), eq(MEMBER));
-        verify(jobMaster, times(1)).checkTaskGroupOwnership(eq(2), any(), eq(worker), eq(MEMBER));
+        verify(jobMaster, times(1)).filterOwnedTaskGroups(eq(1), any(), eq(worker));
+        verify(jobMaster, times(1)).filterOwnedTaskGroups(eq(2), any(), eq(worker));
         verify(coordinator, times(1)).getJobMaster(10L);
         verify(coordinator, times(1)).getJobMaster(99L);
     }
@@ -118,15 +102,7 @@ class CheckTaskGroupOwnershipOperationTest {
         SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
         CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
-        when(coordinator.checkTaskGroupOwnership(any(), any(), any()))
-                .thenAnswer(
-                        call ->
-                                TaskGroupOwnershipChecker.check(
-                                        call.getArgument(0),
-                                        call.getArgument(1),
-                                        call.getArgument(2),
-                                        coordinator::getJobMaster,
-                                        coordinator::isJobRestoreInProgress));
+        when(coordinator.checkTaskGroupOwnership(any(), any())).thenCallRealMethod();
         AtomicBoolean restoring = new AtomicBoolean(true);
         when(coordinator.isJobRestoreInProgress()).thenAnswer(call -> restoring.get());
         when(coordinator.getJobMaster(71L))
@@ -140,7 +116,6 @@ class CheckTaskGroupOwnershipOperationTest {
         CheckTaskGroupOwnershipOperation op = new CheckTaskGroupOwnershipOperation(List.of(group));
         op.setService(server);
         OperationAccessor.setCallerAddress(op, worker);
-        op.setCallerUuid(MEMBER);
         op.run();
         assertFalse(restoring.get());
         assertArrayEquals(new byte[] {RETRYABLE}, (byte[]) op.getResponse());
@@ -156,19 +131,10 @@ class CheckTaskGroupOwnershipOperationTest {
         CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
         JobMaster revokedMaster = Mockito.mock(JobMaster.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
-        when(coordinator.checkTaskGroupOwnership(any(), any(), any()))
-                .thenAnswer(
-                        call ->
-                                TaskGroupOwnershipChecker.check(
-                                        call.getArgument(0),
-                                        call.getArgument(1),
-                                        call.getArgument(2),
-                                        coordinator::getJobMaster,
-                                        coordinator::isJobRestoreInProgress));
+        when(coordinator.checkTaskGroupOwnership(any(), any())).thenCallRealMethod();
         when(coordinator.getJobMaster(50L)).thenReturn(null);
         when(coordinator.getJobMaster(60L)).thenReturn(revokedMaster);
-        when(revokedMaster.checkTaskGroupOwnership(eq(1), any(), eq(worker), eq(MEMBER)))
-                .thenReturn(Map.of());
+        when(revokedMaster.filterOwnedTaskGroups(eq(1), any(), eq(worker))).thenReturn(Set.of());
 
         // While master switch restoration is in progress, missing job is RETRYABLE, while a
         // resolved job whose slot was reassigned is immediately REVOKED.
@@ -177,7 +143,6 @@ class CheckTaskGroupOwnershipOperationTest {
                 new CheckTaskGroupOwnershipOperation(List.of(restoringJob, revokedJob));
         duringRestore.setService(server);
         OperationAccessor.setCallerAddress(duringRestore, worker);
-        duringRestore.setCallerUuid(MEMBER);
         duringRestore.run();
         assertArrayEquals(new byte[] {RETRYABLE, REVOKED}, (byte[]) duringRestore.getResponse());
 
@@ -187,7 +152,6 @@ class CheckTaskGroupOwnershipOperationTest {
                 new CheckTaskGroupOwnershipOperation(List.of(restoringJob, revokedJob));
         afterRestore.setService(server);
         OperationAccessor.setCallerAddress(afterRestore, worker);
-        afterRestore.setCallerUuid(MEMBER);
         afterRestore.run();
         assertArrayEquals(new byte[] {REVOKED, REVOKED}, (byte[]) afterRestore.getResponse());
     }
@@ -205,25 +169,16 @@ class CheckTaskGroupOwnershipOperationTest {
         CoordinatorService coordinator = Mockito.mock(CoordinatorService.class);
         JobMaster healthyMaster = Mockito.mock(JobMaster.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
-        when(coordinator.checkTaskGroupOwnership(any(), any(), any()))
-                .thenAnswer(
-                        call ->
-                                TaskGroupOwnershipChecker.check(
-                                        call.getArgument(0),
-                                        call.getArgument(1),
-                                        call.getArgument(2),
-                                        coordinator::getJobMaster,
-                                        coordinator::isJobRestoreInProgress));
+        when(coordinator.checkTaskGroupOwnership(any(), any())).thenCallRealMethod();
         when(coordinator.isJobRestoreInProgress()).thenReturn(false);
         when(coordinator.getJobMaster(10L))
                 .thenThrow(new IllegalStateException("IMap unavailable"));
         when(coordinator.getJobMaster(20L)).thenReturn(healthyMaster);
-        when(healthyMaster.checkTaskGroupOwnership(eq(1), any(), eq(worker), eq(MEMBER)))
-                .thenReturn(Map.of(healthy, OWNED));
+        when(healthyMaster.filterOwnedTaskGroups(eq(1), any(), eq(worker)))
+                .thenReturn(Set.of(healthy));
 
         op.setService(server);
         OperationAccessor.setCallerAddress(op, worker);
-        op.setCallerUuid(MEMBER);
         op.run();
 
         assertArrayEquals(new byte[] {RETRYABLE, RETRYABLE, OWNED}, (byte[]) op.getResponse());

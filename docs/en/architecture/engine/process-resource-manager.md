@@ -197,8 +197,8 @@ CREATED → DEPLOYING → RUNNING → FINISHED
 - **Cooperative cancellation** interrupts only calls that still belong to that deployment. A late cancellation cannot follow the shared thread into its next task.
 - **Failure cleanup** starts with a FAILING report. The parent preserves the first error and waits for a terminal report. If connector cleanup exceeds 30 seconds, the parent rejects the next lease renewal. It reclaims capacity after process exit and reports the original error.
 - **Reader snapshots** have a separate pool with the same permit count. The child acquires a permit before allocating state. Cancellation interrupts queued work. Running snapshots release their permits on exit.
-- **Final checkpoint handover** applies only to pipelines assigned at least one slot on a process worker. The master records the execution IDs, barrier timestamp and commit phase. Thread-only pipelines and regular checkpoints keep their existing paths. The child validates the barrier with its parent through `FINAL_BARRIER` before preparing a transaction. A new master can accept a confirmed checkpoint for the same executions and wait for delayed terminal reports. If the sink may have committed and the outcome is unknown, the job fails without an automatic retry. Check the external sink before restarting.
-- **Task startup during master failover** follows the original allocation. A running task group may still be waiting for its start notification. The new master accepts `WAITING_RESTORE` and `READY_START` reports from thread tasks while adopting slots. If reading the handover record fails, it holds the latest report per task until a successful read confirms a thread-only pipeline. Newer reports take precedence. Process pipelines follow final checkpoint handover.
+- **Final checkpoint handover** applies only to pipelines assigned at least one slot on a process worker. The master records the execution IDs, barrier timestamp and commit phase. Thread-only pipelines, regular checkpoints and savepoints keep their existing storage and notification paths. The child validates the barrier with its parent through `FINAL_BARRIER` before preparing a transaction. A new master can accept a confirmed checkpoint for the same executions and wait for delayed terminal reports. If the sink may have committed and the outcome is unknown, the job fails without an automatic retry. Check the external sink before restarting.
+- **Task startup during master failover** follows the original allocation. The new master checks for a persisted handover record for each pipeline. For thread-only pipelines, it keeps any `WAITING_RESTORE` and `READY_START` reports it receives while adopting slots. A running task group can still be waiting for the start notification.
 - **Cancellation during master failover** retains `CANCELING`. The new master resumes cancellation and releases the existing slots without requesting another grant.
 - **Final metrics** cover just the completing group. They use the control lane before the terminal status. The parent ignores older samples for that execution and flushes the counters to the master before the job moves to history.
 - **Master takeover** uses the execution ID persisted by `PhysicalVertex`. Both thread and process workers include the execution ID in terminal reports. The parent worker retains each child terminal report until the master acknowledges it, even if the child has exited. A recovering master waits only for the matching execution. A delayed report cannot release a replacement's slot. With `WAIT`, a restoring job that already holds slots can resume behind a blocked request without changing the queue order.
@@ -216,19 +216,14 @@ while terminal task reports are still pending. Recovery should avoid sending a s
 barrier, reporting partial success as job success, or retrying automatically when the
 outcome of an external commit is unknown.
 
-### Resubmitting a job ID
+### Known limitations during job resubmission and failover
 
-The existing ID generator assigns a registration ID to each submission. The master restores it
-from `JobInfo` after a switch. Submissions in the same millisecond have different IDs while
-`initializationTimestamp` retains the wall time. Delayed cleanup checks the registration and
-blocks replacement of the same job ID until the previous state has been removed.
-
-The recovery scan skips a registration still being initialized locally. A concurrent submission
-with the same job ID has a different registration ID, so it cannot hide the original job from recovery.
-
-New slot sequences bind grants to the worker member UUID even when an address is reused.
-Renewal also checks the deployment ID and phase. A retained callback cannot renew a running
-task. A late reply from an old master or deployment cannot revoke a replacement grant.
+| Trigger | Risk | What to verify in a follow-up |
+| --- | --- | --- |
+| Two submissions reuse a job ID in the same millisecond | Both have the same `initializationTimestamp`. Delayed cleanup may delete the new job's terminal and pipeline state. | Delay cleanup until after resubmission and verify the new state survives. Race a duplicate submission with the recovery scan and verify the new master still restores the original job. |
+| A worker restarts at the same address | A delayed departure event or slot request may affect the replacement member. | Deliver old messages after the replacement receives a slot. Its registration, tasks and slot assignments must remain intact. |
+| A lease check spans redeployment, a transition to retained checkpoint callbacks, or a master switch | The task group, worker address and slot sequence alone may not distinguish a reply from a previous execution or master. | Delay the reply. It must neither renew the new execution nor revoke its grant. Retained callbacks must not resume task processing. |
+| The first final checkpoint ownership read fails during master takeover while thread tasks are starting | A one-time `WAITING_RESTORE` or `READY_START` report can be dropped. The group may be `RUNNING` while its tasks still wait for startup. | Fail one read. After recovery, the tasks must start without a second restore or overwriting a newer report. |
 
 ## 5. Bidirectional worker IPC
 
@@ -340,7 +335,7 @@ By default, an endpoint allows 256 outstanding requests. Ordinary traffic can us
 
 `ProcessWatch` checks local process health. Writes also depend on whether the master still assigns the task group to that worker. A new assignment sequence invalidates an old grant even on the same worker address and slot.
 
-1. Before deployment the parent checks the local assignment sequence and asks the master to confirm the grant. Combined members call `CoordinatorService.checkTaskGroupOwnership` locally. Separate workers reach the same method through `CheckTaskGroupOwnershipOperation`. The coordinator groups claims by job and pipeline and asks each job master to verify the task group, worker address and member UUID, slot sequence, execution ID and phase.
+1. Before deployment the parent checks the local assignment sequence and asks the master to confirm the grant. Combined members call `CoordinatorService.checkTaskGroupOwnership` locally. Separate workers reach the same method through `CheckTaskGroupOwnershipOperation`. The coordinator groups claims by job and pipeline and asks each job master to verify the task group, worker address and sequence.
 2. `WorkerOwnership` uses the worker event loop to flush pending renewals through `JobProcessOwnershipBatcher`. Idle ticks send no RPC. Each worker has at most one query in flight. The master reads one assignment snapshot per pipeline. The worker discards a result if the master changed during the query.
 3. A confirmed renewal takes effect from the time the request was sent. An unresolved lookup during master recovery or a timeout leaves the previous deadline unchanged. An explicit revocation stops the old executor.
 4. The write window lasts at most five seconds. Once it expires, a sink waits for a fresh grant before its next write, flush, commit or abort. The hard stop deadline is the smaller of 15 seconds and half of the cluster heartbeat timeout. A process resuming from suspension checks the same deadline.

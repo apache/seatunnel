@@ -60,7 +60,7 @@ public final class FinalCheckpointRecovery {
     private volatile boolean retryUnsafe;
 
     /** Replacement slots cannot change the execution policy of a running pipeline. */
-    public void enable(SubPlan pipeline, long registrationId) {
+    public void enable(SubPlan pipeline, long initializationTimestamp) {
         if (pipeline.getPipelineState() == PipelineStatus.CREATED && handover == null) {
             handover =
                     FinalCheckpointHandover.create(
@@ -70,7 +70,7 @@ public final class FinalCheckpointRecovery {
                                                     "Process workers require final checkpoint state for "
                                                             + location)),
                             location,
-                            registrationId,
+                            initializationTimestamp,
                             pipeline::finalCheckpointExecutions);
         }
     }

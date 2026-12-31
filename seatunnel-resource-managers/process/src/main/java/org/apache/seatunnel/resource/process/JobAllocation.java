@@ -240,7 +240,7 @@ final class JobAllocation implements TaskIpcListener {
             if (retained) {
                 for (TaskGroupDeployment attempt : groups.values()) {
                     if (attempt.retained) {
-                        claims.put(attempt.claim.forCallback(), attempt);
+                        claims.put(attempt.claim, attempt);
                     }
                 }
             }
@@ -255,13 +255,12 @@ final class JobAllocation implements TaskIpcListener {
             }
             boolean retry = false;
             boolean checked = false;
-            for (Map.Entry<OwnershipClaim, TaskGroupDeployment> entry : claims.entrySet()) {
-                TaskGroupDeployment attempt = entry.getValue();
+            for (TaskGroupDeployment attempt : claims.values()) {
                 if (groups.get(attempt.group) != attempt || attempt.terminal != retained) {
                     continue;
                 }
                 checked = true;
-                byte status = statuses.getOrDefault(entry.getKey(), OwnershipStatus.REVOKED);
+                byte status = statuses.getOrDefault(attempt.claim, OwnershipStatus.REVOKED);
                 if (status == OwnershipStatus.OWNED && retained) {
                     return true;
                 }
@@ -270,12 +269,10 @@ final class JobAllocation implements TaskIpcListener {
                 }
                 retry |= status == OwnershipStatus.RETRYABLE;
             }
-            if (!checked || retry) {
-                // A reply for a superseded phase or deployment must neither revoke nor
-                // extend the child's lease. The watchdog retries within the previous deadline.
-                throw new IllegalStateException("Pending ownership confirmation for job " + id);
+            if (retry) {
+                throw new IllegalStateException("Master is recovering job " + id);
             }
-            return !retained;
+            return !retained || !checked;
         }
     }
 

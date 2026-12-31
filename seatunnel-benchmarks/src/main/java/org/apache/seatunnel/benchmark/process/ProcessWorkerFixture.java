@@ -100,10 +100,8 @@ public class ProcessWorkerFixture extends SeaTunnelEnvironmentContext implements
         return server().getSlotService();
     }
 
-    /** Bind the token to the same worker incarnation as a process slot request from the master. */
     public String newSequence() {
-        String member = server().getNodeEngine().getLocalMember().getUuid().toString();
-        return SlotProfile.allocationSequence(UUID.randomUUID().toString(), member);
+        return UUID.randomUUID().toString();
     }
 
     /** Distribute fixed slots evenly over the configured job reservations. */

@@ -45,8 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class JobProcessOwnershipBatcherTest {
 
     private static OwnershipClaim claim(long job, int pipeline, long group) {
-        return new OwnershipClaim(
-                new TaskGroupLocation(job, pipeline, group), "grant-" + group, group, false);
+        return new OwnershipClaim(new TaskGroupLocation(job, pipeline, group), "grant-" + group);
     }
 
     @Test
@@ -85,7 +84,7 @@ class JobProcessOwnershipBatcherTest {
         OwnershipClaim b = claim(2L, 1, 1L);
         // The same location is now owned by a different allocation. Its verdict must stay
         // independent.
-        OwnershipClaim c = new OwnershipClaim(b.getLocation(), "replacement", 12L, false);
+        OwnershipClaim c = new OwnershipClaim(b.getLocation(), "replacement");
 
         List<List<OwnershipClaim>> sent = new ArrayList<>();
         List<CompletableFuture<byte[]>> replies = new ArrayList<>();

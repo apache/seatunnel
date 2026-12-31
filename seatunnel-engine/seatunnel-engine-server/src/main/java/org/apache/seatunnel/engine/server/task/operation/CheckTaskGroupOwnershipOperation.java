@@ -46,13 +46,13 @@ public class CheckTaskGroupOwnershipOperation extends Operation
         this.taskGroups = taskGroups;
     }
 
-    /** The member identity comes from the invocation, never from the serialized claims. */
+    /** The member address comes from the invocation, never from the serialized claims. */
     @Override
     public void run() {
         SeaTunnelServer server = getService();
         response =
                 server.getCoordinatorService()
-                        .checkTaskGroupOwnership(getCallerAddress(), getCallerUuid(), taskGroups);
+                        .checkTaskGroupOwnership(getCallerAddress(), taskGroups);
     }
 
     @Override
@@ -77,8 +77,6 @@ public class CheckTaskGroupOwnershipOperation extends Operation
             out.writeInt(group.getPipelineId());
             out.writeLong(group.getTaskGroupId());
             out.writeString(claim.getSequence());
-            out.writeLong(claim.getExecutionId());
-            out.writeBoolean(claim.isRetained());
         }
     }
 
@@ -94,9 +92,7 @@ public class CheckTaskGroupOwnershipOperation extends Operation
             groups.add(
                     new OwnershipClaim(
                             new TaskGroupLocation(in.readLong(), in.readInt(), in.readLong()),
-                            in.readString(),
-                            in.readLong(),
-                            in.readBoolean()));
+                            in.readString()));
         }
         this.taskGroups = groups;
     }

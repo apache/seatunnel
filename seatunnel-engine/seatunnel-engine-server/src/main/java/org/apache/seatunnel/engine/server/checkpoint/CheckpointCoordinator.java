@@ -130,10 +130,6 @@ public class CheckpointCoordinator {
 
     private final Map<Long, SeaTunnelTaskState> pipelineTaskStatus;
 
-    // Guarded by lock. A transient ownership read failure can delay a thread pipeline's
-    // one-shot startup reports until its slots have been adopted.
-    private final Map<TaskLocation, SeaTunnelTaskState> deferredStartupReports = new HashMap<>();
-
     private final CheckpointPlan plan;
 
     /**
@@ -337,36 +333,22 @@ public class CheckpointCoordinator {
      * @param operation the task status report containing task location and status
      */
     protected void reportedTask(TaskReportStatusOperation operation) {
-        TaskLocation location = operation.getLocation();
-        SeaTunnelTaskState status = operation.getStatus();
         CheckpointAttempt attempt;
         synchronized (lock) {
             attempt = currentAttempt;
-            if (attempt.isClosed()) {
+            if (attempt.isClosed() || finalCheckpoint.isRecovering()) {
                 return;
             }
-            if (finalCheckpoint.isRecovering()) {
-                if (status == SeaTunnelTaskState.WAITING_RESTORE
-                        || status == SeaTunnelTaskState.READY_START) {
-                    deferredStartupReports.put(location, status);
-                }
-                return;
-            }
-            pipelineTaskStatus.put(location.getTaskID(), status);
+            pipelineTaskStatus.put(operation.getLocation().getTaskID(), operation.getStatus());
         }
-        handleTaskReport(attempt, location, status);
-    }
-
-    private void handleTaskReport(
-            CheckpointAttempt attempt, TaskLocation location, SeaTunnelTaskState status) {
         CompletableFuture.runAsync(
                         () -> {
                             if (attempt.isClosed()) {
                                 return;
                             }
-                            switch (status) {
+                            switch (operation.getStatus()) {
                                 case WAITING_RESTORE:
-                                    restoreTaskState(location);
+                                    restoreTaskState(operation.getLocation());
                                     break;
                                 case READY_START:
                                     allTaskReady();
@@ -801,22 +783,11 @@ public class CheckpointCoordinator {
         synchronized (lock) {
             // RUNNING vertices only prove deployment. The new master may already be handling
             // one-shot thread task reports. Keep their attempt, including queued restore calls.
-            if (alreadyStarted && !finalCheckpoint.isRecovering() && !currentAttempt.isClosed()) {
-                // Only thread pipelines can resume startup this way. A newer report may have
-                // arrived after ownership was resolved but before this coordinator was restored.
-                if (finalCheckpoint.owner() == null) {
-                    deferredStartupReports.forEach(
-                            (location, status) -> {
-                                if (pipelineTaskStatus.putIfAbsent(location.getTaskID(), status)
-                                        == null) {
-                                    handleTaskReport(currentAttempt, location, status);
-                                }
-                            });
-                }
-                deferredStartupReports.clear();
-                if (!pipelineTaskStatus.isEmpty()) {
-                    return;
-                }
+            if (alreadyStarted
+                    && !finalCheckpoint.isRecovering()
+                    && !currentAttempt.isClosed()
+                    && !pipelineTaskStatus.isEmpty()) {
+                return;
             }
             cleanPendingCheckpoint(CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET);
         }
@@ -1308,7 +1279,6 @@ public class CheckpointCoordinator {
                 pending.abortCheckpoint(closedReason, null);
             }
             pipelineTaskStatus.clear();
-            deferredStartupReports.clear();
             if (closedReason != CheckpointCloseReason.CHECKPOINT_COORDINATOR_RESET
                     || !finalCheckpoint.isRecovering()) {
                 readyToCloseStartingTask.clear();

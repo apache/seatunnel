@@ -42,13 +42,9 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
-import com.hazelcast.internal.nio.IOUtil;
 import com.hazelcast.internal.serialization.Data;
-import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.exception.RetryableHazelcastException;
 
@@ -71,149 +67,6 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     @AfterEach
     void clearPendingCleanupRecords() {
         nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP).clear();
-    }
-
-    @Test
-    void restoringLegacyRegistrationPreservesBinaryRemovalKey() throws Exception {
-        InternalSerializationService serializer =
-                (InternalSerializationService) nodeEngine.getSerializationService();
-        try (var original = serializer.createObjectDataOutput();
-                var restored = serializer.createObjectDataOutput()) {
-            original.writeLong(100L);
-            IOUtil.writeData(original, serializer.toData("original job data"));
-            JobInfo info = new JobInfo();
-            info.readData(serializer.createObjectDataInput(original.toByteArray()));
-            Assertions.assertEquals(100L, info.getRegistrationId());
-            info.writeData(restored);
-            Assertions.assertArrayEquals(original.toByteArray(), restored.toByteArray());
-        }
-    }
-
-    @Test
-    void sameMillisecondResubmissionKeepsItsTerminalStateUntilItsOwnCleanup() throws Exception {
-        long id = System.currentTimeMillis();
-        IMap<Long, JobInfo> jobs =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-        IMap<Object, Object> states =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
-        IMap<Long, JobCleanupRecord> cleanup =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
-        CoordinatorService service = server.getCoordinatorService();
-        JobInfo old = service.newRegistration(100L, null);
-        JobInfo next = service.newRegistration(100L, null);
-        Assertions.assertNotEquals(old.getRegistrationId(), next.getRegistrationId());
-        PipelineLocation pipeline = new PipelineLocation(id, 1);
-        try {
-            jobs.put(id, next);
-            states.put(id, JobStatus.RUNNING);
-            service.restoreScannedJob(id, old);
-            Assertions.assertNull(service.getJobMaster(id));
-            states.remove(id);
-            invokeRestoreJobFromMasterActiveSwitch(service, id, old);
-            Assertions.assertEquals(next, jobs.get(id));
-            states.put(id, JobStatus.FINISHED);
-            states.put(pipeline, "new pipeline");
-            invokeRestoreJobFromMasterActiveSwitch(service, id, old);
-            Assertions.assertEquals(next, jobs.get(id));
-            for (long owner :
-                    new long[] {
-                        old.getRegistrationId(),
-                        old.getInitializationTimestamp(),
-                        next.getRegistrationId()
-                    }) {
-                cleanup.put(
-                        id,
-                        new JobCleanupRecord(
-                                owner,
-                                JobStatus.FINISHED,
-                                stateKeys(id, pipeline),
-                                Collections.emptySet(),
-                                0L));
-                server.getCoordinatorService().runPendingJobCleanupOnce();
-                Assertions.assertFalse(cleanup.containsKey(id));
-                if (owner != next.getRegistrationId()) {
-                    Assertions.assertEquals(next, jobs.get(id));
-                    Assertions.assertEquals(JobStatus.FINISHED, states.get(id));
-                    Assertions.assertEquals("new pipeline", states.get(pipeline));
-                }
-            }
-            Assertions.assertFalse(jobs.containsKey(id));
-            Assertions.assertFalse(states.containsKey(id));
-            Assertions.assertFalse(states.containsKey(pipeline));
-        } finally {
-            jobs.remove(id);
-            states.remove(id);
-            states.remove(pipeline);
-            cleanup.remove(id);
-        }
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void recoverySkipsOnlyTheRegistrationBeingInitialized(boolean duplicate) throws Exception {
-        CoordinatorService service = server.getCoordinatorService();
-        long jobId = System.currentTimeMillis();
-        IMap<Long, JobInfo> registrations =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-        IMap<Object, Object> states =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
-        Data data = createJobData(jobId, false, "stream_fake_to_console.conf");
-        JobInfo original = service.newRegistration(jobId, data);
-        if (duplicate) {
-            registrations.put(jobId, original);
-            states.put(jobId, JobStatus.RUNNING);
-        }
-
-        // Run the scan after the map decides the winner, before the submitter sees the result.
-        IMap<Long, JobInfo> concurrent = Mockito.spy(registrations);
-        Mockito.doAnswer(
-                        call -> {
-                            JobInfo previous =
-                                    registrations.putIfAbsent(jobId, call.getArgument(1));
-                            service.restoreScannedJob(jobId, registrations.get(jobId));
-                            return previous;
-                        })
-                .when(concurrent)
-                .putIfAbsent(Mockito.eq(jobId), Mockito.any(JobInfo.class));
-        ReflectionUtils.setField(service, "runningJobInfoIMap", concurrent);
-        try {
-            var submission = service.submitJob(jobId, data, false);
-            if (duplicate) {
-                CompletionException rejected =
-                        Assertions.assertThrows(CompletionException.class, submission::join);
-                Assertions.assertTrue(
-                        rejected.getCause().getMessage().contains("already registered"));
-                Assertions.assertEquals(original, registrations.get(jobId));
-            } else {
-                submission.join();
-                Assertions.assertNotNull(registrations.get(jobId));
-            }
-            Assertions.assertNotNull(service.getJobMaster(jobId));
-        } finally {
-            ReflectionUtils.setField(service, "runningJobInfoIMap", registrations);
-            service.cancelJob(jobId).join();
-        }
-    }
-
-    @Test
-    void duplicateSubmissionCannotReplaceARegistrationWaitingForInit() {
-        CoordinatorService service = server.getCoordinatorService();
-        long jobId = System.currentTimeMillis();
-        IMap<Long, JobInfo> registrations =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
-        Data data = createJobData(jobId, false);
-        JobInfo first = service.newRegistration(100L, data);
-        registrations.put(jobId, first);
-        try {
-            CompletionException rejected =
-                    Assertions.assertThrows(
-                            CompletionException.class,
-                            () -> service.submitJob(jobId, data, false).join());
-            Assertions.assertTrue(rejected.getCause().getMessage().contains("already registered"));
-            Assertions.assertEquals(first, registrations.get(jobId));
-        } finally {
-            registrations.remove(jobId);
-        }
     }
 
     @Test

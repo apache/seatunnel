@@ -69,9 +69,9 @@ public final class HazelcastFinalCheckpointStateStore implements FinalCheckpoint
     }
 
     @Override
-    public void removeIfOwned(PipelineLocation pipeline, long registrationId) {
+    public void removeIfOwned(PipelineLocation pipeline, long initializationTimestamp) {
         FinalCheckpointRecord current = get(pipeline);
-        while (current != null && current.getRegistrationId() == registrationId) {
+        while (current != null && current.getInitializationTimestamp() == initializationTimestamp) {
             if (checkpoints.remove(pipeline, current)) {
                 return;
             }

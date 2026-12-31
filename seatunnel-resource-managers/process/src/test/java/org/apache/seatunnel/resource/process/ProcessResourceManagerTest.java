@@ -43,8 +43,6 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
-import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
-import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceEventHandler;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerDriver;
@@ -271,33 +269,17 @@ class ProcessResourceManagerTest {
         Address local = new Address("127.0.0.1", 5801);
         ClusterService cluster = mock(ClusterService.class);
         when(cluster.getThisAddress()).thenReturn(local);
-        when(cluster.getMember(local)).thenReturn(member);
         when(node.getClusterService()).thenReturn(cluster);
         when(node.getThisAddress()).thenReturn(local);
         when(node.getMasterAddress()).thenReturn(local);
         when(node.isRunning()).thenReturn(true);
         CoordinatorService coordinator = mock(CoordinatorService.class);
         when(server.getCoordinatorService()).thenReturn(coordinator);
-        when(coordinator.checkTaskGroupOwnership(any(), any(), any()))
-                .thenAnswer(
-                        call ->
-                                TaskGroupOwnershipChecker.check(
-                                        call.getArgument(0),
-                                        call.getArgument(1),
-                                        call.getArgument(2),
-                                        coordinator::getJobMaster,
-                                        coordinator::isJobRestoreInProgress));
+        when(coordinator.checkTaskGroupOwnership(any(), any())).thenCallRealMethod();
         JobMaster jobMaster = mock(JobMaster.class);
         when(coordinator.getJobMaster(any())).thenReturn(jobMaster);
-        UUID memberId = member.getUuid();
-        when(jobMaster.checkTaskGroupOwnership(anyInt(), any(), eq(local), eq(memberId)))
-                .thenAnswer(
-                        call -> {
-                            Map<OwnershipClaim, Byte> decisions = new HashMap<>();
-                            call.<Collection<OwnershipClaim>>getArgument(1)
-                                    .forEach(claim -> decisions.put(claim, OwnershipStatus.OWNED));
-                            return decisions;
-                        });
+        when(jobMaster.filterOwnedTaskGroups(anyInt(), any(), eq(local)))
+                .thenAnswer(call -> Set.copyOf(call.<Collection<OwnershipClaim>>getArgument(1)));
         return server;
     }
 
@@ -306,13 +288,13 @@ class ProcessResourceManagerTest {
         SeaTunnelServer server = workerServer();
         WorkerOwnership ownership = new WorkerOwnership(server, () -> {});
         TaskGroupLocation group = new TaskGroupLocation(1, 1, 1);
-        OwnershipClaim first = new OwnershipClaim(group, "first", 1, false);
-        OwnershipClaim replacement = new OwnershipClaim(group, "replacement", 2, false);
+        OwnershipClaim first = new OwnershipClaim(group, "first");
+        OwnershipClaim replacement = new OwnershipClaim(group, "replacement");
         JobMaster master = server.getCoordinatorService().getJobMaster(1L);
         Address worker = server.getNodeEngine().getThisAddress();
-        when(master.checkTaskGroupOwnership(eq(1), any(), eq(worker), any()))
-                .thenReturn(Map.of(first, OwnershipStatus.OWNED))
-                .thenReturn(Map.of(replacement, OwnershipStatus.OWNED));
+        when(master.filterOwnedTaskGroups(eq(1), any(), eq(worker)))
+                .thenReturn(Set.of(first))
+                .thenReturn(Set.of(replacement));
         assertTrue(ownership.authorize(first));
         assertFalse(ownership.authorize(first));
         assertTrue(ownership.authorize(replacement));
@@ -326,78 +308,14 @@ class ProcessResourceManagerTest {
         Address replacement = new Address("127.0.0.1", 5802);
         when(node.getMasterAddress()).thenReturn(previous, replacement);
         WorkerOwnership ownership = new WorkerOwnership(server, () -> {});
-        OwnershipClaim claim =
-                new OwnershipClaim(new TaskGroupLocation(1, 1, 1), "grant", 11, false);
+        OwnershipClaim claim = new OwnershipClaim(new TaskGroupLocation(1, 1, 1), "grant");
 
         CompletionException failure =
                 assertThrows(CompletionException.class, () -> ownership.authorize(claim));
 
         assertTrue(failure.getCause().getMessage().contains("Master changed"));
         verify(server.getCoordinatorService().getJobMaster(1L))
-                .checkTaskGroupOwnership(eq(1), eq(List.of(claim)), eq(previous), any());
-    }
-
-    @Test
-    void sameAddressMasterReplacementInvalidatesTheOutstandingReply() throws Exception {
-        SeaTunnelServer server = workerServer();
-        NodeEngineImpl node = server.getNodeEngine();
-        Address local = node.getThisAddress();
-        MemberImpl original = node.getClusterService().getMember(local);
-        MemberImpl replacement = mock(MemberImpl.class);
-        when(replacement.getUuid()).thenReturn(UUID.randomUUID());
-        when(node.getClusterService().getMember(local)).thenReturn(original, replacement);
-        WorkerOwnership ownership = new WorkerOwnership(server, () -> {});
-        OwnershipClaim claim =
-                new OwnershipClaim(new TaskGroupLocation(1, 1, 1), "grant", 11L, false);
-        CompletionException failure =
-                assertThrows(CompletionException.class, () -> ownership.authorize(claim));
-        assertTrue(failure.getCause().getMessage().contains("Master changed"));
-    }
-
-    @Test
-    void lateRenewalCannotRevokeTheNextPhaseOrDeployment() throws Exception {
-        SeaTunnelServer server = workerServer();
-        WorkerOwnership ownership = new WorkerOwnership(server, () -> {});
-        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
-        try (TaskGroupReports reports = new TaskGroupReports(event -> {})) {
-            ownership.start(scheduler);
-            JobAllocation job =
-                    new JobAllocation(1, 0, reports, ownership, 512, IpcSettings.defaults());
-            assertTrue(job.reserveSlot("old"));
-            TaskGroupDeployment old = job.claim(new TaskGroupDeployment(deployment(11), "old"));
-            old.dispatched = true;
-            job.complete(old, TaskDeployState.success());
-            JobMaster master = server.getCoordinatorService().getJobMaster(1L);
-            TaskGroupDeployment next = new TaskGroupDeployment(deployment(12), "new");
-            doAnswer(
-                            call -> {
-                                job.onStatus(
-                                        old.id,
-                                        new TaskExecutionState(old.group, ExecutionState.FINISHED));
-                                return Map.of();
-                            })
-                    .when(master)
-                    .checkTaskGroupOwnership(eq(1), eq(List.of(old.claim)), any(), any());
-            assertThrows(IllegalStateException.class, job::renewOwnership);
-            assertFalse(job.isActive(old.group));
-            doAnswer(
-                            call -> {
-                                assertTrue(job.reserveSlot("new"));
-                                job.claim(next);
-                                next.dispatched = true;
-                                job.complete(next, TaskDeployState.success());
-                                return Map.of();
-                            })
-                    .when(master)
-                    .checkTaskGroupOwnership(
-                            eq(1), eq(List.of(old.claim.forCallback())), any(), any());
-            assertThrows(IllegalStateException.class, job::renewOwnership);
-            assertTrue(job.isActive(next.group));
-            assertTrue(job.renewOwnership());
-            verify(master).checkTaskGroupOwnership(eq(1), eq(List.of(next.claim)), any(), any());
-        } finally {
-            scheduler.shutdownNow();
-        }
+                .filterOwnedTaskGroups(eq(1), eq(List.of(claim)), eq(previous));
     }
 
     @Test

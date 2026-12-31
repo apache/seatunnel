@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class ProcessOwnershipBenchmarkTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void onlyStaleDeploymentsAreRejected(boolean stale) throws Exception {
+    void onlyStaleSlotSequencesAreRejected(boolean stale) throws Exception {
         ProcessOwnershipBenchmark benchmark = new ProcessOwnershipBenchmark();
         ProcessOwnershipBenchmark.OwnershipState state =
                 new ProcessOwnershipBenchmark.OwnershipState();
