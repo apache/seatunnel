@@ -39,10 +39,22 @@ public abstract class TracingOperation extends Operation {
     @Override
     public final void run() throws Exception {
         try (MDCContext ignored = context.activate()) {
-            runInternal();
+            dispatch();
         }
     }
 
+    /**
+     * Selects the handler inside the trace scope opened by {@link #run()}. Most operations execute
+     * directly. A {@link WorkerTaskOperation} first hands the invocation to the worker that owns
+     * the recipient.
+     *
+     * @throws Exception if dispatch or the handler fails
+     */
+    protected void dispatch() throws Exception {
+        runInternal();
+    }
+
+    /** Executes the handler after routing. Exceptions propagate to the original invocation. */
     public abstract void runInternal() throws Exception;
 
     @Override

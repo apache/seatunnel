@@ -56,6 +56,7 @@ import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ReportMetricsOperationStats;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -466,6 +467,18 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         TaskGroupImmutableInformation taskImmutableInfo =
                 nodeEngine.getSerializationService().toObject(taskImmutableInformation);
         return deployTask(taskImmutableInfo);
+    }
+
+    /**
+     * Handles a task operation received by this worker. Invoke the handler on the original object
+     * so the caller address, response and exception handling stay with the incoming invocation.
+     * Calling {@code run()} here would enter worker dispatch a second time.
+     *
+     * @param operation the incoming operation with its tracing context already active
+     * @throws Exception if the task handler fails
+     */
+    public void executeOperation(WorkerTaskOperation operation) throws Exception {
+        operation.runInternal();
     }
 
     /**

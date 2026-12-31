@@ -18,21 +18,21 @@
 package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-public class RequestSplitOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class RequestSplitOperation extends WorkerTaskOperation {
 
     private TaskLocation enumeratorTaskID;
 
@@ -45,6 +45,12 @@ public class RequestSplitOperation extends TracingOperation implements Identifie
         this.taskLocation = taskLocation;
     }
 
+    /** The enumerator handles the request. The reader location supplies the requesting subtask. */
+    @Override
+    public TaskLocation getTargetTaskLocation() {
+        return enumeratorTaskID;
+    }
+
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
@@ -54,13 +60,13 @@ public class RequestSplitOperation extends TracingOperation implements Identifie
                     ClassLoader classLoader =
                             server.getTaskExecutionService()
                                     .getExecutionContext(enumeratorTaskID.getTaskGroupLocation())
-                                    .getClassLoader(taskLocation.getTaskID());
-                    ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
-                    Thread.currentThread().setContextClassLoader(classLoader);
-                    SourceSplitEnumeratorTask<?> task =
-                            server.getTaskExecutionService().getTask(enumeratorTaskID);
-                    task.requestSplit(taskLocation.getTaskIndex());
-                    Thread.currentThread().setContextClassLoader(oldClassLoader);
+                                    .getClassLoader(enumeratorTaskID.getTaskID());
+                    try (TemporaryClassLoaderContext ignored =
+                            TemporaryClassLoaderContext.of(classLoader)) {
+                        SourceSplitEnumeratorTask<?> task =
+                                server.getTaskExecutionService().getTask(enumeratorTaskID);
+                        task.requestSplit(taskLocation.getTaskIndex());
+                    }
                     return null;
                 },
                 new RetryUtils.RetryMaterial(
@@ -71,11 +77,6 @@ public class RequestSplitOperation extends TracingOperation implements Identifie
                                         && !server.taskIsEnded(
                                                 enumeratorTaskID.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
-    }
-
-    @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
     }
 
     @Override

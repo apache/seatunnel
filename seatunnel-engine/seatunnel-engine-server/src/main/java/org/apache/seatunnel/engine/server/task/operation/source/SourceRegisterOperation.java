@@ -25,21 +25,16 @@ import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundExce
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-/**
- * For {@link org.apache.seatunnel.api.source.SourceReader} to register with the {@link
- * org.apache.seatunnel.api.source.SourceSplitEnumerator}
- */
-public class SourceRegisterOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+/** Registers the calling reader with the enumerator on the destination worker. */
+public class SourceRegisterOperation extends WorkerTaskOperation {
 
     private TaskLocation readerTaskID;
     private TaskLocation enumeratorTaskID;
@@ -49,6 +44,12 @@ public class SourceRegisterOperation extends TracingOperation
     public SourceRegisterOperation(TaskLocation readerTaskID, TaskLocation enumeratorTaskID) {
         this.readerTaskID = readerTaskID;
         this.enumeratorTaskID = enumeratorTaskID;
+    }
+
+    /** The enumerator receives the registration. The reader is the task being registered. */
+    @Override
+    public TaskLocation getTargetTaskLocation() {
+        return enumeratorTaskID;
     }
 
     @Override
@@ -94,11 +95,6 @@ public class SourceRegisterOperation extends TracingOperation
                                         && !server.taskIsEnded(
                                                 enumeratorTaskID.getTaskGroupLocation()),
                         Constant.OPERATION_RETRY_SLEEP));
-    }
-
-    @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
     }
 
     @Override
