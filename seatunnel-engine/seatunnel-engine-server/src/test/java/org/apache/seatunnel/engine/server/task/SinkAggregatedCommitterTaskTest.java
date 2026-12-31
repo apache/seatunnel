@@ -17,21 +17,38 @@
 
 package org.apache.seatunnel.engine.server.task;
 
+import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.task.flow.SinkFlowLifeCycle;
+import org.apache.seatunnel.engine.server.task.operation.sink.SinkPrepareCommitOperation;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import com.hazelcast.spi.impl.operationservice.Operation;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+
+import java.io.IOException;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentMap;
 
 public class SinkAggregatedCommitterTaskTest {
@@ -232,6 +249,141 @@ public class SinkAggregatedCommitterTaskTest {
 
         Assertions.assertTrue(checkpointCommitInfoMap.containsKey(2L));
         Assertions.assertTrue(checkpointCommitInfoMap.containsKey(3L));
+    }
+
+    /**
+     * A checkpoint written while the sink had no aggregated committer stores the writer state under
+     * the sink's key but no coordinator state, so the restore passes a null state for this task.
+     * The restore must go on with nothing to commit again.
+     */
+    @Test
+    void testRestoreWithoutAggregatedCommitterStateCommitsNothing() throws Exception {
+        Mockito.when(mockAggregatedCommitter.restoreCommit(Mockito.anyList()))
+                .thenReturn(Collections.emptyList());
+        // Created by init(), which this test does not run.
+        Field restoreCompleteField = AbstractTask.class.getDeclaredField("restoreComplete");
+        restoreCompleteField.setAccessible(true);
+        restoreCompleteField.set(task, new CompletableFuture<Void>());
+
+        task.restoreState(Collections.singletonList(null));
+
+        Mockito.verify(mockAggregatedCommitter).restoreCommit(Collections.emptyList());
+        Assertions.assertTrue(((CompletableFuture<?>) restoreCompleteField.get(task)).isDone());
+    }
+
+    /**
+     * The committer cannot commit the restored checkpoint's commit info again, for example because
+     * the transaction's outcome is unknown. The restore must fail and stay incomplete, so the job
+     * does not move past that checkpoint.
+     */
+    @Test
+    void testRestoreFailsWhenTheRestoredCommitInfoCannotBeCommitted() throws Exception {
+        Mockito.when(mockAggregatedCommitter.restoreCommit(Mockito.anyList()))
+                .thenThrow(new IOException("outcome unknown"));
+        Field restoreCompleteField = AbstractTask.class.getDeclaredField("restoreComplete");
+        restoreCompleteField.setAccessible(true);
+        restoreCompleteField.set(task, new CompletableFuture<Void>());
+
+        IOException e =
+                Assertions.assertThrows(
+                        IOException.class,
+                        () -> task.restoreState(Collections.singletonList(null)));
+
+        Assertions.assertEquals("outcome unknown", e.getMessage());
+        Assertions.assertFalse(((CompletableFuture<?>) restoreCompleteField.get(task)).isDone());
+    }
+
+    /**
+     * A sink used without the multi-table wrapper passes its own commit info serializer to the
+     * engine, and that serializer may reject null. A writer with nothing to commit, such as an idle
+     * or non-2PC Doris writer, must still send the barrier on, with a null payload.
+     */
+    @Test
+    void testWriterWithoutCommitInfoSendsTheBarrierWithNullPayload() throws Exception {
+        Barrier barrier = snapshotBarrier();
+        SeaTunnelTask writerTask = Mockito.mock(SeaTunnelTask.class);
+        SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
+        Mockito.when(writer.prepareCommit(Mockito.anyLong())).thenReturn(Optional.empty());
+
+        Assertions.assertNull(sentCommitInfo(writerTask, writer, barrier));
+        Mockito.verify(writerTask).ack(barrier);
+        Mockito.verify(writer, Mockito.never()).abortPrepare();
+    }
+
+    @Test
+    void testWriterWithCommitInfoSendsTheSerializedPayload() throws Exception {
+        Barrier barrier = snapshotBarrier();
+        SeaTunnelTask writerTask = Mockito.mock(SeaTunnelTask.class);
+        SinkWriter<SeaTunnelRow, String, String> writer = Mockito.mock(SinkWriter.class);
+        Mockito.when(writer.prepareCommit(Mockito.anyLong())).thenReturn(Optional.of("txn-1"));
+
+        Assertions.assertArrayEquals(
+                "txn-1".getBytes(StandardCharsets.UTF_8),
+                sentCommitInfo(writerTask, writer, barrier));
+        Mockito.verify(writerTask).ack(barrier);
+    }
+
+    private static Barrier snapshotBarrier() {
+        Barrier barrier = Mockito.mock(Barrier.class);
+        Mockito.when(barrier.getId()).thenReturn(1L);
+        Mockito.when(barrier.snapshot()).thenReturn(true);
+        return barrier;
+    }
+
+    /** Runs a checkpoint barrier through the writer's flow and returns the payload it sends. */
+    @SuppressWarnings("unchecked")
+    private static byte[] sentCommitInfo(
+            SeaTunnelTask writerTask,
+            SinkWriter<SeaTunnelRow, String, String> writer,
+            Barrier barrier)
+            throws Exception {
+        SeaTunnelSink<SeaTunnelRow, String, String, String> sink =
+                Mockito.mock(SeaTunnelSink.class);
+        Mockito.when(sink.getWriteCatalogTable()).thenReturn(Optional.empty());
+        Mockito.when(sink.getWriterStateSerializer()).thenReturn(Optional.empty());
+        Mockito.when(sink.createCommitter()).thenReturn(Optional.empty());
+        Mockito.when(sink.getCommitInfoSerializer())
+                .thenReturn(Optional.of(new NullRejectingSerializer()));
+        TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
+        Mockito.when(writerTask.getExecutionContext()).thenReturn(context);
+        ArgumentCaptor<Operation> sent = ArgumentCaptor.forClass(Operation.class);
+        Mockito.when(context.sendToMember(sent.capture(), Mockito.any()))
+                .thenReturn(Mockito.mock(InvocationFuture.class));
+        TaskGroupLocation group = new TaskGroupLocation(1L, 1, 1L);
+        SinkFlowLifeCycle<SeaTunnelRow, String, String, String> flow =
+                new SinkFlowLifeCycle<>(
+                        new SinkAction<>(
+                                7L, "sink", sink, Collections.emptySet(), Collections.emptySet()),
+                        new TaskLocation(group, 2L, 0),
+                        0,
+                        writerTask,
+                        new TaskLocation(group, 1L, 1),
+                        true,
+                        new CompletableFuture<>(),
+                        new SeaTunnelMetricsContext());
+        flow.init();
+        Field writerField = SinkFlowLifeCycle.class.getDeclaredField("writer");
+        writerField.setAccessible(true);
+        writerField.set(flow, writer);
+
+        flow.received(new Record<>(barrier));
+
+        Assertions.assertTrue(sent.getValue() instanceof SinkPrepareCommitOperation);
+        Field commitInfos = SinkPrepareCommitOperation.class.getDeclaredField("commitInfos");
+        commitInfos.setAccessible(true);
+        return (byte[]) commitInfos.get(sent.getValue());
+    }
+
+    private static class NullRejectingSerializer implements Serializer<String> {
+        @Override
+        public byte[] serialize(String commitInfo) {
+            return commitInfo.getBytes(StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public String deserialize(byte[] serialized) {
+            return new String(serialized, StandardCharsets.UTF_8);
+        }
     }
 
     @SuppressWarnings("unchecked")

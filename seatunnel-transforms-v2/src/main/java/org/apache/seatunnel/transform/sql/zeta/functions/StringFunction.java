@@ -158,7 +158,14 @@ public class StringFunction {
         }
         StringBuilder builder = new StringBuilder(len / 4);
         for (int i = 0; i < len; i += 4) {
-            builder.append((char) Integer.parseInt(arg.substring(i, i + 4), 16));
+            try {
+                builder.append((char) Integer.parseInt(arg.substring(i, i + 4), 16));
+            } catch (NumberFormatException e) {
+                Map<String, String> params = new HashMap<>();
+                params.put("argument", arg);
+                params.put("operation", ZetaSQLFunction.HEXTORAW);
+                throw new TransformException(CommonErrorCode.ILLEGAL_ARGUMENT, params);
+            }
         }
         return builder.toString();
     }

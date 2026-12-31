@@ -18,6 +18,7 @@
 package org.apache.seatunnel.translation.flink.schema;
 
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import org.apache.flink.api.common.functions.FlatMapFunction;
@@ -42,13 +43,32 @@ public final class SchemaEvolutionStreamUtils {
             DataStream<SeaTunnelRow> input,
             int sinkParallelism,
             List<CatalogTable> initialSinkTables) {
+        return routeSchemaChanges(
+                input,
+                sinkParallelism,
+                initialSinkTables,
+                SchemaOperator.SCHEMA_CHANGE_BUFFER_MAX_RECORDS.defaultValue(),
+                SchemaOperator.SCHEMA_CHANGE_BUFFER_MAX_BYTES.defaultValue());
+    }
+
+    /**
+     * Routes table data and schema progress through the same keyed channel using configured
+     * per-table pending buffer limits.
+     */
+    public static SingleOutputStreamOperator<SeaTunnelRow> routeSchemaChanges(
+            DataStream<SeaTunnelRow> input,
+            int sinkParallelism,
+            List<CatalogTable> initialSinkTables,
+            int maxPendingRows,
+            long maxPendingBytes) {
         return input.flatMap(new SchemaTableRouter(initialSinkTables))
                 .name("SchemaEvolutionTableRouting")
                 .keyBy(new TableIdKeySelector())
                 .transform(
                         "BroadcastSchemaHandler",
                         TypeInformation.of(SeaTunnelRow.class),
-                        new BroadcastSchemaSinkOperator(initialSinkTables))
+                        new BroadcastSchemaSinkOperator(
+                                initialSinkTables, maxPendingRows, maxPendingBytes))
                 .name("BroadcastSchemaHandler")
                 .setParallelism(sinkParallelism);
     }
@@ -73,6 +93,20 @@ public final class SchemaEvolutionStreamUtils {
                 }
                 out.collect(row);
                 return;
+            }
+            if (!SchemaEvolutionControlMessage.isFilteredSchemaChange(row)) {
+                SchemaChangeEvent event = SchemaEvolutionControlMessage.schemaChangeEvent(row);
+                String targetTable =
+                        event != null && event.tablePath() != null
+                                ? event.tablePath().toString()
+                                : null;
+                if (targetTable != null && tableIds.contains(targetTable)) {
+                    SeaTunnelRow control = new SeaTunnelRow(0);
+                    control.setTableId(targetTable);
+                    control.setOptions(new HashMap<>(row.getOptions()));
+                    out.collect(control);
+                    return;
+                }
             }
             for (String tableId : tableIds) {
                 SeaTunnelRow control = new SeaTunnelRow(0);

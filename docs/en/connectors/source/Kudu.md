@@ -26,6 +26,10 @@ import ChangeLog from '../changelog/connector-kudu.md';
 
 Used to read data from Kudu.
 
+If the source fails to assign splits to a reader, it keeps those splits pending and reports
+the error to the engine. On recovery, it assigns the pending splits before signaling the end
+of input, even if it has already enumerated every table.
+
 The tested kudu version is 1.11.1.
 
 ## Data Type Mapping

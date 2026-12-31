@@ -108,6 +108,15 @@ public class AssertRuleParserTest {
         assertEquals(1, ((Integer) ((List) cRow.get(0)).get(0)));
     }
 
+    @Test
+    public void testParseRulesWithoutFieldValueInitializesEmptyRules() {
+        Config config = ConfigFactory.parseString("rules = [{field_name = age, field_type = int}]");
+
+        List<AssertFieldRule> rules = parser.parseRules(config.getConfigList("rules"));
+
+        assertEquals(Collections.emptyList(), rules.get(0).getFieldRules());
+    }
+
     private List<? extends Config> assembleConfig() {
         String s =
                 "Assert {\n"

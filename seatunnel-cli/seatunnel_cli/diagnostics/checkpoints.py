@@ -89,6 +89,23 @@ INTERVAL_SATURATION = 0.8
 
 _COMPLETED = "COMPLETED"
 
+# Checkpoint kinds that are not part of the periodic rhythm, so comparing them
+# with it answers the wrong question. `CheckpointType.getName()` values:
+#
+#   savepoint       user-triggered full snapshot -- the only non-auto kind in
+#                   `CheckpointType`, and typically far slower and larger than
+#                   an incremental checkpoint
+#   completed-point the single checkpoint taken as a job finishes
+#
+# `schema-change-before-point`/`-after-point` stay in: they are automatic and
+# part of ordinary operation, so excluding them would hide a real slowdown
+# around schema changes.
+#
+# An entry whose type is absent or unrecognised is kept. An engine that does
+# not publish `checkpointType` must keep getting the trend rules rather than
+# silently losing them, and dropping unknown kinds would do exactly that.
+_NON_PERIODIC_TYPES = frozenset({"savepoint", "completed-point"})
+
 
 def _ms(millis: float) -> str:
     """Format a millisecond duration the way an operator would say it."""
@@ -148,7 +165,7 @@ def _checkpoints(pipeline: dict) -> list[dict]:
 
 
 def _completed_only(checkpoints: list[dict]) -> list[dict]:
-    """Drop everything that is not a completed checkpoint.
+    """Drop everything that is not a completed *periodic* checkpoint.
 
     Failed and canceled checkpoints are in the same history array, and both
     carry misleading values rather than absent ones: ``durationMillis`` and
@@ -156,8 +173,21 @@ def _completed_only(checkpoints: list[dict]) -> list[dict]:
     ``stateSize`` is a primitive ``long`` and so arrives as a truthful-looking
     ``0``. Left in, they would drag a duration trend toward nothing and make a
     growing state look like a shrinking one.
+
+    Savepoints need excluding for the opposite reason. ``CheckpointMonitor
+    Service.onCheckpointCompleted`` records one with ``status`` ``COMPLETED``
+    and adds it to the same history as every incremental checkpoint, so a
+    status filter alone keeps it -- and a user-triggered full snapshot is
+    far slower and larger than the incremental checkpoints around it. With
+    ``MIN_TREND_SAMPLES`` at 6 each half of the window holds three samples, so
+    one savepoint can become that half's median and a steady job gets reported
+    as "getting slower" on the strength of a deliberate operator action.
     """
-    return [c for c in checkpoints if c.get("status") == _COMPLETED]
+    return [
+        c
+        for c in checkpoints
+        if c.get("status") == _COMPLETED and c.get("checkpointType") not in _NON_PERIODIC_TYPES
+    ]
 
 
 def _trend(values: list[float]) -> tuple[float, float] | None:

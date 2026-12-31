@@ -76,10 +76,18 @@ public class PulsarSplitReaderThread extends Thread implements Closeable {
         this.handover = handover;
     }
 
+    /**
+     * Subscribes to the split's partition. A split without a consumed position seeks to the start
+     * cursor first. Its consumer starts paused and is resumed after the seek: a consumer that is
+     * not paused asks the broker for messages as soon as it subscribes, and the Pulsar client can
+     * still queue such a message after the seek, which could end the split at its stop cursor.
+     */
     public void open() throws PulsarClientException {
-        this.consumer = createPulsarConsumer(split);
-        if (split.getLatestConsumedId() == null) {
+        boolean seek = split.getLatestConsumedId() == null;
+        this.consumer = createPulsarConsumer(split, seek);
+        if (seek) {
             startCursor.seekPosition(consumer);
+            consumer.resume();
         }
         this.running = true;
     }
@@ -130,10 +138,22 @@ public class PulsarSplitReaderThread extends Thread implements Closeable {
 
     /** Create a specified {@link Consumer} by the given split information. */
     protected Consumer<byte[]> createPulsarConsumer(PulsarPartitionSplit split) {
+        return createPulsarConsumer(split, false);
+    }
+
+    /**
+     * Create a specified {@link Consumer} by the given split information.
+     *
+     * @param startPaused whether the consumer asks the broker for no messages until {@link
+     *     Consumer#resume()}
+     */
+    protected Consumer<byte[]> createPulsarConsumer(
+            PulsarPartitionSplit split, boolean startPaused) {
         ConsumerBuilder<byte[]> consumerBuilder =
                 PulsarConfigUtil.createConsumerBuilder(pulsarClient, consumerConfig);
 
         consumerBuilder.topic(split.getPartition().getFullTopicName());
+        consumerBuilder.startPaused(startPaused);
 
         // Create the consumer configuration by using common utils.
         try {

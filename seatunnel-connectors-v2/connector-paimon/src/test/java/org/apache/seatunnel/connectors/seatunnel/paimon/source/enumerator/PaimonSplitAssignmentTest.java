@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.paimon.source.enumerator;
 
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceSplit;
+import org.apache.seatunnel.connectors.seatunnel.paimon.source.PaimonSourceState;
 
 import org.apache.paimon.catalog.Catalog;
 import org.apache.paimon.catalog.CatalogContext;
@@ -37,12 +38,16 @@ import org.apache.paimon.table.sink.BatchTableWrite;
 import org.apache.paimon.table.sink.BatchWriteBuilder;
 import org.apache.paimon.table.source.DataSplit;
 import org.apache.paimon.table.source.ReadBuilder;
+import org.apache.paimon.table.source.Split;
+import org.apache.paimon.table.source.TableScan;
 import org.apache.paimon.types.DataTypes;
 import org.apache.paimon.utils.ManifestReadThreadPool;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -53,8 +58,10 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -63,20 +70,179 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RunnableFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class PaimonSplitAssignmentTest {
     @TempDir private Path directory;
+
+    @Test
+    void restoreRetriesFailedScanButSkipsCompletedEmptyPlan() throws Exception {
+        TableScan scan = mock(TableScan.class);
+        IllegalStateException failure = new IllegalStateException("Scan failed");
+        when(scan.plan()).thenThrow(failure).thenReturn(Collections::emptyList);
+        ReadBuilder builder = mock(ReadBuilder.class);
+        when(builder.newScan()).thenReturn(scan);
+        Map<String, ReadBuilder> builders = Collections.singletonMap("db.t", builder);
+        SourceSplitEnumerator.Context<PaimonSourceSplit> context =
+                mock(SourceSplitEnumerator.Context.class);
+        when(context.currentParallelism()).thenReturn(1);
+        when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+
+        PaimonSourceState failed;
+        try (PaimonBatchSourceSplitEnumerator enumerator =
+                new PaimonBatchSourceSplitEnumerator(
+                        context, new LinkedList<>(), null, builders, 1)) {
+            enumerator.registerReader(0);
+            assertSame(failure, assertThrows(IllegalStateException.class, enumerator::run));
+            failed = enumerator.snapshotState(1L);
+            verify(context, never()).signalNoMoreSplits(0);
+        }
+
+        PaimonSourceState completed;
+        try (PaimonBatchSourceSplitEnumerator retry =
+                new PaimonBatchSourceSplitEnumerator(context, failed, builders, 1)) {
+            retry.registerReader(0);
+            retry.run();
+            verify(scan, times(2)).plan();
+            completed = retry.snapshotState(2L);
+        }
+
+        try (PaimonBatchSourceSplitEnumerator restored =
+                new PaimonBatchSourceSplitEnumerator(context, completed, builders, 1)) {
+            restored.registerReader(0);
+            restored.run();
+            verify(scan, times(2)).plan();
+            verify(context, times(2)).signalNoMoreSplits(0);
+            verify(context, never()).assignSplit(anyInt(), anyList());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void retryOnlyUndeliveredSplitsAfterAssignmentFailure(int failingReader) throws Exception {
+        Split first = mock(Split.class);
+        Split second = mock(Split.class);
+        TableScan scan = mock(TableScan.class);
+        when(scan.plan()).thenReturn(() -> Arrays.asList(first, second));
+        ReadBuilder builder = mock(ReadBuilder.class);
+        when(builder.newScan()).thenReturn(scan);
+
+        SourceSplitEnumerator.Context<PaimonSourceSplit> context =
+                mock(SourceSplitEnumerator.Context.class);
+        when(context.currentParallelism()).thenReturn(2);
+        when(context.registeredReaders()).thenReturn(new HashSet<>(Arrays.asList(0, 1)));
+        IllegalStateException failure = new IllegalStateException("Assignment failed");
+        AtomicBoolean failOnce = new AtomicBoolean(true);
+        List<Split> delivered = new ArrayList<>();
+        doAnswer(
+                        invocation -> {
+                            int reader = invocation.getArgument(0);
+                            List<PaimonSourceSplit> splits = invocation.getArgument(1);
+                            if (reader == failingReader && failOnce.getAndSet(false)) {
+                                throw failure;
+                            }
+                            splits.forEach(split -> delivered.add(split.getSplit()));
+                            return null;
+                        })
+                .when(context)
+                .assignSplit(anyInt(), anyList());
+
+        try (PaimonBatchSourceSplitEnumerator enumerator =
+                new PaimonBatchSourceSplitEnumerator(
+                        context,
+                        new LinkedList<>(),
+                        null,
+                        Collections.singletonMap("db.t", builder),
+                        1)) {
+            enumerator.registerReader(0);
+            enumerator.registerReader(1);
+            assertSame(failure, assertThrows(IllegalStateException.class, enumerator::run));
+            verify(context, never()).signalNoMoreSplits(anyInt());
+            assertEquals(failingReader, delivered.size());
+            PaimonSourceState checkpoint = enumerator.snapshotState(1L);
+            assertTrue(checkpoint.isBatchSnapshotPlanned());
+            List<Split> pending =
+                    checkpoint.getAssignedSplits().stream()
+                            .map(PaimonSourceSplit::getSplit)
+                            .collect(Collectors.toList());
+            assertEquals(
+                    failingReader == 0
+                            ? Arrays.asList(first, second)
+                            : Collections.singletonList(first),
+                    pending);
+
+            enumerator.run();
+            verify(scan).plan();
+            assertEquals(Arrays.asList(second, first), delivered);
+            assertEquals(0, enumerator.currentUnassignedSplitSize());
+            verify(context).signalNoMoreSplits(0);
+            verify(context).signalNoMoreSplits(1);
+        }
+    }
+
+    @Test
+    void retryOnlyFailedSplitAfterPartialDeliveryToOneReader() throws Exception {
+        PaimonSourceSplit first = new PaimonSourceSplit("A", "db.t", mock(Split.class));
+        PaimonSourceSplit second = new PaimonSourceSplit("B", "db.t", mock(Split.class));
+        SourceSplitEnumerator.Context<PaimonSourceSplit> context =
+                mock(SourceSplitEnumerator.Context.class);
+        when(context.currentParallelism()).thenReturn(1);
+        when(context.registeredReaders()).thenReturn(Collections.singleton(0));
+        IllegalStateException failure = new IllegalStateException("Failed to deliver B");
+        AtomicBoolean failOnce = new AtomicBoolean(true);
+        List<PaimonSourceSplit> delivered = new ArrayList<>();
+        doAnswer(
+                        invocation -> {
+                            List<PaimonSourceSplit> splits = invocation.getArgument(1);
+                            // Flink forwards the splits in a single assignment one at a time.
+                            for (PaimonSourceSplit split : splits) {
+                                if (split == second && failOnce.getAndSet(false)) {
+                                    throw failure;
+                                }
+                                delivered.add(split);
+                            }
+                            return null;
+                        })
+                .when(context)
+                .assignSplit(anyInt(), anyList());
+
+        try (PaimonBatchSourceSplitEnumerator enumerator =
+                new PaimonBatchSourceSplitEnumerator(
+                        context,
+                        new LinkedList<>(Arrays.asList(first, second)),
+                        null,
+                        Collections.emptyMap(),
+                        2)) {
+            enumerator.registerReader(0);
+            assertSame(failure, assertThrows(IllegalStateException.class, enumerator::run));
+            verify(context, never()).signalNoMoreSplits(anyInt());
+            assertEquals(Collections.singletonList(first), delivered);
+            assertEquals(
+                    Collections.singletonList(second),
+                    new ArrayList<>(enumerator.snapshotState(1L).getAssignedSplits()));
+
+            enumerator.run();
+            assertEquals(Arrays.asList(first, second), delivered);
+            assertEquals(0, enumerator.currentUnassignedSplitSize());
+            verify(context).signalNoMoreSplits(0);
+        }
+    }
 
     @ParameterizedTest
     @CsvSource({"1, false", "2, false", "1, true", "2, true"})

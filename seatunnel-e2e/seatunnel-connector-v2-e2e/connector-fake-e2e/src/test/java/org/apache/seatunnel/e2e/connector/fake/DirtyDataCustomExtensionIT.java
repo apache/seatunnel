@@ -22,6 +22,7 @@ import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
@@ -29,6 +30,7 @@ import org.testcontainers.containers.Container;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.regex.Pattern;
 
 /**
@@ -59,19 +61,25 @@ public class DirtyDataCustomExtensionIT extends TestSuiteBase {
                 container.executeJob("/fake_to_console_custom_collector.conf");
 
         String stderr = result.getStderr();
-        String allLogs =
-                DirtyDataCollectionIT.currentExecutionLogs(
-                        result, previousServerLogs, container.getServerLogs());
-
         log.info("Custom collector test exit code: {}", result.getExitCode());
         Assertions.assertEquals(
                 0, result.getExitCode(), "Job should complete successfully: stderr=" + stderr);
 
-        Assertions.assertTrue(
-                Pattern.compile("\\[CountingCollector\\] total dirty records=50(?!\\d)")
-                        .matcher(allLogs)
-                        .find(),
-                "Missing actual SPI collection count from this execution: " + allLogs);
+        Awaitility.await()
+                .atMost(Duration.ofSeconds(10))
+                .untilAsserted(
+                        () -> {
+                            String allLogs =
+                                    DirtyDataCollectionIT.currentExecutionLogs(
+                                            result, previousServerLogs, container.getServerLogs());
+                            Assertions.assertTrue(
+                                    Pattern.compile(
+                                                    "\\[CountingCollector\\] total dirty records=50(?!\\d)")
+                                            .matcher(allLogs)
+                                            .find(),
+                                    "Missing actual SPI collection count from this execution: "
+                                            + allLogs);
+                        });
     }
 
     @TestTemplate
@@ -83,17 +91,22 @@ public class DirtyDataCustomExtensionIT extends TestSuiteBase {
                 container.executeJob("/fake_to_console_custom_validator.conf");
 
         String stderr = result.getStderr();
-        String allLogs =
-                DirtyDataCollectionIT.currentExecutionLogs(
-                        result, previousServerLogs, container.getServerLogs());
-
         log.info("Custom validator test exit code: {}", result.getExitCode());
         Assertions.assertEquals(
                 0, result.getExitCode(), "Job should complete successfully: stderr=" + stderr);
 
-        DirtyDataCollectionIT.assertCollectedRows(allLogs, 30);
-        Assertions.assertTrue(
-                allLogs.contains("[AlwaysDirtyValidator]"),
-                "Expected custom validator output from this execution: " + allLogs);
+        Awaitility.await()
+                .atMost(Duration.ofSeconds(10))
+                .untilAsserted(
+                        () -> {
+                            String allLogs =
+                                    DirtyDataCollectionIT.currentExecutionLogs(
+                                            result, previousServerLogs, container.getServerLogs());
+                            DirtyDataCollectionIT.assertCollectedRows(allLogs, 30);
+                            Assertions.assertTrue(
+                                    allLogs.contains("[AlwaysDirtyValidator]"),
+                                    "Expected custom validator output from this execution: "
+                                            + allLogs);
+                        });
     }
 }
