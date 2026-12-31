@@ -77,6 +77,7 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
@@ -93,6 +94,7 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import org.apache.seatunnel.engine.server.utils.PeekBlockingQueue;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.Member;
 import com.hazelcast.config.Config;
 import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.internal.serialization.Data;
@@ -105,6 +107,7 @@ import lombok.Getter;
 import lombok.NonNull;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -116,6 +119,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -150,14 +154,12 @@ public class CoordinatorService {
      */
     @Getter private JobHistoryService jobHistoryService;
 
-    /**
-     * IMap key is jobId and value is {@link JobInfo}. Tuple2 key is JobMaster init timestamp and
-     * value is the jobImmutableInformation which is sent by client when submit job
-     *
-     * <p>This IMap is used to recovery runningJobInfoIMap in JobMaster when a new master node
-     * active
-     */
+    /** One durable registration per job ID, shared across coordinator activations. */
     private IMap<Long, JobInfo> runningJobInfoIMap;
+
+    // The restore scan runs alongside submissions. A registration is visible before init
+    // creates the job state and places the new master in the pending queue.
+    private final Set<Long> initializingJobs = ConcurrentHashMap.newKeySet();
 
     /**
      * IMap key is one of jobId {@link
@@ -553,6 +555,7 @@ public class CoordinatorService {
                         JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
                         if (pendingSourceState == PendingSourceState.RESTORE
                                 && jobStatus != JobStatus.CANCELING
+                                && !jobMaster.isSavepointInProgress()
                                 && !jobStatus.isEndState()) {
                             jobMaster.getPhysicalPlan().getPipelineList().stream()
                                     // A never-started pipeline must consume its first grant in
@@ -665,12 +668,39 @@ public class CoordinatorService {
      * Check a worker's assignments across jobs against the current scheduling and recovery state.
      *
      * @param worker local member or remote invocation caller
+     * @param member UUID from Hazelcast, independent of the worker-supplied payload
      * @param claims task groups and their original allocation sequences
      * @return one ownership status per claim in request order
      */
-    public byte[] checkTaskGroupOwnership(Address worker, List<OwnershipClaim> claims) {
-        return TaskGroupOwnershipChecker.check(
-                worker, claims, this::getJobMaster, this::isJobRestoreInProgress);
+    public byte[] checkTaskGroupOwnership(
+            Address worker, UUID member, List<OwnershipClaim> claims) {
+        long epoch = pendingJobScheduleEpoch.get();
+        byte[] result;
+        if (canConfirmAssignments(epoch)) {
+            Member live = nodeEngine.getClusterService().getMember(worker);
+            result =
+                    live != null && live.getUuid().equals(member)
+                            ? TaskGroupOwnershipChecker.check(
+                                    worker,
+                                    member,
+                                    claims,
+                                    this::getJobMaster,
+                                    this::isJobRestoreInProgress)
+                            : new byte[claims.size()];
+            if (canConfirmAssignments(epoch)) {
+                return result;
+            }
+        } else {
+            result = new byte[claims.size()];
+        }
+        // Neither a grant nor a revocation is authoritative across coordinator activations.
+        Arrays.fill(result, OwnershipStatus.RETRYABLE);
+        return result;
+    }
+
+    private boolean canConfirmAssignments(long epoch) {
+        return isPendingJobSchedulerCurrent(epoch)
+                && nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress());
     }
 
     /** A missing owner during coordinator recovery cannot definitively revoke a worker lease. */
@@ -960,32 +990,20 @@ public class CoordinatorService {
             return;
         }
 
-        JobInfo currentJobInfo = runningJobInfoIMap.get(jobId);
-        if (currentJobInfo == null) {
-            cleanupPendingJobStateMaps(record);
-            removePendingJobCleanupRecord(jobId, record);
-            return;
-        }
-        if (!isCleanupOwnedByCurrentJob(currentJobInfo, jobId, record)) {
-            removePendingJobCleanupRecord(jobId, record);
-            return;
-        }
-
-        if (!runningJobInfoIMap.remove(jobId, currentJobInfo)) {
-            JobInfo latestJobInfo = runningJobInfoIMap.get(jobId);
-            if (latestJobInfo == null) {
+        // A put for a resubmission waits until the previous owner's last state key is gone.
+        runningJobInfoIMap.lock(jobId);
+        try {
+            JobInfo current = runningJobInfoIMap.get(jobId);
+            if (current == null || isCleanupOwnedByCurrentJob(current, jobId, record)) {
                 cleanupPendingJobStateMaps(record);
-                removePendingJobCleanupRecord(jobId, record);
-            } else if (!Objects.equals(
-                    latestJobInfo.getInitializationTimestamp(),
-                    record.getOwnerInitializationTimestamp())) {
-                removePendingJobCleanupRecord(jobId, record);
+                if (current != null) {
+                    runningJobInfoIMap.remove(jobId, current);
+                }
             }
-            return;
+            removePendingJobCleanupRecord(jobId, record);
+        } finally {
+            runningJobInfoIMap.unlock(jobId);
         }
-
-        cleanupPendingJobStateMaps(record);
-        removePendingJobCleanupRecord(jobId, record);
     }
 
     private void removePendingJobCleanupRecord(long jobId, JobCleanupRecord record) {
@@ -1019,9 +1037,7 @@ public class CoordinatorService {
         if (currentJobInfo == null || record == null) {
             return false;
         }
-        if (!Objects.equals(
-                currentJobInfo.getInitializationTimestamp(),
-                record.getOwnerInitializationTimestamp())) {
+        if (currentJobInfo.getRegistrationId() != record.getRegistrationId()) {
             return false;
         }
         Object jobState = runningJobStateIMap.get(jobId);
@@ -1043,8 +1059,7 @@ public class CoordinatorService {
                                                 pipeline ->
                                                         store.removeIfOwned(
                                                                 pipeline,
-                                                                record
-                                                                        .getOwnerInitializationTimestamp())));
+                                                                record.getRegistrationId())));
         removeKeys(runningJobStateIMap, record.getStateKeys());
         removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
     }
@@ -1163,7 +1178,7 @@ public class CoordinatorService {
                 continue;
             }
             if (jobState instanceof JobStatus && ((JobStatus) jobState).isEndState()) {
-                restoreJobFromMasterActiveSwitch(entry.getKey(), entry.getValue());
+                restoreScannedJob(entry.getKey(), entry.getValue());
                 zombieIterator.remove();
             }
         }
@@ -1184,13 +1199,8 @@ public class CoordinatorService {
                                                                     "begin restore job (%s) from master active switch",
                                                                     entry.getKey()));
                                                     try {
-                                                        // skip the job new submit
-                                                        if (!runningJobMasterMap.containsKey(
-                                                                entry.getKey())) {
-                                                            restoreJobFromMasterActiveSwitch(
-                                                                    entry.getKey(),
-                                                                    entry.getValue());
-                                                        }
+                                                        restoreScannedJob(
+                                                                entry.getKey(), entry.getValue());
                                                     } catch (Exception e) {
                                                         logger.severe(e);
                                                     }
@@ -1209,6 +1219,17 @@ public class CoordinatorService {
         } catch (Exception e) {
             logger.severe(ExceptionUtils.getMessage(e));
             throw new SeaTunnelEngineException(e);
+        }
+    }
+
+    /** Waiting for workers may span a cleanup and a new submission of the same job ID. */
+    void restoreScannedJob(long jobId, JobInfo scanned) {
+        if (initializingJobs.contains(jobId) || getJobMaster(jobId) != null) {
+            return;
+        }
+        JobInfo current = runningJobInfoIMap.get(jobId);
+        if (current != null && current.getRegistrationId() == scanned.getRegistrationId()) {
+            restoreJobFromMasterActiveSwitch(jobId, scanned);
         }
     }
 
@@ -1239,13 +1260,14 @@ public class CoordinatorService {
                     String.format("Job id %s restore failed, can not get job state", jobId), e);
         }
         if (jobState == null) {
-            runningJobInfoIMap.remove(jobId);
+            runningJobInfoIMap.remove(jobId, jobInfo);
             return;
         }
         if (jobState instanceof JobStatus && ((JobStatus) jobState).isEndState()) {
             JobCleanupRecord cleanupRecord =
                     pendingJobCleanupIMap != null ? pendingJobCleanupIMap.get(jobId) : null;
-            if (cleanupRecord != null) {
+            if (cleanupRecord != null
+                    && cleanupRecord.getRegistrationId() == jobInfo.getRegistrationId()) {
                 schedulePendingJobCleanup(jobId, cleanupRecord);
             } else {
                 cleanupTerminalZombieJob(jobId, jobInfo, (JobStatus) jobState);
@@ -1269,14 +1291,20 @@ public class CoordinatorService {
                         seaTunnelServer);
 
         try {
-            jobMaster.init(jobInfo.getInitializationTimestamp(), true);
+            jobMaster.init(jobInfo, true);
         } catch (Exception e) {
             throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
         }
 
-        // A cancellation already owns any slots it needs to release. Queuing it behind
+        // Resolve process savepoints before the queue can overwrite a durable decision.
+        if ((jobState == JobStatus.DOING_SAVEPOINT || jobState == JobStatus.FAILING)
+                && jobMaster.getCheckpointManager().hasProcessPipeline()) {
+            jobMaster.getPhysicalPlan().recoverSavepoint();
+            jobState = jobMaster.getJobStatus();
+        }
+        // A stopping job already owns any slots it needs to release. Queuing it behind
         // resource requests can deadlock a full cluster and PENDING would erase user intent.
-        if (jobState == JobStatus.CANCELING) {
+        if (jobState == JobStatus.CANCELING || jobMaster.isSavepointInProgress()) {
             if (!isActive || !nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress())) {
                 jobMaster.interrupt();
                 return;
@@ -1301,17 +1329,38 @@ public class CoordinatorService {
     }
 
     private void cleanupTerminalZombieJob(long jobId, JobInfo jobInfo, JobStatus finalStatus) {
+        if (!jobInfo.equals(runningJobInfoIMap.get(jobId))) {
+            return;
+        }
         JobImmutableInformation jobImmutableInformation = restoreJobImmutableInformation(jobInfo);
         cleanupTerminalZombieCheckpointIfNecessary(jobId, jobImmutableInformation, finalStatus);
         persistTerminalZombieHistoryIfNecessary(jobId, jobImmutableInformation, finalStatus);
-        cleanupPendingJobStateMaps(createTerminalZombieCleanupRecord(jobId, jobInfo, finalStatus));
-        runningJobInfoIMap.remove(jobId);
+        // Scanning by job ID can also find keys of a replacement submitted during history I/O.
+        runningJobInfoIMap.lock(jobId);
+        try {
+            if (jobInfo.equals(runningJobInfoIMap.get(jobId))
+                    && finalStatus == runningJobStateIMap.get(jobId)) {
+                cleanupPendingJobStateMaps(
+                        createTerminalZombieCleanupRecord(jobId, jobInfo, finalStatus));
+                runningJobInfoIMap.remove(jobId, jobInfo);
+            }
+        } finally {
+            runningJobInfoIMap.unlock(jobId);
+        }
     }
 
     private void cleanupPendingJobStateForRestore(long jobId, JobCleanupRecord record) {
-        cleanupPendingJobStateMaps(record);
-        removePendingJobCleanupRecord(jobId, record);
-        runningJobInfoIMap.remove(jobId);
+        runningJobInfoIMap.lock(jobId);
+        try {
+            JobInfo current = runningJobInfoIMap.get(jobId);
+            if (current != null && isCleanupOwnedByCurrentJob(current, jobId, record)) {
+                cleanupPendingJobStateMaps(record);
+                runningJobInfoIMap.remove(jobId, current);
+                removePendingJobCleanupRecord(jobId, record);
+            }
+        } finally {
+            runningJobInfoIMap.unlock(jobId);
+        }
     }
 
     /**
@@ -1593,6 +1642,16 @@ public class CoordinatorService {
         return resourceManager;
     }
 
+    /** A restore reads the original registration. Only a fresh submission allocates a new ID. */
+    JobInfo newRegistration(long timestamp, Data job) {
+        long id =
+                nodeEngine
+                        .getHazelcastInstance()
+                        .getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME)
+                        .newId();
+        return new JobInfo(timestamp, job, id);
+    }
+
     /** call by client to submit job */
     public PassiveCompletableFuture<Void> submitJob(
             long jobId, Data jobImmutableInformation, boolean isStartWithSavePoint) {
@@ -1612,7 +1671,12 @@ public class CoordinatorService {
         MDCExecutorService mdcExecutorService = MDCTracer.tracing(jobId, executorService);
         mdcExecutorService.submit(
                 () -> {
-                    JobMaster jobMaster = null;
+                    if (!initializingJobs.add(jobId)) {
+                        jobSubmitFuture.completeExceptionally(
+                                new JobException("Job " + jobId + " is being initialized"));
+                        return;
+                    }
+                    JobMaster jobMaster;
                     JobInfo submittedJobInfo = null;
                     try {
                         JobImmutableInformation submittedJobImmutableInformation =
@@ -1660,38 +1724,41 @@ public class CoordinatorService {
                                             "The job id %s has already been submitted and is not starting with a savepoint.",
                                             jobId));
                         }
-                        long initializationTimestamp = System.currentTimeMillis();
                         submittedJobInfo =
-                                new JobInfo(initializationTimestamp, jobImmutableInformation);
-                        runningJobInfoIMap.put(jobId, submittedJobInfo);
-                        jobMaster.init(initializationTimestamp, false);
-                        // Initialize the JobMaster and add it to the pendingJobQueue, ensuring that
-                        // calling the getJobMaster method does not return NULL when the
-                        // jobSubmitFuture is still running.
-                        PendingJobInfo pendingJobInfo =
-                                new PendingJobInfo(PendingSourceState.SUBMIT, jobMaster);
-                        pendingJobQueue.put(pendingJobInfo);
-                        // We specify that when init is complete, the submitJob is complete.
-                        jobSubmitFuture.complete(null);
+                                newRegistration(
+                                        System.currentTimeMillis(), jobImmutableInformation);
+                        // Concurrent submits can both pass the local check before a master is
+                        // queued.
+                        if (runningJobInfoIMap.putIfAbsent(jobId, submittedJobInfo) != null) {
+                            throw new JobException("Job " + jobId + " is already registered");
+                        }
+                        jobMaster.init(submittedJobInfo, false);
+                        pendingJobQueue.put(
+                                new PendingJobInfo(PendingSourceState.SUBMIT, jobMaster));
                     } catch (Throwable e) {
+                        // Only the failed registration can be withdrawn. Another submission may
+                        // already own the pending queue entry or the running master.
+                        if (submittedJobInfo != null) {
+                            try {
+                                runningJobInfoIMap.remove(jobId, submittedJobInfo);
+                            } catch (Exception cleanupFailure) {
+                                e.addSuppressed(cleanupFailure);
+                            }
+                        }
                         String errorMsg = ExceptionUtils.getMessage(e);
                         logger.severe(String.format("submit job %s error %s ", jobId, errorMsg));
                         jobSubmitFuture.completeExceptionally(new JobException(errorMsg));
+                        return;
+                    } finally {
+                        initializingJobs.remove(jobId);
                     }
-                    if (!jobSubmitFuture.isCompletedExceptionally()) {
-                        jobMaster.getPhysicalPlan().updateJobState(JobStatus.PENDING);
-                        logger.info(
-                                String.format(
-                                        "The submit job enter the pending queue , jobId: %s , jobName: %s",
-                                        jobId,
-                                        jobMaster.getJobImmutableInformation().getJobName()));
-                    } else {
-                        if (submittedJobInfo != null) {
-                            runningJobInfoIMap.remove(jobId, submittedJobInfo);
-                        }
-                        runningJobMasterMap.remove(jobId);
-                        pendingJobQueue.removeById(jobId);
-                    }
+                    // A caller observing success must already be able to resolve the master.
+                    jobSubmitFuture.complete(null);
+                    jobMaster.getPhysicalPlan().updateJobState(JobStatus.PENDING);
+                    logger.info(
+                            String.format(
+                                    "The submit job enter the pending queue , jobId: %s , jobName: %s",
+                                    jobId, jobMaster.getJobImmutableInformation().getJobName()));
                 });
         return new PassiveCompletableFuture<>(jobSubmitFuture);
     }
@@ -2239,7 +2306,7 @@ public class CoordinatorService {
     private JobCleanupRecord createTerminalZombieCleanupRecord(
             long jobId, JobInfo jobInfo, JobStatus finalStatus) {
         return new JobCleanupRecord(
-                jobInfo.getInitializationTimestamp(),
+                jobInfo.getRegistrationId(),
                 finalStatus,
                 collectTerminalZombieKeys(runningJobStateIMap, jobId),
                 collectTerminalZombieKeys(runningJobStateTimestampsIMap, jobId),
@@ -2335,44 +2402,46 @@ public class CoordinatorService {
     }
 
     public void failedTaskOnMemberRemoved(MembershipServiceEvent event) {
-        Address lostAddress = event.getMember().getAddress();
-        runningJobMasterMap.forEach(
-                (aLong, jobMaster) -> {
-                    jobMaster
-                            .getPhysicalPlan()
-                            .getPipelineList()
-                            .forEach(
-                                    subPlan -> {
-                                        makeTasksFailed(
-                                                subPlan.getCoordinatorVertexList(), lostAddress);
-                                        makeTasksFailed(
-                                                subPlan.getPhysicalVertexList(), lostAddress);
-                                    });
-                });
+        Member lost = event.getMember();
+        runningJobMasterMap
+                .values()
+                .forEach(
+                        master -> {
+                            for (SubPlan pipeline : master.getPhysicalPlan().getPipelineList()) {
+                                makeTasksFailed(master, pipeline.getCoordinatorVertexList(), lost);
+                                makeTasksFailed(master, pipeline.getPhysicalVertexList(), lost);
+                            }
+                        });
     }
 
-    private void makeTasksFailed(
-            @NonNull List<PhysicalVertex> physicalVertexList, @NonNull Address lostAddress) {
-        physicalVertexList.forEach(
-                physicalVertex -> {
-                    Address deployAddress = physicalVertex.getCurrentExecutionAddress();
-                    ExecutionState executionState = physicalVertex.getExecutionState();
-                    if (null != deployAddress
-                            && deployAddress.equals(lostAddress)
-                            && (executionState.equals(ExecutionState.DEPLOYING)
-                                    || executionState.equals(ExecutionState.RUNNING)
-                                    || executionState.equals(ExecutionState.CANCELING))) {
-                        TaskGroupLocation taskGroupLocation = physicalVertex.getTaskGroupLocation();
-                        physicalVertex.updateStateByExecutionService(
-                                new TaskExecutionState(
-                                        taskGroupLocation,
-                                        ExecutionState.FAILED,
-                                        new JobException(
-                                                String.format(
-                                                        "The taskGroup(%s) deployed node(%s) offline",
-                                                        taskGroupLocation, lostAddress))));
-                    }
-                });
+    private void makeTasksFailed(JobMaster master, List<PhysicalVertex> vertices, Member lost) {
+        for (PhysicalVertex vertex : vertices) {
+            ExecutionState state = vertex.getExecutionState();
+            if (state != ExecutionState.DEPLOYING
+                    && state != ExecutionState.RUNNING
+                    && state != ExecutionState.CANCELING) {
+                continue;
+            }
+            // A delayed departure can race a replacement at the same address or a new deployment.
+            Long execution = vertex.currentDeploymentId();
+            TaskGroupLocation group = vertex.getTaskGroupLocation();
+            SlotProfile slot = master.getOwnedSlotProfiles(group);
+            if (slot == null
+                    || !lost.getAddress().equals(slot.getWorker())
+                    || !slot.matchesMember(lost.getUuid())) {
+                continue;
+            }
+            TaskExecutionState failure =
+                    new TaskExecutionState(
+                            group,
+                            ExecutionState.FAILED,
+                            new JobException(
+                                    String.format(
+                                            "The taskGroup(%s) deployed node(%s, member %s) offline",
+                                            group, lost.getAddress(), lost.getUuid())));
+            vertex.updateStateByExecutionService(
+                    execution == null ? failure : failure.withExecutionId(execution));
+        }
     }
 
     public void memberRemoved(MembershipServiceEvent event) {

@@ -22,17 +22,24 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.exception.JobFailedException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
@@ -51,6 +58,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
@@ -72,19 +82,89 @@ public class JobMasterMasterFailoverResourceTest
     }
 
     @Test
+    void renewalRequiresTheAssignedMemberDeploymentAndPhase() throws Exception {
+        long id = instance.getFlakeIdGenerator("renewal").newId();
+        JobMaster master = newJobMaster(id, createJobImmutableInformationData(id));
+        master.init(new JobInfo(System.currentTimeMillis(), null), false);
+        SubPlan pipeline = master.getPhysicalPlan().getPipelineList().get(0);
+        List<PhysicalVertex> tasks = pipeline.getPhysicalVertexList();
+        PhysicalVertex vertex = Mockito.spy(tasks.get(0));
+        tasks.set(0, vertex);
+        TaskGroupLocation group = vertex.getTaskGroupLocation();
+        var worker = instance.getCluster().getLocalMember();
+        var address = worker.getAddress();
+        UUID member = worker.getUuid();
+        String sequence = SlotProfile.allocationSequence("assignment", member.toString());
+        SlotProfile slot = new SlotProfile(address, 1, null, sequence);
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> assignments =
+                instance.getMap("ownedSlotProfilesIMap");
+        try {
+            assignments.set(pipeline.getPipelineLocation(), new HashMap<>(Map.of(group, slot)));
+            Mockito.doReturn(11L).when(vertex).currentDeploymentId();
+            OwnershipClaim live = new OwnershipClaim(group, sequence, 11L, false);
+            OwnershipClaim callback = live.forCallback();
+            List<OwnershipClaim> claims =
+                    List.of(
+                            live,
+                            callback,
+                            new OwnershipClaim(group, sequence, 10L, false),
+                            new OwnershipClaim(group, "expired", 11L, false));
+            int pipelineId = pipeline.getPipelineId();
+            for (ExecutionState phase : List.of(ExecutionState.DEPLOYING, ExecutionState.RUNNING)) {
+                Mockito.doReturn(phase).when(vertex).getExecutionState();
+                Assertions.assertEquals(
+                        Map.of(live, OwnershipStatus.OWNED, callback, OwnershipStatus.RETRYABLE),
+                        master.checkTaskGroupOwnership(pipelineId, claims, address, member));
+                Assertions.assertTrue(
+                        master.checkTaskGroupOwnership(
+                                        pipelineId, claims, address, UUID.randomUUID())
+                                .isEmpty());
+            }
+            for (ExecutionState phase : List.of(ExecutionState.CANCELING, ExecutionState.FAILING)) {
+                Mockito.doReturn(phase).when(vertex).getExecutionState();
+                Assertions.assertEquals(
+                        Map.of(
+                                live,
+                                OwnershipStatus.RETRYABLE,
+                                callback,
+                                OwnershipStatus.RETRYABLE),
+                        master.checkTaskGroupOwnership(pipelineId, claims, address, member));
+            }
+            for (ExecutionState phase : List.of(ExecutionState.CANCELED, ExecutionState.FAILED)) {
+                Mockito.doReturn(phase).when(vertex).getExecutionState();
+                Assertions.assertTrue(
+                        master.checkTaskGroupOwnership(pipelineId, claims, address, member)
+                                .isEmpty());
+            }
+            Mockito.doReturn(ExecutionState.FINISHED).when(vertex).getExecutionState();
+            Assertions.assertEquals(
+                    Map.of(callback, OwnershipStatus.OWNED),
+                    master.checkTaskGroupOwnership(pipelineId, claims, address, member));
+            Mockito.doReturn(12L).when(vertex).currentDeploymentId();
+            Assertions.assertTrue(
+                    master.checkTaskGroupOwnership(pipelineId, claims, address, member).isEmpty());
+        } finally {
+            assignments.delete(pipeline.getPipelineLocation());
+            master.interrupt();
+        }
+    }
+
+    @Test
     void testRestoreReusesActiveSlotsWhenNoFreeFixedSlotsRemain() throws Exception {
         long jobId = instance.getFlakeIdGenerator("master-failover-resource").newId();
         ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
         Data jobImmutableInformationData = createJobImmutableInformationData(jobId);
         JobMaster original = newJobMaster(jobId, jobImmutableInformationData);
-        original.init(System.currentTimeMillis(), false);
+        JobInfo registration =
+                new JobInfo(System.currentTimeMillis(), jobImmutableInformationData, jobId);
+        original.init(registration, false);
         Assertions.assertTrue(original.preApplyResources());
         persistPreAppliedSlots(original);
 
         List<SlotProfile> blockerSlots = occupyRemainingSlots(resourceManager, jobId + 1);
 
         JobMaster restored = newJobMaster(jobId, jobImmutableInformationData);
-        restored.init(System.currentTimeMillis(), true);
+        restored.init(registration, true);
 
         try {
             Assertions.assertTrue(restored.preApplyResources());
@@ -100,7 +180,8 @@ public class JobMasterMasterFailoverResourceTest
         ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
         Data jobData = createJobImmutableInformationData(jobId);
         JobMaster original = newJobMaster(jobId, jobData);
-        original.init(System.currentTimeMillis(), false);
+        JobInfo registration = new JobInfo(System.currentTimeMillis(), jobData, jobId);
+        original.init(registration, false);
         Assertions.assertTrue(original.preApplyResources());
         persistPreAppliedSlots(original);
 
@@ -122,7 +203,7 @@ public class JobMasterMasterFailoverResourceTest
         List<SlotProfile> blockerSlots = occupyRemainingSlots(resourceManager, jobId + 1);
         try {
             JobMaster restored = newJobMaster(jobId, jobData);
-            restored.init(System.currentTimeMillis(), true);
+            restored.init(registration, true);
 
             Assertions.assertTrue(
                     restored.preApplyResources(),
@@ -145,7 +226,8 @@ public class JobMasterMasterFailoverResourceTest
                 server.awaitCoordinatorService(TimeUnit.SECONDS.toMillis(30)).getResourceManager();
         Data jobData = createJobImmutableInformationData(jobId);
         JobMaster original = newJobMaster(jobId, jobData);
-        original.init(System.currentTimeMillis(), false);
+        JobInfo registration = new JobInfo(System.currentTimeMillis(), jobData, jobId);
+        original.init(registration, false);
         Assertions.assertTrue(original.preApplyResources());
         persistPreAppliedSlots(original);
 
@@ -157,7 +239,7 @@ public class JobMasterMasterFailoverResourceTest
                     Set.copyOf(resources.getAssignedSlots(Collections.emptyMap()));
             Assertions.assertFalse(retained.isEmpty());
             JobMaster restored = newJobMaster(jobId, jobData);
-            restored.init(System.currentTimeMillis(), true);
+            restored.init(registration, true);
             CheckpointManager checkpoints = Mockito.mock(CheckpointManager.class);
             IllegalStateException failure =
                     new IllegalStateException("Checkpoint store unavailable");
@@ -185,13 +267,15 @@ public class JobMasterMasterFailoverResourceTest
         ResourceManager resourceManager = server.getCoordinatorService().getResourceManager();
         Data jobImmutableInformationData = createJobImmutableInformationData(jobId);
         JobMaster original = newJobMaster(jobId, jobImmutableInformationData);
-        original.init(System.currentTimeMillis(), false);
+        JobInfo registration =
+                new JobInfo(System.currentTimeMillis(), jobImmutableInformationData, jobId);
+        original.init(registration, false);
         Assertions.assertTrue(original.preApplyResources());
         persistPreAppliedSlots(original);
 
         List<SlotProfile> blockerSlots = occupyRemainingSlots(resourceManager, jobId + 1);
         JobMaster restored = newJobMaster(jobId, jobImmutableInformationData);
-        restored.init(System.currentTimeMillis(), true);
+        restored.init(registration, true);
         SubPlan subPlan = restored.getPhysicalPlan().getPipelineList().get(0);
 
         try {
@@ -224,7 +308,9 @@ public class JobMasterMasterFailoverResourceTest
                 server.awaitCoordinatorService(TimeUnit.SECONDS.toMillis(30)).getResourceManager();
         Data jobImmutableInformationData = createJobImmutableInformationData(jobId);
         JobMaster original = newJobMaster(jobId, jobImmutableInformationData);
-        original.init(System.currentTimeMillis(), false);
+        JobInfo registration =
+                new JobInfo(System.currentTimeMillis(), jobImmutableInformationData, jobId);
+        original.init(registration, false);
         Assertions.assertTrue(original.preApplyResources());
         persistPreAppliedSlots(original);
 
@@ -238,7 +324,7 @@ public class JobMasterMasterFailoverResourceTest
         Assertions.assertNotEquals(staleSlot.getSequence(), reassignedSlot.getSequence());
 
         JobMaster restored = newJobMaster(jobId, jobImmutableInformationData);
-        restored.init(System.currentTimeMillis(), true);
+        restored.init(registration, true);
 
         try {
             Assertions.assertFalse(restored.preApplyResources());
@@ -250,6 +336,68 @@ public class JobMasterMasterFailoverResourceTest
             resourceManager.releaseResources(jobId + 1, blockerSlots).join();
             resourceManager.releaseResource(jobId, reassignedSlot).join();
             releasePersistedSlotsExcept(resourceManager, original, jobId, staleSlot);
+        }
+    }
+
+    @Test
+    void concurrentSavepointsShareOneDispatchAndRejectPartialSuspension() throws Exception {
+        long id = instance.getFlakeIdGenerator("savepoint").newId();
+        Data data = createJobImmutableInformationData(id);
+        JobInfo registration = new JobInfo(System.currentTimeMillis(), data, id);
+        IMap<Long, JobInfo> registrations =
+                nodeEngine.getHazelcastInstance().getMap("runningJobInfo");
+        registrations.set(id, registration);
+        JobMaster master = newJobMaster(id, data);
+        master.init(registration, false);
+        IMap<Object, Object> states = master.getRunningJobStateIMap();
+        PhysicalPlan plan =
+                new PhysicalPlan(
+                        List.of(Mockito.mock(SubPlan.class), Mockito.mock(SubPlan.class)),
+                        master.getExecutorService(),
+                        master.getJobImmutableInformation(),
+                        System.currentTimeMillis(),
+                        states,
+                        nodeEngine.getHazelcastInstance().getMap("stateTimestamps"));
+        plan.setJobMaster(master);
+        ReflectionUtils.setField(master, "physicalPlan", plan);
+        states.set(id, JobStatus.RUNNING);
+        CheckpointManager checkpoints = Mockito.mock(CheckpointManager.class);
+        ReflectionUtils.setField(master, "checkpointManager", checkpoints);
+        Mockito.when(checkpoints.hasProcessPipeline()).thenReturn(true);
+        Mockito.when(checkpoints.isCurrentMaster()).thenReturn(true);
+        CountDownLatch sent = new CountDownLatch(1);
+        CompletableFuture<CheckpointCoordinatorState> last = new CompletableFuture<>();
+        Mockito.when(checkpoints.triggerSavePointsAndWaitComplete())
+                .thenAnswer(
+                        invocation -> {
+                            Assertions.assertFalse(states.isLocked(id));
+                            sent.countDown();
+                            return new PassiveCompletableFuture[] {
+                                new PassiveCompletableFuture<>(
+                                        CompletableFuture.completedFuture(
+                                                new CheckpointCoordinatorState(
+                                                        CheckpointCoordinatorStatus.SUSPEND,
+                                                        null))),
+                                new PassiveCompletableFuture<>(last)
+                            };
+                        });
+        try {
+            CompletableFuture<Boolean> first = master.savePoint();
+            Assertions.assertTrue(sent.await(10, TimeUnit.SECONDS));
+            CompletableFuture<Boolean> follower = master.savePoint();
+            Assertions.assertEquals(JobStatus.DOING_SAVEPOINT, master.getJobStatus());
+            last.complete(
+                    new CheckpointCoordinatorState(CheckpointCoordinatorStatus.FAILED, "failed"));
+            Assertions.assertThrows(
+                    ExecutionException.class, () -> first.get(10, TimeUnit.SECONDS));
+            Assertions.assertThrows(
+                    ExecutionException.class, () -> follower.get(10, TimeUnit.SECONDS));
+            Assertions.assertEquals(JobStatus.FAILING, master.getJobStatus());
+            Mockito.verify(checkpoints).triggerSavePointsAndWaitComplete();
+        } finally {
+            last.cancel(false);
+            states.remove(plan.savepointStateKey());
+            registrations.remove(id);
         }
     }
 

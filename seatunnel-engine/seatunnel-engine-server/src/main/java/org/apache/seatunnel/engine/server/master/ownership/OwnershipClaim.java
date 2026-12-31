@@ -26,4 +26,11 @@ import lombok.Value;
 public class OwnershipClaim {
     TaskGroupLocation location;
     String sequence;
+    long executionId;
+    boolean retained;
+
+    /** A finished execution can receive checkpoint callbacks but cannot resume processing. */
+    public OwnershipClaim forCallback() {
+        return new OwnershipClaim(location, sequence, executionId, true);
+    }
 }

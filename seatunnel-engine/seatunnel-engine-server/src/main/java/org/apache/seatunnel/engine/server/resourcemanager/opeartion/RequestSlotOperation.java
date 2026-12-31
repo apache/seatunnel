@@ -78,7 +78,11 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         // previous master must not create an untracked grant after the new master has synced.
         synchronized (slots) {
             if (getCallerAddress() == null
-                    || !getCallerAddress().equals(getNodeEngine().getMasterAddress())) {
+                    || !getCallerAddress().equals(getNodeEngine().getMasterAddress())
+                    || getNodeEngine()
+                                    .getClusterService()
+                                    .getMember(getCallerAddress(), getCallerUuid())
+                            == null) {
                 throw new IllegalStateException(
                         "Slot request from former master " + getCallerAddress());
             }

@@ -256,10 +256,10 @@ public class JobCheckpointIsolationIT {
         CountDownLatch renewal = new CountDownLatch(1);
         Mockito.doAnswer(
                         call -> {
-                            List<OwnershipClaim> claims = call.getArgument(1);
+                            List<OwnershipClaim> claims = call.getArgument(2);
                             byte[] statuses =
                                     coordinator.checkTaskGroupOwnership(
-                                            call.getArgument(0), claims);
+                                            call.getArgument(0), call.getArgument(1), claims);
                             for (int i = 0; i < claims.size(); i++) {
                                 if (claims.get(i).getLocation().getJobId() == jobId
                                         && statuses[i] == OwnershipStatus.OWNED) {
@@ -270,7 +270,7 @@ public class JobCheckpointIsolationIT {
                             return statuses;
                         })
                 .when(restoring)
-                .checkTaskGroupOwnership(Mockito.any(), Mockito.anyList());
+                .checkTaskGroupOwnership(Mockito.any(), Mockito.any(), Mockito.anyList());
         ReflectionUtils.setField(server, SeaTunnelServer.class, "coordinatorService", restoring);
         try {
             Assertions.assertTrue(renewal.await(5, TimeUnit.SECONDS));

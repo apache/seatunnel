@@ -427,7 +427,7 @@ public class SubPlan {
         vertices.addAll(getCoordinatorVertexList());
         for (PhysicalVertex vertex : vertices) {
             long group = vertex.getTaskGroupLocation().getTaskGroupId();
-            Long execution = vertex.executionForCheckpoint();
+            Long execution = vertex.currentDeploymentId();
             if (execution == null || execution < 0 || executions.put(group, execution) != null) {
                 return Map.of();
             }
@@ -452,6 +452,7 @@ public class SubPlan {
         CheckpointCoordinator coordinator = checkpointCoordinator();
         return (coordinator == null || !coordinator.getFinalCheckpoint().preventsRetry())
                 && jobMaster.isNeedRestore()
+                && !jobMaster.isSavepointInProgress()
                 && getPipelineRestoreNum() < pipelineMaxRestoreNum;
     }
 
@@ -524,6 +525,25 @@ public class SubPlan {
      */
     public void markCancelRequested() {
         this.cancelRequested = true;
+    }
+
+    /** A confirmed savepoint only needs the original task groups' terminal reports. */
+    synchronized void resumeSavepoint() {
+        if (!getPipelineState().isEndState()) {
+            if (getPipelineState() != PipelineStatus.RUNNING
+                    || !areAllVerticesRunningOrFinished(
+                            coordinatorVertexList, physicalVertexList)) {
+                resumeCancellation();
+                return;
+            }
+            checkpointCoordinator()
+                    .completeRestoredCheckpoint(
+                            new CheckpointCoordinatorState(
+                                    CheckpointCoordinatorStatus.SUSPEND, null));
+            physicalVertexList.forEach(PhysicalVertex::restoreExecutionState);
+            coordinatorVertexList.forEach(PhysicalVertex::restoreExecutionState);
+        }
+        startSubPlanStateProcess();
     }
 
     /** Reattach terminal callbacks without replaying DEPLOYING on the new master. */
@@ -887,6 +907,23 @@ public class SubPlan {
         log.info("{} state process is stop", getPipelineFullName());
     }
 
+    /** Read the assignment once and only if this round still has vertices to deploy. */
+    private void deployCreated() {
+        Map<TaskGroupLocation, SlotProfile> grants = null;
+        for (List<PhysicalVertex> vertices : List.of(coordinatorVertexList, physicalVertexList)) {
+            for (PhysicalVertex task : vertices) {
+                if (task.getExecutionState() != ExecutionState.CREATED) {
+                    continue;
+                }
+                if (grants == null) {
+                    grants = jobMaster.getPipelineSlots(getPipelineLocation());
+                }
+                task.startPhysicalVertex();
+                task.makeTaskGroupDeploy(grants.get(task.getTaskGroupLocation()));
+            }
+        }
+    }
+
     private synchronized void stateProcess() {
         if (!isRunning) {
             log.warn(String.format("%s state process not start", pipelineFullName));
@@ -932,21 +969,7 @@ public class SubPlan {
                 }
                 break;
             case DEPLOYING:
-                coordinatorVertexList.forEach(
-                        task -> {
-                            if (task.getExecutionState().equals(ExecutionState.CREATED)) {
-                                task.startPhysicalVertex();
-                                task.makeTaskGroupDeploy();
-                            }
-                        });
-
-                physicalVertexList.forEach(
-                        task -> {
-                            if (task.getExecutionState().equals(ExecutionState.CREATED)) {
-                                task.startPhysicalVertex();
-                                task.makeTaskGroupDeploy();
-                            }
-                        });
+                deployCreated();
                 if (areAllVerticesRunningOrFinished(coordinatorVertexList, physicalVertexList)) {
                     updatePipelineState(PipelineStatus.RUNNING);
                 }

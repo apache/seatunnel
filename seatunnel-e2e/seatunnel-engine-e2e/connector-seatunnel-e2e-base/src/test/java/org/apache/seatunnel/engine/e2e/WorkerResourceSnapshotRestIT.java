@@ -64,11 +64,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
+import com.hazelcast.cluster.MembershipEvent;
 import com.hazelcast.core.LifecycleEvent;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.json.Json;
 import com.hazelcast.internal.json.JsonObject;
 import com.hazelcast.internal.json.JsonValue;
+import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import lombok.extern.slf4j.Slf4j;
@@ -257,6 +259,14 @@ public class WorkerResourceSnapshotRestIT {
             awaitView(port, address.toString(), 2, 1, 1, Collections.singletonList(91L));
 
             delayed.run();
+            server.getCoordinatorService()
+                    .memberRemoved(
+                            new MembershipServiceEvent(
+                                    new MembershipEvent(
+                                            master.getCluster(),
+                                            old,
+                                            MembershipEvent.MEMBER_REMOVED,
+                                            master.getCluster().getMembers())));
             WorkerProfile observed = manager.getRegisterWorker().get(address);
             log.info(
                     "Rejoined {} from {} to {}, after delayed heartbeat: {}, free slots: {}",

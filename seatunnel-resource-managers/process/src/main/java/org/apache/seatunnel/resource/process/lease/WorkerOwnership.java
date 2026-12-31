@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupOwnership
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.Member;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.properties.ClusterProperty;
 
@@ -78,7 +79,8 @@ public final class WorkerOwnership {
     private CompletionStage<byte[]> checkAssignments(List<OwnershipClaim> claims) {
         Address worker = node.getThisAddress();
         Address master = node.getMasterAddress();
-        if (master == null) {
+        Member elected = master == null ? null : node.getClusterService().getMember(master);
+        if (elected == null) {
             throw new IllegalStateException("No active master to confirm task assignments");
         }
         CompletionStage<byte[]> result;
@@ -87,7 +89,10 @@ public final class WorkerOwnership {
                     CompletableFuture.supplyAsync(
                             () ->
                                     server.getCoordinatorService()
-                                            .checkTaskGroupOwnership(worker, claims));
+                                            .checkTaskGroupOwnership(
+                                                    worker,
+                                                    node.getLocalMember().getUuid(),
+                                                    claims));
         } else {
             result =
                     NodeEngineUtil.sendOperationToMemberNode(
@@ -95,7 +100,10 @@ public final class WorkerOwnership {
         }
         return result.thenApply(
                 statuses -> {
-                    if (!master.equals(node.getMasterAddress())) {
+                    Member current = node.getClusterService().getMember(master);
+                    if (!master.equals(node.getMasterAddress())
+                            || current == null
+                            || !elected.getUuid().equals(current.getUuid())) {
                         throw new IllegalStateException(
                                 "Master changed while checking task assignments");
                     }

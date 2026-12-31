@@ -159,7 +159,12 @@ public class DefaultSlotService implements SlotService {
 
     @Override
     public SlotAndWorkerProfile requestSlot(long jobId, ResourceProfile resourceProfile) {
-        return requestSlot(jobId, resourceProfile, UUID.randomUUID().toString());
+        return requestSlot(
+                jobId,
+                resourceProfile,
+                SlotProfile.allocationSequence(
+                        UUID.randomUUID().toString(),
+                        nodeEngine.getLocalMember().getUuid().toString()));
     }
 
     @Override
@@ -171,11 +176,17 @@ public class DefaultSlotService implements SlotService {
     @Override
     public synchronized SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile, String sequence, int requestedHeapMb) {
+        // A request may reach the next worker listening on this address.
+        if (!SlotProfile.matchesMember(sequence, nodeEngine.getLocalMember().getUuid())) {
+            return new SlotAndWorkerProfile(getWorkerProfile(), null);
+        }
         SlotProfile slot = allocateSlot(jobId, resourceProfile, sequence, requestedHeapMb);
-        LOGGER.fine(
-                String.format(
-                        "received slot request, jobID: %d, resource profile: %s, return: %s",
-                        jobId, resourceProfile, slot));
+        if (LOGGER.isFineEnabled()) {
+            LOGGER.fine(
+                    String.format(
+                            "received slot request, jobID: %d, resource profile: %s, return: %s",
+                            jobId, resourceProfile, slot));
+        }
         return new SlotAndWorkerProfile(getWorkerProfile(), slot);
     }
 
@@ -203,16 +214,6 @@ public class DefaultSlotService implements SlotService {
         return profile;
     }
 
-    /** Looks up the live grant when a worker receives the same request more than once. */
-    protected synchronized SlotProfile findAssignment(String sequence) {
-        for (SlotProfile slot : assignedSlots.values()) {
-            if (sequence.equals(slot.getSequence())) {
-                return slot;
-            }
-        }
-        return null;
-    }
-
     @Override
     public synchronized SlotContext getSlotContext(SlotProfile slotProfile) {
         // A restored job can reuse the same slot ID with a different allocation sequence.
@@ -224,9 +225,11 @@ public class DefaultSlotService implements SlotService {
 
     @Override
     public synchronized void releaseSlot(long jobId, SlotProfile profile) {
-        LOGGER.info(
-                String.format(
-                        "received slot release request, jobID: %d, slot: %s", jobId, profile));
+        if (LOGGER.isInfoEnabled()) {
+            LOGGER.info(
+                    String.format(
+                            "received slot release request, jobID: %d, slot: %s", jobId, profile));
+        }
         SlotProfile assignedSlot = assignedSlots.get(profile.getSlotID());
         if (assignedSlot == null) {
             throw new WrongTargetSlotException(

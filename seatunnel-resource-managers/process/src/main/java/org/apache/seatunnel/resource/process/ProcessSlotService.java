@@ -26,6 +26,9 @@ import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
 
 import com.hazelcast.spi.impl.NodeEngineImpl;
 
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * Couples slot assignments on one parent worker to per-job process reservations. Several slots can
  * share the same executor. Only deployment starts a JVM. The inherited heartbeat calls {@link
@@ -33,6 +36,8 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
  */
 final class ProcessSlotService extends DefaultSlotService {
     private final ProcessResourceManager resources;
+    // Only process grants are replayable. The slot service monitor protects both indexes.
+    private final Map<String, SlotProfile> grants = new HashMap<>();
     private boolean started;
 
     ProcessSlotService(
@@ -46,6 +51,7 @@ final class ProcessSlotService extends DefaultSlotService {
 
     @Override
     public synchronized void init() {
+        grants.clear();
         super.init();
         started = true;
     }
@@ -64,7 +70,7 @@ final class ProcessSlotService extends DefaultSlotService {
     @Override
     protected SlotProfile allocateSlot(
             long jobId, ResourceProfile requested, String sequence, int requestedHeapMb) {
-        SlotProfile existing = findAssignment(sequence);
+        SlotProfile existing = grants.get(sequence);
         if (existing != null) {
             if (existing.getOwnerJobID() != jobId) {
                 throw new IllegalStateException("Slot request already belongs to another job");
@@ -81,7 +87,11 @@ final class ProcessSlotService extends DefaultSlotService {
         boolean reserved = false;
         try {
             reserved = resources.reserveSlot(jobId, slot.getSequence(), requestedHeapMb);
-            return reserved ? slot : null;
+            if (!reserved) {
+                return null;
+            }
+            grants.put(sequence, slot);
+            return slot;
         } finally {
             if (!reserved) {
                 super.releaseSlot(jobId, slot);
@@ -106,7 +116,10 @@ final class ProcessSlotService extends DefaultSlotService {
     /** Release process capacity only after validation, outside the slot service monitor. */
     @Override
     public void releaseSlot(long jobId, SlotProfile slot) {
-        super.releaseSlot(jobId, slot);
+        synchronized (this) {
+            super.releaseSlot(jobId, slot);
+            grants.remove(slot.getSequence());
+        }
         resources.releaseSlot(jobId, slot.getSequence());
     }
 
@@ -118,8 +131,9 @@ final class ProcessSlotService extends DefaultSlotService {
             return;
         }
         started = false;
-        for (SlotProfile slot : super.getWorkerProfile().getAssignedSlots()) {
+        for (SlotProfile slot : grants.values()) {
             resources.releaseSlot(slot.getOwnerJobID(), slot.getSequence());
         }
+        grants.clear();
     }
 }

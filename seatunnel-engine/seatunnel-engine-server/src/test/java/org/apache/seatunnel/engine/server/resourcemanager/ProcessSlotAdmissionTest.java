@@ -32,6 +32,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.impl.MemberImpl;
+import com.hazelcast.internal.cluster.ClusterService;
 import com.hazelcast.internal.serialization.InternalSerializationService;
 import com.hazelcast.internal.serialization.impl.DefaultSerializationServiceBuilder;
 import com.hazelcast.internal.serialization.impl.HeapData;
@@ -43,6 +45,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -104,10 +107,18 @@ class ProcessSlotAdmissionTest {
         SeaTunnelServer server = mock(SeaTunnelServer.class);
         SlotService slots = mock(SlotService.class);
         when(node.getMasterAddress()).thenReturn(master);
+        UUID active = UUID.randomUUID();
+        ClusterService cluster = mock(ClusterService.class);
+        when(node.getClusterService()).thenReturn(cluster);
+        when(cluster.getMember(master, active)).thenReturn(mock(MemberImpl.class));
         when(server.getSlotService()).thenReturn(slots);
         process.setNodeEngine(node);
         process.setService(server);
         OperationAccessor.setCallerAddress(process, master);
+        // A delayed request can carry the address of the new master and the UUID of the old one.
+        process.setCallerUuid(UUID.randomUUID());
+        assertThrows(IllegalStateException.class, process::run);
+        process.setCallerUuid(active);
         process.run();
         verify(slots).requestSlot(eq(77L), any(ResourceProfile.class), eq("sequence"), eq(2048));
     }

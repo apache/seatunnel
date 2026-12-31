@@ -59,7 +59,8 @@ final class SlotRequestTracker {
         if (member == null) {
             return send.apply(null);
         }
-        String sequence = namespace + next.incrementAndGet();
+        String sequence =
+                SlotProfile.allocationSequence(namespace + next.incrementAndGet(), member);
         Request request = new Request(member);
         active.put(sequence, request);
         try {

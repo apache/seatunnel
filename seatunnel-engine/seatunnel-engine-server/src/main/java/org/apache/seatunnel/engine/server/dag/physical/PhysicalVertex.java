@@ -139,7 +139,8 @@ public class PhysicalVertex {
     // A reset must fence the previous attempt even before the replacement is dispatched.
     private volatile boolean awaitingDeployment;
 
-    Long executionForCheckpoint() {
+    /** A reset fences the old attempt even before the replacement is deployed. */
+    public Long currentDeploymentId() {
         return awaitingDeployment ? null : currentExecutionId;
     }
 
@@ -343,8 +344,8 @@ public class PhysicalVertex {
                 });
     }
 
-    public void makeTaskGroupDeploy() {
-        updateTaskState(ExecutionState.DEPLOYING);
+    void makeTaskGroupDeploy(SlotProfile grant) {
+        updateTaskState(ExecutionState.DEPLOYING, grant);
     }
 
     // This method must not throw an exception
@@ -437,7 +438,11 @@ public class PhysicalVertex {
         return hasSource;
     }
 
-    public synchronized void updateTaskState(@NonNull ExecutionState targetState) {
+    public void updateTaskState(@NonNull ExecutionState targetState) {
+        updateTaskState(targetState, null);
+    }
+
+    private synchronized void updateTaskState(ExecutionState targetState, SlotProfile grant) {
         try {
             ExecutionState current = (ExecutionState) runningJobStateIMap.get(taskGroupLocation);
             if (current == null) {
@@ -500,7 +505,7 @@ public class PhysicalVertex {
             log.info(
                     String.format(
                             "%s turned from state %s to %s.", taskFullName, current, targetState));
-            stateProcess();
+            stateProcess(grant);
         } catch (Exception e) {
             log.error(ExceptionUtils.getMessage(e));
             if (!targetState.equals(ExecutionState.FAILING)) {
@@ -726,7 +731,11 @@ public class PhysicalVertex {
         log.info(String.format("%s state process is stopped", taskFullName));
     }
 
-    public synchronized void stateProcess() {
+    public void stateProcess() {
+        stateProcess(null);
+    }
+
+    private synchronized void stateProcess(SlotProfile grant) {
         if (!isRunning) {
             log.warn(String.format("%s state process is not start", taskFullName));
             return;
@@ -737,8 +746,12 @@ public class PhysicalVertex {
             case RUNNING:
                 break;
             case DEPLOYING:
+                // A takeover can resume DEPLOYING without a local scheduling pass.
                 TaskDeployState deployState =
-                        deploy(jobMaster.getOwnedSlotProfiles(taskGroupLocation));
+                        deploy(
+                                grant != null
+                                        ? grant
+                                        : jobMaster.getOwnedSlotProfiles(taskGroupLocation));
                 if (!deployState.isSuccess()) {
                     makeTaskGroupFailing(
                             new TaskGroupDeployException(deployState.getThrowableMsg()));

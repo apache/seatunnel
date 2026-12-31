@@ -37,9 +37,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -74,7 +72,8 @@ final class JobAllocation implements TaskIpcListener {
     private final int maxSlots;
     private final WorkerOwnership ownership;
     private final TaskGroupReports reports;
-    private final Set<String> slots = new HashSet<>();
+    // Number of live task groups per grant. Retained terminal callbacks no longer own a slot.
+    private final Map<String, Integer> slots = new HashMap<>();
 
     /**
      * Latest attempt for each physical task group. FINISHED attempts can receive checkpoint
@@ -114,7 +113,7 @@ final class JobAllocation implements TaskIpcListener {
      * Binds a fresh assignment token to this job. Duplicate tokens never increase its slot count.
      */
     synchronized boolean reserveSlot(String sequence) {
-        return canReserve() && slots.add(sequence);
+        return canReserve() && slots.putIfAbsent(sequence, 0) == null;
     }
 
     /**
@@ -125,13 +124,8 @@ final class JobAllocation implements TaskIpcListener {
      *     slot
      */
     synchronized boolean releaseSlot(String sequence) {
-        if (!slots.remove(sequence)) {
-            return false;
-        }
-        boolean revoked =
-                groups.values().stream()
-                        .anyMatch(group -> !group.terminal && group.sequence.equals(sequence));
-        return beginRetirement(revoked);
+        Integer live = slots.remove(sequence);
+        return live != null && beginRetirement(live > 0);
     }
 
     /** FINISHED groups must remain reachable for late checkpoint callbacks until cleanup. */
@@ -171,7 +165,7 @@ final class JobAllocation implements TaskIpcListener {
      *     attempt
      */
     synchronized TaskGroupDeployment claim(TaskGroupDeployment attempt) {
-        if (retiring || attempt.group.getJobId() != id || !slots.contains(attempt.sequence)) {
+        if (retiring || attempt.group.getJobId() != id || !slots.containsKey(attempt.sequence)) {
             throw new IllegalStateException("Expired slot for " + attempt.group);
         }
         // Master takeover can replay DEPLOYING after the local context was already cleaned.
@@ -193,6 +187,7 @@ final class JobAllocation implements TaskIpcListener {
         }
         reports.supersede(attempt.group);
         groups.put(attempt.group, attempt);
+        slots.computeIfPresent(attempt.sequence, (sequence, count) -> count + 1);
         return attempt;
     }
 
@@ -235,7 +230,7 @@ final class JobAllocation implements TaskIpcListener {
                         retiring = true;
                         return false;
                     }
-                    if (!slots.contains(attempt.sequence)) {
+                    if (!slots.containsKey(attempt.sequence)) {
                         return false;
                     }
                     claims.put(attempt.claim, attempt);
@@ -245,7 +240,7 @@ final class JobAllocation implements TaskIpcListener {
             if (retained) {
                 for (TaskGroupDeployment attempt : groups.values()) {
                     if (attempt.retained) {
-                        claims.put(attempt.claim, attempt);
+                        claims.put(attempt.claim.forCallback(), attempt);
                     }
                 }
             }
@@ -260,12 +255,13 @@ final class JobAllocation implements TaskIpcListener {
             }
             boolean retry = false;
             boolean checked = false;
-            for (TaskGroupDeployment attempt : claims.values()) {
+            for (Map.Entry<OwnershipClaim, TaskGroupDeployment> entry : claims.entrySet()) {
+                TaskGroupDeployment attempt = entry.getValue();
                 if (groups.get(attempt.group) != attempt || attempt.terminal != retained) {
                     continue;
                 }
                 checked = true;
-                byte status = statuses.getOrDefault(attempt.claim, OwnershipStatus.REVOKED);
+                byte status = statuses.getOrDefault(entry.getKey(), OwnershipStatus.REVOKED);
                 if (status == OwnershipStatus.OWNED && retained) {
                     return true;
                 }
@@ -274,10 +270,12 @@ final class JobAllocation implements TaskIpcListener {
                 }
                 retry |= status == OwnershipStatus.RETRYABLE;
             }
-            if (retry) {
-                throw new IllegalStateException("Master is recovering job " + id);
+            if (!checked || retry) {
+                // A reply for a superseded phase or deployment must neither revoke nor
+                // extend the child's lease. The watchdog retries within the previous deadline.
+                throw new IllegalStateException("Pending ownership confirmation for job " + id);
             }
-            return !retained || !checked;
+            return !retained;
         }
     }
 
@@ -286,7 +284,7 @@ final class JobAllocation implements TaskIpcListener {
         if (retiring
                 || attempt.cancelled
                 || groups.get(attempt.group) != attempt
-                || !slots.contains(attempt.sequence)) {
+                || !slots.containsKey(attempt.sequence)) {
             throw new IllegalStateException(
                     "Deployment cancelled or slot released for " + attempt.group);
         }
@@ -299,7 +297,9 @@ final class JobAllocation implements TaskIpcListener {
         }
         if (!result.isSuccess()) {
             synchronized (this) {
-                groups.remove(attempt.group, attempt);
+                if (groups.remove(attempt.group, attempt) && !attempt.terminal) {
+                    detach(attempt);
+                }
             }
         }
         attempt.result.complete(result);
@@ -428,9 +428,15 @@ final class JobAllocation implements TaskIpcListener {
      * failed deployment through its original deployment response.
      */
     private void notifyTerminal(TaskGroupDeployment deployment, TaskExecutionState state) {
+        detach(deployment);
         deployment.terminal = true;
         deployment.retained = state.getExecutionState() == ExecutionState.FINISHED;
         reports.publish(deployment, state);
+    }
+
+    /** A revoked grant may already be absent when its exit report arrives. */
+    private void detach(TaskGroupDeployment attempt) {
+        slots.computeIfPresent(attempt.sequence, (sequence, count) -> count - 1);
     }
 
     /** Keeps only samples that still match a live execution when the report arrives. */

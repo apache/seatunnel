@@ -290,18 +290,18 @@ public class CheckpointManager {
      *
      * @param pipelines pipelines being scheduled together
      * @param executionModes execution modes of the workers that granted slots in this round
-     * @param initializationTimestamp identifies the original job across master switches
+     * @param registrationId identifies the original job across master switches
      */
     public void prepareForDeployment(
             List<SubPlan> pipelines,
             Map<Integer, WorkerExecutionMode> executionModes,
-            long initializationTimestamp) {
+            long registrationId) {
         for (SubPlan pipeline : pipelines) {
             int pipelineId = pipeline.getPipelineId();
             if (executionModes.get(pipelineId) == WorkerExecutionMode.PROCESS) {
                 getCheckpointCoordinator(pipelineId)
                         .getFinalCheckpoint()
-                        .enable(pipeline, initializationTimestamp);
+                        .enable(pipeline, registrationId);
             }
         }
     }
@@ -311,7 +311,14 @@ public class CheckpointManager {
         return stateStores.authoritative().finalCheckpointStore();
     }
 
-    boolean isCurrentMaster() {
+    /** A mixed job needs one decision for all pipelines, including its thread workers. */
+    public boolean hasProcessPipeline() {
+        return coordinatorMap.values().stream()
+                .map(CheckpointCoordinator::getFinalCheckpoint)
+                .anyMatch(recovery -> recovery.isRecovering() || recovery.owner() != null);
+    }
+
+    public boolean isCurrentMaster() {
         return nodeEngine.isRunning()
                 && nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress());
     }

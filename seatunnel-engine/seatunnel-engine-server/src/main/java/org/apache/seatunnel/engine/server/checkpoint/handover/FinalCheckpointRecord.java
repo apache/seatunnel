@@ -38,7 +38,7 @@ import java.util.UUID;
 @Getter
 @NoArgsConstructor
 public final class FinalCheckpointRecord implements IdentifiedDataSerializable {
-    private long initializationTimestamp;
+    private long registrationId;
     private UUID ownerId;
     private UUID revision;
     private FinalCheckpointStatus status;
@@ -46,12 +46,12 @@ public final class FinalCheckpointRecord implements IdentifiedDataSerializable {
     private Map<Long, Long> executions;
 
     private FinalCheckpointRecord(
-            long initializationTimestamp,
+            long registrationId,
             UUID ownerId,
             FinalCheckpointStatus status,
             long timestamp,
             Map<Long, Long> executions) {
-        this.initializationTimestamp = initializationTimestamp;
+        this.registrationId = registrationId;
         this.ownerId = ownerId;
         this.revision = UUID.randomUUID();
         this.status = status;
@@ -60,9 +60,9 @@ public final class FinalCheckpointRecord implements IdentifiedDataSerializable {
     }
 
     /** A retry keeps the previous timestamp so a delayed barrier cannot match the new attempt. */
-    static FinalCheckpointRecord open(long initializationTimestamp, long lastTimestamp) {
+    static FinalCheckpointRecord open(long registrationId, long lastTimestamp) {
         return new FinalCheckpointRecord(
-                initializationTimestamp,
+                registrationId,
                 UUID.randomUUID(),
                 FinalCheckpointStatus.OPEN,
                 lastTimestamp,
@@ -72,7 +72,7 @@ public final class FinalCheckpointRecord implements IdentifiedDataSerializable {
     /** Freeze the task group and execution IDs acknowledged by the start handshake. */
     FinalCheckpointRecord started(Map<Long, Long> deployments) {
         return new FinalCheckpointRecord(
-                initializationTimestamp,
+                registrationId,
                 ownerId,
                 status,
                 timestamp,
@@ -83,7 +83,7 @@ public final class FinalCheckpointRecord implements IdentifiedDataSerializable {
     FinalCheckpointRecord begin(long now) {
         long nextTimestamp = Math.max(now, Math.addExact(timestamp, 1));
         return new FinalCheckpointRecord(
-                initializationTimestamp,
+                registrationId,
                 ownerId,
                 FinalCheckpointStatus.WAITING_ACK,
                 nextTimestamp,
@@ -91,8 +91,7 @@ public final class FinalCheckpointRecord implements IdentifiedDataSerializable {
     }
 
     FinalCheckpointRecord transitionTo(FinalCheckpointStatus next) {
-        return new FinalCheckpointRecord(
-                initializationTimestamp, ownerId, next, timestamp, executions);
+        return new FinalCheckpointRecord(registrationId, ownerId, next, timestamp, executions);
     }
 
     /** A new master may keep a running execution but cannot inherit an in-flight notification. */
@@ -102,7 +101,7 @@ public final class FinalCheckpointRecord implements IdentifiedDataSerializable {
             next = status.interrupted();
         }
         return new FinalCheckpointRecord(
-                initializationTimestamp, UUID.randomUUID(), next, timestamp, executions);
+                registrationId, UUID.randomUUID(), next, timestamp, executions);
     }
 
     /** Only the exact execution participating in the current barrier may prepare a transaction. */
@@ -125,7 +124,7 @@ public final class FinalCheckpointRecord implements IdentifiedDataSerializable {
     /** Stable task group order is required for Hazelcast's binary conditional replace. */
     @Override
     public void writeData(ObjectDataOutput out) throws IOException {
-        out.writeLong(initializationTimestamp);
+        out.writeLong(registrationId);
         out.writeObject(ownerId);
         out.writeObject(revision);
         out.writeString(status.name());
@@ -139,7 +138,7 @@ public final class FinalCheckpointRecord implements IdentifiedDataSerializable {
 
     @Override
     public void readData(ObjectDataInput in) throws IOException {
-        initializationTimestamp = in.readLong();
+        registrationId = in.readLong();
         ownerId = in.readObject();
         revision = in.readObject();
         status = FinalCheckpointStatus.valueOf(in.readString());

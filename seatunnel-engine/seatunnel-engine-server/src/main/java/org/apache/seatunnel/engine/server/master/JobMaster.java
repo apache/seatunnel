@@ -81,6 +81,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -113,6 +114,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
@@ -149,7 +151,7 @@ public class JobMaster {
 
     private JobImmutableInformation jobImmutableInformation;
 
-    private long initializationTimestamp;
+    @Getter private long registrationId;
 
     // Zero leaves the choice of the job JVM heap to the selected worker.
     private int requestedHeapMb;
@@ -175,7 +177,9 @@ public class JobMaster {
 
     private final EngineConfig engineConfig;
 
-    private boolean isRunning = true;
+    private volatile boolean isRunning = true;
+
+    private CompletableFuture<Boolean> savepointInFlight;
 
     private Map<Integer, CheckpointPlan> checkpointPlanMap;
 
@@ -245,8 +249,13 @@ public class JobMaster {
         this.releasedSlotWhenTaskGroupFinished = new ConcurrentHashMap<>();
     }
 
-    public synchronized void init(long initializationTimestamp, boolean restart) throws Exception {
-        this.initializationTimestamp = initializationTimestamp;
+    public boolean ownsRegistration() {
+        JobInfo current = runningJobInfoIMap.get(jobId);
+        return current != null && current.getRegistrationId() == registrationId;
+    }
+
+    public synchronized void init(JobInfo registration, boolean restart) throws Exception {
+        this.registrationId = registration.getRegistrationId();
         this.masterFailoverRestore = restart;
         jobImmutableInformation =
                 nodeEngine.getSerializationService().toObject(jobImmutableInformationData);
@@ -315,7 +324,7 @@ public class JobMaster {
                             logicalDag,
                             nodeEngine,
                             jobImmutableInformation,
-                            initializationTimestamp,
+                            registration.getInitializationTimestamp(),
                             executorService,
                             seaTunnelServer.getClassLoaderService(),
                             flakeIdGenerator,
@@ -591,7 +600,7 @@ public class JobMaster {
                             ? physicalPlan.getPipelineList()
                             : Collections.singletonList(subPlan),
                     ResourceUtils.resolvePipelineExecutionModes(resourceManager, grants),
-                    initializationTimestamp);
+                    registrationId);
         } catch (RuntimeException failure) {
             releaseNewSlots(grants.values(), reusedSlotProfiles);
             throw new JobFailedException(
@@ -688,6 +697,12 @@ public class JobMaster {
             Set<SlotProfile> reusedSlotProfiles,
             boolean skipFinishedGroups) {
 
+        // Each map read deserializes every grant. Scope the snapshot to this single allocation
+        // round.
+        Map<TaskGroupLocation, SlotProfile> previous =
+                masterFailoverRestore
+                        ? getPipelineSlots(subPlan.getPipelineLocation())
+                        : Collections.emptyMap();
         // Preserve the deployment order. Both kinds of vertex use the same grant and rollback
         // rules.
         vertices(subPlan)
@@ -698,8 +713,8 @@ public class JobMaster {
                 .forEach(
                         vertex -> {
                             TaskGroupLocation location = vertex.getTaskGroupLocation();
-                            SlotProfile retained = getReusableSlot(location);
-                            if (retained != null) {
+                            SlotProfile retained = previous.get(location);
+                            if (retained != null && resourceManager.slotActiveCheck(retained)) {
                                 reusedSlotProfiles.add(retained);
                                 preApplyResourceFutures.put(
                                         location, CompletableFuture.completedFuture(retained));
@@ -714,29 +729,6 @@ public class JobMaster {
                             }
                         });
         LOGGER.fine("preApplyResourceFutures size: " + preApplyResourceFutures.size());
-    }
-
-    /**
-     * Reuses an active slot retained by a Worker while the active master was unavailable.
-     *
-     * <p>The slot-to-task mapping is stored in Hazelcast before task deployment. After a master
-     * failover, requesting those slots again cannot succeed with fixed slots because Workers still
-     * own them for this job. A slot is reused only after the current ResourceManager confirms that
-     * the Worker still has the matching allocation sequence and that the slot's owner job ID still
-     * matches this job (see {@link ResourceManager#slotActiveCheck}).
-     *
-     * @param taskGroupLocation task group whose previously persisted slot assignment is checked
-     * @return the persisted {@link SlotProfile} if the Worker still actively holds it for this job,
-     *     or {@code null} if this is not a post-failover restore or the slot is no longer valid
-     */
-    private SlotProfile getReusableSlot(TaskGroupLocation taskGroupLocation) {
-        if (!masterFailoverRestore) {
-            return null;
-        }
-        SlotProfile slotProfile = getOwnedSlotProfiles(taskGroupLocation);
-        return slotProfile != null && resourceManager.slotActiveCheck(slotProfile)
-                ? slotProfile
-                : null;
     }
 
     public void run() {
@@ -853,6 +845,7 @@ public class JobMaster {
         Set<Object> stateKeys = new LinkedHashSet<>();
         Set<Object> timestampKeys = new LinkedHashSet<>();
         stateKeys.add(jobId);
+        stateKeys.add(physicalPlan.savepointStateKey());
         timestampKeys.add(jobId);
 
         getPhysicalPlan()
@@ -879,7 +872,7 @@ public class JobMaster {
                             }
                         });
         return new JobCleanupRecord(
-                initializationTimestamp,
+                registrationId,
                 physicalPlan.getJobStatus(),
                 stateKeys,
                 timestampKeys,
@@ -891,7 +884,16 @@ public class JobMaster {
         JobCleanupRecord cleanupRecord = createJobCleanupRecord();
         IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
-        pendingJobCleanupIMap.put(jobId, cleanupRecord);
+        // A delayed completion must not overwrite the next submission's cleanup record.
+        runningJobInfoIMap.lock(jobId);
+        try {
+            if (!ownsRegistration()) {
+                return;
+            }
+            pendingJobCleanupIMap.put(jobId, cleanupRecord);
+        } finally {
+            runningJobInfoIMap.unlock(jobId);
+        }
 
         CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
         if (coordinatorService == null) {
@@ -1062,26 +1064,24 @@ public class JobMaster {
                 "can't find task group address from taskGroupLocation: " + taskGroupLocation);
     }
 
-    /** Checks each assignment token and worker address against one pipeline snapshot. */
-    public Set<OwnershipClaim> filterOwnedTaskGroups(
-            int pipelineId, Collection<OwnershipClaim> taskGroups, Address worker) {
-        PipelineLocation pipelineLocation =
-                new PipelineLocation(jobImmutableInformation.getJobId(), pipelineId);
-        Map<TaskGroupLocation, SlotProfile> profiles = ownedSlotProfilesIMap.get(pipelineLocation);
-        if (profiles == null || profiles.isEmpty()) {
-            return Collections.emptySet();
+    /** Read one slot snapshot for the entire pipeline, including coordinator groups. */
+    public Map<OwnershipClaim, Byte> checkTaskGroupOwnership(
+            int pipelineId, Collection<OwnershipClaim> claims, Address worker, UUID member) {
+        PipelineLocation location = new PipelineLocation(jobId, pipelineId);
+        Map<TaskGroupLocation, SlotProfile> slots = ownedSlotProfilesIMap.get(location);
+        if (slots == null || slots.isEmpty()) {
+            return Collections.emptyMap();
         }
-        Set<OwnershipClaim> owned = new HashSet<>();
-        for (OwnershipClaim claim : taskGroups) {
-            SlotProfile slotProfile = profiles.get(claim.getLocation());
-            if (slotProfile != null
-                    && worker.equals(slotProfile.getWorker())
-                    && claim.getSequence() != null
-                    && claim.getSequence().equals(slotProfile.getSequence())) {
-                owned.add(claim);
+        for (SubPlan pipeline : physicalPlan.getPipelineList()) {
+            if (pipeline.getPipelineId() == pipelineId) {
+                Map<TaskGroupLocation, PhysicalVertex> byGroup = new HashMap<>();
+                vertices(pipeline)
+                        .forEach(vertex -> byGroup.put(vertex.getTaskGroupLocation(), vertex));
+                return TaskGroupOwnershipChecker.checkPipeline(
+                        slots, byGroup, claims, worker, member);
             }
         }
-        return owned;
+        return Collections.emptyMap();
     }
 
     public synchronized void cancelJob() {
@@ -1410,50 +1410,72 @@ public class JobMaster {
         }
     }
 
-    /** Execute savePoint, which will cause the job to end. */
-    public CompletableFuture<Boolean> savePoint() {
-        LOGGER.info(
-                String.format(
-                        "Begin do save point for Job %s (%s) ",
-                        jobImmutableInformation.getJobConfig().getName(),
-                        jobImmutableInformation.getJobId()));
-        return CompletableFuture.supplyAsync(
-                () -> {
-                    boolean savepointCompleted = false;
-                    SavepointCompletionResult savepointCompletionResult = null;
-                    try {
-                        physicalPlan.savepointJob();
-                        PassiveCompletableFuture<CheckpointCoordinatorState>[]
-                                passiveCompletableFutures =
-                                        checkpointManager.triggerSavePointsAndWaitComplete();
-                        savepointCompletionResult =
-                                waitSavepointCompleted(passiveCompletableFutures);
-                        savepointCompleted = savepointCompletionResult.isCompleted();
-                        Optional<Exception> failureException =
-                                getSavepointFailureException(savepointCompletionResult);
-                        if (failureException.isPresent()) {
-                            throw new SeaTunnelEngineException(failureException.get());
-                        }
-                        return savepointCompleted;
-                    } finally {
-                        if (!savepointCompleted) {
-                            if (isSavepointStartPreconditionFailure(savepointCompletionResult)) {
-                                LOGGER.info(
-                                        String.format(
-                                                "Savepoint for Job %s (%s) could not start because the checkpoint coordinator is not ready; restore job status to RUNNING for retry.",
-                                                jobImmutableInformation.getJobConfig().getName(),
-                                                jobImmutableInformation.getJobId()));
-                                restoreRunningAfterSavepointStartFailure();
-                            } else {
-                                // At least one pipeline failed its final checkpoint. Some other
-                                // pipelines may already have completed the savepoint and stopped,
-                                // so the job must leave DOING_SAVEPOINT through a deterministic
-                                // stop path instead of being reported as RUNNING.
-                                physicalPlan.savepointFailed();
-                            }
-                        }
-                    }
-                });
+    public boolean isSavepointOwner() {
+        return isRunning && checkpointManager.isCurrentMaster() && ownsRegistration();
+    }
+
+    public boolean isSavepointInProgress() {
+        return physicalPlan.blocksPipelineRetry();
+    }
+
+    /** Concurrent process clients share the fan-out but cannot cancel its owner. */
+    public synchronized CompletableFuture<Boolean> savePoint() {
+        if (!checkpointManager.hasProcessPipeline()) {
+            return CompletableFuture.supplyAsync(() -> executeSavepoint(null));
+        }
+        if (savepointInFlight == null || savepointInFlight.isDone()) {
+            UUID request = UUID.randomUUID();
+            savepointInFlight = CompletableFuture.supplyAsync(() -> executeSavepoint(request));
+        }
+        return savepointInFlight.thenApply(success -> success);
+    }
+
+    private boolean executeSavepoint(UUID request) {
+        LOGGER.info("Begin savepoint for job " + jobImmutableInformation.getJobId());
+        if (request != null) {
+            physicalPlan.prepareSavepoint(request);
+            physicalPlan.issueSavepoint(request);
+        } else {
+            physicalPlan.savepointJob();
+        }
+        SavepointCompletionResult result = null;
+        try {
+            if (request != null && !isSavepointOwner()) {
+                return false;
+            }
+            PassiveCompletableFuture<CheckpointCoordinatorState>[] responses =
+                    checkpointManager.triggerSavePointsAndWaitComplete();
+            result = waitSavepointCompleted(responses);
+            if (request != null && responses.length != physicalPlan.getPipelineList().size()) {
+                result = null;
+                throw new SeaTunnelEngineException("Incomplete savepoint response set");
+            }
+        } finally {
+            if (result == null) {
+                if (request == null) {
+                    physicalPlan.savepointFailed();
+                } else if (isSavepointOwner()) {
+                    physicalPlan.resolveSavepoint(request, false, false);
+                }
+            }
+        }
+        boolean completed = result.isCompleted();
+        boolean rejected = isSavepointStartPreconditionFailure(result);
+        if (request != null) {
+            completed = physicalPlan.resolveSavepoint(request, completed, rejected);
+        } else if (!completed) {
+            if (rejected) {
+                restoreRunningAfterSavepointStartFailure();
+            } else {
+                physicalPlan.savepointFailed();
+            }
+        }
+        getSavepointFailureException(result)
+                .ifPresent(
+                        failure -> {
+                            throw new SeaTunnelEngineException(failure);
+                        });
+        return completed;
     }
 
     private Optional<Exception> getSavepointFailureException(
@@ -1493,7 +1515,7 @@ public class JobMaster {
                     e);
         }
 
-        boolean savepointCompleted = true;
+        boolean savepointCompleted = passiveCompletableFutures.length > 0;
         boolean anyPipelineSuspended = false;
         List<Exception> exceptions = new ArrayList<>();
         for (PassiveCompletableFuture<CheckpointCoordinatorState> future :
@@ -1504,6 +1526,8 @@ public class JobMaster {
                         || state.getCheckpointCoordinatorStatus()
                                 != CheckpointCoordinatorStatus.SUSPEND) {
                     savepointCompleted = false;
+                    exceptions.add(
+                            new SeaTunnelEngineException("Pipeline did not suspend for savepoint"));
                 } else {
                     anyPipelineSuspended = true;
                 }
@@ -1613,16 +1637,17 @@ public class JobMaster {
         }
     }
 
-    public SlotProfile getOwnedSlotProfiles(@NonNull TaskGroupLocation taskGroupLocation) {
-        Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
-                ownedSlotProfilesIMap.get(
-                        new PipelineLocation(
-                                taskGroupLocation.getJobId(), taskGroupLocation.getPipelineId()));
-        if (taskGroupLocationSlotProfileMap == null) {
-            return null;
-        }
+    /**
+     * Read one pipeline for a deployment or recovery pass. Callbacks must fetch current ownership.
+     */
+    public Map<TaskGroupLocation, SlotProfile> getPipelineSlots(
+            @NonNull PipelineLocation pipeline) {
+        Map<TaskGroupLocation, SlotProfile> slots = ownedSlotProfilesIMap.get(pipeline);
+        return slots == null ? Collections.emptyMap() : slots;
+    }
 
-        return taskGroupLocationSlotProfileMap.get(taskGroupLocation);
+    public SlotProfile getOwnedSlotProfiles(@NonNull TaskGroupLocation taskGroupLocation) {
+        return getPipelineSlots(taskGroupLocation.getPipelineLocation()).get(taskGroupLocation);
     }
 
     public ExecutorService getExecutorService() {

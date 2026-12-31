@@ -41,6 +41,7 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
@@ -52,6 +53,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.operation.PrintMessageOperation;
 import org.apache.seatunnel.engine.server.operation.ReturnRetryTimesOperation;
@@ -73,6 +76,7 @@ import org.mockito.Mockito;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.serialization.Data;
+import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.exception.RetryableHazelcastException;
@@ -93,6 +97,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -493,6 +498,95 @@ public class CoordinatorServiceTest {
         } finally {
             activationPool.shutdownNow();
             shutdownCoordinatorIfRunning(coordinatorService);
+        }
+    }
+
+    @Test
+    void departureAtReusedAddressOnlyFailsTheOriginalMemberAndDeployment() throws Exception {
+        CoordinatorService coordinator =
+                newMockCoordinatorService(Mockito.mock(SeaTunnelServer.class));
+        try {
+            JobMaster master = Mockito.mock(JobMaster.class);
+            PhysicalPlan plan = Mockito.mock(PhysicalPlan.class);
+            SubPlan pipeline = Mockito.mock(SubPlan.class);
+            PhysicalVertex vertex = Mockito.mock(PhysicalVertex.class);
+            TaskGroupLocation group = new TaskGroupLocation(42L, 1, 2L);
+            Address address = new Address("127.0.0.1", 5802);
+            UUID current = UUID.randomUUID();
+            SlotProfile slot =
+                    new SlotProfile(
+                            address,
+                            1,
+                            null,
+                            SlotProfile.allocationSequence("grant", current.toString()));
+            Mockito.when(master.getPhysicalPlan()).thenReturn(plan);
+            Mockito.when(plan.getPipelineList()).thenReturn(List.of(pipeline));
+            Mockito.when(pipeline.getPhysicalVertexList()).thenReturn(List.of(vertex));
+            Mockito.when(vertex.getTaskGroupLocation()).thenReturn(group);
+            Mockito.when(vertex.getExecutionState()).thenReturn(ExecutionState.RUNNING);
+            Mockito.when(vertex.currentDeploymentId()).thenReturn(91L);
+            Mockito.when(master.getOwnedSlotProfiles(group)).thenReturn(slot);
+            getRunningJobMasterMap(coordinator).put(group.getJobId(), master);
+            MembershipServiceEvent departure =
+                    Mockito.mock(MembershipServiceEvent.class, Mockito.RETURNS_DEEP_STUBS);
+            Mockito.when(departure.getMember().getAddress()).thenReturn(address);
+            Mockito.when(departure.getMember().getUuid()).thenReturn(UUID.randomUUID());
+            coordinator.failedTaskOnMemberRemoved(departure);
+            Mockito.verify(vertex, Mockito.never()).updateStateByExecutionService(Mockito.any());
+            Mockito.when(departure.getMember().getUuid()).thenReturn(current);
+            coordinator.failedTaskOnMemberRemoved(departure);
+            Mockito.verify(vertex)
+                    .updateStateByExecutionService(
+                            Mockito.argThat(
+                                    state ->
+                                            state.getExecutionState() == ExecutionState.FAILED
+                                                    && Long.valueOf(91L)
+                                                            .equals(state.getExecutionId())));
+        } finally {
+            getRunningJobMasterMap(coordinator).clear();
+            coordinator.shutdown();
+        }
+    }
+
+    @Test
+    void ownershipBatchCannotCrossAnActivationAtTheSameAddress() throws Exception {
+        NodeEngineImpl node = Mockito.mock(NodeEngineImpl.class, Mockito.RETURNS_DEEP_STUBS);
+        CoordinatorService coordinator =
+                newMockCoordinatorService(
+                        Mockito.mock(SeaTunnelServer.class),
+                        new EngineConfig(),
+                        node,
+                        new ResourceManagerFactory());
+        try {
+            Address address = new Address("127.0.0.1", 5801);
+            UUID member = UUID.randomUUID();
+            Mockito.when(node.getMasterAddress()).thenReturn(address);
+            Mockito.when(node.getThisAddress()).thenReturn(address);
+            Mockito.when(node.getClusterService().getMember(address).getUuid()).thenReturn(member);
+            OwnershipClaim first =
+                    new OwnershipClaim(new TaskGroupLocation(42L, 1, 1L), "slot", 1L, false);
+            List<OwnershipClaim> batch = List.of(first, first.forCallback());
+            JobMaster master = Mockito.mock(JobMaster.class);
+            getRunningJobMasterMap(coordinator).put(42L, master);
+            Mockito.when(master.checkTaskGroupOwnership(1, batch, address, member))
+                    .thenAnswer(
+                            call -> {
+                                getPendingJobScheduleEpoch(coordinator).incrementAndGet();
+                                return Map.of(first, OwnershipStatus.OWNED);
+                            });
+            byte[] retry = {OwnershipStatus.RETRYABLE, OwnershipStatus.RETRYABLE};
+            Assertions.assertArrayEquals(
+                    retry, coordinator.checkTaskGroupOwnership(address, member, batch));
+            ReflectionUtils.setField(coordinator, "isActive", true);
+            Assertions.assertArrayEquals(
+                    new byte[2],
+                    coordinator.checkTaskGroupOwnership(address, UUID.randomUUID(), batch));
+            Assertions.assertArrayEquals(
+                    retry, coordinator.checkTaskGroupOwnership(address, member, batch));
+            Mockito.verify(master).checkTaskGroupOwnership(1, batch, address, member);
+        } finally {
+            getRunningJobMasterMap(coordinator).clear();
+            shutdownCoordinatorIfRunning(coordinator);
         }
     }
 

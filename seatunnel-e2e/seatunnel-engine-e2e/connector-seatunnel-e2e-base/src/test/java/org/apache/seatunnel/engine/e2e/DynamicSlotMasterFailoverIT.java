@@ -42,6 +42,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.checkpoint.handover.FinalCheckpointStatus;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -82,6 +83,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -171,6 +173,21 @@ public class DynamicSlotMasterFailoverIT {
 
     @Test
     public void finalCheckpointSurvivesDelayedProcessReports(@TempDir Path dir) throws Exception {
+        verifyFinalCheckpoint(dir, FailoverPoint.FINAL_REPORTS);
+    }
+
+    @Test
+    void confirmedCheckpointDoesNotReplayAfterWorkerLoss(@TempDir Path dir) throws Exception {
+        verifyFinalCheckpoint(dir, FailoverPoint.FINAL_WORKER_LOSS);
+    }
+
+    @Test
+    void confirmedCheckpointSurvivesChildLossBeforeTerminalReports(@TempDir Path dir)
+            throws Exception {
+        verifyFinalCheckpoint(dir, FailoverPoint.FINAL_CHILD_LOSS);
+    }
+
+    private void verifyFinalCheckpoint(Path dir, FailoverPoint point) throws Exception {
         Path batch = dir.resolve("batch.conf");
         Path probe = dir.resolve("transactions.log");
         List<Integer> ids = IntStream.range(0, 30).boxed().collect(Collectors.toList());
@@ -187,7 +204,7 @@ public class DynamicSlotMasterFailoverIT {
                         .replace(
                                 "log.print.data = false",
                                 "probe_file = \"" + probe.toUri().getPath() + "\""));
-        verifyFailover(true, FailoverPoint.FINAL_REPORTS, batch);
+        verifyFailover(true, point, batch);
         List<Event> events = CheckpointIsolationProbeLog.read(probe);
         Assertions.assertEquals(
                 1, events.stream().filter(e -> e.is(CheckpointIsolationProbeLog.WRITER)).count());
@@ -212,9 +229,13 @@ public class DynamicSlotMasterFailoverIT {
     private enum FailoverPoint {
         RUNNING,
         STARTING_THREAD,
+        SAVEPOINT_ISSUED,
+        SAVEPOINT_CONFIRMED,
         SLOT_RELEASE_TIMEOUT,
         CANCELING,
-        FINAL_REPORTS
+        FINAL_REPORTS,
+        FINAL_WORKER_LOSS,
+        FINAL_CHILD_LOSS
     }
 
     @Test
@@ -225,6 +246,16 @@ public class DynamicSlotMasterFailoverIT {
     @Test
     void resumedCancellationReleasesProcessSlots() throws Exception {
         verifyFailover(true, FailoverPoint.CANCELING, null);
+    }
+
+    @Test
+    void confirmedProcessSavepointSurvivesMasterFailover() throws Exception {
+        verifyFailover(true, FailoverPoint.SAVEPOINT_CONFIRMED, null);
+    }
+
+    @Test
+    void unconfirmedProcessSavepointDoesNotResume() throws Exception {
+        verifyFailover(true, FailoverPoint.SAVEPOINT_ISSUED, null);
     }
 
     private void verifyFailover(boolean process, FailoverPoint point, Path batch) throws Exception {
@@ -266,7 +297,9 @@ public class DynamicSlotMasterFailoverIT {
             awaitWorkerRegistered(activeMaster);
             TaskExecutionService tasks = workerServer.getTaskExecutionService();
             Assertions.assertEquals(process, workerServer instanceof SeaTunnelProcessWorker);
-            if (point == FailoverPoint.FINAL_REPORTS) {
+            if (batch != null
+                    || point == FailoverPoint.SAVEPOINT_CONFIRMED
+                    || point == FailoverPoint.SAVEPOINT_ISSUED) {
                 holdTerminalReports(workerServer, held, release);
             } else if (point == FailoverPoint.STARTING_THREAD) {
                 holdInitialRestores(workerServer, restores, release);
@@ -286,8 +319,36 @@ public class DynamicSlotMasterFailoverIT {
                                     jobFile, jobConfig, newSeaTunnelConfig(testClusterName))
                             .execute();
             long jobId = jobProxy.getJobId();
-            if (point == FailoverPoint.FINAL_REPORTS) {
-                awaitFinalHandover(activeMaster, standbyMaster, jobProxy, tasks, held, release);
+            if (batch != null) {
+                awaitFinalHandover(
+                        activeMaster,
+                        standbyMaster,
+                        jobProxy,
+                        tasks,
+                        held,
+                        point == FailoverPoint.FINAL_CHILD_LOSS
+                                ? batch.resolveSibling("transactions.log")
+                                : null);
+                if (point == FailoverPoint.FINAL_WORKER_LOSS) {
+                    // The promoted master has confirmed the commit, but the receipts only exist on
+                    // the worker.
+                    JobMaster promoted =
+                            getServer(standbyMaster).getCoordinatorService().getJobMaster(jobId);
+                    workerNode.shutdown();
+                    awaitJobStatus(jobProxy, JobStatus.FAILED);
+                    Assertions.assertEquals(
+                            0,
+                            promoted.getPhysicalPlan()
+                                    .getPipelineList()
+                                    .get(0)
+                                    .getPipelineRestoreNum());
+                    awaitNoOwnershipRecord(standbyMaster, jobId);
+                    awaitJobMasterReleased(standbyMaster, jobId);
+                    return;
+                }
+                release.countDown();
+                awaitJobStatus(jobProxy, JobStatus.FINISHED);
+                Assertions.assertEquals(EXPECTED_TASK_GROUP_SLOTS, held.size(), held::toString);
                 awaitNoAssignedSlots(workerServer);
                 awaitNoOwnershipRecord(workerNode, jobId);
                 awaitJobMasterReleased(standbyMaster, jobId);
@@ -349,6 +410,21 @@ public class DynamicSlotMasterFailoverIT {
             Map<TaskGroupLocation, SlotProfile> published =
                     assertOwnedSlots(workerNode, workerServer, jobId, slotsBeforeFailover);
             log.warn("Job {} owns dynamic slots {} before failover", jobId, slotsBeforeFailover);
+
+            if (point == FailoverPoint.SAVEPOINT_CONFIRMED
+                    || point == FailoverPoint.SAVEPOINT_ISSUED) {
+                awaitSavepointHandover(
+                        activeMaster,
+                        standbyMaster,
+                        jobProxy,
+                        held,
+                        release,
+                        point == FailoverPoint.SAVEPOINT_CONFIRMED);
+                awaitNoAssignedSlots(workerServer);
+                awaitNoOwnershipRecord(workerNode, jobId);
+                awaitJobMasterReleased(standbyMaster, jobId);
+                return;
+            }
 
             if (point == FailoverPoint.CANCELING) {
                 // Freeze the exact crash boundary after persisting user intent and before the
@@ -416,13 +492,22 @@ public class DynamicSlotMasterFailoverIT {
                 Map.Entry<TaskGroupLocation, SlotProfile> live =
                         published.entrySet().iterator().next();
                 OwnershipClaim claim =
-                        new OwnershipClaim(live.getKey(), live.getValue().getSequence());
+                        new OwnershipClaim(
+                                live.getKey(),
+                                live.getValue().getSequence(),
+                                (Long)
+                                        workerNode
+                                                .getMap(Constant.IMAP_RUNNING_JOB_STATE)
+                                                .get(PhysicalVertex.executionIdKey(live.getKey())),
+                                false);
                 Assertions.assertEquals(
                         OwnershipStatus.RETRYABLE,
                         getServer(standbyMaster)
                                 .getCoordinatorService()
                                 .checkTaskGroupOwnership(
-                                        live.getValue().getWorker(), List.of(claim))[0],
+                                        live.getValue().getWorker(),
+                                        workerNode.getCluster().getLocalMember().getUuid(),
+                                        List.of(claim))[0],
                         "A release timeout must not revoke a running task's lease");
                 fault.acknowledge.complete(null);
             }
@@ -584,7 +669,9 @@ public class DynamicSlotMasterFailoverIT {
                                 Assertions.assertTrue(
                                         release.await(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
                             }
-                            tasks.notifyTaskStatusToMaster(call.getArgument(0), state);
+                            if (worker.getNodeEngine().isRunning()) {
+                                tasks.notifyTaskStatusToMaster(call.getArgument(0), state);
+                            }
                             return null;
                         })
                 .when(relay)
@@ -602,13 +689,58 @@ public class DynamicSlotMasterFailoverIT {
         return relay;
     }
 
+    /** Both cases store the same real pipeline snapshot. Only one confirms the whole request. */
+    private static void awaitSavepointHandover(
+            HazelcastInstanceImpl active,
+            HazelcastInstanceImpl standby,
+            ClientJobProxy job,
+            Queue<TaskExecutionState> held,
+            CountDownLatch release,
+            boolean confirmed)
+            throws Exception {
+        long id = job.getJobId();
+        JobMaster owner = getServer(active).getCoordinatorService().getJobMaster(id);
+        if (confirmed) {
+            Assertions.assertTrue(owner.savePoint().get(60, TimeUnit.SECONDS));
+        } else {
+            // Stop exactly between the last pipeline's SUSPEND and the job-level decision.
+            UUID request = UUID.randomUUID();
+            owner.getPhysicalPlan().prepareSavepoint(request);
+            owner.getPhysicalPlan().issueSavepoint(request);
+            var responses = owner.getCheckpointManager().triggerSavePointsAndWaitComplete();
+            Assertions.assertEquals(1, responses.length);
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.SUSPEND,
+                    responses[0].get(60, TimeUnit.SECONDS).getCheckpointCoordinatorStatus());
+        }
+        Awaitility.await()
+                .atMost(60, TimeUnit.SECONDS)
+                .until(() -> held.size() == EXPECTED_TASK_GROUP_SLOTS);
+        Assertions.assertEquals(JobStatus.DOING_SAVEPOINT, job.getJobStatus());
+        active.shutdown();
+        awaitCoordinatorActive(standby, 60);
+        Awaitility.await()
+                .atMost(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .ignoreExceptions()
+                .until(
+                        () -> {
+                            JobMaster next =
+                                    getServer(standby).getCoordinatorService().getJobMaster(id);
+                            return next != null && next.isSavepointInProgress()
+                                    || (!confirmed && job.getJobStatus() == JobStatus.FAILED);
+                        });
+        release.countDown();
+        awaitJobStatus(job, confirmed ? JobStatus.SAVEPOINT_DONE : JobStatus.FAILED);
+        Assertions.assertEquals(EXPECTED_TASK_GROUP_SLOTS, held.size(), held::toString);
+    }
+
     private static void awaitFinalHandover(
             HazelcastInstanceImpl active,
             HazelcastInstanceImpl standby,
             ClientJobProxy job,
             TaskExecutionService tasks,
             Queue<TaskExecutionState> held,
-            CountDownLatch release)
+            Path killWriterFromProbe)
             throws Exception {
         long id = job.getJobId();
         Awaitility.await()
@@ -636,6 +768,24 @@ public class DynamicSlotMasterFailoverIT {
                         .finalCheckpointStore()
                         .get(pipeline)
                         .getStatus());
+        if (killWriterFromProbe != null) {
+            // The worker, unlike its child JVM, must retain these unacknowledged receipts.
+            String writer =
+                    CheckpointIsolationProbeLog.read(killWriterFromProbe).stream()
+                            .filter(e -> e.is(CheckpointIsolationProbeLog.WRITER))
+                            .findFirst()
+                            .orElseThrow()
+                            .getDetail();
+            long pid = Long.parseLong(writer.split(" pid=")[1].split(" ")[0]);
+            ProcessHandle child =
+                    ProcessHandle.current()
+                            .children()
+                            .filter(process -> process.pid() == pid)
+                            .findFirst()
+                            .orElseThrow();
+            Assertions.assertTrue(child.destroyForcibly());
+            child.onExit().get(15, TimeUnit.SECONDS);
+        }
         active.shutdown();
         awaitCoordinatorActive(standby, 60);
         Awaitility.await()
@@ -653,10 +803,6 @@ public class DynamicSlotMasterFailoverIT {
         original.forEach(
                 (group, execution) ->
                         Assertions.assertEquals(execution, tasks.probeTaskGroup(group)));
-        release.countDown();
-        awaitJobStatus(job, JobStatus.FINISHED);
-        // Retries inside notifyTaskStatusToMaster are legal. A second handoff is not.
-        Assertions.assertEquals(EXPECTED_TASK_GROUP_SLOTS, held.size(), held::toString);
     }
 
     /**
