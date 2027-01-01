@@ -1072,7 +1072,10 @@ public class CheckpointCoordinator {
                                 CheckpointCloseReason.CHECKPOINT_INSIDE_ERROR);
                         return;
                     }
-                    if (coordinatorConfig.isCheckpointEnable()) {
+                    // An explicit savepoint must honor checkpoint.timeout even when periodic
+                    // checkpoints are disabled (e.g. a BATCH job without checkpoint.interval).
+                    if (coordinatorConfig.isCheckpointEnable()
+                            || pendingCheckpoint.getCheckpointType().isSavepoint()) {
                         LOG.debug(
                                 "Start a scheduled task to prevent checkpoint timeouts for barrier {}",
                                 pendingCheckpoint.getInfo());

@@ -27,7 +27,7 @@ In `STREAMING` mode, checkpoints is required, if you do not set it, it will be o
 
 ### checkpoint.timeout
 
-The timeout (in milliseconds) for a checkpoint. If the checkpoint is not completed before the timeout, the job will fail. In Zeta, the default value is 30000 milliseconds.
+The timeout (in milliseconds) for a checkpoint. If the checkpoint is not completed before the timeout, the job will fail. In Zeta, the default value is 30000 milliseconds. This timeout also applies to manually triggered savepoints, including BATCH jobs where periodic checkpointing is disabled by omitting `checkpoint.interval`.
 
 ### min-pause
 
