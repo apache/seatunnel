@@ -415,6 +415,79 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    void testBlockedJobCleanupDoesNotDelayPeerJobCleanup() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long blockedJobId = System.currentTimeMillis();
+        long peerJobId = blockedJobId + 1;
+        long cleanupDelayMillis = 2_000L;
+
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Object, Long[]> runningJobStateTimestampsIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        IMap<Long, JobCleanupRecord> pendingJobCleanupIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+
+        runningJobStateIMap.put(blockedJobId, JobStatus.FINISHED);
+        runningJobStateIMap.put(peerJobId, JobStatus.FINISHED);
+        runningJobStateTimestampsIMap.put(blockedJobId, new Long[JobStatus.values().length]);
+        runningJobStateTimestampsIMap.put(peerJobId, new Long[JobStatus.values().length]);
+
+        long now = System.currentTimeMillis();
+        // The blocked job is already due; the peer becomes due one cleanup delay later, which
+        // gives the blocked cleanup a head start to park inside its state-map removal.
+        JobCleanupRecord blockedRecord =
+                new JobCleanupRecord(
+                        100L,
+                        JobStatus.FINISHED,
+                        stateKeys(blockedJobId),
+                        stateKeys(blockedJobId),
+                        now - cleanupDelayMillis);
+        JobCleanupRecord peerRecord =
+                new JobCleanupRecord(
+                        100L, JobStatus.FINISHED, stateKeys(peerJobId), stateKeys(peerJobId), now);
+        pendingJobCleanupIMap.put(blockedJobId, blockedRecord);
+        pendingJobCleanupIMap.put(peerJobId, peerRecord);
+
+        server.getSeaTunnelConfig()
+                .getEngineConfig()
+                .setStateCleanupDelayMillis(cleanupDelayMillis);
+        // Holding the blocked job's state key makes its synchronous state-map removal wait,
+        // simulating a slow state-store operation for that job only.
+        Assertions.assertTrue(runningJobStateIMap.tryLock(blockedJobId, 5, TimeUnit.SECONDS));
+        try {
+            coordinatorService.schedulePendingJobCleanup(blockedJobId, blockedRecord);
+            coordinatorService.schedulePendingJobCleanup(peerJobId, peerRecord);
+
+            // The peer cleanup must complete while the blocked job's key is still held.
+            await().atMost(15, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertFalse(
+                                        pendingJobCleanupIMap.containsKey(peerJobId));
+                                Assertions.assertFalse(runningJobStateIMap.containsKey(peerJobId));
+                                Assertions.assertFalse(
+                                        runningJobStateTimestampsIMap.containsKey(peerJobId));
+                            });
+            Assertions.assertTrue(
+                    pendingJobCleanupIMap.containsKey(blockedJobId),
+                    "blocked job cleanup should still be pending while its key is held");
+        } finally {
+            runningJobStateIMap.unlock(blockedJobId);
+            server.getSeaTunnelConfig().getEngineConfig().setStateCleanupDelayMillis(0L);
+        }
+
+        await().atMost(15, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertFalse(pendingJobCleanupIMap.containsKey(blockedJobId));
+                            Assertions.assertFalse(runningJobStateIMap.containsKey(blockedJobId));
+                            Assertions.assertFalse(
+                                    runningJobStateTimestampsIMap.containsKey(blockedJobId));
+                        });
+    }
+
+    @Test
     @DisabledOnOs(OS.WINDOWS)
     void testTerminalZombieJobWithoutCleanupRecordPersistsHistoryAndRemovesState()
             throws Exception {
