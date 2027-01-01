@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.benchmark;
 
+import org.apache.seatunnel.benchmark.ipc.IpcBenchmarkFixture.ForwardFixture;
 import org.apache.seatunnel.benchmark.ipc.IpcBenchmarkFixture.IdleFixture;
 import org.apache.seatunnel.benchmark.ipc.IpcBenchmarkFixture.RoundTripFixture;
 import org.apache.seatunnel.benchmark.ipc.IpcBenchmarkFixture.UploadFixture;
@@ -73,6 +74,14 @@ public class IpcBenchmark extends BenchmarkBase {
     /** Measures a data frame and its checksum receipt, including transfers across segments. */
     @Benchmark
     public long roundTrip(RoundTripFixture fixture) throws Exception {
+        return fixture.execute();
+    }
+
+    /**
+     * Includes replacing a message prefix, forwarding the retained body and verifying the receipt.
+     */
+    @Benchmark
+    public long forward(ForwardFixture fixture) throws Exception {
         return fixture.execute();
     }
 

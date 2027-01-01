@@ -23,8 +23,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.SequenceInputStream;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.Enumeration;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 
@@ -34,76 +34,270 @@ import java.util.Objects;
  * aliases. The value can be shared across writes or retained for asynchronous work. Its storage is
  * reclaimed by the JVM when the last reference is dropped.
  *
+ * <p>Segments describe local storage. The wire carries one sequence of bytes, so applications that
+ * need field boundaries must encode their own lengths. A receiver can replace a prefix with {@link
+ * #compose} and {@link #slice} without assembling a contiguous message.
+ *
  * <p>Use a regular {@link OutboundFrame.PayloadWriter} for mutable or pooled scratch storage. Local
  * admission never grants permission to overwrite a transferred array.
  */
 public final class IpcPayload implements OutboundFrame.PayloadWriter {
-    private final List<byte[]> segments;
+    private static final IpcPayload EMPTY = takeOwnership(new byte[0]);
+
+    // Most messages fit one array. Avoid allocating a segment table for each such frame.
+    private final byte[] single;
+    private final byte[][] segments;
+    // An offset into each backing array is needed only for views of partial arrays.
+    private final int[] offsets;
+    // Exclusive logical ends. Regular decoder pages use arithmetic and need no index.
+    private final int[] ends;
     private final int length;
 
-    private IpcPayload(List<byte[]> segments) {
+    private IpcPayload(byte[] bytes) {
+        this.single = bytes;
+        this.length = bytes.length;
+        this.segments = null;
+        this.offsets = null;
+        this.ends = null;
+    }
+
+    private IpcPayload(byte[][] segments, int[] offsets, int[] ends) {
+        this.single = null;
         this.segments = segments;
-        int size = segments.get(0).length;
-        int last = segments.size() - 1;
-        for (int i = 0; i < last; i++) {
-            if (segments.get(i).length != size || size == 0) {
-                throw new IllegalArgumentException("Only the final IPC segment may be short");
-            }
-        }
-        int tail = segments.get(last).length;
-        if (tail > size || (last > 0 && tail == 0)) {
-            throw new IllegalArgumentException("Invalid final IPC segment");
-        }
-        length = Math.addExact(Math.multiplyExact(last, size), tail);
+        this.offsets = offsets;
+        this.ends = ends;
+        int last = segments.length - 1;
+        this.length =
+                ends == null
+                        ? Math.addExact(
+                                Math.multiplyExact(last, segments[0].length), segments[last].length)
+                        : ends[last];
     }
 
     /** Transfer a complete array without copying it. The array may be empty. */
     public static IpcPayload takeOwnership(byte[] bytes) {
-        return new IpcPayload(List.of(bytes));
+        return new IpcPayload(bytes);
     }
 
     /**
-     * Transfer full segments followed by an optional short final segment. Only the list of
-     * references is copied. The decoder can deliver or forward these bytes without coalescing.
+     * Transfer a nonempty list of arrays of any size in order. Only the references are copied.
+     * Empty arrays contribute no bytes and an empty payload has one empty segment.
      */
     public static IpcPayload takeOwnership(List<byte[]> segments) {
         if (segments.isEmpty()) {
             throw new IllegalArgumentException("Missing IPC segments");
         }
-        return new IpcPayload(List.copyOf(segments));
+        if (segments.size() == 1) {
+            return takeOwnership(segments.get(0));
+        }
+        return fromArrays(segments.toArray(new byte[0][]));
     }
 
+    /** Received pages have a fixed width except for an optional short tail. */
+    private static IpcPayload fromArrays(byte[][] arrays) {
+        int last = arrays.length - 1;
+        int width = arrays[0].length;
+        int tail = arrays[last].length;
+        boolean regular = tail > 0 && tail <= width;
+        for (int i = 1; regular && i < last; i++) {
+            regular = arrays[i].length == width;
+        }
+        if (regular) {
+            return new IpcPayload(arrays, null, null);
+        }
+
+        // Compact empty segments while building the index for irregular arrays.
+        int[] ends = new int[arrays.length];
+        int count = 0;
+        int size = 0;
+        for (byte[] bytes : arrays) {
+            if (bytes.length > 0) {
+                size = Math.addExact(size, bytes.length);
+                arrays[count] = bytes;
+                ends[count++] = size;
+            }
+        }
+        if (count == 0) {
+            return EMPTY;
+        }
+        if (count == 1) {
+            return takeOwnership(arrays[0]);
+        }
+        if (count != arrays.length) {
+            arrays = Arrays.copyOf(arrays, count);
+            ends = Arrays.copyOf(ends, count);
+        }
+        return new IpcPayload(arrays, null, ends);
+    }
+
+    /**
+     * Concatenate immutable payloads without copying their bytes. Flatten the segment references so
+     * repeated forwarding never builds a chain of parent payloads. Inputs remain reusable.
+     */
+    public static IpcPayload compose(IpcPayload... parts) {
+        int count = 0;
+        int nonempty = 0;
+        boolean hasViews = false;
+        IpcPayload only = EMPTY;
+        for (IpcPayload part : parts) {
+            if (part.length != 0) {
+                nonempty++;
+                count = Math.addExact(count, part.segmentCount());
+                hasViews |= part.offsets != null;
+                only = part;
+            }
+        }
+        if (nonempty < 2) {
+            return only;
+        }
+        byte[][] arrays = new byte[count][];
+        int[] offsets = hasViews ? new int[count] : null;
+        int[] ends = hasViews ? new int[count] : null;
+        int index = 0;
+        int position = 0;
+        for (IpcPayload part : parts) {
+            if (part.length == 0) {
+                continue;
+            }
+            int size = part.segmentCount();
+            if (part.single != null) {
+                arrays[index] = part.single;
+            } else {
+                System.arraycopy(part.segments, 0, arrays, index, size);
+            }
+            if (part.offsets != null) {
+                System.arraycopy(part.offsets, 0, offsets, index, size);
+            }
+            if (hasViews) {
+                for (int i = 0; i < size; i++) {
+                    position = Math.addExact(position, part.segmentLength(i));
+                    ends[index + i] = position;
+                }
+            }
+            index += size;
+        }
+        return hasViews ? new IpcPayload(arrays, offsets, ends) : fromArrays(arrays);
+    }
+
+    /**
+     * Retain a logical byte range independently of this payload. Share complete arrays and large
+     * views. When a boundary would keep less than half of its backing array, copy just that range.
+     * This bounds retained array bytes to twice the slice length, even for a slice of a slice.
+     *
+     * @param offset first byte in the payload
+     * @param length number of bytes to retain
+     */
+    public IpcPayload slice(int offset, int length) {
+        Objects.checkFromIndexSize(offset, length, this.length);
+        if (length == 0) {
+            return EMPTY;
+        }
+        if (length == this.length) {
+            return this;
+        }
+        if (single != null && length < single.length - length) {
+            return takeOwnership(Arrays.copyOfRange(single, offset, offset + length));
+        }
+        int first = locate(offset);
+        int count = locate(offset + length - 1) - first + 1;
+        byte[][] arrays = new byte[count][];
+        int[] offsets = new int[count];
+        int[] ends = new int[count];
+        int skip = offset - start(first);
+        int retained = 0;
+        for (int i = 0; i < count; i++) {
+            int index = first + i;
+            byte[] bytes = array(index);
+            int from = arrayOffset(index) + skip;
+            int size = Math.min(segmentLength(index) - skip, length - retained);
+            if (size < bytes.length - size) {
+                arrays[i] = Arrays.copyOfRange(bytes, from, from + size);
+            } else {
+                arrays[i] = bytes;
+                offsets[i] = from;
+            }
+            retained += size;
+            ends[i] = retained;
+            skip = 0;
+        }
+        return new IpcPayload(arrays, offsets, ends);
+    }
+
+    private int locate(int offset) {
+        if (single != null) {
+            return 0;
+        }
+        if (ends == null) {
+            return offset / segments[0].length;
+        }
+        // Find the first segment whose exclusive end is greater than the requested offset.
+        int index = Arrays.binarySearch(ends, offset + 1);
+        return index >= 0 ? index : -index - 1;
+    }
+
+    private int start(int index) {
+        if (index == 0) {
+            return 0;
+        }
+        return ends == null ? index * segments[0].length : ends[index - 1];
+    }
+
+    private byte[] array(int index) {
+        return single == null ? segments[index] : single;
+    }
+
+    private int arrayOffset(int index) {
+        return offsets == null ? 0 : offsets[index];
+    }
+
+    private int segmentLength(int index) {
+        return ends == null ? array(index).length : ends[index] - start(index);
+    }
+
+    /** Total logical byte count used for framing and queue admission. */
     public int length() {
         return length;
     }
 
+    /** Number of local storage segments, independent of the channel's wire segment size. */
     public int segmentCount() {
-        return segments.size();
+        return single != null ? 1 : segments.length;
     }
 
     /** A fresh read-only cursor. Changing its position cannot affect other readers or writes. */
     public ByteBuffer segment(int index) {
-        return ByteBuffer.wrap(segments.get(index)).asReadOnlyBuffer();
+        Objects.checkIndex(index, segmentCount());
+        ByteBuffer view = ByteBuffer.wrap(array(index));
+        if (offsets != null) {
+            int from = offsets[index];
+            view.position(from).limit(from + segmentLength(index));
+            view = view.slice();
+        }
+        return view.asReadOnlyBuffer();
+    }
+
+    private ByteArrayInputStream segmentStream(int index) {
+        return new ByteArrayInputStream(array(index), arrayOffset(index), segmentLength(index));
     }
 
     InputStream openStream() {
-        if (segments.size() == 1) {
-            return new ByteArrayInputStream(segments.get(0));
+        if (segmentCount() == 1) {
+            return segmentStream(0);
         }
         // A forwarding handler can ignore the stream. Create cursors only as a stream reader
         // reaches each segment, without building a second list of wrappers for the entire frame.
         return new SequenceInputStream(
                 new Enumeration<ByteArrayInputStream>() {
-                    private final Iterator<byte[]> remaining = segments.iterator();
+                    private int index;
 
                     @Override
                     public boolean hasMoreElements() {
-                        return remaining.hasNext();
+                        return index < segments.length;
                     }
 
                     @Override
                     public ByteArrayInputStream nextElement() {
-                        return new ByteArrayInputStream(remaining.next());
+                        return segmentStream(index++);
                     }
                 });
     }
@@ -119,18 +313,21 @@ public final class IpcPayload implements OutboundFrame.PayloadWriter {
      */
     public void writeTo(OutputStream output, int offset, int count) throws IOException {
         Objects.checkFromIndexSize(offset, count, length);
-        if (segments.size() == 1) {
-            output.write(segments.get(0), offset, count);
+        if (count == 0) {
             return;
         }
-        int size = segments.get(0).length;
+        if (single != null) {
+            output.write(single, offset, count);
+            return;
+        }
+        int index = locate(offset);
+        int skip = offset - start(index);
         while (count > 0) {
-            byte[] segment = segments.get(offset / size);
-            int start = offset % size;
-            int chunk = Math.min(count, segment.length - start);
-            output.write(segment, start, chunk);
-            offset += chunk;
+            int chunk = Math.min(count, segmentLength(index) - skip);
+            output.write(segments[index], arrayOffset(index) + skip, chunk);
             count -= chunk;
+            index++;
+            skip = 0;
         }
     }
 }

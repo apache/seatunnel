@@ -213,6 +213,22 @@ java -jar seatunnel-benchmarks/target/benchmarks.jar \
 研究负载的影响时，每轮只改变一个参数。跨版本对比时，选择器、参数、线程数、JDK 和
 JVM 设置应保持一致。
 
+### 跨 JVM 的 IPC 消息转发
+
+`IpcBenchmark.forward` 替换 128 字节的消息前缀，再将正文发给另一个 JVM。
+两组使用相同的输入。普通写入会复制数据，所有权转移组在每次发送时调用
+`IpcPayload.slice` 和 `IpcPayload.compose`，切片与组合的开销计入测量。
+
+```bash
+java -jar seatunnel-benchmarks/target/benchmarks.jar 'IpcBenchmark.forward$' \
+  -p bodyMiB=1,16 -p layout=SINGLE,PAGES,MIXED -p transferOwnership=false,true -prof gc
+```
+
+`SINGLE` 使用单个数组，`PAGES` 按传输分段大小分页，`MIXED` 交替使用 4 KiB 和 12 KiB 的数组。
+切片只在首尾部分用到的字节不足原数组一半时复制这部分内容，避免长期占用大数组。
+在同一种布局下对比 `gc.alloc.rate.norm`，可以看到发送端每次操作分配的内存。
+往返耗时包括管道传输和校验。接收端的内存分配需要单独测量。
+
 ## 性能诊断与对比
 
 ### PR 对比

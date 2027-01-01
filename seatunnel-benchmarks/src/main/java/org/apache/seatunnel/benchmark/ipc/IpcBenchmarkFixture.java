@@ -27,13 +27,16 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Random;
 import java.util.zip.CRC32;
 
 /**
  * Per-scenario inputs for the IPC benchmark. JMH combines the parameters of every state reachable
- * from a benchmark method. Keeping the two sizes on separate states avoids running the idle probe
- * for each payload size or multiplying the round trips by the number of competing transfers.
+ * from a benchmark method. Separate fixtures keep the forwarding layouts and transfer sizes from
+ * multiplying unrelated measurements.
  *
  * <p>Each fixture borrows one thread-scoped context for the entire trial. Only the context opens
  * and closes the connection.
@@ -67,6 +70,88 @@ public final class IpcBenchmarkFixture {
         public long execute() throws Exception {
             long id = context.send(payload.writer);
             return context.expectReceipt(id, payload.checksum);
+        }
+    }
+
+    /** Local storage of the incoming message, independent of the outgoing wire segment size. */
+    public enum Layout {
+        SINGLE,
+        PAGES,
+        MIXED
+    }
+
+    /**
+     * Replace a 128-byte prefix on every send. Both paths use the same prepared input. The timed
+     * operation includes slicing and composition or writing the equivalent bytes into the channel's
+     * staging buffer. The peer verifies all bytes including the replacement prefix.
+     */
+    @State(Scope.Thread)
+    public static class ForwardFixture {
+        private static final int PREFIX = 128;
+
+        @Param({"1", "16"})
+        private int bodyMiB;
+
+        @Param({"SINGLE", "PAGES", "MIXED"})
+        private Layout layout;
+
+        @Param({"false", "true"})
+        private boolean transferOwnership;
+
+        private SeaTunnelIpcEnvironmentContext context;
+        private IpcPayload input;
+        private IpcPayload prefix;
+        private OutboundFrame.PayloadWriter copy;
+        private long checksum;
+
+        @Setup(Level.Trial)
+        public void setUp(SeaTunnelIpcEnvironmentContext context) {
+            this.context = context;
+            int length = Math.multiplyExact(bodyMiB, 1024 * 1024);
+            byte[] message = new byte[Math.addExact(PREFIX, length)];
+            byte[] replacement = new byte[PREFIX];
+            Random random = new Random(42);
+            random.nextBytes(message);
+            random.nextBytes(replacement);
+            CRC32 crc = new CRC32();
+            crc.update(replacement);
+            crc.update(message, PREFIX, length);
+            checksum = crc.getValue();
+            input = prepare(message, context.segmentBytes());
+            prefix = IpcPayload.takeOwnership(replacement);
+            copy =
+                    out -> {
+                        prefix.writeTo(out);
+                        input.writeTo(out, PREFIX, length);
+                    };
+        }
+
+        private IpcPayload prepare(byte[] message, int pageSize) {
+            if (layout == Layout.SINGLE) {
+                return IpcPayload.takeOwnership(message);
+            }
+            List<byte[]> segments = new ArrayList<>();
+            int offset = 0;
+            while (offset < message.length) {
+                int size =
+                        layout == Layout.PAGES
+                                ? pageSize
+                                : (segments.size() % 2 == 0 ? 4096 : 12288);
+                int end = offset + Math.min(size, message.length - offset);
+                segments.add(Arrays.copyOfRange(message, offset, end));
+                offset = end;
+            }
+            return IpcPayload.takeOwnership(segments);
+        }
+
+        /** Include the cost of creating a new composite for each forwarded message. */
+        public long execute() throws Exception {
+            OutboundFrame.PayloadWriter writer =
+                    transferOwnership
+                            ? IpcPayload.compose(
+                                    prefix, input.slice(PREFIX, input.length() - PREFIX))
+                            : copy;
+            return context.expectReceipt(context.send(writer), checksum);
         }
     }
 

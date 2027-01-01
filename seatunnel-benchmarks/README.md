@@ -49,8 +49,10 @@ java -jar seatunnel-benchmarks/target/benchmarks.jar ProtoStuffSerializerBenchma
 
 ### IPC over process pipes
 
-Each JMH thread starts one peer JVM per trial. The peer checksums each payload and sends back
-the frame ID and CRC32. A sample ends only after the sender verifies the receipt.
+The [core suite](../tools/benchmarks/suites/benchmarks_core.txt) includes all four IPC methods
+with their default parameter combinations. Each JMH thread starts one peer JVM per trial.
+The peer checksums each payload and sends back the frame ID and CRC32. A sample ends only
+after the sender verifies the receipt.
 
 ```bash
 java -jar seatunnel-benchmarks/target/benchmarks.jar 'IpcBenchmark\.' \
@@ -58,20 +60,50 @@ java -jar seatunnel-benchmarks/target/benchmarks.jar 'IpcBenchmark\.' \
 ```
 
 - `roundTrip` sends 1 KiB, 64 KiB and 1 MiB payloads by default.
+- `forward` replaces a 128-byte prefix on a 1 MiB or 16 MiB body. Each sample includes building
+  the outgoing message and verifying the peer's checksum. `SINGLE` uses one array, `PAGES` uses
+  wire-sized pages, and `MIXED` alternates 4 KiB and 12 KiB arrays with a final short tail.
 - `priorityIdle` measures a small probe on an otherwise idle connection.
 - `priorityDuringTransfer` pauses a 1 MiB or 16 MiB transfer before its first full segment.
   The timed call enqueues the probe, releases the writer and waits for the probe receipt.
   The probe must arrive first. Teardown verifies the full transfer before the next sample.
 
-Run with `-prof gc` to compare sender allocations for `transferOwnership=false,true`.
-Both variants prepare the same bytes once per trial. The default writer copies them synchronously.
-The transfer variant gives an immutable heap array to `IpcPayload.takeOwnership` and writes each
-wire segment directly from that array. The pipe and receiving JVM still transfer and store bytes.
+Run with `-prof gc` to compare sender allocations for `transferOwnership=false,true`. Both paths
+prepare identical input bytes once per trial. The default writer copies them into channel buffers.
+The transfer path writes directly from immutable arrays. For `forward`, it creates a fresh slice
+and composite on each invocation. The pipe and receiving JVM still transfer and store bytes.
 The sender JVM's allocation measurement excludes the peer process.
+
+```bash
+java -jar seatunnel-benchmarks/target/benchmarks.jar 'IpcBenchmark.forward$' \
+  -p bodyMiB=1,16 -p layout=SINGLE,PAGES,MIXED -p transferOwnership=false,true -prof gc
+```
 
 Use `-p segmentKiB=16,64` to compare insertion intervals. Keep the segment smaller than the
 competing transfer. The short run above checks the setup. Use longer runs and multiple forks
 for performance comparisons.
+
+#### Forwarding a buffered message
+
+The built-in decoder exposes an immutable `IpcPayload` that can outlive the read callback.
+After validating the old prefix length, a handler can replace it and reuse the body.
+
+```java
+IpcPayload input = frame.bufferedPayload().orElseThrow();
+IpcPayload body = input.slice(oldPrefixLength, input.length() - oldPrefixLength);
+IpcPayload output = IpcPayload.compose(IpcPayload.takeOwnership(newPrefix), body);
+channel.write(new OutboundFrame(id, type, output));
+```
+
+`takeOwnership` accepts a single array or a nonempty list of differently sized arrays. Stop
+modifying or recycling all transferred arrays, even if enqueue fails. Use a regular payload
+writer for pooled scratch space. Composition shares the underlying bytes. A slice keeps only
+overlapping arrays and copies an edge if it would use less than half of that array. This limits
+retained array storage to twice the logical slice length. Each send still reserves the full
+logical length. Account for retained payloads separately in any asynchronous handler queue.
+
+Local array boundaries are independent of wire segmentation. Encode any required field lengths
+in the application protocol. A receiver cannot infer them from `segmentCount()`.
 
 ### Connector and pipeline benchmarks
 
