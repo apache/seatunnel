@@ -32,8 +32,10 @@ import java.util.concurrent.CompletionStage;
 public interface ExecutionBackend extends AutoCloseable {
 
     /**
-     * Deploys the group once for the given target. Reject a mismatch between the deployment and its
-     * target before starting work. Repeated delivery must never start a second copy.
+     * Deploys the group once for the given target. Call {@link ExecutionRef#validateAgainst} before
+     * admission. Only the original execution can acknowledge a replay. An active group at the same
+     * location with a different ID is a conflict. After a lost response, resolve the original
+     * attempt before retrying. Never infer termination or generate a new ID from a timeout.
      *
      * @param info task definitions and deployment identity supplied by the engine
      * @param target original assignment, with the same group and execution ID as {@code info}
@@ -43,14 +45,16 @@ public interface ExecutionBackend extends AutoCloseable {
 
     /**
      * Requests cancellation of the specified deployment. If cancellation wins a race with startup,
-     * the deployment must not become runnable. Repeating the request is harmless.
+     * the deployment must not become runnable. Returning acknowledges the request only. Report
+     * termination against the original execution separately. Repeating the request is harmless.
      *
      * @param target execution to stop, even if a new execution already occupies its location
      */
     void cancel(ExecutionRef target);
 
     /**
-     * Discards the retained context once its callbacks are no longer needed.
+     * Discards the retained context once its callbacks are no longer needed. A replacement at the
+     * same location must survive both the first request and every replay of this cleanup.
      *
      * @param target the same execution on initial delivery and on retries
      * @return a stage that succeeds only after removal or confirmation that this context is absent.

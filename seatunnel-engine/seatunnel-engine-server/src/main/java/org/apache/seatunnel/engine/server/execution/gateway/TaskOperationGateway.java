@@ -33,7 +33,9 @@ import java.util.concurrent.CompletionStage;
  *
  * <p>Completion follows the operation's response contract. For example, an acknowledgement of a
  * barrier trigger may precede the asynchronous snapshot. Losing the reply alone does not make it
- * safe to repeat the operation.
+ * safe to repeat the operation. Local IPC enqueue is insufficient to acknowledge a remote
+ * invocation. For a final checkpoint notification, the response acknowledges the master's handling
+ * of the request. The coordinator decides checkpoint completion independently.
  */
 public interface TaskOperationGateway {
 

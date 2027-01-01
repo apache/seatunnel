@@ -23,6 +23,10 @@ package org.apache.seatunnel.engine.server.execution.policy;
  * <p>Keep the originating lease with queued work, including timer callbacks and asynchronous
  * writers. Looking up the current task by location at callback time could give a previous execution
  * permission to write on behalf of its replacement.
+ *
+ * <p>A retained checkpoint callback must follow the coordinator's decision for the original
+ * participant and checkpoint. That decision cannot renew a revoked lease for ordinary writes. A
+ * write lease alone never authorizes settlement of an earlier execution's transactions.
  */
 @FunctionalInterface
 public interface TaskExecutionLease {

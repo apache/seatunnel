@@ -17,6 +17,11 @@
 
 package org.apache.seatunnel.engine.server.execution;
 
+import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+
+import lombok.EqualsAndHashCode;
+
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -24,22 +29,56 @@ import java.util.Optional;
  * is created and keep them unchanged across retries. A task group can be restored at the same
  * location before a delayed cancellation reaches the worker.
  *
- * <p>Implementations must expose an immutable snapshot. In particular, copy the allocation sequence
- * while the slot belongs to this deployment. Reading it later from a reused slot profile could make
- * an old command appear to belong to its replacement.
+ * <p>Snapshot the assignment while it belongs to this deployment. Retaining the slot profile itself
+ * would let a later reassignment change the target of an outstanding command.
  */
-public interface ExecutionRef {
+@EqualsAndHashCode
+public final class ExecutionRef {
+    private final TaskGroupLocation location;
+    private final long executionId;
+    private final String allocationSequence;
 
-    /** @return the job, pipeline and task group addressed by this command */
-    TaskGroupLocation location();
+    private ExecutionRef(TaskGroupImmutableInformation info, String allocationSequence) {
+        this.location = Objects.requireNonNull(info.getTaskGroupLocation(), "location");
+        this.executionId = info.getExecutionId();
+        this.allocationSequence = allocationSequence;
+        validateAgainst(info);
+    }
 
-    /** @return the execution ID generated for this deployment of the group */
-    long executionId();
+    /** Capture the group and execution from the deployment and the original slot grant. */
+    public static ExecutionRef of(TaskGroupImmutableInformation info, String allocationSequence) {
+        return new ExecutionRef(
+                info, Objects.requireNonNull(allocationSequence, "allocationSequence"));
+    }
+
+    /** Only a direct local deployment without a slot may omit its assignment. */
+    public static ExecutionRef unslotted(TaskGroupImmutableInformation info) {
+        return new ExecutionRef(info, null);
+    }
 
     /**
-     * Identifies one assignment of a slot. Even a reassignment to the same job has a new sequence.
-     *
-     * @return the original sequence, or empty only for a direct local deployment without a slot
+     * Reject a rebuilt or mismatched deployment before admission, including on retries. The worker
+     * separately verifies that the captured slot grant is still valid.
      */
-    Optional<String> allocationSequence();
+    public void validateAgainst(TaskGroupImmutableInformation info) {
+        if (location.getJobId() != info.getJobId()
+                || !location.equals(info.getTaskGroupLocation())
+                || executionId != info.getExecutionId()) {
+            throw new IllegalArgumentException(
+                    "Deployment does not match " + location + " execution " + executionId);
+        }
+    }
+
+    public TaskGroupLocation location() {
+        return location;
+    }
+
+    public long executionId() {
+        return executionId;
+    }
+
+    /** @return the captured assignment, or empty for a direct unslotted deployment */
+    public Optional<String> allocationSequence() {
+        return Optional.ofNullable(allocationSequence);
+    }
 }
