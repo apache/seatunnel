@@ -30,6 +30,12 @@ http://<host>:8080/#/overview
 http://<host>:8080/<context-path>/#/overview
 ```
 
+例如，当 `context-path: /console` 时，Web UI 的访问地址为：
+
+```text
+http://<host>:8080/console/#/overview
+```
+
 路由存放在 URL fragment 中，正常情况下只保留在客户端。但有些客户端会对整条 URL 做百分号编码，
 把 fragment 当作路径的一部分发送——Safari 重新请求 hash 路由时就是这样，聊天工具、wiki 页面和
 Markdown 预览也有同样行为——`/#/overview` 于是变成 `/%23/overview`。对于这类 `GET` 或 `HEAD`

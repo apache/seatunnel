@@ -33,8 +33,17 @@ public class MySqlSourceConfigFactory extends JdbcSourceConfigFactory {
     private static final long serialVersionUID = -6578851046816898665L;
 
     public static final String SCHEMA_CHANGE_KEY = "include.schema.changes";
+    public static final String USE_BINARY_LOGS = "seatunnel.internal.use.binary.logs";
 
     private ServerIdRange serverIdRange;
+
+    /** List files with SHOW BINARY LOGS even when the server uses SHOW MASTER STATUS. */
+    public void useBinaryLogs() {
+        if (dbzProperties == null) {
+            dbzProperties = new Properties();
+        }
+        dbzProperties.setProperty(USE_BINARY_LOGS, Boolean.TRUE.toString());
+    }
 
     /**
      * A numeric ID or a numeric ID range of this database client, The numeric ID syntax is like

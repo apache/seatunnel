@@ -24,20 +24,28 @@ import org.apache.seatunnel.api.common.metrics.Meter;
 import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SupportSchemaEvolution;
+import org.apache.seatunnel.api.table.schema.SchemaChangeBehavior;
+import org.apache.seatunnel.api.table.schema.SchemaChangePolicy;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlGate;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy;
+import org.apache.seatunnel.translation.flink.schema.SchemaEvolutionControlMessage;
+import org.apache.seatunnel.translation.flink.schema.SchemaOperator;
 
 import org.apache.flink.api.connector.source.ReaderOutput;
 
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.HashMap;
+import java.util.Map;
 
 /** The implementation of {@link Collector} for flink engine. */
 @Slf4j
 public class FlinkRowCollector implements Collector<SeaTunnelRow> {
+
+    private static final String SCHEMA_CHANGE_EVENT_TABLE_ID = "__SCHEMA_CHANGE_EVENT__";
 
     private ReaderOutput<SeaTunnelRow> readerOutput;
 
@@ -49,15 +57,30 @@ public class FlinkRowCollector implements Collector<SeaTunnelRow> {
 
     private final Meter sourceReadQPS;
 
+    private final SupportSchemaEvolution schemaEvolutionSource;
+
+    private final SchemaChangeBehavior schemaChangeBehavior;
+
     private boolean emptyThisPollNext = true;
 
-    private boolean schemaChangeThisPollNext;
+    private final Map<String, Integer> schemaChangeCountByTable = new HashMap<>();
+
+    private int maxSameTableSchemaChangesThisPollNext;
 
     public FlinkRowCollector(Config envConfig, MetricsContext metricsContext) {
+        this(envConfig, metricsContext, null);
+    }
+
+    public FlinkRowCollector(
+            Config envConfig,
+            MetricsContext metricsContext,
+            SupportSchemaEvolution schemaEvolutionSource) {
         this.flowControlGate = FlowControlGate.create(FlowControlStrategy.fromConfig(envConfig));
         this.sourceReadCount = metricsContext.counter(MetricNames.SOURCE_RECEIVED_COUNT);
         this.sourceReadBytes = metricsContext.counter(MetricNames.SOURCE_RECEIVED_BYTES);
         this.sourceReadQPS = metricsContext.meter(MetricNames.SOURCE_RECEIVED_QPS);
+        this.schemaEvolutionSource = schemaEvolutionSource;
+        this.schemaChangeBehavior = SchemaChangePolicy.resolveBehavior(schemaEvolutionSource);
     }
 
     @Override
@@ -77,12 +100,27 @@ public class FlinkRowCollector implements Collector<SeaTunnelRow> {
     @Override
     public void collect(SchemaChangeEvent event) {
         SeaTunnelRow eventRow = new SeaTunnelRow(0);
-        eventRow.setTableId("__SCHEMA_CHANGE_EVENT__");
+        eventRow.setTableId(SCHEMA_CHANGE_EVENT_TABLE_ID);
         HashMap<String, Object> options = new HashMap<>();
-        options.put("schema_change_event", event);
+        options.put(SchemaEvolutionControlMessage.SCHEMA_CHANGE_EVENT, event);
         eventRow.setOptions(options);
         readerOutput.collect(eventRow);
-        schemaChangeThisPollNext = true;
+        if (schemaEvolutionSource == null
+                || !SchemaOperator.isDroppedByPolicy(
+                        schemaChangeBehavior, event, schemaEvolutionSource.supports())) {
+            String tableKey = "";
+            if (event != null) {
+                if (event.tablePath() != null) {
+                    tableKey = event.tablePath().toString();
+                } else if (event.tableIdentifier() != null) {
+                    tableKey = event.tableIdentifier().toTablePath().toString();
+                }
+            }
+            int count = schemaChangeCountByTable.merge(tableKey, 1, Integer::sum);
+            if (count > maxSameTableSchemaChangesThisPollNext) {
+                maxSameTableSchemaChangesThisPollNext = count;
+            }
+        }
         emptyThisPollNext = false;
     }
 
@@ -102,12 +140,17 @@ public class FlinkRowCollector implements Collector<SeaTunnelRow> {
     }
 
     public boolean hasSchemaChangeThisPollNext() {
-        return schemaChangeThisPollNext;
+        return maxSameTableSchemaChangesThisPollNext > 0;
+    }
+
+    public int maxSameTableSchemaChangesThisPollNext() {
+        return maxSameTableSchemaChangesThisPollNext;
     }
 
     public FlinkRowCollector withReaderOutput(ReaderOutput<SeaTunnelRow> readerOutput) {
         this.readerOutput = readerOutput;
-        this.schemaChangeThisPollNext = false;
+        this.schemaChangeCountByTable.clear();
+        this.maxSameTableSchemaChangesThisPollNext = 0;
         this.emptyThisPollNext = true;
         return this;
     }
