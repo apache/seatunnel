@@ -66,6 +66,7 @@ import org.junitpioneer.jupiter.SetEnvironmentVariable;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.logging.ILogger;
@@ -756,6 +757,41 @@ public class CoordinatorServiceTest {
         seaTunnelConfig
                 .getHazelcastConfig()
                 .setProperty("hazelcast.tcp.join.port.try.count", String.valueOf(joinPortTryCount));
+        return SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
+    }
+
+    /**
+     * Boots a single-node cluster on a free port. The member list names the port explicitly: a
+     * port-less member is expanded to the whole port range by the joiner, and the claim rounds
+     * against the other, closed ports of the range make the join of a lone member stall until
+     * {@code hazelcast.max.join.seconds} on some machines. With the explicit port the only
+     * candidate is the member itself, so the join is immediate.
+     */
+    private HazelcastInstanceImpl createHazelcastInstanceOnFreePort(String clusterName) {
+        int port = TestUtils.getAvailablePort();
+        Config hazelcastConfig =
+                Config.loadFromString(
+                        "hazelcast:\n"
+                                + "  cluster-name: "
+                                + clusterName
+                                + "\n"
+                                + "  network:\n"
+                                + "    join:\n"
+                                + "      tcp-ip:\n"
+                                + "        enabled: true\n"
+                                + "        member-list:\n"
+                                + "          - 127.0.0.1:"
+                                + port
+                                + "\n"
+                                + "    port:\n"
+                                + "      auto-increment: false\n"
+                                + "      port: "
+                                + port
+                                + "\n"
+                                + "  properties:\n"
+                                + "    hazelcast.logging.type: log4j2\n");
+        SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        seaTunnelConfig.setHazelcastConfig(hazelcastConfig);
         return SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
     }
 
@@ -1828,6 +1864,140 @@ public class CoordinatorServiceTest {
             CoordinatorService.admissionPublicationGate = null;
             resumePublication.countDown();
             Thread.interrupted();
+            instance.shutdown();
+        }
+    }
+
+    /**
+     * The new master accepts submissions before its post-switch restore finishes, so a client retry
+     * of a job id whose JobMaster the restore has not published yet finds no running job and a free
+     * claim. Without the deferral the retry is admitted, the restore then builds a second JobMaster
+     * for the same id, and both state machines drive the job. The admission has to wait for the
+     * restore without blocking a coordinator thread, and then defer to the restored JobMaster
+     * instead of admitting the job again.
+     */
+    @Test
+    void testSubmissionDuringMasterSwitchRestoreDefersToRestoredJob() throws Exception {
+        String clusterName =
+                TestUtils.getClusterName(
+                        "CoordinatorServiceTest_testSubmissionDuringMasterSwitchRestoreDefersToRestoredJob");
+        HazelcastInstanceImpl instance = createHazelcastInstanceOnFreePort(clusterName);
+        CountDownLatch restoreLatch = new CountDownLatch(1);
+        try {
+            SeaTunnelServer server =
+                    instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            CoordinatorService coordinatorService = server.getCoordinatorService();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertTrue(coordinatorService.isCoordinatorActive()));
+            RecordingPendingJobQueue pendingJobQueue = new RecordingPendingJobQueue();
+            ReflectionUtils.setField(coordinatorService, "pendingJobQueue", pendingJobQueue);
+
+            long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+            // A stream job: it must not reach a terminal state on its own, otherwise the terminal
+            // zombie cleanup would remove the durable record this test relies on.
+            LogicalDag logicalDag =
+                    TestUtils.createTestLogicalPlan(
+                            "stream_fake_to_console.conf", "submission_during_restore", jobId);
+            JobImmutableInformation jobImmutableInformation =
+                    new JobImmutableInformation(
+                            jobId,
+                            "Test",
+                            instance.getSerializationService(),
+                            logicalDag,
+                            Collections.emptyList(),
+                            Collections.emptyList());
+            Data data = instance.getSerializationService().toData(jobImmutableInformation);
+
+            // The first submission is admitted and published normally; it leaves behind the
+            // durable JobInfo the next active master restores the job from.
+            coordinatorService.submitJob(
+                    jobId, data, jobImmutableInformation.isStartWithSavePoint());
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertNotNull(coordinatorService.getJobMaster(jobId)));
+            JobMaster restoredMaster = coordinatorService.getJobMaster(jobId);
+            int publicationsBeforeRetry = pendingJobQueue.publicationAttempts(jobId);
+
+            // Simulate the new master right after the switch: the durable record exists, the
+            // JobMaster is not visible yet and the restore is still running.
+            Field mapField = CoordinatorService.class.getDeclaredField("runningJobMasterMap");
+            mapField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            Map<Long, JobMaster> runningJobMasterMap =
+                    (Map<Long, JobMaster>) mapField.get(coordinatorService);
+            runningJobMasterMap.remove(jobId);
+            pendingJobQueue.removeById(jobId);
+            Assertions.assertNull(coordinatorService.getJobMaster(jobId));
+            Assertions.assertTrue(
+                    instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).containsKey(jobId));
+
+            CompletableFuture<Void> delayedRestore =
+                    CompletableFuture.runAsync(
+                            () -> {
+                                try {
+                                    restoreLatch.await(60, TimeUnit.SECONDS);
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                }
+                            });
+            Field futureField =
+                    CoordinatorService.class.getDeclaredField(
+                            "restoreAllJobFromMasterNodeSwitchFuture");
+            futureField.setAccessible(true);
+            futureField.set(coordinatorService, new PassiveCompletableFuture<>(delayedRestore));
+
+            // The retry must neither be admitted nor publish a JobMaster while the restore runs.
+            PassiveCompletableFuture<Void> retryFuture =
+                    coordinatorService.submitJob(jobId, data, false);
+            await().during(2, TimeUnit.SECONDS)
+                    .atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertFalse(
+                                        retryFuture.isDone(),
+                                        "the retry must wait for the restore");
+                                Assertions.assertEquals(
+                                        publicationsBeforeRetry,
+                                        pendingJobQueue.publicationAttempts(jobId),
+                                        "the retry must not publish a JobMaster while the restore"
+                                                + " is running");
+                                Assertions.assertNull(
+                                        coordinatorService.getJobMaster(jobId),
+                                        "the retry must not become visible before the restore");
+                            });
+
+            // The restore makes the job's JobMaster visible and finishes: the retry defers to it
+            // and resolves like a submission of a job that is already running.
+            runningJobMasterMap.put(jobId, restoredMaster);
+            restoreLatch.countDown();
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(retryFuture.isDone());
+                                Assertions.assertFalse(
+                                        retryFuture.isCompletedExceptionally(),
+                                        "the retry must resolve normally once the restored"
+                                                + " JobMaster is visible");
+                                Assertions.assertEquals(
+                                        publicationsBeforeRetry,
+                                        pendingJobQueue.publicationAttempts(jobId),
+                                        "the retry must not publish a second JobMaster after the"
+                                                + " restore");
+                                Assertions.assertSame(
+                                        restoredMaster,
+                                        coordinatorService.getJobMaster(jobId),
+                                        "the restored JobMaster must stay the only owner");
+                            });
+            Field claimsField = CoordinatorService.class.getDeclaredField("submittingJobFutures");
+            claimsField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            Map<Long, CompletableFuture<Void>> submittingJobFutures =
+                    (Map<Long, CompletableFuture<Void>>) claimsField.get(coordinatorService);
+            Assertions.assertFalse(
+                    submittingJobFutures.containsKey(jobId), "the claim must be released");
+        } finally {
+            restoreLatch.countDown();
             instance.shutdown();
         }
     }
