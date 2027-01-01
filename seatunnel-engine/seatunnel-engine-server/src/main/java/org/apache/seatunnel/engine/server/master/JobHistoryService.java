@@ -302,7 +302,7 @@ public class JobHistoryService implements AutoCloseable {
                         entry -> {
                             Long jobId = entry.getKey();
                             JobImmutableInformation information =
-                                    entry.getValue().getJobMaster().getJobImmutableInformation();
+                                    entry.getValue().getJobImmutableInformation();
                             return new JobState(
                                     jobId,
                                     information.getJobName(),
@@ -321,7 +321,7 @@ public class JobHistoryService implements AutoCloseable {
         if (pendingJobInfoMap.containsKey(jobId)) {
             // return pending job state
             JobImmutableInformation jobImmutableInformation =
-                    pendingJobInfoMap.get(jobId).getJobMaster().getJobImmutableInformation();
+                    pendingJobInfoMap.get(jobId).getJobImmutableInformation();
             return new JobState(
                     jobId,
                     jobImmutableInformation.getJobName(),
