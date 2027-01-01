@@ -10,7 +10,7 @@ Starting with this experimental capability, users can change this behavior, allo
 
 > **Status: Experimental**
 >
-> Currently this capability is wired only in the Zeta engine, and JDBC Sink is the validated Sink implementation. Flink/Spark translation paths do not use this mechanism yet. Error handling and row-level error routing are disabled by default, and the configuration and semantics may be adjusted in future versions.
+> Currently this capability is wired only in the Zeta engine, and JDBC Sink is the validated Sink implementation. Flink/Spark translation paths do not use this mechanism yet (for pre-write dirty record validation and collection on Flink and Spark, see [Dirty record collection and validation](dirty-data.md)). Error handling and row-level error routing are disabled by default, and the configuration and semantics may be adjusted in future versions.
 
 ## Use Cases
 

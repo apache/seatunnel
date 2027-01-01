@@ -23,14 +23,17 @@ import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.connectors.seatunnel.kudu.config.KuduSourceConfig;
+import org.apache.seatunnel.connectors.seatunnel.kudu.config.KuduSourceTableConfig;
+import org.apache.seatunnel.connectors.seatunnel.kudu.kuduclient.KuduInputFormat;
 import org.apache.seatunnel.connectors.seatunnel.kudu.state.KuduSourceState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedConstruction;
+import org.mockito.Mockito;
 
-import sun.misc.Unsafe;
-
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -92,6 +95,138 @@ public class KuduSourceSplitEnumeratorTest {
         Assertions.assertTrue(context.getAssignments().containsKey(2));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void shouldStopOnAssignmentFailureAndRetryOnlyPendingSplits(int failingReader)
+            throws Exception {
+        TestingContext context = new TestingContext(2);
+        context.failingReader = failingReader;
+        List<KuduSourceSplit> splits = buildSplits(4);
+        KuduSourceTableConfig table = Mockito.mock(KuduSourceTableConfig.class);
+        Mockito.when(table.getTablePath()).thenReturn(splits.get(0).getTablePath());
+        KuduSourceConfig config = mockSourceConfig(table);
+        List<KuduSourceSplit> first = List.of(splits.get(0), splits.get(2));
+        List<KuduSourceSplit> second = List.of(splits.get(1), splits.get(3));
+        Map<Integer, List<KuduSourceSplit>> expected = Map.of(0, first, 1, second);
+
+        try (MockedConstruction<KuduInputFormat> formats =
+                Mockito.mockConstruction(KuduInputFormat.class)) {
+            KuduSourceSplitEnumerator enumerator = new KuduSourceSplitEnumerator(context, config);
+            KuduInputFormat format = formats.constructed().get(0);
+            Mockito.when(format.createInputSplits(table)).thenReturn(Set.copyOf(splits));
+            enumerator.open();
+
+            Assertions.assertSame(
+                    context.failure,
+                    Assertions.assertThrows(IllegalStateException.class, enumerator::run));
+            Assertions.assertTrue(context.completedReaders.isEmpty());
+            Mockito.verify(format).closeInputFormat();
+            KuduSourceState state = enumerator.snapshotState(1L);
+            Assertions.assertTrue(state.getPendingTables().isEmpty());
+            Assertions.assertEquals(
+                    failingReader == 0 ? expected : Map.of(1, second), state.getPendingSplits());
+            Assertions.assertEquals(
+                    failingReader == 0 ? Map.of() : Map.of(0, first), context.getAssignments());
+
+            KuduSourceSplitEnumerator restored =
+                    new KuduSourceSplitEnumerator(context, config, state);
+            restored.open();
+            restored.run();
+            Assertions.assertEquals(expected, context.getAssignments());
+            Assertions.assertEquals(0, restored.currentUnassignedSplitSize());
+            Assertions.assertEquals(List.of(0, 1), context.completedReaders);
+        }
+    }
+
+    @Test
+    void shouldAssignRestoredSplitsBeforeContinuingRoundRobinForPendingTables() throws Exception {
+        TestingContext context = new TestingContext(2);
+        KuduSourceSplit pending =
+                new KuduSourceSplit(TablePath.of("db", null, "previous_table"), 0, new byte[0]);
+        List<KuduSourceSplit> discovered = buildSplits(2);
+        KuduSourceTableConfig table = Mockito.mock(KuduSourceTableConfig.class);
+        Mockito.when(table.getTablePath()).thenReturn(discovered.get(0).getTablePath());
+        KuduSourceState state =
+                new KuduSourceState(List.of(table.getTablePath()), Map.of(0, List.of(pending)), 1);
+
+        try (MockedConstruction<KuduInputFormat> formats =
+                Mockito.mockConstruction(KuduInputFormat.class)) {
+            KuduSourceSplitEnumerator restored =
+                    new KuduSourceSplitEnumerator(context, mockSourceConfig(table), state);
+            Mockito.when(formats.constructed().get(0).createInputSplits(table))
+                    .thenAnswer(
+                            invocation -> {
+                                Assertions.assertEquals(
+                                        state.getPendingSplits(), context.getAssignments());
+                                Assertions.assertTrue(context.completedReaders.isEmpty());
+                                return Set.copyOf(discovered);
+                            });
+            restored.open();
+            restored.run();
+
+            Assertions.assertEquals(
+                    Map.of(0, List.of(pending, discovered.get(1)), 1, List.of(discovered.get(0))),
+                    context.getAssignments());
+            KuduSourceState result = restored.snapshotState(1L);
+            Assertions.assertEquals(3, result.getAssignCount());
+            Assertions.assertTrue(result.getPendingSplits().isEmpty());
+            Assertions.assertTrue(result.getPendingTables().isEmpty());
+            Assertions.assertEquals(List.of(0, 1), context.completedReaders);
+        }
+    }
+
+    @Test
+    void shouldPreserveAssignmentFailureWhenClosingTheClientAlsoFails() throws Exception {
+        TestingContext context = new TestingContext(1);
+        context.failingReader = 0;
+        KuduSourceState state = new KuduSourceState(List.of(), Map.of(0, buildSplits(1)), 1);
+        RuntimeException closeFailure = new IllegalStateException("Close failed");
+        try (MockedConstruction<KuduInputFormat> formats =
+                Mockito.mockConstruction(KuduInputFormat.class)) {
+            KuduSourceSplitEnumerator enumerator =
+                    new KuduSourceSplitEnumerator(context, mockSourceConfig(), state);
+            Mockito.doThrow(closeFailure).when(formats.constructed().get(0)).closeInputFormat();
+            enumerator.open();
+
+            Assertions.assertSame(
+                    context.failure,
+                    Assertions.assertThrows(IllegalStateException.class, enumerator::run));
+            Assertions.assertArrayEquals(
+                    new Throwable[] {closeFailure}, context.failure.getSuppressed());
+            Assertions.assertTrue(context.completedReaders.isEmpty());
+            Assertions.assertEquals(
+                    state.getPendingSplits(), enumerator.snapshotState(1L).getPendingSplits());
+        }
+    }
+
+    @Test
+    void shouldKeepReturnedSplitsPendingWhenReassignmentAndRegistrationFail() throws Exception {
+        TestingContext context = new TestingContext(1);
+        KuduSourceSplitEnumerator enumerator =
+                new KuduSourceSplitEnumerator(context, mockSourceConfig());
+        List<KuduSourceSplit> splits = buildSplits(2);
+        context.failingReader = 0;
+        Assertions.assertSame(
+                context.failure,
+                Assertions.assertThrows(
+                        IllegalStateException.class, () -> enumerator.addSplitsBack(splits, 0)));
+        Assertions.assertEquals(Map.of(0, splits), enumerator.snapshotState(1L).getPendingSplits());
+
+        context.failingReader = 0;
+        Assertions.assertSame(
+                context.failure,
+                Assertions.assertThrows(
+                        IllegalStateException.class, () -> enumerator.registerReader(0)));
+        Assertions.assertEquals(Map.of(0, splits), enumerator.snapshotState(2L).getPendingSplits());
+        Assertions.assertTrue(context.completedReaders.isEmpty());
+
+        enumerator.registerReader(0);
+        enumerator.run();
+        Assertions.assertEquals(Map.of(0, splits), context.getAssignments());
+        Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+        Assertions.assertEquals(List.of(0), context.completedReaders);
+    }
+
     private void invokeAddPendingSplit(
             KuduSourceSplitEnumerator enumerator, List<KuduSourceSplit> splits) throws Exception {
         Method addPendingSplit =
@@ -113,27 +248,20 @@ public class KuduSourceSplitEnumeratorTest {
         return new KuduSourceSplit(TablePath.of("db", null, "table"), splitId, new byte[0]);
     }
 
-    private KuduSourceConfig mockSourceConfig() {
-        try {
-            Field unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
-            unsafeField.setAccessible(true);
-            Unsafe unsafe = (Unsafe) unsafeField.get(null);
-            KuduSourceConfig sourceConfig =
-                    (KuduSourceConfig) unsafe.allocateInstance(KuduSourceConfig.class);
-
-            Field tableConfigListField = KuduSourceConfig.class.getDeclaredField("tableConfigList");
-            tableConfigListField.setAccessible(true);
-            tableConfigListField.set(sourceConfig, Collections.emptyList());
-            return sourceConfig;
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("Failed to create test KuduSourceConfig", e);
-        }
+    private KuduSourceConfig mockSourceConfig(KuduSourceTableConfig... tables) {
+        KuduSourceConfig config = Mockito.mock(KuduSourceConfig.class);
+        Mockito.when(config.getTableConfigList()).thenReturn(List.of(tables));
+        return config;
     }
 
     private static class TestingContext implements SourceSplitEnumerator.Context<KuduSourceSplit> {
         private final int parallelism;
         private final Set<Integer> readers;
         private final Map<Integer, List<KuduSourceSplit>> assignments = new HashMap<>();
+        private final List<Integer> completedReaders = new ArrayList<>();
+        private final IllegalStateException failure =
+                new IllegalStateException("Assignment failed");
+        private int failingReader = -1;
 
         private TestingContext(int parallelism) {
             this.parallelism = parallelism;
@@ -155,11 +283,17 @@ public class KuduSourceSplitEnumeratorTest {
 
         @Override
         public void assignSplit(int subtaskId, List<KuduSourceSplit> splits) {
+            if (subtaskId == failingReader && !splits.isEmpty()) {
+                failingReader = -1;
+                throw failure;
+            }
             assignments.computeIfAbsent(subtaskId, ignored -> new ArrayList<>()).addAll(splits);
         }
 
         @Override
-        public void signalNoMoreSplits(int subtask) {}
+        public void signalNoMoreSplits(int subtask) {
+            completedReaders.add(subtask);
+        }
 
         @Override
         public void sendEventToSourceReader(int subtaskId, SourceEvent event) {}

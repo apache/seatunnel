@@ -554,6 +554,14 @@ debezium {
 logging 章节，只为需要采集的表开启日志；只有在确认目标 Oracle CDC 运行时确实支持相应
 Debezium 透传属性后，再引入额外调优参数。
 
+### 遇到 `ORA-01289: cannot add duplicate logfile` 时会怎样？
+
+如果连接器读取日志列表时 redo log 发生切换，Oracle 可能会以日志已添加为由拒绝某个日志。
+此时连接器会重新读取日志列表，最多再重试 `log.mining.log.query.max.retries` 次（默认 `5`）。
+当所需的 SCN 还不在任何日志中时，Debezium 也用同一个选项来限制日志查询的重试次数。
+两层限制同时生效，因此在默认配置下，启动一次挖掘会话最多执行 36 次日志查询（6 x 6）。
+如果最后一次重试后仍然报错，作业会失败。该选项在 `debezium` 块中设置。
+
 ### 支持哪些 Oracle 版本？
 
 Oracle CDC 支持 Oracle Database 11g、12c、19c 和 21c。对于 12c 及更高版本的多租户配置，需使用 CDB 根连接和公共用户。

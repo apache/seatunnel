@@ -22,8 +22,10 @@ import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.connectors.seatunnel.typesense.client.TypesenseClient;
 import org.apache.seatunnel.connectors.seatunnel.typesense.dto.SourceCollectionInfo;
+import org.apache.seatunnel.connectors.seatunnel.typesense.exception.TypesenseConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.typesense.serialize.source.DefaultSeaTunnelRowDeserializer;
 import org.apache.seatunnel.connectors.seatunnel.typesense.serialize.source.SeaTunnelRowDeserializer;
 import org.apache.seatunnel.connectors.seatunnel.typesense.serialize.source.TypesenseRecord;
@@ -35,9 +37,11 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Slf4j
 public class TypesenseSourceReader implements SourceReader<SeaTunnelRow, TypesenseSourceSplit> {
@@ -51,6 +55,9 @@ public class TypesenseSourceReader implements SourceReader<SeaTunnelRow, Typesen
     private TypesenseClient typesenseClient;
 
     Deque<TypesenseSourceSplit> splits = new LinkedList<>();
+
+    // A replacement reader can reuse the same subtask ID, but has its own assignment history.
+    private final Set<String> assignedSplitIds = new HashSet<>();
 
     boolean noMoreSplit;
 
@@ -79,7 +86,16 @@ public class TypesenseSourceReader implements SourceReader<SeaTunnelRow, Typesen
     }
 
     @Override
-    public void addSplits(List<TypesenseSourceSplit> splits) {
+    public synchronized void addSplits(List<TypesenseSourceSplit> splits) {
+        Set<String> incoming = new HashSet<>();
+        for (TypesenseSourceSplit split : splits) {
+            if (assignedSplitIds.contains(split.splitId()) || !incoming.add(split.splitId())) {
+                throw new TypesenseConnectorException(
+                        CommonErrorCodeDeprecated.READER_OPERATION_FAILED,
+                        "Duplicate assignment of Typesense split " + split.splitId());
+            }
+        }
+        assignedSplitIds.addAll(incoming);
         this.splits.addAll(splits);
     }
 

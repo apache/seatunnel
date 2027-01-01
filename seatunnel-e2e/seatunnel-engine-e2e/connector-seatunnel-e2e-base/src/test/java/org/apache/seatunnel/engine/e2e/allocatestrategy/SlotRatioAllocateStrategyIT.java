@@ -37,7 +37,9 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
 import org.awaitility.Awaitility;
@@ -236,6 +238,74 @@ public class SlotRatioAllocateStrategyIT {
             if (node2 != null) {
                 node2.shutdown();
             }
+        }
+    }
+
+    /** A saturated worker becomes eligible again between two requests of the same job. */
+    @Test
+    void slotRatioRetainsExistingOccupancyWhenAnotherWorkerFreesSlots() throws Exception {
+        SeaTunnelConfig config = ConfigProvider.locateAndGetSeaTunnelConfig();
+        config.getHazelcastConfig().setClusterName(TestUtils.getClusterName("slotRatioRelease"));
+        config.getHazelcastConfig().getNetworkConfig().setPort(5817);
+        config.getEngineConfig().getHttpConfig().setEnabled(false);
+        SlotServiceConfig slots = config.getEngineConfig().getSlotServiceConfig();
+        slots.setSlotNum(4);
+        slots.setDynamicSlot(false);
+        slots.setAllocateStrategy(AllocateStrategy.SLOT_RATIO);
+
+        HazelcastInstanceImpl first = SeaTunnelServerStarter.createHazelcastInstance(config);
+        HazelcastInstanceImpl second = null;
+        try {
+            second = SeaTunnelServerStarter.createHazelcastInstance(config);
+            Address workerA = first.node.address;
+            Address workerB = second.node.address;
+            SeaTunnelServer server = first.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+            ResourceManager manager = server.getCoordinatorService().getResourceManager();
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .until(() -> manager.getUnassignedSlots(null).size() == 8);
+
+            long backgroundJob = 1L;
+            long newJob = 2L;
+            ResourceProfile request = new ResourceProfile();
+            for (int i = 0; i < 8; i++) {
+                manager.applyResource(backgroundJob, request, null).get(30, TimeUnit.SECONDS);
+            }
+
+            // Only A can take the first request. Its two existing assignments still count.
+            releaseTwoSlots(manager, backgroundJob, workerA);
+            SlotProfile firstSlot =
+                    manager.applyResource(newJob, request, null).get(30, TimeUnit.SECONDS);
+            Assertions.assertEquals(workerA, firstSlot.getWorker());
+
+            releaseTwoSlots(manager, backgroundJob, workerB);
+            Assertions.assertEquals(3, assignedSlots(manager, workerA));
+            Assertions.assertEquals(2, assignedSlots(manager, workerB));
+            SlotProfile secondSlot =
+                    manager.applyResource(newJob, request, null).get(30, TimeUnit.SECONDS);
+            Assertions.assertEquals(
+                    workerB, secondSlot.getWorker(), "Prefer B at 2/4 over A at 3/4");
+        } finally {
+            if (second != null) {
+                second.shutdown();
+            }
+            first.shutdown();
+        }
+    }
+
+    private static void releaseTwoSlots(ResourceManager manager, long jobId, Address worker)
+            throws Exception {
+        List<SlotProfile> slots =
+                manager.getAssignedSlots(null).stream()
+                        .filter(
+                                slot ->
+                                        worker.equals(slot.getWorker())
+                                                && slot.getOwnerJobID() == jobId)
+                        .limit(2)
+                        .collect(Collectors.toList());
+        Assertions.assertEquals(2, slots.size());
+        for (SlotProfile slot : slots) {
+            manager.releaseResource(jobId, slot).get(30, TimeUnit.SECONDS);
         }
     }
 

@@ -63,7 +63,8 @@ The internal implementation of StarRocks sink connector is cached and imported b
 
 We use templates to automatically create starrocks tables,
 which will create corresponding table creation statements based on the type of upstream data and schema type,
-and the default template can be modified according to the situation. Only work on multi-table mode at now.
+and the default template can be modified according to the situation. The template is used whenever the
+schema save mode creates the target table, in both single-table and multi-table jobs.
 
 Default template:
 

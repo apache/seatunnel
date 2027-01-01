@@ -94,6 +94,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | use_select_count | Boolean | 否 | false | 是否使用 `select count(*)` 在分片前估算表行数。 |
 | skip_analyze | Boolean | 否 | false | 是否跳过分片前的表行数分析。 |
 | decimal_type_narrowing | Boolean | 否 | true | Decimal 类型收窄。为 `true` 时，如果没有精度损失，会把 Oracle Decimal 类型收窄为 Int 或 Long。 |
+| handle_blob_as_string | Boolean | 否 | false | 为 `true` 时，Oracle BLOB 列将以 STRING 类型读取而不是 BYTES。仅支持 Oracle；适用于超过默认大小限制的大 BLOB 字段，例如写入 Doris 等系统之前。 |
 | common-options | | 否 | - | 源插件通用参数，请参考 [源通用选项](../common-options/source-common-options.md) 详见。 |
 
 ### decimal_type_narrowing
