@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.checkpoint.monitor;
 
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
 import org.apache.seatunnel.engine.server.common.statestore.AuxiliaryStateStores;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStores;
@@ -25,8 +26,6 @@ import org.apache.seatunnel.engine.server.common.statestore.checkpoint.Checkpoin
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-
-import java.util.concurrent.CompletableFuture;
 
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
