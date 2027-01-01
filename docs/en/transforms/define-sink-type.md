@@ -10,7 +10,17 @@
 
 ## Description
 
-The DefineSinkType transform sets the storage type that a sink should use for some columns when it creates the target table. The SeaTunnel data type of each column and the row values stay exactly the same: only the column metadata (the column's sink type) is changed. Use it when the type that the sink derives from the SeaTunnel data type is not the one you want, for example to create a `STRING` column as `varchar(64)` instead of the sink's default mapping. The declared type only takes effect when the sink builds the table itself, for example with `schema_save_mode = "CREATE_SCHEMA_WHEN_NOT_EXIST"` or `"RECREATE_SCHEMA"`; an existing table is not changed. DefineSinkType supports multi-table configuration, see [Multi-Table Configuration](#multi-table-configuration).
+The DefineSinkType transform sets the storage type that a sink should use for some columns when it creates the target table. The SeaTunnel data type of each column and the row values stay exactly the same: only the column metadata (the column's sink type) is changed. Use it when the type that the sink derives from the SeaTunnel data type is not the one you want, for example to create a `STRING` column as `varchar(64)` instead of the sink's default mapping. The declared type is only used when the sink creates the target table: it never alters the schema of an existing table, and whether the sink creates the table depends on its `schema_save_mode`, see the caution below. DefineSinkType supports multi-table configuration, see [Multi-Table Configuration](#multi-table-configuration).
+
+:::caution
+
+For sinks that use the default schema save mode handling, for example JDBC, the declared types are applied as follows:
+
+- `CREATE_SCHEMA_WHEN_NOT_EXIST`: a missing table is created with the declared types. An existing table is kept unchanged, together with its data, so the declared types have no effect on it.
+- `RECREATE_SCHEMA`: when the job is submitted as a new job, an existing table is **dropped together with all of its data** and created again with the declared types. Do not use this mode only to change column types of a table that holds data you want to keep. When the job is restored, an existing table is kept, as with `CREATE_SCHEMA_WHEN_NOT_EXIST`, and only a missing table is created.
+- `ERROR_WHEN_SCHEMA_NOT_EXIST` and `IGNORE`: the sink does not create the table, so the declared types are not used.
+
+:::
 
 ## Key Features
 
@@ -304,7 +314,7 @@ The data is not changed by the transform, only the column metadata is:
 
 ### Use the sink type when the sink creates the table
 
-In a real job, the transform is placed in front of a sink that creates the target table. The job below writes to MySQL with the JDBC sink: because `test.abc` does not exist yet, the sink creates it, and the `name` column is created as `varchar(64)` instead of the type that the sink would derive from the `string` column. Replace the connection settings with your own; the MySQL JDBC driver has to be installed, see [JDBC sink](../connectors/sink/Jdbc.md).
+In a real job, the transform is placed in front of a sink that creates the target table. The job below writes to MySQL with the JDBC sink: because `test.abc` does not exist yet, the sink creates it, and the `name` column is created as `varchar(64)` instead of the type that the sink would derive from the `string` column. If `test.abc` already exists, `CREATE_SCHEMA_WHEN_NOT_EXIST` keeps it and its data unchanged, and the declared type has no effect. Replace the connection settings with your own; the MySQL JDBC driver has to be installed, see [JDBC sink](../connectors/sink/Jdbc.md).
 
 ```hocon
 env {
