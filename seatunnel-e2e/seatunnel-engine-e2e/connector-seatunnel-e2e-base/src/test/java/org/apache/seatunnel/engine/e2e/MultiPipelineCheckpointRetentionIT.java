@@ -86,10 +86,11 @@ import java.util.stream.Stream;
  *   <li>every id a pipeline asks storage to delete is an id that the same pipeline had already
  *       stored, each retention call deletes exactly one {@code max-retained} block, and the delete
  *       requests cover exactly the oldest ids that are no longer part of the retained window;
- *   <li>retention never removes the newest checkpoints: each pipeline always keeps at least {@code
- *       max-retained} and at most one in-flight rotation block of readable checkpoint files, all of
- *       them contiguous ids ending at the pipeline's newest completed checkpoint, which is also the
- *       recovery point the storage and the monitor return;
+ *   <li>retention never removes the newest checkpoints: a pipeline always keeps exactly {@code
+ *       max-retained} readable checkpoint files once the budget is reached, because the oldest one
+ *       is deleted as soon as a new checkpoint exceeds the budget; all of them are contiguous ids
+ *       ending at the pipeline's newest completed checkpoint, which is also the recovery point the
+ *       storage and the monitor return;
  *   <li>deleting one pipeline's old checkpoints never touches the sibling pipeline's files, which
  *       remain listed and readable by {@code pipelineId};
  *   <li>cancelling the job still deletes the whole job's checkpoint data across both pipelines.
@@ -97,7 +98,7 @@ import java.util.stream.Stream;
  *
  * <p>The per-pipeline assertions run at a frozen observation boundary instead of against storage
  * that the 500 ms scheduler keeps mutating. The storage fixture parks a coordinator before it
- * stores the next block ({@link RetentionTrackingStorage#armAsymmetricFence}), which makes the
+ * stores the next checkpoint ({@link RetentionTrackingStorage#armAsymmetricFence}), which makes the
  * recorded ids, the delete requests, the files on disk and the checkpoint monitor a single coherent
  * view. One pipeline is parked before its first rotation and the other after it, so the deleting
  * pipeline asks storage to remove checkpoint ids that are exactly the sibling's only recovery
@@ -124,9 +125,11 @@ public class MultiPipelineCheckpointRetentionIT {
     private static final long ANCHOR_COMPLETIONS = MAX_RETAINED;
 
     /**
-     * The rotating pipeline is parked at this completed checkpoint count, after its first full
-     * retention rotation: the coordinator deletes {@code max-retained} old checkpoints once the
-     * queue reaches {@code 2 * max-retained}. Its deletions therefore overlap the anchor's ids.
+     * The rotating pipeline is parked at this completed checkpoint count, after its first {@code
+     * max-retained} retention deletions: the coordinator deletes the oldest checkpoint as soon as
+     * the queue exceeds {@code max-retained}, so by {@code 2 * max-retained} completions it has
+     * deleted {@code max-retained} checkpoints, one per completion. Its deletions therefore overlap
+     * the anchor's ids.
      */
     private static final long ROTATOR_COMPLETIONS = MAX_RETAINED * 2L;
 
@@ -230,8 +233,9 @@ public class MultiPipelineCheckpointRetentionIT {
                             + storedCounts);
 
             // ---- Phase 2: exact per-pipeline retention ledger at the frozen boundary. The anchor
-            // has not rotated anything yet; the rotating pipeline has stored one block more than
-            // the budget and must have deleted its own oldest block, never the sibling's.
+            // has not rotated anything yet; the rotating pipeline has completed two checkpoints
+            // more than the budget and must have deleted its own two oldest checkpoints, one per
+            // completion, never the sibling's.
             List<Long> anchoredIds =
                     assertRetentionLedger(
                             checkpointStorage,
@@ -497,22 +501,22 @@ public class MultiPipelineCheckpointRetentionIT {
 
         List<RetentionTrackingStorage.DeleteRequest> deleteRequests =
                 RetentionTrackingStorage.deleteRequestsOf(pipelineId);
-        long rotations = Math.max(0L, completed / MAX_RETAINED - 1L);
+        long rotations = Math.max(0L, completed - MAX_RETAINED);
         Assertions.assertEquals(
                 rotations,
                 deleteRequests.size(),
                 "pipeline "
                         + pipelineId
-                        + " must rotate exactly once per full block beyond the budget "
+                        + " must delete exactly one checkpoint per completion beyond the budget "
                         + MAX_RETAINED
                         + ": "
                         + deleteRequests);
         List<Long> deletedIds = new ArrayList<>();
         for (RetentionTrackingStorage.DeleteRequest request : deleteRequests) {
             Assertions.assertEquals(
-                    MAX_RETAINED,
+                    1,
                     request.getCheckpointIds().size(),
-                    "retention must delete exactly one configured block at a time: " + request);
+                    "retention must delete exactly one checkpoint at a time: " + request);
             for (Long deletedId : request.getCheckpointIds()) {
                 Assertions.assertTrue(
                         everStored.contains(deletedId),
@@ -551,18 +555,13 @@ public class MultiPipelineCheckpointRetentionIT {
         }
 
         int retainedCount = persistedIds.size();
-        Assertions.assertTrue(
-                retainedCount >= MAX_RETAINED,
-                "retention must keep the configured budget of readable checkpoints for pipeline "
+        Assertions.assertEquals(
+                MAX_RETAINED,
+                retainedCount,
+                "retention must keep exactly the configured budget of readable checkpoints for"
+                        + " pipeline "
                         + pipelineId
                         + ", persisted="
-                        + persistedIds);
-        Assertions.assertTrue(
-                retainedCount <= MAX_RETAINED * 2,
-                "retention let pipeline "
-                        + pipelineId
-                        + " accumulate more than one in-flight block beyond the budget, "
-                        + "persisted="
                         + persistedIds);
 
         CheckpointInfo latestCompleted = pipeline.getLatestCompleted();

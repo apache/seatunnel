@@ -1509,6 +1509,13 @@ public class CheckpointCoordinator {
      *
      * <p>Ascending IDs are appended at the deque tail so retention removes the oldest checkpoint
      * first via {@code removeFirst()} when the configured limit is exceeded.
+     *
+     * <p>Two kinds of on-disk IDs are left out of the deque. The restored savepoint is
+     * operator-managed recovery state that stays until it is deleted explicitly, so the automatic
+     * retention must never rotate it out. IDs at or above the next ID this coordinator issues are
+     * leftover files of an earlier execution whose IDs the new checkpoints reuse; the ID-based
+     * deletion would remove a new checkpoint together with the old file of the same ID, so those
+     * files are only deleted once their ID has been reused and rotates out again.
      */
     private void restoreCompletedCheckpointIds() {
         try {
@@ -1527,9 +1534,23 @@ public class CheckpointCoordinator {
                         pipelineId);
                 return;
             }
+            long nextCheckpointId = checkpointIdCounter.get();
+            long restoredSavepointId =
+                    latestCompletedCheckpoint != null
+                                    && latestCompletedCheckpoint.getCheckpointType() != null
+                                    && latestCompletedCheckpoint.getCheckpointType().isSavepoint()
+                            ? latestCompletedCheckpoint.getCheckpointId()
+                            : Long.MIN_VALUE;
+            LOG.info(
+                    "Restore retained checkpoint ids, job id: {}, pipeline id: {}, next checkpoint id: {}, restored savepoint id: {}",
+                    jobId,
+                    pipelineId,
+                    nextCheckpointId,
+                    restoredSavepointId);
             checkpointIds.get().stream()
                     .distinct()
                     .sorted()
+                    .filter(id -> id < nextCheckpointId && id != restoredSavepointId)
                     .map(String::valueOf)
                     .forEach(completedCheckpointIds::addLast);
         } catch (Exception e) {
