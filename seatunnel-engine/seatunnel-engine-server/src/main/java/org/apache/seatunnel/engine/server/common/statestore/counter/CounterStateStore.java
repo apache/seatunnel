@@ -79,4 +79,20 @@ public interface CounterStateStore<K> {
      * @param key key to remove
      */
     void remove(K key);
+
+    /**
+     * Removes every counter whose key starts with the given prefix.
+     *
+     * <p>Used to release, in one call, every counter a scope owns when the scope ends, without the
+     * caller having to know each key the scope created. Only stores whose keys are strings can
+     * support this; the default implementation rejects the call so that an unsupported store fails
+     * loudly instead of silently keeping the counters.
+     *
+     * @param prefix key prefix; must not be empty
+     * @throws UnsupportedOperationException if the store cannot remove by key prefix
+     */
+    default void removeByKeyPrefix(String prefix) {
+        throw new UnsupportedOperationException(
+                getClass().getSimpleName() + " does not support removing counters by key prefix");
+    }
 }

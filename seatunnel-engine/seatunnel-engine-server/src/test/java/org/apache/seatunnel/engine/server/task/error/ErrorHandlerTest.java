@@ -36,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -284,6 +285,24 @@ public class ErrorHandlerTest {
         assertEquals(0L, otherActionSink.getErrorRecords());
         assertEquals(0L, sameActionTransform.getTotalRecords());
         assertEquals(0L, sameActionTransform.getErrorRecords());
+    }
+
+    @Test
+    public void testPipelineKeyPrefixIsSharedByEveryStageKeyOfThePipelineAndNothingElse() {
+        String prefix = StateStoreErrorHandlerCounter.pipelineKeyPrefix(1L, 2);
+
+        // Every stage of the pipeline, whatever action it belongs to, carries the prefix.
+        assertTrue(
+                StateStoreErrorHandlerCounter.buildScopeKey(1L, 2, 3L, "SINK").startsWith(prefix));
+        assertTrue(
+                StateStoreErrorHandlerCounter.buildScopeKey(1L, 2, 4L, "TRANSFORM")
+                        .startsWith(prefix));
+
+        // Another pipeline of the same job and another job with the same pipeline id do not.
+        assertFalse(
+                StateStoreErrorHandlerCounter.buildScopeKey(1L, 23, 3L, "SINK").startsWith(prefix));
+        assertFalse(
+                StateStoreErrorHandlerCounter.buildScopeKey(12L, 2, 3L, "SINK").startsWith(prefix));
     }
 
     @Test
