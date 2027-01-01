@@ -173,7 +173,17 @@ public class HdfsStorage extends AbstractCheckpointStorage {
         for (String fileName : fileNames) {
             PipelineState state;
             try {
-                state = readPipelineState(fileName, jobId);
+                byte[] data = readCheckpointBytes(fileName, jobId);
+                if (data.length == 0) {
+                    // An empty file does not fail to decode: the deserializer reads an empty
+                    // buffer as the end of the message and returns an entry without a payload
+                    // and with ids 0, so it would reach the consumer without ever being
+                    // reported. Its file name is the only identity it has, so report it like a
+                    // truncated file instead of letting the consumer fail on the payload.
+                    throw new CheckpointStorageException(
+                            "Checkpoint file " + fileName + " is empty");
+                }
+                state = deserializeCheckPointData(data);
             } catch (Exception e) {
                 // An entry that cannot be read or decoded cannot be classified, but its file name
                 // still identifies it: report that identity so a delete-by-id caller can protect
@@ -422,18 +432,34 @@ public class HdfsStorage extends AbstractCheckpointStorage {
      */
     private PipelineState readPipelineState(String fileName, String jobId)
             throws CheckpointStorageException {
-        fileName =
-                getStorageParentDirectory() + jobId + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName;
-        try (FSDataInputStream in = fs.open(new Path(fileName));
-                ByteArrayOutputStream stream = new ByteArrayOutputStream()) {
-            IOUtils.copyBytes(in, stream, 1024);
-            byte[] bytes = stream.toByteArray();
-            return deserializeCheckPointData(bytes);
+        try {
+            return deserializeCheckPointData(readCheckpointBytes(fileName, jobId));
         } catch (IOException e) {
             throw new CheckpointStorageException(
                     String.format(
                             "Failed to read checkpoint data, file name is %s,job id is %s",
                             fileName, jobId),
+                    e);
+        }
+    }
+
+    /**
+     * Reads the raw bytes of one stored checkpoint file. The byte array is returned as it is on
+     * disk so that a caller can tell an empty file from an entry that decodes without a payload.
+     */
+    private byte[] readCheckpointBytes(String fileName, String jobId)
+            throws CheckpointStorageException {
+        String path =
+                getStorageParentDirectory() + jobId + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName;
+        try (FSDataInputStream in = fs.open(new Path(path));
+                ByteArrayOutputStream stream = new ByteArrayOutputStream()) {
+            IOUtils.copyBytes(in, stream, 1024);
+            return stream.toByteArray();
+        } catch (IOException e) {
+            throw new CheckpointStorageException(
+                    String.format(
+                            "Failed to read checkpoint data, file name is %s,job id is %s",
+                            path, jobId),
                     e);
         }
     }

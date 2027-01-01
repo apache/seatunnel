@@ -174,6 +174,35 @@ class CheckpointStorageCleanupTest {
                         + " was skipped");
     }
 
+    /**
+     * An empty file is the other shape of an interrupted write. Unlike a truncated one it does not
+     * fail to decode: the deserializer treats an empty buffer as the end of the message and hands
+     * back an entry whose payload is null and whose ids are 0, so it reaches the consumer without
+     * ever being reported as unclassified. The consumer then fails on the null payload and the
+     * whole cleanup keeps the job's history alive. The storage has to report the entry like a
+     * truncated one, with the identity taken from its file name.
+     */
+    @Test
+    void testSkipsAnEmptyEntryWithoutAbortingTheCleanup() throws Exception {
+        LocalFileStorage storage = createStorage();
+        Path emptyFile = storeCheckpoint(storage, 1, 1, CheckpointType.CHECKPOINT_TYPE);
+        Path savepointFile = storeCheckpoint(storage, 1, 2, CheckpointType.SAVEPOINT_TYPE);
+        Path deletableFile = storeCheckpoint(storage, 1, 3, CheckpointType.CHECKPOINT_TYPE);
+        Files.write(emptyFile, new byte[0]);
+
+        CheckpointService.deleteCheckpointDataKeepingSavepoints(storage, String.valueOf(JOB_ID));
+
+        Assertions.assertTrue(
+                Files.exists(emptyFile), "the undecodable entry must be skipped, not deleted");
+        Assertions.assertTrue(
+                Files.exists(savepointFile),
+                "the savepoint must survive the cleanup of the job with the empty entry");
+        Assertions.assertFalse(
+                Files.exists(deletableFile),
+                "the readable periodic checkpoints must still be deleted after the empty entry"
+                        + " was skipped");
+    }
+
     @Test
     void testDeletesEverythingWhenNoSavepointIsStored() throws Exception {
         CheckpointStorage storage = createStorage();

@@ -130,6 +130,55 @@ public abstract class AbstractFileCheckPointTest {
         STORAGE.deleteCheckpoint(jobId);
     }
 
+    @Test
+    public void testForEachCheckpointReportsAnEmptyEntryAsUnclassified()
+            throws CheckpointStorageException, IOException {
+        String jobId = "empty-entry";
+        String storedFileName =
+                STORAGE.storeCheckPoint(
+                        PipelineState.builder()
+                                .jobId(jobId)
+                                .pipelineId(1)
+                                .checkpointId(2)
+                                .states(new byte[] {1, 2, 3})
+                                .build());
+        // Overwrite the stored entry with an empty file, like a crash before any byte reached
+        // the disk. Unlike a truncated payload an empty file decodes to an entry without a
+        // payload, so the visitor has to recognize the missing payload itself.
+        Path storedPath =
+                new Path(STORAGE.getStorageParentDirectory() + jobId + "/" + storedFileName);
+        try (FSDataOutputStream out = STORAGE.fs.create(storedPath, true)) {
+            out.flush();
+        }
+        List<String> classified = new ArrayList<>();
+        List<String> unclassified = new ArrayList<>();
+        STORAGE.forEachCheckpoint(
+                jobId,
+                new CheckpointEntryConsumer() {
+
+                    @Override
+                    public void accept(PipelineState pipelineState) {
+                        classified.add(
+                                pipelineState.getPipelineId()
+                                        + ":"
+                                        + pipelineState.getCheckpointId());
+                    }
+
+                    @Override
+                    public void acceptUnclassified(String pipelineId, String checkpointId) {
+                        unclassified.add(pipelineId + ":" + checkpointId);
+                    }
+                });
+        Assertions.assertEquals(
+                Collections.singletonList("1:2"),
+                unclassified,
+                "the empty entry must be reported with its file-name identity");
+        Assertions.assertTrue(
+                classified.isEmpty(),
+                "the empty entry must not be reported as a classified checkpoint");
+        STORAGE.deleteCheckpoint(jobId);
+    }
+
     @AfterAll
     public static void teardown() {
         STORAGE.deleteCheckpoint(JOB_ID);
