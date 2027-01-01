@@ -38,12 +38,17 @@ In streaming mode, the connector repeatedly calls the configured API. Set `poll_
 | schema                      | Config | No       | -             | Output schema. Required when `format = "json"`. |
 | json_field                  | Config | No       | -             | JSONPath mapping from response fields to output columns. Must be used together with `schema`. |
 | content_field               | String | No       | -             | JSONPath used to select the array or object that should be parsed as rows. |
-| pageing                     | Config | No       | -             | Pagination settings. See [Pagination](#pagination). |
+| pageing                     | Config | No       | -             | Pagination settings inherited from the HTTP connector option rule. **Not applied by this connector**: `KlaviyoSource` builds its reader without a pagination context, so the source always reads a single response regardless of `pageing` settings. See [Pagination](#pagination). |
+| keep_params_as_form         | Boolean | No      | false         | Whether the `params` are submitted as a form field in the request body instead of URL query parameters. Used for compatibility with legacy behavior. |
+| keep_page_param_as_http_param | Boolean | No    | false         | Whether paging parameters are written into `params`. Used for compatibility with legacy behavior. |
 | poll_interval_millis        | int    | No       | -             | Request interval in milliseconds for streaming jobs. |
 | retry                       | int    | No       | -             | Maximum retry count when the request throws `IOException`. |
 | retry_backoff_multiplier_ms | int    | No       | 100           | Retry backoff multiplier in milliseconds. |
 | retry_backoff_max_ms        | int    | No       | 10000         | Maximum retry backoff in milliseconds. |
 | json_filed_missed_return_null | boolean | No    | false         | Return `null` when a field configured in `json_field` is missing. |
+| enable_multi_lines          | boolean | No       | false         | Whether to split the response body into multiple lines before parsing. |
+| connect_timeout_ms          | int    | No       | 12000         | HTTP connection timeout in milliseconds. |
+| socket_timeout_ms           | int    | No       | 60000         | HTTP socket (read) timeout in milliseconds. |
 | common-options              | config | No       | -             | Source common options. See [Source Common Options](../common-options/source-common-options.md). |
 
 ### Authentication
@@ -84,7 +89,7 @@ Use `content_field` when the rows are inside a nested JSON node. Use `json_field
 
 ### Pagination
 
-`pageing` can be used when the target API needs paging parameters.
+`pageing` is accepted by the option rule but **not applied by this connector**: `KlaviyoSource` builds its reader without a pagination context, so the source always reads a single response regardless of `pageing` settings, and the job still succeeds. Do not rely on `pageing` here; reading further pages requires connector support to be added. The sub-option defaults below mirror the HTTP base options.
 
 | name | type | required | default value | description |
 |------|------|----------|---------------|-------------|

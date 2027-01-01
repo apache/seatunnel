@@ -45,6 +45,7 @@ import io.debezium.relational.Column;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 import io.debezium.util.Clock;
+import io.debezium.util.DelayStrategy;
 import io.debezium.util.Metronome;
 import io.debezium.util.Stopwatch;
 
@@ -54,8 +55,10 @@ import java.text.DecimalFormat;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -63,6 +66,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.stream.Collectors;
 
 import static io.debezium.connector.oracle.logminer.LogMinerHelper.logError;
@@ -83,6 +87,7 @@ public class LogMinerStreamingChangeEventSource
     private static final int MAXIMUM_NAME_LENGTH = 30;
     private static final String ALL_COLUMN_LOGGING = "ALL COLUMN LOGGING";
     private static final int MINING_START_RETRIES = 5;
+    private static final int DUPLICATE_LOG_FILE_ERROR_CODE = 1289;
 
     private final OracleConnection jdbcConnection;
     private final EventDispatcher<OraclePartition, TableId> dispatcher;
@@ -411,16 +416,7 @@ public class LogMinerStreamingChangeEventSource
                 buildDataDictionary(connection);
             }
             if (!isContinuousMining) {
-                currentLogFiles =
-                        setLogFilesForMining(
-                                connection,
-                                startScn,
-                                archiveLogRetention,
-                                archiveLogOnlyMode,
-                                archiveDestinationName,
-                                logFileQueryMaxRetries,
-                                initialDelay,
-                                maxDelay);
+                currentLogFiles = setLogFilesForMiningWithRetry(connection, startScn);
                 currentRedoLogSequences = getCurrentLogFileSequences(currentLogFiles);
             }
         } else {
@@ -428,16 +424,7 @@ public class LogMinerStreamingChangeEventSource
                 if (OracleConnectorConfig.LogMiningStrategy.CATALOG_IN_REDO.equals(strategy)) {
                     buildDataDictionary(connection);
                 }
-                currentLogFiles =
-                        setLogFilesForMining(
-                                connection,
-                                startScn,
-                                archiveLogRetention,
-                                archiveLogOnlyMode,
-                                archiveDestinationName,
-                                logFileQueryMaxRetries,
-                                initialDelay,
-                                maxDelay);
+                currentLogFiles = setLogFilesForMiningWithRetry(connection, startScn);
                 currentRedoLogSequences = getCurrentLogFileSequences(currentLogFiles);
             }
         }
@@ -703,6 +690,83 @@ public class LogMinerStreamingChangeEventSource
     }
 
     /**
+     * Adds the logs that cover {@code startScn} to the mining session, and reads the log list again
+     * when Oracle rejects a log as already added (ORA-01289).
+     *
+     * <p>Debezium 1.9.8 reads V$LOG and V$ARCHIVED_LOG in one query. When the logs switch while
+     * that query runs, the result can list an online log that was already reused, next to the
+     * archived copy of the same log, so the same file is added twice. Every attempt starts by
+     * removing the logs that are already in the session, so reading the list again is safe.
+     *
+     * @param connection database connection, should not be {@code null}
+     * @param startScn mining session's starting system change number (exclusive)
+     * @return the logs added to the mining session
+     * @throws SQLException if the logs cannot be added, or ORA-01289 persists after all retries
+     */
+    private List<LogFile> setLogFilesForMiningWithRetry(OracleConnection connection, Scn startScn)
+            throws SQLException {
+        return retryOnDuplicateLogFile(
+                () ->
+                        setLogFilesForMining(
+                                connection,
+                                startScn,
+                                archiveLogRetention,
+                                archiveLogOnlyMode,
+                                archiveDestinationName,
+                                logFileQueryMaxRetries,
+                                initialDelay,
+                                maxDelay),
+                logFileQueryMaxRetries,
+                DelayStrategy.exponential(initialDelay.toMillis(), maxDelay.toMillis()));
+    }
+
+    /** Loads and adds the logs to mine, see {@link #setLogFilesForMiningWithRetry}. */
+    @FunctionalInterface
+    interface LogFileLoader {
+        List<LogFile> load() throws SQLException;
+    }
+
+    /**
+     * Runs {@code loader} and runs it again after ORA-01289, at most {@code maxRetries} more times.
+     * Other errors are thrown at once. An interrupt stops the retries and throws the last error.
+     */
+    static List<LogFile> retryOnDuplicateLogFile(
+            LogFileLoader loader, int maxRetries, DelayStrategy delayStrategy) throws SQLException {
+        final int maxAttempts = Math.max(maxRetries, 0) + 1;
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return loader.load();
+            } catch (SQLException e) {
+                if (!isDuplicateLogFileError(e)) {
+                    throw e;
+                }
+                if (attempt >= maxAttempts) {
+                    LOGGER.error(
+                            "Oracle still rejects a duplicate log file after {} attempts to add the logs to mine.",
+                            maxAttempts);
+                    throw e;
+                }
+                LOGGER.warn(
+                        "Oracle rejected a duplicate log file while adding the logs to mine (attempt {} of {}). "
+                                + "The logs most likely switched while the log query ran; reading the log list again. {}",
+                        attempt,
+                        maxAttempts,
+                        e.getMessage());
+                delayStrategy.sleepWhen(true);
+                // An interrupted sleep returns early and keeps the interrupt flag set
+                if (Thread.currentThread().isInterrupted()) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    static boolean isDuplicateLogFileError(SQLException e) {
+        return e.getErrorCode() == DUPLICATE_LOG_FILE_ERROR_CODE
+                || (e.getMessage() != null && e.getMessage().startsWith("ORA-01289"));
+    }
+
+    /**
      * End the current Oracle LogMiner session, if one is in progress. If the current session does
      * not have an active mining session, a log message is recorded and the method is a no-op.
      *
@@ -752,7 +816,7 @@ public class LogMinerStreamingChangeEventSource
      * @throws SQLException if the current max system change number cannot be obtained from the
      *     database
      */
-    private Scn calculateEndScn(OracleConnection connection, Scn startScn, Scn prevEndScn)
+    Scn calculateEndScn(OracleConnection connection, Scn startScn, Scn prevEndScn)
             throws SQLException {
         Scn currentScn =
                 archiveLogOnlyMode
@@ -801,11 +865,11 @@ public class LogMinerStreamingChangeEventSource
                                 Scn.valueOf(
                                         connectorConfig.getLogMiningScnGapDetectionGapSizeMin()))
                         > 0) {
-                    Optional<OffsetDateTime> prevEndScnTimestamp =
-                            connection.getScnToTimestamp(prevEndScn);
+                    Optional<Instant> prevEndScnTimestamp =
+                            getScnToTimestamp(connection, prevEndScn);
                     if (prevEndScnTimestamp.isPresent()) {
-                        Optional<OffsetDateTime> currentScnTimestamp =
-                                connection.getScnToTimestamp(currentScn);
+                        Optional<Instant> currentScnTimestamp =
+                                getScnToTimestamp(connection, currentScn);
                         if (currentScnTimestamp.isPresent()) {
                             long timeDeltaMs =
                                     ChronoUnit.MILLIS.between(
@@ -833,6 +897,43 @@ public class LogMinerStreamingChangeEventSource
                     currentScn,
                     startScn);
             return topScnToMine;
+        }
+    }
+
+    /**
+     * Returns the time at which the given system change number occurred.
+     *
+     * <p>Replaces {@link OracleConnection#getScnToTimestamp(Scn)} of Debezium 1.9.8, which reads
+     * the {@code SCN_TO_TIMESTAMP} result (a TIMESTAMP without time zone) with {@code getObject(1,
+     * OffsetDateTime.class)}. ojdbc 23 drivers (23.9 and 23.26 checked) reject that with ORA-18716.
+     * The result is read with {@code getTimestamp} instead, as Debezium does since DBZ-6502, with a
+     * UTC calendar so the value matches what ojdbc8 19.18 returned for {@code getObject(1,
+     * OffsetDateTime.class)} and does not depend on the JVM time zone.
+     *
+     * @param connection database connection, should not be {@code null}
+     * @param scn the system change number, should not be {@code null}
+     * @return the time of the system change number, or empty if the query returned no row or failed
+     *     with ORA-08181
+     * @throws SQLException if any other database exception occurred
+     */
+    private static Optional<Instant> getScnToTimestamp(OracleConnection connection, Scn scn)
+            throws SQLException {
+        try {
+            return connection.queryAndMap(
+                    "SELECT scn_to_timestamp('" + scn + "') FROM DUAL",
+                    rs -> {
+                        if (!rs.next()) {
+                            return Optional.empty();
+                        }
+                        Calendar utc = Calendar.getInstance(TimeZone.getTimeZone(ZoneOffset.UTC));
+                        return Optional.of(rs.getTimestamp(1, utc).toInstant());
+                    });
+        } catch (SQLException e) {
+            if (e.getMessage().startsWith("ORA-08181")) {
+                // ORA-08181: specified number is not a valid system change number
+                return Optional.empty();
+            }
+            throw e;
         }
     }
 

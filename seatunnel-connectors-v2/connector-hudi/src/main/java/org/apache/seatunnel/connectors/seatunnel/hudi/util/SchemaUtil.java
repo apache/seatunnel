@@ -128,7 +128,20 @@ public class SchemaUtil {
 
     private static ArrayType convertListType(String field, Schema schema) {
         // schema is the array schema; unwrap the element type here
-        switch (schema.getElementType().getType()) {
+        Schema elementSchema = schema.getElementType();
+        if (elementSchema.getType() == Schema.Type.UNION
+                && elementSchema.getTypes().size() == 2
+                && elementSchema.isNullable()) {
+            // AvroSchemaConverter writes every array element as nullable
+            elementSchema =
+                    elementSchema.getTypes().get(0).getType() == Schema.Type.NULL
+                            ? elementSchema.getTypes().get(1)
+                            : elementSchema.getTypes().get(0);
+            if (elementSchema.getLogicalType() != null) {
+                throw CommonError.convertToSeaTunnelTypeError("Hudi", schema.toString(), field);
+            }
+        }
+        switch (elementSchema.getType()) {
             case BOOLEAN:
                 return ArrayType.BOOLEAN_ARRAY_TYPE;
             case INT:

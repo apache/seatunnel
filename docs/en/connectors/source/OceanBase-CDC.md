@@ -59,6 +59,8 @@ Before using `OceanBase-CDC`, make sure the monitored tenant satisfies these req
 2. OceanBase Binlog Service is deployed and enabled for incremental subscription.
 3. The JDBC `url` points to a MySQL-compatible endpoint that SeaTunnel can use for snapshot reads.
 4. The configured account can read the captured tables and subscribe to incremental changes.
+5. For `timestamp` and `earliest`, run `SHOW BINARY LOGS` with the job account on the binlog
+   endpoint to check that it can list the retained files.
 
 ## Source Options
 
@@ -77,6 +79,8 @@ list.
   `table-pattern`, and `table-names-config`.
 - Startup modes, checkpoint / restore semantics, and schema evolution behavior are the same as
   `MySQL-CDC`.
+- `startup.mode = "snapshot-only"` is inherited from `MySQL-CDC` with the same option restrictions.
+  See [Snapshot-Only Bootstrap](./MySQL-CDC.md#snapshot-only-bootstrap-one-time-backfill).
 
 ## Task Example
 
@@ -86,7 +90,7 @@ list.
 
 ```
 env {
-  execution.parallelism = 1
+  parallelism = 1
   job.mode = "STREAMING"
   checkpoint.interval = 5000
 }

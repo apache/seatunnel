@@ -75,6 +75,7 @@ public class ReplaceTransform extends AbstractCatalogSupportMapTransform {
                                     }
                                     return index;
                                 })
+                        .distinct()
                         .toArray();
     }
 
@@ -119,6 +120,8 @@ public class ReplaceTransform extends AbstractCatalogSupportMapTransform {
 
     @Override
     protected TableSchema transformTableSchema() {
+        // Schema refresh and input handoff must rebuild the physical field bindings.
+        initializeFieldIndexes();
         return inputCatalogTable.getTableSchema();
     }
 

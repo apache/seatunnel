@@ -1,3 +1,7 @@
+---
+sidebar_position: 15
+---
+
 # Slot Allocation Strategy
 
 Slot allocation strategy is an important part of SeaTunnel Engine, which determines how SeaTunnel Engine allocates tasks to different slots. The slot allocation strategy is a configurable component, and users can configure the slot allocation strategy according to their needs.
@@ -109,3 +113,5 @@ The slot ratio strategy schedules based on the slot usage rate, with higher prio
 1. Get the total number of slots of the worker.
 2. Get the number of unallocated slots.
 3. Usage rate = (Total number of slots - Number of unallocated slots) / Total number of slots.
+
+Within an allocation round, the strategy counts both the slots already occupied when it first sees a worker and the slots selected for the job since then. This also applies when only one worker is eligible for the first request.

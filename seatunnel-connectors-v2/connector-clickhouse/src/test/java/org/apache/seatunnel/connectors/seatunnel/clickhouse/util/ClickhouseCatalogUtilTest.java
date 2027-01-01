@@ -21,12 +21,19 @@ import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
+import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
+import org.apache.seatunnel.connectors.seatunnel.clickhouse.catalog.ClickhouseTypeConverter;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.config.ClickhouseSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.clickhouse.config.ClickhouseType;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -38,6 +45,76 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 public class ClickhouseCatalogUtilTest {
+    @Test
+    void createsUtcColumnsForScalarOffsetTimestamps() {
+        Column defaultScale =
+                PhysicalColumn.of("ts", LocalTimeType.OFFSET_DATE_TIME_TYPE, 0L, false, null, null);
+        Column microseconds =
+                PhysicalColumn.of(
+                        "micros", LocalTimeType.OFFSET_DATE_TIME_TYPE, 0L, 6, true, null, null);
+        Column seconds =
+                PhysicalColumn.of(
+                        "seconds", LocalTimeType.OFFSET_DATE_TIME_TYPE, 0L, 0, false, null, null);
+        assertEquals(
+                "`ts` DateTime64(9, 'UTC') ",
+                ClickhouseCatalogUtil.INSTANCE.columnToConnectorType(defaultScale));
+        assertEquals(
+                "`micros` Nullable(DateTime64(6, 'UTC')) ",
+                ClickhouseCatalogUtil.INSTANCE.columnToConnectorType(microseconds));
+        assertEquals(
+                "`seconds` DateTime64(0, 'UTC') ",
+                ClickhouseCatalogUtil.INSTANCE.columnToConnectorType(seconds));
+    }
+
+    @Test
+    void rejectsUnsupportedOffsetTimestampDdl() {
+        for (int scale : new int[] {-1, 10}) {
+            Column unsupportedScale =
+                    PhysicalColumn.of(
+                            "ts",
+                            LocalTimeType.OFFSET_DATE_TIME_TYPE,
+                            0L,
+                            scale,
+                            false,
+                            null,
+                            null);
+            assertThrows(
+                    SeaTunnelRuntimeException.class,
+                    () -> ClickhouseCatalogUtil.INSTANCE.columnToConnectorType(unsupportedScale));
+        }
+
+        Column nested =
+                PhysicalColumn.of(
+                        "ts",
+                        new ArrayType<>(
+                                OffsetDateTime[].class, LocalTimeType.OFFSET_DATE_TIME_TYPE),
+                        0L,
+                        false,
+                        null,
+                        null);
+        assertThrows(
+                SeaTunnelRuntimeException.class,
+                () -> ClickhouseCatalogUtil.INSTANCE.columnToConnectorType(nested));
+    }
+
+    @Test
+    void preservesCustomMappingsOfExistingNestedTypes() {
+        ClickhouseTypeConverter converter =
+                new ClickhouseTypeConverter() {
+                    @Override
+                    public BasicTypeDefine<ClickhouseType> reconvert(Column column) {
+                        if (column.getDataType().equals(BasicType.INT_TYPE)) {
+                            return BasicTypeDefine.<ClickhouseType>builder()
+                                    .columnType("UInt32")
+                                    .build();
+                        }
+                        return super.reconvert(column);
+                    }
+                };
+        Column array = PhysicalColumn.of("ints", ArrayType.INT_ARRAY_TYPE, 0L, false, null, null);
+        assertEquals("Array(UInt32)", converter.reconvert(array).getColumnType());
+    }
+
     @Test
     void returnsReconvertedTypeWhenSinkTypeNotNull() {
         Column column = mock(Column.class);

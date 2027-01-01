@@ -45,6 +45,7 @@ import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -65,8 +66,18 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
     protected static final String MYSQL_USER_PASSWORD = "mysqlpw";
     protected static final String MYSQL_DATABASE = "mysql_cdc";
     private static final String MYSQL_DATABASE2 = "mysql_cdc2";
+    private static final String APPEND_SINK_DATABASE = "mysql_cdc_append";
 
     private final String QUERY_SQL = "select * from %s.%s";
+
+    /**
+     * Spark reads a CDC source as one long running batch partition without checkpoints, so a sink
+     * that flushes on checkpoints or full batches does not write the few rows of these jobs. The
+     * Spark cases in {@link MysqlCDCIT} use jobs that flush every row instead.
+     */
+    protected static final String SPARK_SINK_FLUSH_REASON =
+            "The jdbc sink of this job only flushes on checkpoints or full batches, and Spark never "
+                    + "checkpoints a CDC source; see the Spark cases in MysqlCDCIT";
 
     // mysql source table query sql
     private static final String SOURCE_SQL_TEMPLATE =
@@ -142,6 +153,10 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
     }
 
     @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason = SPARK_SINK_FLUSH_REASON)
     public void testMysqlCdcCheckDataE2e(TestContainer container) {
         // Clear related content to ensure that multiple operations are not affected
         clearTable(MYSQL_DATABASE, SOURCE_TABLE_1);
@@ -270,12 +285,22 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                 // restarts; clamp the offset so a shorter log is treated as
                                 // "no match yet" instead of throwing
                                 // StringIndexOutOfBoundsException and aborting the wait.
+                                String failureLogs =
+                                        serverLogs.substring(
+                                                Math.min(logOffset, serverLogs.length()));
                                 Assertions.assertTrue(
-                                        serverLogs
-                                                .substring(Math.min(logOffset, serverLogs.length()))
-                                                .contains("injected sink failure"),
+                                        failureLogs.contains("injected sink failure"),
                                         "injected sink failure was not observed in the "
                                                 + "engine logs after the f_bigint=20000 update");
+                                Assertions.assertTrue(
+                                        failureLogs.contains(
+                                                "JDBC batch flush failed for table "
+                                                        + MYSQL_DATABASE
+                                                        + "."
+                                                        + SINK_TABLE
+                                                        + "."),
+                                        "sink failure should identify the target table, but was: "
+                                                + failureLogs);
                             });
         } finally {
             executeSql("DROP TRIGGER IF EXISTS " + MYSQL_DATABASE + "." + triggerName);
@@ -430,6 +455,10 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
     }
 
     @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason = SPARK_SINK_FLUSH_REASON)
     public void testMysqlCdcCheckDataWithDisableExactlyonce(TestContainer container) {
         // Clear related content to ensure that multiple operations are not affected
         clearTable(MYSQL_DATABASE, SINK_TABLE);
@@ -468,6 +497,10 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
     }
 
     @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason = SPARK_SINK_FLUSH_REASON)
     public void testMysqlCdcCheckDataWithNoPrimaryKey(TestContainer container) {
         // Clear related content to ensure that multiple operations are not affected
         clearTable(MYSQL_DATABASE, SINK_TABLE);
@@ -510,6 +543,10 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
     }
 
     @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason = SPARK_SINK_FLUSH_REASON)
     public void testMysqlCdcSnapshotWithNullableUniqueKey(TestContainer container) {
         // A table without a primary key whose only unique key is nullable: rows with NULL in it
         // must not be skipped by the snapshot chunks.
@@ -1051,6 +1088,237 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
         log.info(containerLogs);
         Assertions.assertFalse(containerLogs.contains("ERROR"));
         log.info("****************** container logs end ******************");
+    }
+
+    /**
+     * Verifies that a restore with a table added after the savepoint keeps every change of the
+     * existing tables exactly once, and that the restored split delivers every change of the added
+     * table around its snapshot-to-incremental transition.
+     *
+     * <p>The rows of this case are appended in four steps:
+     *
+     * <ul>
+     *   <li>rows 1-99 are the snapshot of the two tables the job starts with;
+     *   <li>rows 100-109 are committed after that snapshot and before the savepoint;
+     *   <li>rows 200-209 are committed while the job is stopped, so they are after the offset
+     *       stored in the savepoint and before the snapshot of the table added after the restore;
+     *   <li>rows 300-309 are committed right after the restore;
+     *   <li>rows 400-409 are committed only after the snapshot rows of the added table already
+     *       reached the sink, so they are delivered after that snapshot.
+     * </ul>
+     *
+     * <p>The append-only sink copy of each table exposes the multiplicity of every row: a record
+     * emitted twice shows up as a duplicate id and a lost record as a missing id. The assertions
+     * below pin the exact identities and multiplicities before the recovery point and after it.
+     *
+     * <p>What this native case does not observe is the individual event on which the emitter
+     * changes its phase, or which side of the added table's high watermark each concurrent append
+     * falls on: it observes the delivery of the appended rows around that transition. The precise
+     * transition evidence is the emitter unit cases in {@code IncrementalSourceRecordEmitterTest},
+     * which drive explicit offsets through the phase check.
+     *
+     * @param container engine test container used to run, savepoint and restore the job
+     * @throws Exception when savepoint or restore fails
+     */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "Currently SPARK and FLINK do not support restore")
+    public void testExactlyOnceRestoreWithAddedTableKeepsChangesOfExistingTables(
+            TestContainer container) throws IOException, InterruptedException {
+        String[] tables = {SOURCE_TABLE_1, SOURCE_TABLE_2, SOURCE_TABLE_1_CUSTOM_PRIMARY_KEY};
+        for (String table : tables) {
+            clearTable(MYSQL_DATABASE, table);
+            clearTable(MYSQL_DATABASE2, table);
+            createAppendOnlySinkTable(table);
+        }
+
+        initSourceTable(MYSQL_DATABASE, SOURCE_TABLE_1);
+        initSourceTable(MYSQL_DATABASE, SOURCE_TABLE_2);
+
+        Long jobId = JobIdGenerator.newJobId();
+        CompletableFuture.supplyAsync(
+                () -> {
+                    try {
+                        return container.executeJob(
+                                "/mysqlcdc_to_mysql_with_exactly_once_restore_two_tables.conf",
+                                String.valueOf(jobId));
+                    } catch (Exception e) {
+                        log.error("Commit task exception :" + e.getMessage());
+                        throw new RuntimeException(e);
+                    }
+                });
+        awaitSinksMatchSource(SOURCE_TABLE_1, SOURCE_TABLE_2);
+
+        // The first incremental split delivers changes of the existing tables before any restore.
+        // Neither table is in the pure binlog phase yet, so every record resolves its table id and
+        // compares its binlog offset with the split start watermark.
+        insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1, 100, 110);
+        insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_2, 100, 110);
+        awaitSinksMatchSource(SOURCE_TABLE_1, SOURCE_TABLE_2);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_1, 1, 100, 100, 110);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_2, 1, 100, 100, 110);
+        // Exact identities and multiplicities before the recovery point: the snapshot rows and
+        // the binlog rows committed before the savepoint must each be present exactly once.
+        assertAppendSinkHasExactlyOneRowPerSourceId(SOURCE_TABLE_1);
+        assertAppendSinkHasExactlyOneRowPerSourceId(SOURCE_TABLE_2);
+
+        Assertions.assertEquals(0, container.savepointJob(String.valueOf(jobId)).getExitCode());
+
+        // Changes made while the job is stopped are after the saved offset and before the
+        // snapshot of the added table.
+        insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1, 200, 210);
+        insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_2, 200, 210);
+        initSourceTable(MYSQL_DATABASE, SOURCE_TABLE_1_CUSTOM_PRIMARY_KEY);
+
+        CompletableFuture.supplyAsync(
+                () -> {
+                    try {
+                        container.restoreJob(
+                                "/mysqlcdc_to_mysql_with_exactly_once_restore_add_table.conf",
+                                String.valueOf(jobId));
+                    } catch (Exception e) {
+                        log.error("Commit task exception :" + e.getMessage());
+                        throw new RuntimeException(e);
+                    }
+                    return null;
+                });
+        // A further change of the same existing table, written right after the restore has been
+        // submitted without waiting for the new snapshot to start. The restored split starts from
+        // the saved offset and its phase is empty again, so the rows above and these rows have to
+        // be replayed exactly once: dropping them loses changes and replaying them twice appends a
+        // duplicate row to the append sink. This insert proves the replay across the restore
+        // sequence; it does not pin the exact interleaving of this row with the added table's
+        // snapshot.
+        insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1, 300, 310);
+
+        awaitSinksMatchSource(tables);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_1, 1, 100, 100, 110, 200, 210, 300, 310);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_2, 1, 100, 100, 110, 200, 210);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_1_CUSTOM_PRIMARY_KEY, 1, 100);
+        // Exact identities and multiplicities after the recovery point: the rows committed while
+        // the job was stopped are replayed from the saved offset exactly once, and nothing that
+        // was already replicated before the savepoint is emitted a second time.
+        for (String table : tables) {
+            assertAppendSinkHasExactlyOneRowPerSourceId(table);
+        }
+
+        // The same existing table keeps receiving changes once the added table finished its
+        // snapshot, which is the steady state of the restored incremental read.
+        insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1, 400, 410);
+        insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_2, 400, 410);
+        insertSourceTableRows(MYSQL_DATABASE, SOURCE_TABLE_1_CUSTOM_PRIMARY_KEY, 400, 410);
+        awaitSinksMatchSource(tables);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_1, 1, 100, 100, 110, 200, 210, 300, 310, 400, 410);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_2, 1, 100, 100, 110, 200, 210, 400, 410);
+        awaitAppendSinkChangeIds(SOURCE_TABLE_1_CUSTOM_PRIMARY_KEY, 1, 100, 400, 410);
+        // Rows committed after the added table's high watermark cross the transition and must
+        // still be replicated exactly once.
+        for (String table : tables) {
+            assertAppendSinkHasExactlyOneRowPerSourceId(table);
+        }
+
+        Assertions.assertEquals(0, container.cancelJob(String.valueOf(jobId)).getExitCode());
+    }
+
+    /**
+     * Asserts the exact change identities the append-only sink received for a table: the ids given
+     * as {@code [fromId, toIdExclusive)} pairs, in ascending order and each exactly once.
+     *
+     * <p>That sink table has no primary key, so a change emitted twice leaves an extra row and a
+     * change that was never delivered leaves a missing one. Comparing the ids therefore checks the
+     * identity and the multiplicity of the downstream changes, which the row comparison in {@link
+     * #awaitSinksMatchSource(String...)} cannot attribute to a single restore stage.
+     */
+    private void awaitAppendSinkChangeIds(String tableName, int... idRanges) {
+        List<Integer> expectedIds = new ArrayList<>();
+        for (int i = 0; i < idRanges.length; i += 2) {
+            for (int id = idRanges[i]; id < idRanges[i + 1]; id++) {
+                expectedIds.add(id);
+            }
+        }
+        String sql = "select id from " + APPEND_SINK_DATABASE + "." + tableName + " order by id";
+        await().atMost(300000, TimeUnit.MILLISECONDS)
+                .pollInterval(1000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            List<List<Object>> rows = query(sql);
+                            List<Integer> actualIds = new ArrayList<>(rows.size());
+                            for (List<Object> row : rows) {
+                                actualIds.add(((Number) row.get(0)).intValue());
+                            }
+                            Assertions.assertIterableEquals(
+                                    expectedIds,
+                                    actualIds,
+                                    APPEND_SINK_DATABASE + "." + tableName + " change identities");
+                        });
+    }
+
+    /**
+     * Creates a copy of the sink table without a primary key, so that every emitted row is appended
+     * and a change emitted twice shows up as an extra row.
+     */
+    private void createAppendOnlySinkTable(String tableName) {
+        String appendSinkTable = APPEND_SINK_DATABASE + "." + tableName;
+        executeSql("CREATE DATABASE IF NOT EXISTS " + APPEND_SINK_DATABASE);
+        executeSql("DROP TABLE IF EXISTS " + appendSinkTable);
+        executeSql(
+                "CREATE TABLE " + appendSinkTable + " LIKE " + MYSQL_DATABASE2 + "." + tableName);
+        executeSql("ALTER TABLE " + appendSinkTable + " MODIFY id INT NOT NULL, DROP PRIMARY KEY");
+    }
+
+    private void awaitSinksMatchSource(String... tableNames) {
+        await().atMost(300000, TimeUnit.MILLISECONDS)
+                .pollInterval(1000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            for (String tableName : tableNames) {
+                                List<List<Object>> sourceRows =
+                                        query(
+                                                getSourceQuerySQL(MYSQL_DATABASE, tableName)
+                                                        + " order by id");
+                                Assertions.assertIterableEquals(
+                                        sourceRows,
+                                        query(
+                                                getSourceQuerySQL(MYSQL_DATABASE2, tableName)
+                                                        + " order by id"),
+                                        tableName);
+                                Assertions.assertIterableEquals(
+                                        sourceRows,
+                                        query(
+                                                getSourceQuerySQL(APPEND_SINK_DATABASE, tableName)
+                                                        + " order by id"),
+                                        APPEND_SINK_DATABASE + "." + tableName);
+                            }
+                        });
+    }
+
+    /**
+     * Asserts the exact downstream row identities and multiplicities of the append-only sink copy
+     * of a table: every source id must appear in the sink exactly once and the sink must not hold
+     * any other id. A record that was lost shows up as a missing id, a record emitted twice as a
+     * duplicate id.
+     *
+     * @param tableName source and sink table name
+     */
+    private void assertAppendSinkHasExactlyOneRowPerSourceId(String tableName) {
+        String sinkTable = APPEND_SINK_DATABASE + "." + tableName;
+        List<List<Object>> sourceIds =
+                query("select id from " + MYSQL_DATABASE + "." + tableName + " order by id");
+        List<List<Object>> sinkIdCounts =
+                query("select id, count(*) from " + sinkTable + " group by id order by id");
+        Assertions.assertEquals(
+                sourceIds.size(), sinkIdCounts.size(), sinkTable + " distinct id count");
+        for (int i = 0; i < sourceIds.size(); i++) {
+            Object id = sourceIds.get(i).get(0);
+            Assertions.assertEquals(
+                    id, sinkIdCounts.get(i).get(0), sinkTable + " id at index " + i);
+            Assertions.assertEquals(
+                    1L,
+                    ((Number) sinkIdCounts.get(i).get(1)).longValue(),
+                    sinkTable + " row count of id " + id);
+        }
     }
 
     @TestTemplate
@@ -1724,6 +1992,10 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
     }
 
     @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason = SPARK_SINK_FLUSH_REASON)
     public void testMysqlCdcWithColumnIncludeList(TestContainer container) {
         // Clear related content to ensure that multiple operations are not affected
         clearTable(MYSQL_DATABASE, SOURCE_TABLE_1);
@@ -1818,7 +2090,12 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
     }
 
     private void initSourceTable(String database, String tableName) {
-        for (int i = 1; i < 100; i++) {
+        insertSourceTableRows(database, tableName, 1, 100);
+    }
+
+    private void insertSourceTableRows(
+            String database, String tableName, int fromId, int toIdExclusive) {
+        for (int i = fromId; i < toIdExclusive; i++) {
             executeSql(
                     "INSERT INTO "
                             + database
@@ -1871,6 +2148,89 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
         executeSql("DELETE FROM " + database + "." + tableName + " where id > 100");
 
         executeSql("UPDATE " + database + "." + tableName + " SET f_bigint = 10000 where id < 10");
+    }
+
+    /**
+     * Seeds the source table, then runs a job that copies it to the sink table and checks that the
+     * sink holds the seeded rows read by the snapshot phase, and afterwards an insert, an update
+     * and a delete that only the incremental phase can deliver.
+     */
+    protected void checkSnapshotThenIncrementalData(TestContainer container, String confFile) {
+        clearTable(MYSQL_DATABASE, SOURCE_TABLE_1);
+        clearTable(MYSQL_DATABASE, SINK_TABLE);
+        // rows 5, 6 and 8, which the snapshot phase reads
+        upsertDeleteSourceTable(MYSQL_DATABASE, SOURCE_TABLE_1);
+        insertCopyOfRow(MYSQL_DATABASE, SOURCE_TABLE_1, 5, 8);
+        List<List<Object>> snapshotRows = query(getSourceQuerySQL(MYSQL_DATABASE, SOURCE_TABLE_1));
+        Assertions.assertEquals(3, snapshotRows.size());
+
+        CompletableFuture.runAsync(
+                () -> {
+                    try {
+                        container.executeJob(confFile);
+                    } catch (Exception e) {
+                        log.error("Commit task exception :" + e.getMessage());
+                        throw new RuntimeException(e);
+                    }
+                });
+        // the budget includes the submission of the job
+        await().atMost(3, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertIterableEquals(
+                                        snapshotRows,
+                                        query(getSinkQuerySQL(MYSQL_DATABASE, SINK_TABLE))));
+
+        // insert row 7, update row 5 and delete row 6 after the snapshot phase has been read
+        insertCopyOfRow(MYSQL_DATABASE, SOURCE_TABLE_1, 5, 7);
+        executeSql(
+                "UPDATE "
+                        + MYSQL_DATABASE
+                        + "."
+                        + SOURCE_TABLE_1
+                        + " SET f_bigint = 20000 where id = 5");
+        executeSql("DELETE FROM " + MYSQL_DATABASE + "." + SOURCE_TABLE_1 + " where id = 6");
+        List<List<Object>> incrementalRows =
+                query(getSourceQuerySQL(MYSQL_DATABASE, SOURCE_TABLE_1));
+        Assertions.assertNotEquals(snapshotRows, incrementalRows);
+
+        await().atMost(2, TimeUnit.MINUTES)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertIterableEquals(
+                                        incrementalRows,
+                                        query(getSinkQuerySQL(MYSQL_DATABASE, SINK_TABLE))));
+    }
+
+    /** Inserts a copy of the row {@code sourceId} under the primary key {@code targetId}. */
+    private void insertCopyOfRow(String database, String tableName, int sourceId, int targetId) {
+        String table = database + "." + tableName;
+        try (Connection connection = getJdbcConnection();
+                Statement statement = connection.createStatement();
+                ResultSet resultSet =
+                        statement.executeQuery("SELECT * FROM " + table + " WHERE 1 = 0")) {
+            ResultSetMetaData metaData = resultSet.getMetaData();
+            List<String> columns = new ArrayList<>();
+            List<String> values = new ArrayList<>();
+            for (int i = 1; i <= metaData.getColumnCount(); i++) {
+                String column = "`" + metaData.getColumnName(i) + "`";
+                columns.add(column);
+                values.add(
+                        "id".equalsIgnoreCase(metaData.getColumnName(i))
+                                ? String.valueOf(targetId)
+                                : column);
+            }
+            statement.execute(
+                    String.format(
+                            "INSERT INTO %s (%s) SELECT %s FROM %s WHERE id = %d",
+                            table,
+                            String.join(", ", columns),
+                            String.join(", ", values),
+                            table,
+                            sourceId));
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     private void upsertDeleteSourceTable(String database, String tableName) {

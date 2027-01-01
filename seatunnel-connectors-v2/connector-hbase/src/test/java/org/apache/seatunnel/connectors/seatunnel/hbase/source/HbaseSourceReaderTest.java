@@ -20,19 +20,27 @@ package org.apache.seatunnel.connectors.seatunnel.hbase.source;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.hbase.client.HbaseClient;
 import org.apache.seatunnel.connectors.seatunnel.hbase.config.HbaseParameters;
 
+import org.apache.hadoop.hbase.KeyValue;
 import org.apache.hadoop.hbase.client.Result;
 import org.apache.hadoop.hbase.client.ResultScanner;
 import org.apache.hadoop.hbase.util.Bytes;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -61,6 +69,21 @@ public class HbaseSourceReaderTest {
 
         public int getCount() {
             return count;
+        }
+    }
+
+    private static class RecordingCollector implements Collector<SeaTunnelRow> {
+        private final Object checkpointLock = new Object();
+        private final List<SeaTunnelRow> rows = new ArrayList<>();
+
+        @Override
+        public void collect(SeaTunnelRow record) {
+            rows.add(record);
+        }
+
+        @Override
+        public Object getCheckpointLock() {
+            return checkpointLock;
         }
     }
 
@@ -118,5 +141,126 @@ public class HbaseSourceReaderTest {
         verify(scanner0, times(1)).close();
         verify(scanner1, times(1)).close();
         verify(readerContext, times(1)).signalNoMoreElement();
+    }
+
+    @Test
+    void testPollNextResolvesDeclaredColumnsAndTypedCells() throws Exception {
+        HbaseParameters hbaseParameters = mock(HbaseParameters.class);
+        when(hbaseParameters.getTable()).thenReturn("test_table");
+
+        SourceReader.Context readerContext = mock(SourceReader.Context.class);
+        HbaseClient hbaseClient = mock(HbaseClient.class);
+
+        // The row type deliberately does not start with the row key and mixes two families, so a
+        // wrong family/qualifier resolution would produce nulls instead of the expected values.
+        SeaTunnelRowType seaTunnelRowType =
+                new SeaTunnelRowType(
+                        new String[] {
+                            "cf1:name",
+                            "rowkey",
+                            "cf2:create_date",
+                            "cf2:create_time",
+                            "cf1:update_ts"
+                        },
+                        new SeaTunnelDataType[] {
+                            BasicType.STRING_TYPE,
+                            BasicType.STRING_TYPE,
+                            LocalTimeType.LOCAL_DATE_TYPE,
+                            LocalTimeType.LOCAL_TIME_TYPE,
+                            LocalTimeType.LOCAL_DATE_TIME_TYPE
+                        });
+
+        byte[] rowKey = Bytes.toBytes("row-1");
+        Result result =
+                Result.create(
+                        Arrays.asList(
+                                // Result.create keeps the given order, so cells must stay sorted by
+                                // family and qualifier for lookups to work.
+                                new KeyValue(
+                                        rowKey,
+                                        Bytes.toBytes("cf1"),
+                                        Bytes.toBytes("name"),
+                                        Bytes.toBytes("alice")),
+                                new KeyValue(
+                                        rowKey,
+                                        Bytes.toBytes("cf1"),
+                                        Bytes.toBytes("update_ts"),
+                                        Bytes.toBytes("2026-11-30 08:30:00")),
+                                new KeyValue(
+                                        rowKey,
+                                        Bytes.toBytes("cf2"),
+                                        Bytes.toBytes("create_date"),
+                                        Bytes.toBytes("2026-11-30")),
+                                new KeyValue(
+                                        rowKey,
+                                        Bytes.toBytes("cf2"),
+                                        Bytes.toBytes("create_time"),
+                                        Bytes.toBytes("08:30:00"))));
+
+        HbaseSourceSplit split = new HbaseSourceSplit(0, Bytes.toBytes("a"), Bytes.toBytes("b"));
+        ResultScanner scanner = mock(ResultScanner.class);
+        when(scanner.iterator()).thenReturn(Collections.singletonList(result).iterator());
+        when(hbaseClient.scan(eq(split), eq(hbaseParameters), anyList())).thenReturn(scanner);
+
+        HbaseSourceReader reader =
+                new HbaseSourceReader(
+                        hbaseParameters, readerContext, seaTunnelRowType, hbaseClient);
+        reader.addSplits(Collections.singletonList(split));
+        reader.handleNoMoreSplits();
+
+        RecordingCollector collector = new RecordingCollector();
+        reader.pollNext(collector);
+
+        assertEquals(1, collector.rows.size());
+        SeaTunnelRow row = collector.rows.get(0);
+        assertEquals("alice", row.getField(0));
+        assertEquals("row-1", row.getField(1));
+        assertEquals(LocalDate.of(2026, 11, 30), row.getField(2));
+        assertEquals(LocalTime.of(8, 30, 0), row.getField(3));
+        assertEquals(LocalDateTime.of(2026, 11, 30, 8, 30, 0), row.getField(4));
+    }
+
+    @Test
+    void testTrailingSeparatorResolvesTheSameQualifierAsTheScan() throws Exception {
+        HbaseParameters hbaseParameters = mock(HbaseParameters.class);
+        when(hbaseParameters.getTable()).thenReturn("test_table");
+
+        SourceReader.Context readerContext = mock(SourceReader.Context.class);
+        HbaseClient hbaseClient = mock(HbaseClient.class);
+
+        // "cf1:name:" is accepted by the historical validation because the one-argument split
+        // drops the trailing empty token. The scan requests "name", so the reader must look up the
+        // same qualifier instead of the literal "name:".
+        SeaTunnelRowType seaTunnelRowType =
+                new SeaTunnelRowType(
+                        new String[] {"rowkey", "cf1:name:"},
+                        new SeaTunnelDataType[] {BasicType.STRING_TYPE, BasicType.STRING_TYPE});
+
+        byte[] rowKey = Bytes.toBytes("row-1");
+        Result result =
+                Result.create(
+                        Collections.singletonList(
+                                new KeyValue(
+                                        rowKey,
+                                        Bytes.toBytes("cf1"),
+                                        Bytes.toBytes("name"),
+                                        Bytes.toBytes("alice"))));
+
+        HbaseSourceSplit split = new HbaseSourceSplit(0, Bytes.toBytes("a"), Bytes.toBytes("b"));
+        ResultScanner scanner = mock(ResultScanner.class);
+        when(scanner.iterator()).thenReturn(Collections.singletonList(result).iterator());
+        when(hbaseClient.scan(eq(split), eq(hbaseParameters), anyList())).thenReturn(scanner);
+
+        HbaseSourceReader reader =
+                new HbaseSourceReader(
+                        hbaseParameters, readerContext, seaTunnelRowType, hbaseClient);
+        reader.addSplits(Collections.singletonList(split));
+        reader.handleNoMoreSplits();
+
+        RecordingCollector collector = new RecordingCollector();
+        reader.pollNext(collector);
+
+        assertEquals(1, collector.rows.size());
+        assertEquals("alice", collector.rows.get(0).getField(1));
     }
 }

@@ -30,6 +30,8 @@ import org.apache.seatunnel.connectors.seatunnel.file.obs.config.ObsFileSinkOpti
 
 import com.google.auto.service.AutoService;
 
+import java.util.Arrays;
+
 @AutoService(Factory.class)
 public class ObsFileSinkFactory implements TableSinkFactory {
     @Override
@@ -51,12 +53,15 @@ public class ObsFileSinkFactory implements TableSinkFactory {
                         FileFormat.TEXT,
                         FileBaseSinkOptions.ROW_DELIMITER,
                         FileBaseSinkOptions.FIELD_DELIMITER,
-                        FileBaseSinkOptions.TXT_COMPRESS)
+                        FileBaseSinkOptions.TXT_COMPRESS,
+                        FileBaseSinkOptions.ENABLE_HEADER_WRITE)
                 .conditional(
                         FileBaseSinkOptions.FILE_FORMAT_TYPE,
                         FileFormat.CSV,
                         FileBaseSinkOptions.ROW_DELIMITER,
-                        FileBaseSinkOptions.TXT_COMPRESS)
+                        FileBaseSinkOptions.TXT_COMPRESS,
+                        FileBaseSinkOptions.ENABLE_HEADER_WRITE,
+                        FileBaseSinkOptions.CSV_STRING_QUOTE_MODE)
                 .conditional(
                         FileBaseSinkOptions.FILE_FORMAT_TYPE,
                         FileFormat.JSON,
@@ -69,7 +74,32 @@ public class ObsFileSinkFactory implements TableSinkFactory {
                 .conditional(
                         FileBaseSinkOptions.FILE_FORMAT_TYPE,
                         FileFormat.PARQUET,
-                        FileBaseSinkOptions.PARQUET_COMPRESS)
+                        FileBaseSinkOptions.PARQUET_COMPRESS,
+                        FileBaseSinkOptions.PARQUET_AVRO_WRITE_FIXED_AS_INT96,
+                        FileBaseSinkOptions.PARQUET_AVRO_WRITE_TIMESTAMP_AS_INT96)
+                .conditional(
+                        FileBaseSinkOptions.FILE_FORMAT_TYPE,
+                        FileFormat.XML,
+                        FileBaseSinkOptions.XML_USE_ATTR_FORMAT,
+                        FileBaseSinkOptions.XML_ROOT_TAG,
+                        FileBaseSinkOptions.XML_ROW_TAG)
+                .conditional(
+                        FileBaseSinkOptions.FILE_FORMAT_TYPE,
+                        Arrays.asList(
+                                FileFormat.TEXT, FileFormat.JSON, FileFormat.CSV, FileFormat.XML),
+                        FileBaseSinkOptions.ENCODING)
+                .conditional(
+                        FileBaseSinkOptions.FILE_FORMAT_TYPE,
+                        Arrays.asList(
+                                FileFormat.CANAL_JSON,
+                                FileFormat.DEBEZIUM_JSON,
+                                FileFormat.MAXWELL_JSON),
+                        FileBaseSinkOptions.MERGE_UPDATE_EVENT)
+                .optional(
+                        FileBaseSinkOptions.SHEET_NAME,
+                        FileBaseSinkOptions.SHEET_MAX_ROWS,
+                        FileBaseSinkOptions.MAX_ROWS_IN_MEMORY)
+                .optional(FileBaseSinkOptions.SCHEMA_EVOLUTION_ENABLED)
                 .optional(FileBaseSinkOptions.CUSTOM_FILENAME)
                 .conditional(
                         FileBaseSinkOptions.CUSTOM_FILENAME,
@@ -92,6 +122,7 @@ public class ObsFileSinkFactory implements TableSinkFactory {
                 .optional(FileBaseSinkOptions.BATCH_SIZE)
                 .optional(FileBaseSinkOptions.CREATE_EMPTY_FILE_WHEN_NO_DATA)
                 .optional(FileBaseSinkOptions.FILENAME_EXTENSION)
+                .optional(FileBaseSinkOptions.TMP_PATH)
                 .build();
     }
 

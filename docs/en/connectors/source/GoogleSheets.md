@@ -51,7 +51,7 @@ the row.
 | service_account_key | string | yes      | -             | Google Cloud service account credentials. Must be provided as a Base64-encoded JSON string.       |
 | sheet_id            | string | yes      | -             | The sheet id of the Google Sheets URL, for example `1VI0DvyZK-NIdssSdsDSsSSSC-_-rYMi7ppJiI_jhE`.   |
 | sheet_name          | string | yes      | -             | The name of the sheet (tab) inside the Google Sheets document to read from.                       |
-| range               | string | yes      | -             | The A1 notation range to read from the sheet, for example `A1:C3` or `Sheet1!A1:D100`.           |
+| range               | string | yes      | -             | The A1 notation range to read from the sheet, for example `A1:C3`. Do not include the sheet name; it is selected by `sheet_name`.   |
 | schema              | config | no       | -             | The schema of the rows emitted by the connector. See [Schema Feature](../../introduction/concepts/schema-feature.md). |
 
 ### service_account_key [string]
@@ -70,8 +70,9 @@ The name of the sheet (tab) inside the Google Sheets document to read from, for 
 
 ### range [string]
 
-The A1 notation range to read from the sheet, for example `A1:C3` to read a fixed area or `Sheet1!A:D`
-to read entire columns from a specific sheet.
+The A1 notation range to read from the sheet, for example `A1:C3` to read a fixed area or `A:D`
+to read entire columns. Do not include the sheet name in the range: the connector always reads
+`<sheet_name>!<range>`, so a sheet-qualified range like `Sheet1!A:D` would produce an invalid request.
 
 ### schema [config]
 
@@ -88,7 +89,7 @@ the available types.
 ```hocon
 source {
   GoogleSheets {
-    service_account_key = "seatunnel-test"
+    service_account_key = "<base64-encoded service account JSON>"
     sheet_id = "1VI0DvyZK-NIdssSdsDSsSSSC-_-rYMi7ppJiI_jhE"
     sheet_name = "sheets01"
     range = "A1:C3"
@@ -115,7 +116,7 @@ env {
 
 source {
   GoogleSheets {
-    service_account_key = "seatunnel-test"
+    service_account_key = "<base64-encoded service account JSON>"
     sheet_id = "1VI0DvyZK-NIdssSdsDSsSSSC-_-rYMi7ppJiI_jhE"
     sheet_name = "sheets01"
     range = "A1:C100"

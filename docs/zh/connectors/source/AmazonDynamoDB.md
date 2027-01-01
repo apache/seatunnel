@@ -25,7 +25,7 @@ Amazon DynamoDB 源连接器通过 DynamoDB scan 请求读取已有表中的数�
 - [x] [批处理](../../introduction/concepts/connector-v2-features.md)
 - [ ] [流处理](../../introduction/concepts/connector-v2-features.md)
 - [ ] [精确一次](../../introduction/concepts/connector-v2-features.md)
-- [ ] [列投影](../../introduction/concepts/connector-v2-features.md)
+- [x] [列投影](../../introduction/concepts/connector-v2-features.md)
 - [x] [并行度](../../introduction/concepts/connector-v2-features.md)
 - [ ] [支持用户自定义分片](../../introduction/concepts/connector-v2-features.md)
 - [x] [多表读取](../../introduction/concepts/connector-v2-features.md)
@@ -132,6 +132,7 @@ DynamoDB parallel scan 使用的逻辑分片数量。
 - 该源连接器使用 DynamoDB scan 请求，所以读取的是当前表快照，不是变更事件。
 - `access_key_id` 和 `secret_access_key` 是必填项。使用 DynamoDB Local 时，可以填写本地服务接受的占位值。
 - `parallel_scan_threads` 控制 DynamoDB scan 的逻辑分片数。大表可以结合任务并行度一起调大。
+- 如果源连接器未能将扫描分片分配给某个读取器，它会将这些分片保留在待分配列表中，并向引擎报告错误。该读取器在本次分配中不会收到结束信号。
 - `scan_item_limit` 是每次 scan 请求的分页限制，不是整个任务最多读取的总行数。
 
 ## 数据类型映射

@@ -25,7 +25,7 @@ Use `tables_configs` to read several DynamoDB tables with different schemas thro
 - [x] [batch](../../introduction/concepts/connector-v2-features.md)
 - [ ] [stream](../../introduction/concepts/connector-v2-features.md)
 - [ ] [exactly-once](../../introduction/concepts/connector-v2-features.md)
-- [ ] [column projection](../../introduction/concepts/connector-v2-features.md)
+- [x] [column projection](../../introduction/concepts/connector-v2-features.md)
 - [x] [parallelism](../../introduction/concepts/connector-v2-features.md)
 - [ ] [support user-defined split](../../introduction/concepts/connector-v2-features.md)
 - [x] [multi-table](../../introduction/concepts/connector-v2-features.md)
@@ -138,6 +138,7 @@ Source plugin common parameters, please refer to [Source Common Options](../comm
 - The source uses DynamoDB scan requests, so it reads the current table snapshot rather than change events.
 - `access_key_id` and `secret_access_key` are required by this connector. For DynamoDB Local, use dummy values accepted by the local service.
 - `parallel_scan_threads` controls the number of DynamoDB scan segments. Increase it together with job parallelism for larger tables.
+- If the source fails to assign scan segments to a reader, it keeps those segments pending and reports the failure to the engine. The affected reader receives no completion signal for that attempt.
 - `scan_item_limit` is the page limit used on each scan request, not the total number of rows in the job.
 
 ## Data Type Mapping

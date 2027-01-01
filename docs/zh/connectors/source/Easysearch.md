@@ -24,8 +24,9 @@ import ChangeLog from '../changelog/connector-easysearch.md';
 - [ ] [流处理](../../introduction/concepts/connector-v2-features.md)
 - [ ] [精确一次](../../introduction/concepts/connector-v2-features.md)
 - [x] [列映射](../../introduction/concepts/connector-v2-features.md)
-- [ ] [并行度](../../introduction/concepts/connector-v2-features.md)
+- [x] [并行度](../../introduction/concepts/connector-v2-features.md)
 - [ ] [支持用户自定义拆分](../../introduction/concepts/connector-v2-features.md)
+- [ ] [支持多表读](../../introduction/concepts/connector-v2-features.md)
 
 :::提示
 
@@ -40,7 +41,7 @@ import ChangeLog from '../changelog/connector-easysearch.md';
 
 |    Easysearch 数据类型     | SeaTunnel 数据类型  |
 |-----------------------------|----------------------|
-| STRING<br/>KEYWORD<br/>TEXT | STRING               |
+| STRING<br/>KEYWORD<br/>TEXT<br/>BINARY | STRING               |
 | BOOLEAN                     | BOOLEAN              |
 | BYTE                        | BYTE                 |
 | SHORT                       | SHORT                |
@@ -142,6 +143,12 @@ PEM或JKS信任存储的路径。运行SeaTunnel的操作系统用户必须能�
 ### 通用选项
 
 Source 插件通用参数，详见 [Source 通用选项](../common-options/source-common-options.md)。
+
+## 分片分配失败与检查点恢复
+
+分片分配失败时，数据源会保留分配失败的分片，将原始异常上报给引擎，且不会发送分配结束通知。引擎会根据重试策略重试作业或将作业标记为失败。
+
+在检查点恢复期间，如果读取器尚未注册，数据源会暂存该读取器的分片，待其注册后再分配。待分配的分片会在成功投递前保留在检查点状态中；若在初始枚举完成前收到退回的分片，会过滤重复分片，确保每个分片在通知相应读取器分配结束前只投递一次。
 
 ## 示例
 

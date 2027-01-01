@@ -97,6 +97,20 @@ public class JdbcSourceOptions extends JdbcCommonOptions {
                                     + "For example, a value of 1000 means a sampling rate of 1/1000. "
                                     + "This parameter is used when the sample sharding strategy is triggered.");
 
+    public static final Option<Boolean> SPLIT_HASH_SHARD_PARALLELISM_CAP =
+            Options.key("split.hash-shard-parallelism-cap")
+                    .booleanType()
+                    .defaultValue(true)
+                    .withDescription(
+                            "Cap the hash chunk count for String split columns at the reader "
+                                    + "parallelism explicitly configured on the source plugin. "
+                                    + "Hash chunk predicates wrap the split column in a hash "
+                                    + "function (for example ABS(MD5(col) % N)) that no index can "
+                                    + "serve, so every chunk scans the whole table and the total "
+                                    + "scan cost grows linearly with the chunk count. Capping at "
+                                    + "the parallelism keeps every reader busy while bounding the "
+                                    + "read amplification.");
+
     public static final Option<Boolean> SPLIT_ALLOW_SAMPLING =
             Options.key("split.allow-sampling")
                     .booleanType()
@@ -185,4 +199,11 @@ public class JdbcSourceOptions extends JdbcCommonOptions {
                             "Whether to enable concurrent read with split during snapshot phase. "
                                     + "When set to false, the source reads the table as a single split "
                                     + "without any split analysis, which is useful for tables without indexes.");
+
+    public static final Option<Boolean> NUMERIC_SPECIAL_VALUE_AS_NULL =
+            Options.key("numeric_special_value_as_null")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "numeric special value as null, if true, the numeric special values (NaN, Infinity, -Infinity) which cannot be represented as BigDecimal will be read as null. Only support for PostgreSQL at now.");
 }

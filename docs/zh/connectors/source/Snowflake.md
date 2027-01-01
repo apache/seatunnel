@@ -41,20 +41,19 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 |                             Snowflake 数据类型                            | SeaTunnel 数据类型 |
 |-----------------------------------------------------------------------------|--------------------|
 | BOOLEAN                                                                     | BOOLEAN            |
-| TINYINT<br/>SMALLINT<br/>BYTEINT                                            | SHORT              |
+| TINYINT<br/>SMALLINT<br/>BYTEINT                                            | SMALLINT           |
 | INT<br/>INTEGER                                                             | INT                |
-| BIGINT                                                                      | LONG               |
+| BIGINT                                                                      | BIGINT             |
 | DECIMAL<br/>NUMERIC<br/>NUMBER<br/>                                         | DECIMAL(p, s)      |
-| DECIMAL(p, s)（p > 38 时）                                                  | DECIMAL(38, 18)    |
 | REAL<br/>FLOAT4                                                             | FLOAT              |
 | DOUBLE<br/>DOUBLE PRECISION<br/>FLOAT8<br/>FLOAT                            | DOUBLE             |
 | CHAR<br/>CHARACTER<br/>VARCHAR<br/>STRING<br/>TEXT<br/>VARIANT<br/>OBJECT   | STRING             |
 | DATE                                                                        | DATE               |
 | TIME                                                                        | TIME               |
-| DATETIME<br/>TIMESTAMP<br/>TIMESTAMP_LTZ<br/>TIMESTAMP_NTZ<br/>TIMESTAMP_TZ | TIMESTAMP          |
+| DATETIME<br/>TIMESTAMP<br/>TIMESTAMP_NTZ                                    | TIMESTAMP          |
+| TIMESTAMP_LTZ<br/>TIMESTAMP_TZ                                              | TIMESTAMP_TZ       |
 | BINARY<br/>VARBINARY                                                        | BYTES              |
-| GEOGRAPHY (WKB 或 EWKB)<br/>GEOMETRY (WKB 或 EWKB)                          | BYTES              |
-| GEOGRAPHY (GeoJSON, WKT 或 EWKT)<br/>GEOMETRY (GeoJSON, WKB 或 EWKB)        | STRING             |
+| GEOGRAPHY<br/>GEOMETRY                                                      | STRING             |
 
 ## 源选项
 
@@ -64,7 +63,9 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | driver                       | String     | 是      | -       | JDBC 驱动类名，Snowflake 使用 `net.snowflake.client.jdbc.SnowflakeDriver`。                                                                                                          |
 | username                     | String     | 否       | -       | Snowflake 账户用户名。                                                                                                                                                              |
 | password                     | String     | 否       | -       | Snowflake 账户密码。                                                                                                                                                                |
-| query                        | String     | 是      | -       | 读取数据的 SELECT 语句。SELECT 的列列表决定输出 schema，只选择需要的列即可。                                                                                                          |
+| query                        | String     | 否      | -       | 读取数据的 SELECT 语句。未配置 `table_path` 或 `table_list` 时必填。SELECT 的列列表决定输出 schema，只选择需要的列即可。                                                                                                          |
+| table_path                   | String     | 否      | -       | 要读取的表的完整路径，例如 `DATABASE.SCHEMA.TABLE`。未配置 `query` 或 `table_list` 时必填。                                                                                                                                                                    |
+| table_list                   | Array      | 否      | -       | 要读取的表列表；与顶层 `table_path`、`query` 互斥。每个条目可定义 `table_path`、可选的 `query` 以及分片相关配置。                                                                                                                                                |
 | connection_check_timeout_sec | Int        | 否       | 30      | 连接校验超时时间（秒），超过该时间未完成则失败。                                                                                                                                    |
 | partition_column             | String     | 否       | -       | 用于并行拆分读取的列。支持数值列和字符串列（配合 `split.string_split_mode` 使用）；只能配置一列。                                                                                    |
 | partition_lower_bound        | String     | 否       | -       | `partition_column` 的下界，用于范围拆分；不设置时 SeaTunnel 查询最小值。                                                                                                            |
@@ -73,6 +74,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 | fetch_size                   | Int        | 否       | 0       | JDBC 读取时的 fetch size。`0` 表示使用驱动默认值；返回大量行时可设为正值以减少数据库往返。                                                                                          |
 | properties                   | Map        | 否       | -       | 额外的 JDBC 连接参数。`properties` 与 `url` 包含相同键时，优先级由驱动决定。                                                                                                        |
 | common-options               |            | 否       | -       | Source 插件通用参数，详见 [源通用选项](../common-options/source-common-options.md)。                                                                                                |
+| 其他 JDBC source 选项         |            | 否       | -       | 还支持 `where_condition`、`use_regex` 以及 `split.*` 等共享的 JDBC 分片调优选项，详见 [JDBC Source](Jdbc.md)。                                                                                                |
 
 ### 小贴士
 
@@ -151,7 +153,7 @@ source {
 - Snowflake 任务使用 `Jdbc` 插件名，并设置 `driver = "net.snowflake.client.jdbc.SnowflakeDriver"`。
 - 运行任务前请把 Snowflake JDBC 驱动 jar 放到 `$SEATUNNEL_HOME/plugins/jdbc/lib/`。
 - 并行读取时，`partition_column`、`partition_lower_bound`、`partition_upper_bound` 和 `partition_num` 必须描述同一数值列的范围。
-- Snowflake 地理空间列的字节/字符串返回形式由 Snowflake JDBC URL 参数（如 `GEOGRAPHY_OUTPUT_FORMAT`）决定。
+- Snowflake 的 `GEOGRAPHY`/`GEOMETRY` 列始终映射为 SeaTunnel 的 `STRING` 类型；返回的文本表示形式由 Snowflake JDBC URL 参数（如 `GEOGRAPHY_OUTPUT_FORMAT`）决定。
 
 ## 变更日志
 

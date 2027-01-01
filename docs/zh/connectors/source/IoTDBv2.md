@@ -1,4 +1,4 @@
-import ChangeLog from '../changelog/connector-iotdb.md';
+import ChangeLog from '../changelog/connector-iotdb-v2.md';
 
 # IoTDBv2
 
@@ -62,39 +62,40 @@ import ChangeLog from '../changelog/connector-iotdb.md';
 | fetch_size                 | Integer | 否    | -    | 单次请求从 IoTDB 获取的行数。                                                               |
 | lower_bound                | Long    | 否    | -    | 时间范围下界（通过时间列进行数据分片时使用）                                                           |
 | upper_bound                | Long    | 否    | -    | 时间范围上界（通过时间列进行数据分片时使用）                                                           |
-| num_partitions             | Integer | 否    | -    | 分区数量（通过时间列进行数据分片时使用）：<br/> - 1 个分区：使用完整时间范围 <br/> - 若 (上界 - 下界) < 分区数，则使用差值作为实际分区数 |
+| num_partitions             | Integer | 否    | -    | 请求的时间分区数，配合 `lower_bound` 和 `upper_bound` 使用。 |
 | default_thrift_buffer_size | Integer | 否    | -    | IoTDB 客户端使用的默认 Thrift 缓冲区大小。                                                     |
 | max_thrift_frame_size      | Integer | 否    | -    | Thrift 最大帧尺寸                                                                     |
+| zone_id                    | String  | 否    | -    | 用于时间戳转换和 IoTDB 客户端的 `java.time.ZoneId`，例如 `Asia/Shanghai`。                     |
 | enable_cache_leader        | Boolean | 否    | -    | 是否在 IoTDB 客户端启用 Leader 节点缓存。                                                     |
 | common-options             |         | 否    | -    | Source 插件常用参数，详见 [Source 常用选项](../common-options/source-common-options.md)                  |
 
+树模型时间列、表模型 TIME 列或表模型 TIMESTAMP FIELD 列映射为 SeaTunnel `TIMESTAMP`（`LocalDateTime`）时，`zone_id` 决定如何将纪元毫秒值转换为本地日期时间。例如，配置 `zone_id = "Asia/Shanghai"` 时，纪元毫秒值 `0` 读为 `1970-01-01T08:00:00`。此选项也会设置两种 SQL 方言下 IoTDB 客户端会话的时区。未配置时，时间戳转换仍使用 UTC，客户端保留原有默认时区。时间戳列映射为 `BIGINT` 时，直接返回原始纪元毫秒值，不做时区转换。
+
+夏令时回拨时，同一个本地时间会出现两次，`LocalDateTime` 无法区分这两个时间点。Source 会拒绝产生此类歧义值的时间戳，避免丢弃原始偏移量，此规则适用于上述三类时间戳列。例如，在 `America/New_York` 时区，`2024-11-03T05:30:00Z` 和 `2024-11-03T06:30:00Z` 都对应本地时间 `2024-11-03T01:30:00`。
+
+对于使用 `TIMESTAMP` 的 IoTDBv2 Source 到 Sink 作业，请在两端配置相同的 `zone_id`，使无歧义本地时间的转换规则保持一致。需要在夏令时切换期间保留每一个时间点时，请将树模型时间键或表模型 TIME 键映射为 `BIGINT`，并在 Sink 中继续使用纪元毫秒时间戳键；也可以在两端都配置 `zone_id = "UTC"`。如需保留表模型 TIMESTAMP FIELD 列的时间点和目标类型，请在两端使用 UTC；将这类字段映射为 `BIGINT` 会改变其 SeaTunnel 类型，无法直接写回 TIMESTAMP FIELD 列。仅配置相同的地区时区，无法保证重叠时间的转换可逆。
+
 可以使用时间列把一次查询拆成多个分片执行。启用分片读取时，需要同时配置 `lower_bound`、`upper_bound` 和 `num_partitions`。
+
+如果分片分配失败，Source 会将异常上报给引擎。引擎根据重试策略决定重试作业还是将作业标记为失败。
 
 ### num_partitions [int]
 
-分区数量
+请求的时间分区数。
+
+使用根级分区参数时，如果 `num_partitions <= 0` 或 `lower_bound > upper_bound`，连接器会抛出 `IotdbConnectorException`。
+
+时间范围包含上下界。上下界相等时只生成一个分区。其余情况下，分区数为 `min(num_partitions, upper_bound - lower_bound)`。各分区首尾相接，宽度最多相差一个时间戳。
+
+例如，`lower_bound = 1`、`upper_bound = 8`、`num_partitions = 3` 生成 `[1, 4)`、`[4, 7)` 和 `[7, 9)`。
 
 ### upper_bound [long]
 
-时间范围上界
+查询包含的最后一个时间戳。
 
 ### lower_bound [long]
 
-时间范围下界
-
-```
-     将时间范围分割成 numPartitions 个分区
-     
-     若 numPartitions = 1，使用完整的时间范围
-     若 (upper_bound - lower_bound) < numPartitions，使用 (upper_bound - lower_bound) 个分区
-     
-     例：lower_bound = 1, upper_bound = 10, numPartitions = 2
-         sql = "select * from test where age > 0 and age < 10"
-     
-     分区结果：
-     split 1: select * from test  where (time >= 1 and time < 6)  and (  age > 0 and age < 10 )
-     split 2: select * from test  where (time >= 6 and time < 11) and (  age > 0 and age < 10 )
-```
+查询包含的第一个时间戳。
 
 ## 示例
 
