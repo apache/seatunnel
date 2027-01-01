@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
+import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -78,6 +80,10 @@ public class CheckpointEndOperation extends TaskOperation {
         try (TemporaryClassLoaderContext ignored =
                 TemporaryClassLoaderContext.of(group.getClassLoader(taskId))) {
             task.notifyCheckpointEnd(checkpointId);
+        } catch (Exception failure) {
+            // The master may not have the plugin exception class. Send its stack trace as text
+            // without the original cause so the remote invocation can complete exceptionally.
+            throw new SeaTunnelEngineException(ExceptionUtils.getMessage(failure));
         }
     }
 }

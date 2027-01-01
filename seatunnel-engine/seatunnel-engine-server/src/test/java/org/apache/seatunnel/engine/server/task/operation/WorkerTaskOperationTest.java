@@ -17,9 +17,13 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
@@ -31,9 +35,14 @@ import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOp
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.stubbing.Answer;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
@@ -128,23 +137,67 @@ class WorkerTaskOperationTest {
         verify(tasks).asyncExecuteFunction(eq(original), any(Runnable.class));
     }
 
-    @Test
-    void retainedCallbackRestoresTheLoaderEvenOnFailure() throws Exception {
-        CheckpointFinishedOperation callback =
-                new CheckpointFinishedOperation(enumerator, 87L, true);
-        callback.setService(service);
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void checkpointCallbacksUseTheTaskLoaderAndRestoreTheCaller(boolean fail) throws Exception {
         TaskGroupContext retained = mock(TaskGroupContext.class);
         TaskGroup group = mock(TaskGroup.class);
-        SourceSplitEnumeratorTask<?> task = mock(SourceSplitEnumeratorTask.class);
+        Task task = mock(Task.class);
+        ClassLoader loader = new ClassLoader() {};
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
         when(tasks.getExecutionContext(enumerator.getTaskGroupLocation())).thenReturn(retained);
         when(retained.getTaskGroup()).thenReturn(group);
+        when(retained.getClassLoader(enumerator.getTaskID())).thenReturn(loader);
         when(group.getTask(enumerator.getTaskID())).thenReturn(task);
-        IllegalStateException failure = new IllegalStateException("commit failed");
-        doThrow(failure).when(task).notifyCheckpointComplete(87L);
-        ClassLoader previous = Thread.currentThread().getContextClassLoader();
-        assertSame(failure, assertThrows(IllegalStateException.class, callback::runInternal));
+
+        Answer<Void> callback =
+                call -> {
+                    assertSame(loader, Thread.currentThread().getContextClassLoader());
+                    if (fail) {
+                        throw new IllegalStateException("failure in " + call.getMethod().getName());
+                    }
+                    return null;
+                };
+        doAnswer(callback).when(task).notifyCheckpointComplete(87L);
+        doAnswer(callback).when(task).notifyCheckpointAborted(88L);
+        doAnswer(callback).when(task).notifyCheckpointEnd(89L);
+
+        for (TaskOperation operation :
+                new TaskOperation[] {
+                    new CheckpointFinishedOperation(enumerator, 87L, true),
+                    new CheckpointFinishedOperation(enumerator, 88L, false),
+                    new CheckpointEndOperation(enumerator, 89L, true)
+                }) {
+            operation.setService(service);
+            if (fail) {
+                SeaTunnelEngineException error =
+                        assertThrows(SeaTunnelEngineException.class, operation::runInternal);
+                assertTrue(
+                        error.getMessage()
+                                .contains("IllegalStateException: failure in notifyCheckpoint"));
+                assertNull(error.getCause());
+            } else {
+                operation.runInternal();
+            }
+            assertSame(previous, Thread.currentThread().getContextClassLoader());
+        }
         verify(task).notifyCheckpointComplete(87L);
-        assertSame(previous, Thread.currentThread().getContextClassLoader());
+        verify(task).notifyCheckpointAborted(88L);
+        verify(task).notifyCheckpointEnd(89L);
+    }
+
+    @Test
+    void startDoesNotRetryAfterTheGroupHasEnded() {
+        NotifyTaskStartOperation start = new NotifyTaskStartOperation(reader);
+        start.setService(service);
+        TaskGroupContextNotFoundException missing =
+                new TaskGroupContextNotFoundException("removed");
+        when(tasks.getTask(reader)).thenThrow(missing).thenThrow(new AssertionError("retried"));
+        when(service.taskIsEnded(reader.getTaskGroupLocation())).thenReturn(true);
+
+        assertSame(
+                missing, assertThrows(TaskGroupContextNotFoundException.class, start::runInternal));
+        verify(tasks).getTask(reader);
     }
 
     @Test

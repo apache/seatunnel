@@ -57,11 +57,11 @@ public class NotifyTaskStartOperation extends TaskOperation {
                                 Constant.OPERATION_RETRY_TIME,
                                 true,
                                 exception ->
-                                        exception instanceof TaskGroupContextNotFoundException
-                                                || exception instanceof NullPointerException
-                                                        && !service.taskIsEnded(
-                                                                taskLocation
-                                                                        .getTaskGroupLocation()),
+                                        (exception instanceof TaskGroupContextNotFoundException
+                                                        || exception
+                                                                instanceof NullPointerException)
+                                                && !service.taskIsEnded(
+                                                        taskLocation.getTaskGroupLocation()),
                                 Constant.OPERATION_RETRY_SLEEP));
         task.startCall();
     }
