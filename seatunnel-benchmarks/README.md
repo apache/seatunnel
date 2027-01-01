@@ -63,6 +63,12 @@ java -jar seatunnel-benchmarks/target/benchmarks.jar 'IpcBenchmark\.' \
   The timed call enqueues the probe, releases the writer and waits for the probe receipt.
   The probe must arrive first. Teardown verifies the full transfer before the next sample.
 
+Run with `-prof gc` to compare sender allocations for `transferOwnership=false,true`.
+Both variants prepare the same bytes once per trial. The default writer copies them synchronously.
+The transfer variant gives an immutable heap array to `IpcPayload.takeOwnership` and writes each
+wire segment directly from that array. The pipe and receiving JVM still transfer and store bytes.
+The sender JVM's allocation measurement excludes the peer process.
+
 Use `-p segmentKiB=16,64` to compare insertion intervals. Keep the segment smaller than the
 competing transfer. The short run above checks the setup. Use longer runs and multiple forks
 for performance comparisons.

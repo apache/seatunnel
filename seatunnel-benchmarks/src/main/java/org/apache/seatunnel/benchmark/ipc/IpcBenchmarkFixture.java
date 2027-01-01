@@ -17,6 +17,9 @@
 
 package org.apache.seatunnel.benchmark.ipc;
 
+import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
+import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
+
 import org.openjdk.jmh.annotations.Level;
 import org.openjdk.jmh.annotations.Param;
 import org.openjdk.jmh.annotations.Scope;
@@ -48,18 +51,21 @@ public final class IpcBenchmarkFixture {
         @Param({"1024", "65536", "1048576"})
         private int messageBytes;
 
+        @Param({"false", "true"})
+        private boolean transferOwnership;
+
         private SeaTunnelIpcEnvironmentContext context;
         private Payload payload;
 
         @Setup(Level.Trial)
         public void setUp(SeaTunnelIpcEnvironmentContext context) {
             this.context = context;
-            payload = new Payload(messageBytes);
+            payload = new Payload(messageBytes, transferOwnership);
         }
 
         /** Include the peer's checksum receipt in the measured round trip. */
         public long execute() throws Exception {
-            long id = context.send(payload.bytes);
+            long id = context.send(payload.writer);
             return context.expectReceipt(id, payload.checksum);
         }
     }
@@ -95,6 +101,9 @@ public final class IpcBenchmarkFixture {
         @Param({"1", "16"})
         private int transferMiB;
 
+        @Param({"false", "true"})
+        private boolean transferOwnership;
+
         private SeaTunnelIpcEnvironmentContext context;
         private Payload payload;
         private long transferId;
@@ -108,13 +117,13 @@ public final class IpcBenchmarkFixture {
             if (bytes <= context.segmentBytes()) {
                 throw new IllegalArgumentException("The transfer must span multiple segments");
             }
-            payload = new Payload(bytes);
+            payload = new Payload(bytes, transferOwnership);
         }
 
         /** Park the writer before its first full segment so each probe sees the same contention. */
         @Setup(Level.Invocation)
         public void begin() throws Exception {
-            transferId = context.beginTransfer(payload.bytes);
+            transferId = context.beginTransfer(payload.writer);
         }
 
         /** The probe must receive the next receipt, ahead of the competing data frame. */
@@ -130,15 +139,17 @@ public final class IpcBenchmarkFixture {
     }
 
     private static final class Payload {
-        final byte[] bytes;
+        final OutboundFrame.PayloadWriter writer;
         final long checksum;
 
-        Payload(int length) {
-            bytes = new byte[length];
+        Payload(int length, boolean transferOwnership) {
+            byte[] bytes = new byte[length];
             new Random(42).nextBytes(bytes);
             CRC32 crc = new CRC32();
             crc.update(bytes);
             checksum = crc.getValue();
+            // The trial never mutates these bytes again. Both variants reuse the same input.
+            writer = transferOwnership ? IpcPayload.takeOwnership(bytes) : out -> out.write(bytes);
         }
     }
 }

@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
+import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
 import org.junit.jupiter.api.Test;
@@ -42,6 +43,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.nio.ReadOnlyBufferException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -160,8 +162,10 @@ class IpcChannelTest {
         }
     }
 
-    @Test
-    void aFullNormalQueueStillAdmitsAPriorityFrameAtTheNextBoundary() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aFullNormalQueueStillAdmitsAPriorityFrameAtTheNextBoundary(boolean transfer)
+            throws Exception {
         // Hold the first full segment so the writer cannot race ahead of either submission.
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch resume = new CountDownLatch(1);
@@ -197,9 +201,13 @@ class IpcChannelTest {
                                             order.add(frame.header.id);
                                             if (frame.header.id == 1) {
                                                 result.complete(frame.payload.readAllBytes());
+                                            } else if (frame.header.id == 5) {
+                                                assertEquals(7, frame.payload.read());
                                             }
                                         }));
-                channel.write(new OutboundFrame(1, NORMAL, out -> out.write(large)));
+                OutboundFrame.PayloadWriter body =
+                        transfer ? IpcPayload.takeOwnership(large) : out -> out.write(large);
+                channel.write(new OutboundFrame(1, NORMAL, body));
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
                 try {
                     // The active frame holds every byte. An empty frame still fits one remaining
@@ -211,7 +219,11 @@ class IpcChannelTest {
                     assertThrows(
                             RejectedExecutionException.class,
                             () -> channel.write(new OutboundFrame(4, NORMAL, out -> {})));
-                    channel.write(new OutboundFrame(5, PRIORITY, out -> out.write(7)));
+                    OutboundFrame.PayloadWriter control =
+                            transfer
+                                    ? IpcPayload.takeOwnership(new byte[] {7})
+                                    : out -> out.write(7);
+                    channel.write(new OutboundFrame(5, PRIORITY, control));
                 } finally {
                     resume.countDown();
                 }
@@ -302,7 +314,19 @@ class IpcChannelTest {
                     () ->
                             channel.write(
                                     new OutboundFrame(3, NORMAL, out -> out.write(new byte[65]))));
-            channel.write(new OutboundFrame(4, NORMAL, out -> out.write(new byte[64])));
+            assertThrows(
+                    IOException.class,
+                    () ->
+                            channel.write(
+                                    new OutboundFrame(
+                                            3, PRIORITY, IpcPayload.takeOwnership(new byte[17]))));
+            assertThrows(
+                    IOException.class,
+                    () ->
+                            channel.write(
+                                    new OutboundFrame(
+                                            3, NORMAL, IpcPayload.takeOwnership(new byte[65]))));
+            channel.write(new OutboundFrame(4, NORMAL, IpcPayload.takeOwnership(new byte[64])));
             assertEquals(4L, received.get(5, TimeUnit.SECONDS));
         }
     }
@@ -578,5 +602,98 @@ class IpcChannelTest {
             assertSame(handlerFailure, events.get(0).getSuppressed()[0]);
             assertEquals(1, closes.get());
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 15, 16, 17, 32, 63, 64})
+    void transferredBytesReachThePipeWithoutAStagingCopy(int size) throws Exception {
+        byte[] bytes = new byte[size];
+        for (int i = 0; i < size; i++) {
+            bytes[i] = (byte) i;
+        }
+        IpcPayload payload = IpcPayload.takeOwnership(bytes);
+        AtomicInteger directBytes = new AtomicInteger();
+        BlockingQueue<InboundFrame> received = new ArrayBlockingQueue<>(2);
+        try (PipedInputStream input = new PipedInputStream()) {
+            PipedOutputStream output =
+                    new PipedOutputStream(input) {
+                        @Override
+                        public void write(byte[] array, int offset, int length) throws IOException {
+                            if (array == bytes) {
+                                assertEquals(directBytes.getAndAdd(length), offset);
+                            }
+                            super.write(array, offset, length);
+                        }
+                    };
+            try (IpcChannel channel = new IpcChannel(input, output, SETTINGS, cause -> {})) {
+                channel.start(pipeline -> pipeline.addLast((ctx, frame) -> received.add(frame)));
+                channel.write(new OutboundFrame(1, NORMAL, payload));
+                channel.write(new OutboundFrame(2, NORMAL, out -> {}));
+                InboundFrame first = received.poll(5, TimeUnit.SECONDS);
+                assertEquals(size, directBytes.get());
+                assertArrayEquals(bytes, first.payload.readAllBytes());
+                assertEquals(2L, received.poll(5, TimeUnit.SECONDS).header.id);
+                IpcPayload retained = first.bufferedPayload().orElseThrow();
+                assertEquals(size, retained.length());
+                assertEquals(Math.max(1, (size + SEGMENT - 1) / SEGMENT), retained.segmentCount());
+                assertTrue(retained.segment(0).isReadOnly());
+                if (size > 0) {
+                    assertThrows(
+                            ReadOnlyBufferException.class, () -> retained.segment(0).put((byte) 1));
+                    retained.segment(0).get();
+                    assertEquals(0, retained.segment(0).position());
+                }
+            }
+        }
+    }
+
+    @Test
+    void forwardsRetainedSegmentsAcrossDifferentWireBoundaries() throws Exception {
+        byte[] expected = new byte[61];
+        for (int i = 0; i < expected.length; i++) {
+            expected[i] = (byte) i;
+        }
+        BlockingQueue<InboundFrame> received = new ArrayBlockingQueue<>(1);
+        IpcSettings source = IpcSettings.builder().segmentBytes(11).build();
+        IpcPayload retained;
+        try (PipedInputStream input = new PipedInputStream();
+                IpcChannel channel =
+                        new IpcChannel(input, new PipedOutputStream(input), source, cause -> {})) {
+            channel.start(pipeline -> pipeline.addLast((ctx, frame) -> received.add(frame)));
+            channel.write(new OutboundFrame(1, NORMAL, out -> out.write(expected)));
+            InboundFrame frame = received.poll(5, TimeUnit.SECONDS);
+            assertEquals(0, frame.payload.read());
+            frame.payload.close();
+            retained = frame.bufferedPayload().orElseThrow();
+        }
+        assertEquals(6, retained.segmentCount());
+        try (PipedInputStream input = new PipedInputStream();
+                IpcChannel channel =
+                        new IpcChannel(
+                                input, new PipedOutputStream(input), SETTINGS, cause -> {})) {
+            channel.start(pipeline -> pipeline.addLast((ctx, frame) -> received.add(frame)));
+            channel.write(new OutboundFrame(2, NORMAL, retained));
+            assertArrayEquals(expected, received.poll(5, TimeUnit.SECONDS).payload.readAllBytes());
+        }
+    }
+
+    @Test
+    void segmentOwnershipSnapshotsReferencesAndRejectsInvalidBoundaries() throws IOException {
+        List<byte[]> segments = new ArrayList<>(List.of(new byte[] {1, 2}, new byte[] {3}));
+        IpcPayload payload = IpcPayload.takeOwnership(segments);
+        segments.clear();
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        payload.writeTo(output, 1, 2);
+        assertArrayEquals(new byte[] {2, 3}, output.toByteArray());
+        assertThrows(IndexOutOfBoundsException.class, () -> payload.writeTo(output, 2, 2));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> IpcPayload.takeOwnership(List.of(new byte[2], new byte[1], new byte[2])));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> IpcPayload.takeOwnership(List.of(new byte[2], new byte[3])));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> InboundFrame.buffered(new IpcFrameHeader(1, NORMAL, 4), payload));
     }
 }

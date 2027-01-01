@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.ipc.codec;
 
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
+import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
 import java.io.DataOutputStream;
@@ -37,7 +38,10 @@ import java.util.function.Supplier;
 public final class EncodedFrame {
     private final IpcFrameHeader header;
     private final Buffer buffer;
+    private final IpcPayload transferred;
     private final boolean priority;
+    private final int segmentBytes;
+    private final IpcBudget.Reservation reservation;
 
     EncodedFrame(
             OutboundFrame message,
@@ -47,6 +51,20 @@ public final class EncodedFrame {
             IpcBudget.Reservation reservation)
             throws IOException {
         this.priority = priority;
+        this.segmentBytes = segmentBytes;
+        this.reservation = reservation;
+        if (message.payload instanceof IpcPayload) {
+            transferred = (IpcPayload) message.payload;
+            if (transferred.length() > limit) {
+                throw new IOException("IPC payload too large");
+            }
+            // A shared or forwarded payload still consumes the entire queue budget per write.
+            reservation.grow(transferred.length());
+            buffer = null;
+            header = new IpcFrameHeader(message.id, message.type, transferred.length());
+            return;
+        }
+        transferred = null;
         buffer = new Buffer(limit, segmentBytes, reservation);
         try {
             message.payload.writeTo(buffer);
@@ -72,30 +90,40 @@ public final class EncodedFrame {
     public void writeTo(DataOutputStream output, Supplier<EncodedFrame> pollPriority)
             throws IOException {
         header.writeTo(output);
-        if (buffer.full != null) {
-            for (byte[] segment : buffer.full) {
-                output.write(segment);
-                EncodedFrame next = pollPriority.get();
-                if (next == null) {
-                    output.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
-                } else {
-                    try {
-                        output.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
-                        next.header.writeTo(output);
-                        output.write(next.buffer.tail, 0, next.buffer.position);
-                        output.flush();
-                    } finally {
-                        next.release();
-                    }
+        int offset = 0;
+        while (header.length - offset > segmentBytes) {
+            writeSegment(output, offset, segmentBytes);
+            offset += segmentBytes;
+            EncodedFrame next = pollPriority.get();
+            if (next == null) {
+                output.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
+            } else {
+                try {
+                    output.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
+                    next.header.writeTo(output);
+                    next.writeSegment(output, 0, next.header.length);
+                    output.flush();
+                } finally {
+                    next.release();
                 }
             }
         }
-        output.write(buffer.tail, 0, buffer.position);
+        writeSegment(output, offset, header.length - offset);
+    }
+
+    private void writeSegment(DataOutputStream output, int offset, int length) throws IOException {
+        if (transferred != null) {
+            transferred.writeTo(output, offset, length);
+        } else if (offset + length == header.length) {
+            output.write(buffer.tail, 0, length);
+        } else {
+            output.write(buffer.full.get(offset / segmentBytes));
+        }
     }
 
     /** Releases the reservation after the writer flushes or discards this frame. */
     public void release() {
-        buffer.reservation.close();
+        reservation.close();
     }
 
     private static final class Buffer extends OutputStream {

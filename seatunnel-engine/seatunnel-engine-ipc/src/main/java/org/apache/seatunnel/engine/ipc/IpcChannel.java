@@ -109,7 +109,8 @@ public final class IpcChannel implements AutoCloseable {
      * outbound handler can also consume a message and return successfully without enqueueing a
      * frame.
      *
-     * @param message outbound value owned by the caller until encoding returns
+     * @param message outbound value to encode now. A transferred {@code IpcPayload} remains
+     *     immutable throughout the asynchronous write and any subsequent reuse.
      * @throws IOException if the channel is inactive or the payload is too large
      * @throws RejectedExecutionException if the frame or byte budget is exhausted
      * @throws Exception if a handler or payload encoder fails

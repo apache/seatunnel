@@ -23,13 +23,11 @@ import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
+import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 
-import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
-import java.io.SequenceInputStream;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 /**
@@ -54,7 +52,7 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
     public void channelRead(IpcChannelHandlerContext ctx, DataInputStream input) throws Exception {
         IpcFrameHeader header = IpcFrameHeader.readFrom(input, settings.maxMessageBytes);
         if (header.length <= settings.segmentBytes) {
-            ctx.fireChannelRead(new InboundFrame(header, readSegment(input, header.length)));
+            ctx.fireChannelRead(readSingleSegment(input, header));
             return;
         }
         if (settings.trafficClass(header.type) == TrafficClass.PRIORITY) {
@@ -63,7 +61,7 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
 
         // Allocate only as segments arrive. A short control frame can be delivered before the
         // remainder of the large frame has arrived or been allocated.
-        List<ByteArrayInputStream> segments = new ArrayList<>();
+        List<byte[]> segments = new ArrayList<>();
         int remaining = header.length;
         while (remaining > 0) {
             int length = Math.min(remaining, settings.segmentBytes);
@@ -78,16 +76,19 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
                 }
             }
         }
-        ctx.fireChannelRead(
-                new InboundFrame(
-                        header, new SequenceInputStream(Collections.enumeration(segments))));
+        ctx.fireChannelRead(InboundFrame.buffered(header, IpcPayload.takeOwnership(segments)));
     }
 
-    private static ByteArrayInputStream readSegment(DataInputStream input, int length)
+    private static InboundFrame readSingleSegment(DataInputStream input, IpcFrameHeader header)
             throws IOException {
+        return InboundFrame.buffered(
+                header, IpcPayload.takeOwnership(readSegment(input, header.length)));
+    }
+
+    private static byte[] readSegment(DataInputStream input, int length) throws IOException {
         byte[] bytes = new byte[length];
         input.readFully(bytes);
-        return new ByteArrayInputStream(bytes);
+        return bytes;
     }
 
     private void readBoundary(IpcChannelHandlerContext ctx, DataInputStream input)
@@ -105,6 +106,6 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
         if (settings.trafficClass(header.type) != TrafficClass.PRIORITY) {
             throw new IOException("Unexpected interleaved IPC type " + header.type);
         }
-        ctx.fireChannelRead(new InboundFrame(header, readSegment(input, header.length)));
+        ctx.fireChannelRead(readSingleSegment(input, header));
     }
 }

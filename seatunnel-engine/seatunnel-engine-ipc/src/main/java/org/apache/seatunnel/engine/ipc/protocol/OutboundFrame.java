@@ -23,7 +23,9 @@ import java.util.Objects;
 
 /**
  * A message ready for synchronous encoding. Supplying a writer lets the channel apply its byte
- * limit as bytes are produced, before a serializer allocates an entire temporary byte array.
+ * limit as bytes are produced, before a serializer allocates an entire temporary byte array. Pass
+ * {@link IpcPayload#takeOwnership(byte[])} as the payload to queue existing immutable bytes
+ * directly. Other writers keep their original synchronous copy semantics.
  */
 public final class OutboundFrame {
     /** Identifier chosen by the caller, preserved unchanged on the receiving side. */

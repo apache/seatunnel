@@ -118,17 +118,17 @@ public class SeaTunnelIpcEnvironmentContext {
     }
 
     /** Return the frame ID after local admission. The matching receipt proves delivery. */
-    long send(byte[] bytes) throws Exception {
+    long send(OutboundFrame.PayloadWriter payload) throws Exception {
         long id = ++sequence;
-        channel.write(new OutboundFrame(id, IpcBenchmarkPeer.DATA, out -> out.write(bytes)));
+        channel.write(new OutboundFrame(id, IpcBenchmarkPeer.DATA, payload));
         return id;
     }
 
     /** Stop at a reproducible point before the writer can poll for an interleaved frame. */
-    long beginTransfer(byte[] bytes) throws Exception {
+    long beginTransfer(OutboundFrame.PayloadWriter payload) throws Exception {
         gate.arm();
         try {
-            long id = send(bytes);
+            long id = send(payload);
             if (!gate.entered.await(IO_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 throw new IOException("Writer did not reach the first segment of frame " + id);
             }
