@@ -97,6 +97,8 @@ NON 不提供任何保证：如果 Kafka 代理出现问题，消息可能会丢
 
 使用 `EXACTLY_ONCE` 时需要开启 checkpoint，并确保每个运行中的作业使用唯一的 `transaction_prefix`。多个作业复用同一个事务前缀，可能导致 Kafka 事务冲突。
 
+使用 `semantics = EXACTLY_ONCE` 时，每个 checkpoint 还会保存其 Kafka 事务的提交信息。Zeta 引擎从 checkpoint 恢复作业时（自动恢复或使用 `-r`），会再次提交该 checkpoint 的事务，因此提交失败或未执行的事务不会丢失。Kafka 已提交的事务视为已提交。已中止或已超时（`transaction.timeout.ms`）的事务会导致恢复失败。broker 已不再识别其 transactional id 的事务（超过 `transactional.id.expiration.ms`）同样会导致恢复失败，因为 Kafka 已无法判断该事务是已提交还是已中止。如需继续，请先在 Kafka 中核对数据，再不从该 checkpoint 恢复而直接启动作业。
+
 ### 分区关键字段
 
 例如，如果你想使用上游数据中的字段值作为键，可以将这些字段名指定给此属性
@@ -382,11 +384,10 @@ sink {
   "key": "dGVzdF9ieXRlc19kYXRh",
   "partition": 3,
   "timestamp": 1672531200000,
-  "timestampType": "CREATE_TIME",
   "value": "dGVzdF9ieXRlc19kYXRh"
 }
 ```
-Note：key/value 需要 byte[]类型.
+Note：key/value 需要 byte[] 类型。sink 的 NATIVE schema 只使用 `headers`、`key`、`partition`、`timestamp` 和 `value` 这五个字段；`timestampType` 由 source 端产生，不属于 sink 的输入。
 
 ### 流式 EXACTLY_ONCE 与 Checkpoint 协同
 
@@ -468,7 +469,7 @@ SeaTunnel Kafka Sink 本身不会主动创建 Kafka topic，只是向配置的 `
 
 ### 不配置 `partition_key_fields` 会怎样？
 
-若未设置 `partition_key_fields`，SeaTunnel 将以 **null** 作为 Kafka 消息 key 发送记录，Kafka 会使用默认的轮询策略将记录分散到各分区。
+若未设置 `partition_key_fields`，SeaTunnel 将以 **null** 作为 Kafka 消息 key 发送记录，Kafka 会使用默认的分区策略（null key 记录使用粘性分区器，而非严格轮询）将记录分散到各分区。
 
 这适合做负载均衡，但**不适合**需要相同业务 key 的记录落入同一分区以保证顺序的场景。如有顺序要求，请配置 `partition_key_fields`。
 

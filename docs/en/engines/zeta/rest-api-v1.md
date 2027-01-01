@@ -1111,7 +1111,7 @@ The supported formats are `json` and `html`, with `html` as the default.
 #### Response Size Limit
 
 Reading a log file returns at most `seatunnel.engine.http.log-response-max-size-mb` of content
-(64 MB by default), exactly as the [v2 endpoint](rest-api-v2.md#log-response-size-limit) does. A
+(64 MB by default), exactly as the [v2 endpoint](rest-api-v2.md#response-size-limit) does. A
 larger log file is represented by its tail and the response opens with a line saying so. Set the
 option to `0` to restore unlimited reads.
 

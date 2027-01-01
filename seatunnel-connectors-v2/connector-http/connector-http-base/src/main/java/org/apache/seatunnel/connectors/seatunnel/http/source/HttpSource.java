@@ -43,6 +43,7 @@ import org.apache.seatunnel.connectors.seatunnel.common.source.AbstractSingleSpl
 import org.apache.seatunnel.connectors.seatunnel.common.source.AbstractSingleSplitSource;
 import org.apache.seatunnel.connectors.seatunnel.common.source.SingleSplitReaderContext;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpConfig;
+import org.apache.seatunnel.connectors.seatunnel.http.config.HttpPaginationType;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpParameter;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.http.config.JsonField;
@@ -68,6 +69,11 @@ public class HttpSource extends AbstractSingleSplitSource<SeaTunnelRow> {
     public HttpSource(ReadonlyConfig pluginConfig) {
         this.httpParameter.buildWithConfig(pluginConfig);
         buildSchemaWithConfig(pluginConfig);
+        if (binaryMode) {
+            this.binaryChunkSize =
+                    HttpSourceOptions.validateBinaryChunkSize(
+                            pluginConfig.get(HttpSourceOptions.BINARY_CHUNK_SIZE));
+        }
         buildPagingWithConfig(pluginConfig);
     }
 
@@ -105,6 +111,10 @@ public class HttpSource extends AbstractSingleSplitSource<SeaTunnelRow> {
 
             if (pageConfig.hasPath(HttpSourceOptions.PAGE_TYPE.key())) {
                 pageInfo.setPageType(pageConfig.getString(HttpSourceOptions.PAGE_TYPE.key()));
+            }
+            if (pageInfo.getPageField() == null
+                    && !HttpPaginationType.CURSOR.getCode().equals(pageInfo.getPageType())) {
+                pageInfo.setPageField(HttpSourceOptions.PAGE_FIELD.defaultValue());
             }
             if (pageConfig.hasPath(HttpSourceOptions.PAGE_CURSOR_FIELD_NAME.key())) {
                 pageInfo.setPageCursorFieldName(
@@ -144,7 +154,6 @@ public class HttpSource extends AbstractSingleSplitSource<SeaTunnelRow> {
                     break;
                 case BINARY:
                     this.binaryMode = true;
-                    this.binaryChunkSize = pluginConfig.get(HttpSourceOptions.BINARY_CHUNK_SIZE);
                     SeaTunnelRowType binaryRowType = BinaryResponseCollector.BINARY_ROW_TYPE;
                     TableSchema binarySchema =
                             TableSchema.builder()
@@ -194,7 +203,6 @@ public class HttpSource extends AbstractSingleSplitSource<SeaTunnelRow> {
             HttpConfig.ResponseFormat format = pluginConfig.get(HttpSourceOptions.FORMAT);
             if (format == HttpConfig.ResponseFormat.BINARY) {
                 this.binaryMode = true;
-                this.binaryChunkSize = pluginConfig.get(HttpSourceOptions.BINARY_CHUNK_SIZE);
                 TableSchema binarySchema =
                         TableSchema.builder()
                                 .column(

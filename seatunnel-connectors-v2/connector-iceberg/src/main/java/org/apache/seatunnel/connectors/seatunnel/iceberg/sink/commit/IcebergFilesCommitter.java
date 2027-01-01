@@ -30,12 +30,17 @@ import org.apache.iceberg.DeleteFile;
 import org.apache.iceberg.ManifestContent;
 import org.apache.iceberg.ManifestFile;
 import org.apache.iceberg.ManifestFiles;
+import org.apache.iceberg.OverwriteFiles;
 import org.apache.iceberg.RowDelta;
 import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.SnapshotRef;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.ValidationException;
+import org.apache.iceberg.expressions.Expressions;
 import org.apache.iceberg.io.CloseableIterable;
+import org.apache.iceberg.util.DataFileSet;
+import org.apache.iceberg.util.DeleteFileSet;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -74,11 +79,13 @@ public class IcebergFilesCommitter implements Serializable {
     private IcebergTableLoader icebergTableLoader;
     private boolean caseSensitive;
     private String branch;
+    private boolean overwrite;
 
     private IcebergFilesCommitter(IcebergSinkConfig config, IcebergTableLoader icebergTableLoader) {
         this.icebergTableLoader = icebergTableLoader;
         this.caseSensitive = config.isCaseSensitive();
         this.branch = config.getCommitBranch();
+        this.overwrite = config.isOverwriteModeEnabled();
     }
 
     public static IcebergFilesCommitter of(
@@ -115,6 +122,11 @@ public class IcebergFilesCommitter implements Serializable {
             return;
         }
         TableIdentifier tableIdentifier = icebergTableLoader.getTableIdentifier();
+        if (overwrite && groups.size() > 1) {
+            throw new IcebergConnectorException(
+                    IcebergConnectorErrorCode.INVALID_COMMIT_GROUP,
+                    "Iceberg overwrite requires one commit group for table " + tableIdentifier);
+        }
         Map<Long, Set<String>> legacySnapshotFiles = new HashMap<>();
         for (int group = 0; group < groups.size(); group++) {
             commit(
@@ -419,6 +431,12 @@ public class IcebergFilesCommitter implements Serializable {
                         .filter(deleteFile -> deleteFile.recordCount() > 0)
                         .collect(toList());
 
+        if (overwrite && !deleteFiles.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "iceberg.table.overwrite-mode-enabled cannot commit delete files for table "
+                            + tableIdentifier);
+        }
+
         if (dataFiles.isEmpty() && deleteFiles.isEmpty()) {
             log.info(String.format("Nothing to commit to table %s, skipping", tableIdentifier));
         } else {
@@ -433,6 +451,15 @@ public class IcebergFilesCommitter implements Serializable {
                         branchName(),
                         checkpointId);
                 return;
+            }
+            if (overwrite && !fileIds(results).equals(fileIds(pending))) {
+                throw new IcebergConnectorException(
+                        IcebergConnectorErrorCode.COMMIT_PUBLICATION_STATE_UNCERTAIN,
+                        "Cannot overwrite table "
+                                + tableIdentifier
+                                + " on branch "
+                                + branchName()
+                                + " because the payload is partially published");
             }
             dataFiles =
                     pending.stream()
@@ -458,7 +485,9 @@ public class IcebergFilesCommitter implements Serializable {
                                     .sorted()
                                     .collect(joining(","));
             log.info("do commit table : {}", table.toString());
-            if (deleteFiles.isEmpty()) {
+            if (overwrite) {
+                overwriteAll(table, dataFiles, checkpointId, ids);
+            } else if (deleteFiles.isEmpty()) {
                 AppendFiles append = table.newAppend();
                 append.set(SNAPSHOT_PROPERTY_COMMIT_ID, ids);
                 if (groupCount > 1) {
@@ -491,6 +520,66 @@ public class IcebergFilesCommitter implements Serializable {
                 deleteFiles.forEach(delta::addDeletes);
                 delta.commit();
             }
+        }
+    }
+
+    /**
+     * Replaces the whole table content in a single snapshot: all current data files are dropped by
+     * an always-true row filter, and the files written by this job are added in the same commit.
+     * The replacement is fenced to the branch head read here: if a competing writer commits to the
+     * branch before this operation applies, the commit fails instead of discarding that payload.
+     */
+    private void overwriteAll(
+            Table table, List<DataFile> dataFiles, long checkpointId, String ids) {
+        // Stale equality/position deletes must be dropped as well: they apply to
+        // data files of later snapshots and would keep deleting rows of the
+        // freshly written files.
+        DeleteFileSet staleDeletes = DeleteFileSet.create();
+        Snapshot snapshot = headSnapshot(table);
+        if (snapshot != null) {
+            for (ManifestFile manifest : snapshot.allManifests(table.io())) {
+                if (manifest.content() != ManifestContent.DELETES) {
+                    continue;
+                }
+                try (CloseableIterable<DeleteFile> deletes =
+                        ManifestFiles.readDeleteManifest(manifest, table.io(), table.specs())) {
+                    deletes.forEach(staleDeletes::add);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(
+                            "Failed to read delete manifest " + manifest.path(), e);
+                }
+            }
+        }
+
+        OverwriteFiles ow = table.newOverwrite();
+        ow.set(SNAPSHOT_PROPERTY_COMMIT_ID, ids);
+        ow.overwriteByRowFilter(Expressions.alwaysTrue());
+        ow.deleteFiles(DataFileSet.create(), staleDeletes);
+        if (snapshot != null) {
+            ow.validateFromSnapshot(snapshot.snapshotId());
+        }
+        ow.validateNoConflictingData();
+        ow.validateNoConflictingDeletes();
+        if (branch != null) {
+            ow.toBranch(branch);
+        }
+        if (checkpointId > 0) {
+            ow.set(SNAPSHOT_PROPERTY_CHECKPOINT_ID, String.valueOf(checkpointId));
+        }
+        dataFiles.forEach(ow::addFile);
+        try {
+            ow.commit();
+        } catch (ValidationException e) {
+            throw new IcebergConnectorException(
+                    IcebergConnectorErrorCode.CONCURRENT_COMMIT_CONFLICT,
+                    String.format(
+                            "Cannot overwrite table %s on branch %s because concurrent commits moved the branch "
+                                    + "from the planned snapshot %s; the competing data is preserved, "
+                                    + "re-run the job after the other writer stops",
+                            table.name(),
+                            branchName(),
+                            snapshot != null ? snapshot.snapshotId() : "<empty branch>"),
+                    e);
         }
     }
 }

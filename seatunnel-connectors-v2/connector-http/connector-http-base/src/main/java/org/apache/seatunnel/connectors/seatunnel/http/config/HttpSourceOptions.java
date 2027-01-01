@@ -19,6 +19,8 @@ package org.apache.seatunnel.connectors.seatunnel.http.config;
 
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
+import org.apache.seatunnel.connectors.seatunnel.http.exception.HttpConnectorErrorCode;
+import org.apache.seatunnel.connectors.seatunnel.http.exception.HttpConnectorException;
 
 import java.util.Map;
 
@@ -116,7 +118,7 @@ public class HttpSourceOptions extends HttpCommonOptions {
                     .longType()
                     .defaultValue(10 * 1024 * 1024L)
                     .withDescription(
-                            "Chunk size in bytes for binary response mode. When the response body exceeds this size, it will be split into multiple rows. Only effective when format=binary. Default is 10MB.");
+                            "Chunk size in bytes for binary response mode. When the response body exceeds this size, it will be split into multiple rows. Only effective when format=binary. Must be between 1 and 2147483647 bytes. Default is 10MB.");
     public static final Option<Integer> POLL_INTERVAL_MILLS =
             Options.key("poll_interval_millis")
                     .intType()
@@ -160,4 +162,25 @@ public class HttpSourceOptions extends HttpCommonOptions {
                     .booleanType()
                     .defaultValue(false)
                     .withDescription("When the json field is missing, return null");
+    /**
+     * Validates the streaming buffer length in the inclusive range [1, Integer.MAX_VALUE].
+     * Representability as an int does not guarantee that the worker has enough heap to allocate it.
+     * This does not change the separate buffered BinaryResponseCollector contract.
+     *
+     * @param chunkSize configured streaming chunk size in bytes
+     * @return the checked array length
+     * @throws HttpConnectorException if the size is outside the accepted range
+     */
+    public static int validateBinaryChunkSize(long chunkSize) {
+        if (chunkSize <= 0 || chunkSize > Integer.MAX_VALUE) {
+            throw new HttpConnectorException(
+                    HttpConnectorErrorCode.CONFIG_VALIDATION_FAILED,
+                    BINARY_CHUNK_SIZE.key()
+                            + " must be between 1 and "
+                            + Integer.MAX_VALUE
+                            + " bytes, but was "
+                            + chunkSize);
+        }
+        return (int) chunkSize;
+    }
 }

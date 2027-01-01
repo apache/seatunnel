@@ -62,6 +62,7 @@ It can be downloaded via install-plugin.sh or from Maven central repository.
 - Field names in the upstream row should match variable names used by the mutation.
 - If `variables` already contains a key and `valueCover = true`, the configured variable value is kept.
 - If `valueCover = false`, row field values replace variables with the same name.
+- An explicit `null` in the row sends JSON `null` for that variable, even when the mutation declares a default value. With `valueCover = true`, a configured value still takes precedence.
 - The sink sends one mutation request for each input row. If the upstream source contains multiple tables, make sure the same mutation and variable names can handle every table routed to this sink.
 - `multi_table_sink_replica` only affects the multi-table sink runtime replica count. It does not choose a different GraphQL mutation per table.
 

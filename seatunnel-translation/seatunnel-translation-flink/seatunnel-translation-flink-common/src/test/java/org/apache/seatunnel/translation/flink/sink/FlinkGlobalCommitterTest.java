@@ -17,15 +17,28 @@
 
 package org.apache.seatunnel.translation.flink.sink;
 
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+
+import org.apache.flink.api.connector.sink.Committer;
+import org.apache.flink.core.io.SimpleVersionedSerializer;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -99,23 +112,52 @@ class FlinkGlobalCommitterTest {
     }
 
     @Test
-    void testMixedAggregateOrdersRecoveryBeforeLiveAndReusedLiveAggregateFailsClosed()
-            throws Exception {
+    void testMixedAggregateKeepsWriterRecoverySeparateFromLiveCommit() throws Exception {
         SinkAggregatedCommitter<String, String> delegate = mock(SinkAggregatedCommitter.class);
+        when(delegate.combine(org.mockito.ArgumentMatchers.anyList()))
+                .thenAnswer(
+                        invocation -> String.join("|", invocation.<List<String>>getArgument(0)));
         FlinkGlobalCommitter<String, String> committer = new FlinkGlobalCommitter<>(delegate);
-        CommitWrapper<String> restored = new CommitWrapper<>("restored");
-        restored.markRecovered();
+        CommitWrapper<String> first = new CommitWrapper<>("prepared");
+        CommitWrapper<String> second = new CommitWrapper<>("already-committed");
+        first.markRecovered();
+        second.markRecovered();
         CommitWrapper<String> live = new CommitWrapper<>("live");
-        when(delegate.combine(java.util.Arrays.asList("restored", "live"))).thenReturn("mixed");
-        String mixed = committer.combine(java.util.Arrays.asList(live, restored));
+        String mixed = committer.combine(java.util.Arrays.asList(first, live, second));
         committer.commit(Collections.singletonList(mixed));
-        verify(delegate).restoreCommit(Collections.singletonList("mixed"));
-        String reused = new String("combined");
-        when(delegate.combine(org.mockito.ArgumentMatchers.anyList())).thenReturn(reused);
-        committer.combine(Collections.singletonList(restored));
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(delegate);
+        order.verify(delegate)
+                .restoreCommit(java.util.Arrays.asList("prepared", "already-committed"));
+        order.verify(delegate).commit(Collections.singletonList("live"));
+        committer.close();
+    }
+
+    @Test
+    void testRecombinedRecoveryRetriesEachWriterAndDoesNotCommitLiveOnFailure() throws Exception {
+        SinkAggregatedCommitter<String, String> delegate = mock(SinkAggregatedCommitter.class);
+        when(delegate.combine(org.mockito.ArgumentMatchers.anyList()))
+                .thenAnswer(
+                        invocation -> String.join("|", invocation.<List<String>>getArgument(0)));
+        FlinkGlobalCommitter<String, String> committer = new FlinkGlobalCommitter<>(delegate);
+        CommitWrapper<String> first = new CommitWrapper<>("first");
+        CommitWrapper<String> second = new CommitWrapper<>("second");
+        first.markRecovered();
+        second.markRecovered();
+        List<CommitWrapper<String>> writers =
+                java.util.Arrays.asList(first, second, new CommitWrapper<>("live"));
+        when(delegate.restoreCommit(java.util.Arrays.asList("first", "second")))
+                .thenReturn(Collections.singletonList("second"), Collections.emptyList());
+        String failed = committer.combine(writers);
         Assertions.assertThrows(
                 java.io.IOException.class,
-                () -> committer.combine(Collections.singletonList(live)));
+                () -> committer.commit(Collections.singletonList(failed)));
+        org.mockito.Mockito.verify(delegate, org.mockito.Mockito.never())
+                .commit(org.mockito.ArgumentMatchers.anyList());
+        String recombined = committer.combine(writers);
+        committer.commit(Collections.singletonList(recombined));
+        verify(delegate, org.mockito.Mockito.times(2))
+                .restoreCommit(java.util.Arrays.asList("first", "second"));
+        verify(delegate).commit(Collections.singletonList("live"));
         committer.close();
     }
 
@@ -154,5 +196,79 @@ class FlinkGlobalCommitterTest {
         verify(delegate).restoreCommit(Collections.singletonList(retry));
         verify(delegate).commit(Collections.singletonList(equalLive));
         committer.close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Kafka", "Doris"})
+    void testKafkaAndDorisCommitInTheLocalCommitter(String pluginName) throws Exception {
+        SinkAggregatedCommitter<String, String> delegate = mock(SinkAggregatedCommitter.class);
+        when(delegate.combine(Arrays.asList("txn-1", "txn-2"))).thenReturn("combined");
+        FlinkSink<SeaTunnelRow, String, Void, String> sink = flinkSink(pluginName, delegate);
+
+        Assertions.assertFalse(sink.createGlobalCommitter().isPresent());
+        Assertions.assertFalse(sink.getGlobalCommittableSerializer().isPresent());
+        Assertions.assertTrue(sink.getCommittableSerializer().isPresent());
+        Committer<CommitWrapper<String>> committer = sink.createCommitter().get();
+
+        committer.commit(Collections.emptyList());
+        verify(delegate, never()).commit(any());
+
+        List<CommitWrapper<String>> commits =
+                Arrays.asList(new CommitWrapper<>("txn-1"), new CommitWrapper<>("txn-2"));
+        Assertions.assertTrue(committer.commit(commits).isEmpty());
+        verify(delegate).commit(Collections.singletonList("combined"));
+
+        when(delegate.commit(Collections.singletonList("combined")))
+                .thenReturn(Collections.singletonList("combined"));
+        Assertions.assertThrows(IOException.class, () -> committer.commit(commits));
+
+        committer.close();
+        verify(delegate).close();
+    }
+
+    /**
+     * Flink 1.13 to 1.18 restore the committables of a checkpoint into the local committer through
+     * the committable serializer and commits them like new ones, so they reach the connector's
+     * {@code commit} and never its {@code restoreCommit}. Kafka and Doris handle both the same way.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"Kafka", "Doris"})
+    void testRestoredCommitsReachCommitInTheLocalCommitter(String pluginName) throws Exception {
+        SinkAggregatedCommitter<String, String> delegate = mock(SinkAggregatedCommitter.class);
+        when(delegate.combine(Collections.singletonList("txn-1"))).thenReturn("combined");
+        FlinkSink<SeaTunnelRow, String, Void, String> sink = flinkSink(pluginName, delegate);
+        SimpleVersionedSerializer<CommitWrapper<String>> serializer =
+                sink.getCommittableSerializer().get();
+        CommitWrapper<String> restored =
+                serializer.deserialize(
+                        serializer.getVersion(),
+                        serializer.serialize(new CommitWrapper<>("txn-1")));
+
+        sink.createCommitter().get().commit(Collections.singletonList(restored));
+
+        verify(delegate).commit(Collections.singletonList("combined"));
+        verify(delegate, never()).restoreCommit(any());
+    }
+
+    @Test
+    void testOtherSinksKeepTheGlobalCommitter() throws Exception {
+        FlinkSink<SeaTunnelRow, String, Void, String> sink =
+                flinkSink("Jdbc", mock(SinkAggregatedCommitter.class));
+        Assertions.assertFalse(sink.createCommitter().isPresent());
+        Assertions.assertTrue(sink.createGlobalCommitter().isPresent());
+        Assertions.assertTrue(sink.getGlobalCommittableSerializer().isPresent());
+    }
+
+    private static FlinkSink<SeaTunnelRow, String, Void, String> flinkSink(
+            String pluginName, SinkAggregatedCommitter<String, String> committer)
+            throws IOException {
+        SeaTunnelSink<SeaTunnelRow, Void, String, String> sink = mock(SeaTunnelSink.class);
+        when(sink.getPluginName()).thenReturn(pluginName);
+        when(sink.createCommitter()).thenReturn(Optional.empty());
+        when(sink.createAggregatedCommitter()).thenReturn(Optional.of(committer));
+        when(sink.getCommitInfoSerializer()).thenReturn(Optional.of(new DefaultSerializer<>()));
+        when(sink.getAggregatedCommitInfoSerializer())
+                .thenReturn(Optional.of(new DefaultSerializer<>()));
+        return new FlinkSink<>(sink, Collections.emptyList(), 1);
     }
 }

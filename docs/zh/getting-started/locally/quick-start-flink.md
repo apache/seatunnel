@@ -127,7 +127,7 @@ SeaTunnel控制台将会打印一些如下日志信息:
 
 ## 此外
 
-- 开始编写您自己的配置文件，选择您想要使用的[连接器](../../connectors/source)，并根据连接器的文档配置参数。
+- 开始编写您自己的配置文件，选择您想要使用的[连接器](../../connectors/source-overview.md)，并根据连接器的文档配置参数。
 - 如果您想要了解更多关于SeaTunnel运行在Flink上的信息，请参阅[基于Flink的SeaTunnel](../../engines/flink.md)。
 - 如果您想理解 SeaTunnel API 如何被适配到 Flink，请继续看 [Flink 转换层](../../architecture/api-design/flink-translation-layer.md)。
 - SeaTunnel 内置了 `Zeta` 引擎，它也是默认推荐引擎。如果您希望走最短的本地验证路径，可以回到 [SeaTunnel 引擎快速开始](quick-start-seatunnel-engine.md)。

@@ -29,6 +29,8 @@ import org.openjdk.jmh.annotations.OutputTimeUnit;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.RunnerException;
+import org.openjdk.jmh.runner.options.CommandLineOptionException;
+import org.openjdk.jmh.runner.options.CommandLineOptions;
 import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
 import org.openjdk.jmh.runner.options.VerboseMode;
@@ -54,12 +56,14 @@ import static org.apache.seatunnel.benchmark.storage.checkpoint.CheckpointStorag
         })
 public class CheckpointStorageBenchmark extends BenchmarkBase {
 
-    public static void main(String[] args) throws RunnerException {
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
         Options options =
                 new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
                         .verbosity(VerboseMode.NORMAL)
                         .include(CheckpointStorageBenchmark.class.getCanonicalName())
                         .build();
+
         new Runner(options).run();
     }
 

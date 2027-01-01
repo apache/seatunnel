@@ -42,6 +42,7 @@ import { getColorFromStatus } from '@/utils/getTypeFromStatus'
 import './detail.scss'
 import Configuration from '@/components/configuration'
 import JobLog from '@/components/job-log'
+import Checkpoints from '@/views/jobs/checkpoints'
 import {
   REALTIME_POLL_INTERVAL_MS,
   REALTIME_WINDOW_MS_DEFAULT,
@@ -725,6 +726,9 @@ export default defineComponent({
             <NTabPane name="Configuration" tab={t('detail.tabs.configuration')}>
               <Configuration data={job.envOptions || job.jobDag.envOptions}></Configuration>
             </NTabPane>
+            <NTabPane name="Checkpoints" tab={t('detail.tabs.checkpoints')}>
+              <Checkpoints jobId={job.jobId} jobStatus={job.jobStatus}></Checkpoints>
+            </NTabPane>
             <NTabPane name="Log" tab={t('detail.tabs.log')}>
               <JobLog jobId={job.jobId}></JobLog>
             </NTabPane>
@@ -733,7 +737,7 @@ export default defineComponent({
             class="job-detail-drawer"
             show={select.value === 'Overview' && drawerShow.value}
             showMask={false}
-            width={'40%'}
+            width={'min(760px, max(520px, 60%))'}
             to=".tab-wrap"
             style="top:42px"
             closeOnEsc={false}

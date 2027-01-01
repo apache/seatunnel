@@ -17,11 +17,16 @@
 
 package org.apache.seatunnel.translation.flink.sink;
 
+import org.apache.seatunnel.api.sink.DirtyDataAwareSinkWriter;
+import org.apache.seatunnel.api.sink.DirtyRecordCollector;
+import org.apache.seatunnel.api.sink.NoOpDirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SupportSchemaEvolutionSink;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.schema.SchemaChangeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.translation.flink.serialization.CommitWrapperSerializer;
 import org.apache.seatunnel.translation.flink.serialization.FlinkSimpleVersionedSerializer;
 import org.apache.seatunnel.translation.flink.serialization.FlinkWriterStateSerializer;
@@ -31,6 +36,8 @@ import org.apache.flink.api.connector.sink.GlobalCommitter;
 import org.apache.flink.api.connector.sink.Sink;
 import org.apache.flink.api.connector.sink.SinkWriter;
 import org.apache.flink.core.io.SimpleVersionedSerializer;
+
+import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.sql.DriverManager;
@@ -47,6 +54,7 @@ import java.util.stream.Collectors;
  * @param <WriterStateT> The generic type of writer state
  * @param <GlobalCommT> The generic type of global commit message
  */
+@Slf4j
 public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
         implements Sink<InputT, CommitWrapper<CommT>, FlinkWriterState<WriterStateT>, GlobalCommT> {
 
@@ -68,32 +76,87 @@ public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
 
     private final int parallelism;
 
+    private final byte[] serializedDirtyRecordCollector;
+
     public FlinkSink(
             SeaTunnelSink<SeaTunnelRow, WriterStateT, CommT, GlobalCommT> sink,
             List<CatalogTable> catalogTables,
             int parallelism) {
+        this(sink, catalogTables, parallelism, NoOpDirtyRecordCollector.INSTANCE);
+    }
+
+    public FlinkSink(
+            SeaTunnelSink<SeaTunnelRow, WriterStateT, CommT, GlobalCommT> sink,
+            List<CatalogTable> catalogTables,
+            int parallelism,
+            DirtyRecordCollector dirtyRecordCollector) {
         this.sink = sink;
         this.catalogTables = catalogTables;
         this.parallelism = parallelism;
+        this.serializedDirtyRecordCollector =
+                dirtyRecordCollector != null
+                                && !(dirtyRecordCollector instanceof NoOpDirtyRecordCollector)
+                        ? SerializationUtils.serialize(dirtyRecordCollector)
+                        : null;
     }
 
     @Override
     public SinkWriter<InputT, CommitWrapper<CommT>, FlinkWriterState<WriterStateT>> createWriter(
             Sink.InitContext context, List<FlinkWriterState<WriterStateT>> states)
             throws IOException {
+        DirtyRecordCollector collector =
+                serializedDirtyRecordCollector == null
+                        ? NoOpDirtyRecordCollector.INSTANCE
+                        : SerializationUtils.deserialize(serializedDirtyRecordCollector);
         org.apache.seatunnel.api.sink.SinkWriter.Context stContext =
-                new FlinkSinkWriterContext(context, parallelism);
-        if (states == null || states.isEmpty()) {
+                new FlinkSinkWriterContext(context, parallelism, collector);
+        CatalogTable catalogTable = catalogTables.size() == 1 ? catalogTables.get(0) : null;
+        org.apache.seatunnel.api.sink.SinkWriter<SeaTunnelRow, CommT, WriterStateT> rawWriter;
+        try {
+            if (states == null || states.isEmpty()) {
+                rawWriter = sink.createWriter(stContext);
+            } else {
+                List<WriterStateT> restoredState =
+                        states.stream()
+                                .map(FlinkWriterState::getState)
+                                .collect(Collectors.toList());
+                rawWriter = sink.restoreWriter(stContext, restoredState);
+            }
+        } catch (Throwable failure) {
+            if (!(collector instanceof NoOpDirtyRecordCollector)) {
+                try {
+                    collector.close();
+                } catch (Throwable closeFailure) {
+                    if (closeFailure != failure) {
+                        failure.addSuppressed(closeFailure);
+                    }
+                }
+            }
+            throw failure;
+        }
+        org.apache.seatunnel.api.sink.SinkWriter<SeaTunnelRow, CommT, WriterStateT> writer =
+                DirtyDataAwareSinkWriter.wrap(
+                        rawWriter,
+                        collector,
+                        stContext.getIndexOfSubtask(),
+                        catalogTable,
+                        stContext);
+        long initialCheckpointId =
+                (states == null || states.isEmpty()) ? 1 : states.get(0).getCheckpointId() + 1;
+        try {
             return new FlinkSinkWriter<>(
-                    sink.createWriter(stContext), 1, stContext, resolveSinkSupportedTypes());
-        } else {
-            List<WriterStateT> restoredState =
-                    states.stream().map(FlinkWriterState::getState).collect(Collectors.toList());
-            return new FlinkSinkWriter<>(
-                    sink.restoreWriter(stContext, restoredState),
-                    states.get(0).getCheckpointId() + 1,
-                    stContext,
-                    resolveSinkSupportedTypes());
+                    writer, initialCheckpointId, stContext, resolveSinkSupportedTypes());
+        } catch (Throwable failure) {
+            if (writer instanceof DirtyDataAwareSinkWriter) {
+                try {
+                    writer.close();
+                } catch (Throwable closeFailure) {
+                    if (closeFailure != failure) {
+                        failure.addSuppressed(closeFailure);
+                    }
+                }
+            }
+            throw failure;
         }
     }
 
@@ -108,17 +171,44 @@ public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
 
     @Override
     public Optional<Committer<CommitWrapper<CommT>>> createCommitter() throws IOException {
+        if (commitsInSinkSubtasks(sink)) {
+            return sink.createAggregatedCommitter().map(FlinkAggregatedCommitter::new);
+        }
         return sink.createCommitter().map(FlinkCommitter::new);
+    }
+
+    /** Whether the aggregated committer runs as the local committer, in every sink subtask. */
+    boolean commitsInSinkSubtasks() {
+        return commitsInSinkSubtasks(sink);
+    }
+
+    /**
+     * Kafka and Doris had a local committer up to 3.1.0, so they keep one. With a global committer
+     * their savepoints would not match on Flink 1.13 when the sink parallelism is above 1, because
+     * the operator ids change, and Flink 1.15 to 1.18 would drop the writer state.
+     */
+    private static boolean commitsInSinkSubtasks(SeaTunnelSink<?, ?, ?, ?> sink) {
+        if (sink instanceof MultiTableSink) {
+            return ((MultiTableSink) sink)
+                    .getSinks().values().stream().allMatch(FlinkSink::commitsInSinkSubtasks);
+        }
+        return "Kafka".equals(sink.getPluginName()) || "Doris".equals(sink.getPluginName());
     }
 
     @Override
     public Optional<GlobalCommitter<CommitWrapper<CommT>, GlobalCommT>> createGlobalCommitter()
             throws IOException {
+        if (commitsInSinkSubtasks(sink)) {
+            return Optional.empty();
+        }
         return sink.createAggregatedCommitter().map(FlinkGlobalCommitter::new);
     }
 
     Optional<GlobalCommitter<CommitWrapper<CommT>, GlobalCommT>> createRecoverableGlobalCommitter(
             RecoveredCommitTracker tracker) throws IOException {
+        if (commitsInSinkSubtasks(sink)) {
+            return Optional.empty();
+        }
         return sink.createAggregatedCommitter()
                 .map(committer -> new FlinkGlobalCommitter<>(committer, tracker));
     }
@@ -140,7 +230,7 @@ public class FlinkSink<InputT, CommT, WriterStateT, GlobalCommT>
     @Override
     public Optional<SimpleVersionedSerializer<GlobalCommT>> getGlobalCommittableSerializer() {
         try {
-            if (sink.createAggregatedCommitter().isPresent()) {
+            if (!commitsInSinkSubtasks(sink) && sink.createAggregatedCommitter().isPresent()) {
                 return sink.getAggregatedCommitInfoSerializer()
                         .map(FlinkSimpleVersionedSerializer::new);
             } else {

@@ -70,7 +70,8 @@ When `format = text`, SeaTunnel serializes fields in the upstream schema order a
 
 `producer.send.sync = true` makes the producer wait for RocketMQ to acknowledge
 each send request. With the default value `false`, messages are sent
-asynchronously.
+asynchronously, and the sink waits for the answers at every checkpoint and when it closes. With both
+values, a message that RocketMQ does not accept fails the job.
 
 ## Task Examples
 

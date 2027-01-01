@@ -44,7 +44,7 @@ import ChangeLog from '../changelog/connector-rocketmq.md';
 | consumer.group | String | 否 | SeaTunnel-Consumer-Group | RocketMQ 消费者组 ID。 |
 | commit.on.checkpoint | Boolean | 否 | true | 是否在 SeaTunnel checkpoint 完成后提交消费位点。 |
 | schema | config | 是 | - | 消息结构。详情请参考 [Schema 特性](../../introduction/concepts/schema-feature.md)。`json` 和 `text` 格式都必须配置，否则数据源启动时会失败。 |
-| format | String | 否 | json | 消息格式。支持 `json` 和 `text`。 |
+| format | enum | 否 | json | 消息格式。支持 `json` 和 `text`。 |
 | field.delimiter | String | 否 | `,` | `format = text` 时使用的字段分隔符。 |
 | start.mode | String | 否 | CONSUME_FROM_GROUP_OFFSETS | 启动消费位置。支持：`CONSUME_FROM_LAST_OFFSET`、`CONSUME_FROM_FIRST_OFFSET`、`CONSUME_FROM_GROUP_OFFSETS`、`CONSUME_FROM_TIMESTAMP`、`CONSUME_FROM_SPECIFIC_OFFSETS`。 |
 | start.mode.offsets | Map | 否 | - | `start.mode = CONSUME_FROM_SPECIFIC_OFFSETS` 时必填。key 格式为 `topic-queueId`，例如 `test_topic-0`。 |
@@ -55,6 +55,10 @@ import ChangeLog from '../changelog/connector-rocketmq.md';
 | common-options | config | 否 | - | 源连接器通用参数，详情请参考 [源通用参数](../common-options/source-common-options.md)。 |
 
 ## 参数说明
+
+### 批量读取
+
+批处理模式下，每个队列读取到作业启动时记录的结束位点（不包含该位点）。如果 Broker 保留策略或截断导致所需位点不可用，批处理作业会失败，并报告受影响的队列和位点范围。`batch.size` 限制每次拉取的消息数。流式作业会继续读取新消息。读取器在处理两条消息之间让出检查点锁，因此 Zeta 可以在一批已拉取的消息处理完成之前触发检查点。
 
 ### 启动消费位置
 

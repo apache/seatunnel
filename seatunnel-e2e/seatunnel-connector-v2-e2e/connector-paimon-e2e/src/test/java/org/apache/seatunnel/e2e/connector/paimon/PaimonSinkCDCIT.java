@@ -27,11 +27,14 @@ import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
 import org.apache.paimon.CoreOptions;
+import org.apache.paimon.Snapshot;
 import org.apache.paimon.data.InternalRow;
+import org.apache.paimon.io.DataFileMeta;
 import org.apache.paimon.reader.RecordReader;
 import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Table;
 import org.apache.paimon.table.source.ReadBuilder;
+import org.apache.paimon.table.source.ScanMode;
 import org.apache.paimon.table.source.TableRead;
 import org.apache.paimon.table.source.TableScan;
 import org.apache.paimon.types.DataField;
@@ -53,6 +56,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 import static org.awaitility.Awaitility.given;
@@ -86,9 +90,69 @@ public class PaimonSinkCDCIT extends AbstractPaimonIT implements TestResource {
                 container.executeJob("/fake_cdc_sink_paimon_case9.conf");
         Assertions.assertEquals(0, execOneResult.getExitCode());
 
+        AtomicLong firstSnapshotId = new AtomicLong();
+        given().ignoreExceptions()
+                .await()
+                .atLeast(100L, TimeUnit.MILLISECONDS)
+                .atMost(30L, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            FileStoreTable tableAfterFirstJob =
+                                    (FileStoreTable) getTable("seatunnel_namespace9", TARGET_TABLE);
+                            Assertions.assertEquals(
+                                    "orc",
+                                    tableAfterFirstJob
+                                            .options()
+                                            .get(CoreOptions.FILE_FORMAT.key()));
+                            Long latestId = tableAfterFirstJob.snapshotManager().latestSnapshotId();
+                            Assertions.assertNotNull(latestId);
+                            List<String> firstSnapshotFormats =
+                                    deltaFileFormats(tableAfterFirstJob, latestId);
+                            Assertions.assertFalse(firstSnapshotFormats.isEmpty());
+                            Assertions.assertTrue(
+                                    firstSnapshotFormats.stream().allMatch("orc"::equalsIgnoreCase),
+                                    "Expected orc files from table creation job, got: "
+                                            + firstSnapshotFormats);
+                            firstSnapshotId.set(latestId);
+                        });
+
         Container.ExecResult execTwoResult =
                 container.executeJob("/fake_cdc_sink_paimon_case10.conf");
         Assertions.assertEquals(0, execTwoResult.getExitCode());
+
+        AtomicLong secondSnapshotId = new AtomicLong();
+        given().ignoreExceptions()
+                .await()
+                .atLeast(100L, TimeUnit.MILLISECONDS)
+                .atMost(30L, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            FileStoreTable tableAfterSecondJob =
+                                    (FileStoreTable) getTable("seatunnel_namespace9", TARGET_TABLE);
+                            Assertions.assertEquals(
+                                    "orc",
+                                    tableAfterSecondJob
+                                            .options()
+                                            .get(CoreOptions.FILE_FORMAT.key()));
+                            Long latestId =
+                                    tableAfterSecondJob.snapshotManager().latestSnapshotId();
+                            Assertions.assertNotNull(latestId);
+                            Assertions.assertTrue(latestId > firstSnapshotId.get());
+                            List<String> secondSnapshotFormats =
+                                    deltaFileFormats(tableAfterSecondJob, latestId);
+                            Assertions.assertFalse(secondSnapshotFormats.isEmpty());
+                            Assertions.assertTrue(
+                                    secondSnapshotFormats.stream()
+                                            .allMatch("parquet"::equalsIgnoreCase),
+                                    "Expected parquet files from dynamic write-props overlay, got: "
+                                            + secondSnapshotFormats);
+                            secondSnapshotId.set(latestId);
+                        });
+
+        // Planned reload: rerun the same dynamic write-props job against the existing table
+        Container.ExecResult execThreeResult =
+                container.executeJob("/fake_cdc_sink_paimon_case10.conf");
+        Assertions.assertEquals(0, execThreeResult.getExitCode());
 
         given().ignoreExceptions()
                 .await()
@@ -96,6 +160,23 @@ public class PaimonSinkCDCIT extends AbstractPaimonIT implements TestResource {
                 .atMost(30L, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
+                            FileStoreTable tableAfterReload =
+                                    (FileStoreTable) getTable("seatunnel_namespace9", TARGET_TABLE);
+                            Assertions.assertEquals(
+                                    "orc",
+                                    tableAfterReload.options().get(CoreOptions.FILE_FORMAT.key()));
+                            Long thirdSnapshotId =
+                                    tableAfterReload.snapshotManager().latestSnapshotId();
+                            Assertions.assertNotNull(thirdSnapshotId);
+                            Assertions.assertTrue(thirdSnapshotId > secondSnapshotId.get());
+                            List<String> thirdSnapshotFormats =
+                                    deltaFileFormats(tableAfterReload, thirdSnapshotId);
+                            Assertions.assertFalse(thirdSnapshotFormats.isEmpty());
+                            Assertions.assertTrue(
+                                    thirdSnapshotFormats.stream()
+                                            .allMatch("parquet"::equalsIgnoreCase),
+                                    "Expected parquet files after reload, got: "
+                                            + thirdSnapshotFormats);
                             List<PaimonRecord> paimonRecords =
                                     loadPaimonData("seatunnel_namespace9", TARGET_TABLE);
                             Assertions.assertEquals(3, paimonRecords.size());
@@ -110,6 +191,14 @@ public class PaimonSinkCDCIT extends AbstractPaimonIT implements TestResource {
                                         }
                                     });
                         });
+    }
+
+    private static List<String> deltaFileFormats(FileStoreTable table, long snapshotId) {
+        return table.newSnapshotReader().withMode(ScanMode.DELTA).withSnapshot(snapshotId).read()
+                .dataSplits().stream()
+                .flatMap(split -> split.dataFiles().stream())
+                .map(DataFileMeta::fileFormat)
+                .collect(Collectors.toList());
     }
 
     @TestTemplate
@@ -494,6 +583,49 @@ public class PaimonSinkCDCIT extends AbstractPaimonIT implements TestResource {
         Container.ExecResult writeResult =
                 container.executeJob("/fake_sink_paimon_truncate_with_local_case1.conf");
         Assertions.assertEquals(0, writeResult.getExitCode());
+
+        // The container writes the table directory as root, while this test creates tag/branch
+        // metadata from the host runner user. Relax permissions on the bind-mounted database dir
+        // so Linux CI runners can write tag/ and branch/ subdirectories before DROP_DATA runs.
+        container.executeExtraCommands(
+                runtime -> {
+                    Container.ExecResult chmodResult =
+                            runtime.execInContainer(
+                                    "chmod",
+                                    "-R",
+                                    "a+rwX",
+                                    "/tmp/seatunnel_mnt/"
+                                            + NAMESPACE
+                                            + "/seatunnel_namespace10.db");
+                    Assertions.assertEquals(0, chmodResult.getExitCode(), chmodResult.getStderr());
+                });
+
+        AtomicLong schemaIdBeforeTruncate = new AtomicLong();
+        AtomicLong snapshotIdBeforeTruncate = new AtomicLong();
+        String retainedTag = "before_drop_data";
+        String retainedBranch = "history_branch";
+        given().ignoreExceptions()
+                .await()
+                .atLeast(100L, TimeUnit.MILLISECONDS)
+                .atMost(30L, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            FileStoreTable tableBeforeTruncate =
+                                    (FileStoreTable)
+                                            getTable("seatunnel_namespace10", TARGET_TABLE);
+                            Long latestSnapshotId =
+                                    tableBeforeTruncate.snapshotManager().latestSnapshotId();
+                            Assertions.assertNotNull(latestSnapshotId);
+                            schemaIdBeforeTruncate.set(tableBeforeTruncate.schema().id());
+                            snapshotIdBeforeTruncate.set(latestSnapshotId);
+                            if (!tableBeforeTruncate.tagManager().tagExists(retainedTag)) {
+                                tableBeforeTruncate.createTag(retainedTag, latestSnapshotId);
+                            }
+                            if (!tableBeforeTruncate.branchManager().branchExists(retainedBranch)) {
+                                tableBeforeTruncate.createBranch(retainedBranch);
+                            }
+                        });
+
         Container.ExecResult readResult =
                 container.executeJob("/fake_sink_paimon_truncate_with_local_case2.conf");
         Assertions.assertEquals(0, readResult.getExitCode());
@@ -503,6 +635,38 @@ public class PaimonSinkCDCIT extends AbstractPaimonIT implements TestResource {
                 .atMost(30L, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
+                            FileStoreTable tableAfterTruncate =
+                                    (FileStoreTable)
+                                            getTable("seatunnel_namespace10", TARGET_TABLE);
+                            Assertions.assertEquals(
+                                    schemaIdBeforeTruncate.get(), tableAfterTruncate.schema().id());
+                            Assertions.assertTrue(
+                                    tableAfterTruncate.tagManager().tagExists(retainedTag));
+                            Assertions.assertTrue(
+                                    tableAfterTruncate
+                                            .branchManager()
+                                            .branchExists(retainedBranch));
+                            Assertions.assertNotNull(
+                                    tableAfterTruncate
+                                            .snapshotManager()
+                                            .snapshot(snapshotIdBeforeTruncate.get()));
+                            Long latestSnapshotId =
+                                    tableAfterTruncate.snapshotManager().latestSnapshotId();
+                            Assertions.assertNotNull(latestSnapshotId);
+                            boolean hasOverwriteCommit = false;
+                            for (long id = snapshotIdBeforeTruncate.get() + 1;
+                                    id <= latestSnapshotId;
+                                    id++) {
+                                if (tableAfterTruncate.snapshotManager().snapshot(id).commitKind()
+                                        == Snapshot.CommitKind.OVERWRITE) {
+                                    hasOverwriteCommit = true;
+                                    break;
+                                }
+                            }
+                            Assertions.assertTrue(
+                                    hasOverwriteCommit,
+                                    "Expected an OVERWRITE snapshot committed by DROP_DATA");
+
                             List<PaimonRecord> paimonRecords =
                                     loadPaimonData("seatunnel_namespace10", TARGET_TABLE);
                             Assertions.assertEquals(2, paimonRecords.size());

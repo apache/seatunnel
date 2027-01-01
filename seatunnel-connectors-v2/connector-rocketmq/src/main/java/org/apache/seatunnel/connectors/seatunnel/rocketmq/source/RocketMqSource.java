@@ -78,7 +78,8 @@ public class RocketMqSource
                 sourceConfig.getMetadata(),
                 sourceConfig.getTopicConfigs(),
                 context,
-                sourceConfig.getDiscoveryIntervalMillis());
+                sourceConfig.getDiscoveryIntervalMillis(),
+                Boundedness.BOUNDED.equals(getBoundedness()));
     }
 
     @Override
@@ -91,6 +92,7 @@ public class RocketMqSource
                 sourceConfig.getTopicConfigs(),
                 context,
                 sourceConfig.getDiscoveryIntervalMillis(),
-                sourceState);
+                sourceState,
+                Boundedness.BOUNDED.equals(getBoundedness()));
     }
 }
