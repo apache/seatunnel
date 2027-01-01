@@ -39,7 +39,8 @@ public interface ExecutionBackend extends AutoCloseable {
      *
      * @param info task definitions and deployment identity supplied by the engine
      * @param target original assignment, with the same group and execution ID as {@code info}
-     * @return the deployment outcome. Task completion is reported separately.
+     * @return the deployment outcome. Only a worker that still owns the request may report {@link
+     *     TaskDeployState#pending()}. Task completion is reported separately.
      */
     TaskDeployState deploy(TaskGroupImmutableInformation info, ExecutionRef target);
 
