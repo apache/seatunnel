@@ -72,19 +72,6 @@ public class CheckpointMonitorService {
         return overviewMap;
     }
 
-    /**
-     * Creates the backing state store eagerly.
-     *
-     * <p>The first {@link #getOverviewMap()} call creates the store, registers a distributed entry
-     * listener and scans the map on the calling thread. That work must not happen lazily on a
-     * Hazelcast operation thread the first time a client asks for the overview or the history of an
-     * idle master, so the master activation calls this method once, off the operation threads.
-     * Later calls are no-ops.
-     */
-    public void init() {
-        getOverviewMap();
-    }
-
     public void onCheckpointTriggered(
             long jobId,
             int pipelineId,

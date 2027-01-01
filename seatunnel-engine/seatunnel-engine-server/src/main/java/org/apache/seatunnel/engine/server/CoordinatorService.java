@@ -1275,11 +1275,6 @@ public class CoordinatorService {
                     this.executorService = createCoordinatorExecutor();
                 }
                 initCoordinatorService();
-                // The client protocol operations read the checkpoint overview and history with
-                // getAsync, and the first use of the monitor store registers a listener and scans
-                // the map. Create that store here, on this scheduler thread, so the first read on
-                // an idle master does not do that work on an operation thread.
-                seaTunnelServer.getCheckpointMonitorService().init();
                 pendingJobScheduleEpoch.incrementAndGet();
                 isActive = true;
                 startPendingJobScheduleThread();
