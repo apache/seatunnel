@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.common.util;
 import lombok.Getter;
 
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -64,8 +65,8 @@ public class CreateTableParser {
             String otherInfo = matcher.group(2).trim();
             StringBuilder columnBuilder =
                     new StringBuilder(columnName).append(" ").append(otherInfo);
-            if (columnBuilder.toString().toUpperCase().contains("PRIMARY KEY")
-                    || columnBuilder.toString().toUpperCase().contains("CREATE TABLE")) {
+            if (columnBuilder.toString().toUpperCase(Locale.ROOT).contains("PRIMARY KEY")
+                    || columnBuilder.toString().toUpperCase(Locale.ROOT).contains("CREATE TABLE")) {
                 return;
             }
             int endIndex =

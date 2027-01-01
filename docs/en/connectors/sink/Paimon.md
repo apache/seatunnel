@@ -90,6 +90,7 @@ libfb303-xxx.jar
 | paimon.table.primary-keys    | String  | No       | -                            | Default comma-separated list of columns (primary key) that identify a row in tables. (Notice: The partition field needs to be included in the primary key fields.) |
 | paimon.table.partition-keys  | String  | No       | -                            | Default comma-separated list of partition fields to use when creating tables.                                                                                    |
 | paimon.table.write-props     | Map     | No       | -                            | Properties passed to Paimon table creation and dynamically overlaid onto existing tables at runtime (immutable options apply only at table creation), see [Paimon CoreOptions](https://paimon.apache.org/docs/master/maintenance/configurations/#coreoptions). |
+| paimon.database.props        | Map     | No       | -                            | Properties passed through to the Paimon catalog when creating a database (such as `comment`, `owner`, `location`, or custom database properties). See below. |
 | table_options                | Map     | No       | -                            | Sink-specific table options for SaveMode auto-create only (not runtime write-props). See below.                                                                  |
 | paimon.hadoop.conf           | Map     | No       | -                            | Properties in Hadoop conf.                                                                                                                                       |
 | paimon.hadoop.conf-path      | String  | No       | -                            | The specified loading path for `core-site.xml`, `hdfs-site.xml`, and `hive-site.xml` files.                                                                      |
@@ -123,6 +124,37 @@ sink {
     # Wins over table_options when the same key is set
     paimon.table.write-props = {
       bucket = "8"
+    }
+  }
+}
+```
+
+### paimon.database.props [Map]
+
+Properties passed through to the Paimon catalog when creating a new database (`Catalog#createDatabase(name, ignoreIfExists, properties)`). They take effect only when the target database does not yet exist and do **not** alter an existing database.
+
+SeaTunnel does not restrict keys to an allowlist: any valid key-value pair is forwarded directly to the underlying Paimon catalog (for example `comment`, `owner`, `location`, `table-default.*`, or custom Hive Metastore `DBPROPERTIES`). Blank keys, keys with leading/trailing whitespace, null values, and a blank `owner` value are rejected during configuration validation. In HOCON configuration, wrap keys containing `.` in double quotes (for example `"table-default.file.format" = "parquet"`).
+
+When `paimon.database.props` is omitted or empty, SeaTunnel preserves the existing two-argument `Catalog#createDatabase(name, ignoreIfExists)` call and relies on the catalog's default database metadata (including Hive Metastore default ownership). To set a database owner explicitly on Hive or other catalogs, configure `owner` inside `paimon.database.props`.
+
+> **Note**
+>
+> Paimon's `filesystem` catalog does not persist database properties: specifying `location` fails in Paimon and other properties are ignored with a warning by Paimon.
+
+Example:
+
+```hocon
+sink {
+  Paimon {
+    catalog_type = "hive"
+    catalog_uri = "thrift://localhost:9083"
+    warehouse = "hdfs://nameservice1/warehouse/paimon"
+    database = "orders_db"
+    table = "orders"
+    paimon.database.props = {
+      owner = "data_owner"
+      comment = "Orders database"
+      "table-default.file.format" = "parquet"
     }
   }
 }

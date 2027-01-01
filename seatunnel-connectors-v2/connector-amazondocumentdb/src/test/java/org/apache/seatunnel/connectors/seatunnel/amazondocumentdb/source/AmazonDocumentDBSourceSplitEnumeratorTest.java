@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -56,6 +57,87 @@ public class AmazonDocumentDBSourceSplitEnumeratorTest {
         Assertions.assertTrue(
                 context.assignedSplits.getOrDefault(1, Collections.emptyList()).isEmpty());
         Assertions.assertEquals(readers, context.noMoreSplitReaders);
+    }
+
+    @Test
+    public void testFailedAssignmentCanBeRetriedWithoutEnumeratingAgain() {
+        RecordingContext context = new RecordingContext(1, Collections.singleton(0));
+        AmazonDocumentDBSourceSplitEnumerator enumerator =
+                new AmazonDocumentDBSourceSplitEnumerator(
+                        context, null, "{\"score\": 20}", "{\"score\": 1}");
+        context.assignmentFailure = new IllegalStateException("Split delivery failed");
+
+        Assertions.assertSame(
+                context.assignmentFailure,
+                Assertions.assertThrows(IllegalStateException.class, enumerator::run));
+        Assertions.assertTrue(context.noMoreSplitReaders.isEmpty());
+        Assertions.assertEquals(1, enumerator.currentUnassignedSplitSize());
+        AmazonDocumentDBSourceState state = enumerator.snapshotState(1L);
+        Assertions.assertFalse(state.isShouldEnumerate());
+
+        context.assignmentFailure = null;
+        enumerator.run();
+
+        Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+        Assertions.assertEquals(1, context.assignedSplits.get(0).size());
+        Assertions.assertTrue(context.noMoreSplitReaders.contains(0));
+        List<AmazonDocumentDBSourceSplit> saved = state.getPendingSplits().get(0);
+        Assertions.assertEquals(1, saved.size());
+        Assertions.assertEquals("{\"score\": 20}", saved.get(0).getMatchQuery());
+        Assertions.assertEquals("{\"score\": 1}", saved.get(0).getProjection());
+    }
+
+    @Test
+    public void testFailedReassignmentStaysPendingUntilRegistrationSucceeds() {
+        RecordingContext context = new RecordingContext(1, Collections.singleton(0));
+        AmazonDocumentDBSourceSplitEnumerator enumerator =
+                new AmazonDocumentDBSourceSplitEnumerator(
+                        context,
+                        new AmazonDocumentDBSourceState(false, Collections.emptyMap()),
+                        "{}",
+                        null);
+        AmazonDocumentDBSourceSplit split = new AmazonDocumentDBSourceSplit(0, "{}", null);
+        context.assignmentFailure = new IllegalStateException("Split delivery failed");
+
+        Assertions.assertSame(
+                context.assignmentFailure,
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () -> enumerator.addSplitsBack(Collections.singletonList(split), 0)));
+        Assertions.assertSame(
+                context.assignmentFailure,
+                Assertions.assertThrows(
+                        IllegalStateException.class, () -> enumerator.registerReader(0)));
+        Assertions.assertEquals(1, enumerator.currentUnassignedSplitSize());
+        Assertions.assertTrue(context.noMoreSplitReaders.isEmpty());
+
+        context.assignmentFailure = null;
+        enumerator.registerReader(0);
+
+        Assertions.assertEquals(Collections.singletonList(split), context.assignedSplits.get(0));
+        Assertions.assertTrue(context.noMoreSplitReaders.contains(0));
+        Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+    }
+
+    @Test
+    public void testRestoredReaderAndEnumeratorDoNotAssignTheSameSplitTwice() {
+        AmazonDocumentDBSourceSplit split = new AmazonDocumentDBSourceSplit(0, "{}", null);
+        AmazonDocumentDBSourceState state =
+                new AmazonDocumentDBSourceState(
+                        false, Collections.singletonMap(0, Collections.singletonList(split)));
+        RecordingContext context = new RecordingContext(1, Collections.emptySet());
+        AmazonDocumentDBSourceSplitEnumerator restored =
+                new AmazonDocumentDBSourceSplitEnumerator(context, state, "{}", null);
+
+        // When the acknowledgement is lost, both checkpoints can contain the same split.
+        restored.addSplitsBack(Collections.singletonList(split.copy()), 0);
+        context.registerReader(0);
+        restored.registerReader(0);
+        restored.run();
+
+        Assertions.assertEquals(1, context.assignedSplits.get(0).size());
+        Assertions.assertEquals("0", context.assignedSplits.get(0).get(0).splitId());
+        Assertions.assertEquals(0, restored.currentUnassignedSplitSize());
     }
 
     @Test
@@ -184,6 +266,7 @@ public class AmazonDocumentDBSourceSplitEnumeratorTest {
         private final Map<Integer, List<AmazonDocumentDBSourceSplit>> assignedSplits =
                 new HashMap<>();
         private final Set<Integer> noMoreSplitReaders = new HashSet<>();
+        private RuntimeException assignmentFailure;
 
         private RecordingContext(int parallelism, Set<Integer> registeredReaders) {
             this.parallelism = parallelism;
@@ -206,7 +289,10 @@ public class AmazonDocumentDBSourceSplitEnumeratorTest {
 
         @Override
         public void assignSplit(int subtaskId, List<AmazonDocumentDBSourceSplit> splits) {
-            assignedSplits.put(subtaskId, splits);
+            if (assignmentFailure != null) {
+                throw assignmentFailure;
+            }
+            assignedSplits.computeIfAbsent(subtaskId, ignored -> new ArrayList<>()).addAll(splits);
         }
 
         @Override

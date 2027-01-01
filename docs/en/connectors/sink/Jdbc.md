@@ -317,6 +317,7 @@ If the `dialect` option is not set and no dialect matches the url, SeaTunnel use
 | YashanDB  | CockroachDB  |          |
 | DuckDB    | Sybase       |          |
 | GoldenDB  | Generic      |          |
+| Ingres    |              |          |
 
 #### Ingres
 
@@ -448,6 +449,8 @@ When checkpointing is disabled, the transaction is committed after every success
 The field "field_ide" is used to identify whether the field needs to be converted to uppercase or lowercase when
 synchronizing from the source to the sink. "ORIGINAL" indicates no conversion is needed, "UPPERCASE" indicates
 conversion to uppercase, and "LOWERCASE" indicates conversion to lowercase.
+
+The conversion uses a locale-independent rule (`Locale.ROOT`), so it gives the same result on every worker, whatever its default locale. For example, "UPPERCASE" turns `user_id` into `USER_ID` on a worker with a Turkish default locale too.
 
 ### properties
 
@@ -778,7 +781,6 @@ The following values are starting points. Confirm the driver artifact and versio
 | Highgo            | com.highgo.jdbc.Driver                       | jdbc:highgo://localhost:5866/highgo                                 | /                                                  | https://repo1.maven.org/maven2/com/highgo/HgdbJdbc/6.2.3/HgdbJdbc-6.2.3.jar                                                   |
 | Dsql              | org.postgresql.Driver                        | jdbc:postgresql://Amazon Aurora DSQL Cluster Endpoint:5432/postgres | org.postgresql.xa.PGXADataSource                   | https://mvnrepository.com/artifact/org.postgresql/postgresql                                                                  |
 | YashanDB          | com.yashandb.jdbc.Driver                     | jdbc:yasdb://localhost:1688/SYS                                     | /                                                  | https://repo1.maven.org/maven2/com/yashandb/yashandb-jdbc/1.10.7/yashandb-jdbc-1.10.7.jar                                     |
-| Ingres    |              |          |
 
 ## Common patterns
 
