@@ -28,9 +28,14 @@ import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.server.TaskExecutionService.TaskGroupExecutionTracker;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointBarrierTriggerOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.BlockTask;
 import org.apache.seatunnel.engine.server.execution.ExceptionTestTask;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.FixedCallTestTimeTask;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.StopTimeTestTask;
@@ -52,6 +57,7 @@ import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.flow.SinkFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkRegisterOperation;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.junit.jupiter.api.Assertions;
@@ -59,6 +65,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
@@ -90,6 +97,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -108,6 +116,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
     static FlakeIdGenerator FLAKE_ID_GENERATOR;
+
+    private static final long LIFECYCLE_TIMEOUT_SECONDS = 10;
+    private static final int DELAYED_WORKER_NUMBER = 2;
+    private static final long CANCEL_HOOK_TIMEOUT_SECONDS = 30;
+    private static final long FLUSH_INTERVAL_MS = TimeUnit.SECONDS.toMillis(1);
+    // Tests that inspect ownership should not depend on a timer firing during the assertion.
+    private static final long PENDING_TIMER_INTERVAL_MS = TimeUnit.MINUTES.toMillis(1);
+    private static final long FIRST_TICK_INTERVAL_MS = 1L;
 
     /**
      * Watchdog of the sink registration tests: generous on a loaded runner, and about half the time
@@ -147,48 +163,19 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
      * both return.
      */
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
+    @EnumSource(
+            value = ExecutionState.class,
+            names = {"FAILED", "CANCELED"})
     public void testBlockingDeploymentCompletesAfterEarlyFailureOrCancellation(
-            boolean cancelDuringStartup) throws Exception {
+            ExecutionState expectedState) throws Exception {
         TaskExecutionService service = server.getTaskExecutionService();
         ExecutorService originalExecutor = getField(service, "executorService");
         CountDownLatch failFirstTask = new CountDownLatch(1);
         CountDownLatch firstTaskClosed = new CountDownLatch(1);
         CountDownLatch startSecondWorker = new CountDownLatch(1);
         CountDownLatch workersSubmitted = new CountDownLatch(2);
-        AtomicInteger workerNumber = new AtomicInteger();
         AtomicReference<Thread> deploymentThread = new AtomicReference<>();
-        ExecutorService workers =
-                new ThreadPoolExecutor(
-                        0,
-                        Integer.MAX_VALUE,
-                        60L,
-                        TimeUnit.SECONDS,
-                        new SynchronousQueue<>(),
-                        runnable -> {
-                            int number = workerNumber.incrementAndGet();
-                            Thread thread =
-                                    new Thread(
-                                            () -> {
-                                                try {
-                                                    if (number == 2) {
-                                                        startSecondWorker.await();
-                                                    }
-                                                    runnable.run();
-                                                } catch (InterruptedException e) {
-                                                    Thread.currentThread().interrupt();
-                                                }
-                                            },
-                                            "delayed-blocking-worker-" + number);
-                            thread.setDaemon(true);
-                            return thread;
-                        }) {
-                    @Override
-                    public void execute(Runnable command) {
-                        super.execute(command);
-                        workersSubmitted.countDown();
-                    }
-                };
+        ExecutorService workers = delayedStartupWorkers(startSecondWorker, workersSubmitted);
         ExecutorService deployer = Executors.newSingleThreadExecutor();
         TaskGroupLocation location = newTaskGroupLocation();
         String failureMessage = "Source permission denied during initialization";
@@ -205,7 +192,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         firstTaskClosed.countDown();
                     }
                 };
-        Task delayedTask = new TestTask(new AtomicBoolean(true), 0, false);
+        DelayedStartupTask delayedTask = new DelayedStartupTask();
         TaskGroup group =
                 new TaskGroupDefaultImpl(
                         location,
@@ -232,31 +219,57 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                                         failure -> {});
                             });
             deployment = submittedDeployment;
-            assertTrue(workersSubmitted.await(10, TimeUnit.SECONDS));
+            assertTrue(workersSubmitted.await(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
             // Both executor submissions have returned, so an unfinished deployment can only
             // be waiting for the delayed worker's startup signal, not submitting a worker.
-            await().atMost(10, TimeUnit.SECONDS)
+            await().atMost(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .until(
                             () -> {
                                 Thread thread = deploymentThread.get();
                                 return !submittedDeployment.isDone()
                                         && thread.getState() == Thread.State.WAITING;
                             });
-            if (cancelDuringStartup) {
+            TaskGroupContext context = service.getActiveExecutionContext(location);
+            if (expectedState == CANCELED) {
                 service.cancelTaskGroup(location);
             } else {
                 failFirstTask.countDown();
-                assertTrue(firstTaskClosed.await(10, TimeUnit.SECONDS));
+                assertTrue(firstTaskClosed.await(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
             }
+            // The delayed worker still owns its startup signal, but the group must already
+            // reject new callbacks after cancellation or the first worker's failure.
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> service.asyncExecuteFunction(context, () -> {}));
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () ->
+                            service.registerTimerFlushTask(
+                                    new TaskLocation(location, delayedTask.getTaskID(), 0),
+                                    () -> {},
+                                    FLUSH_INTERVAL_MS));
+            await().atMost(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> delayedTask.cancellations.get() == 1);
             startSecondWorker.countDown();
 
             TaskExecutionState result =
-                    deployment.get(10, TimeUnit.SECONDS).get(10, TimeUnit.SECONDS);
-            assertEquals(cancelDuringStartup ? CANCELED : FAILED, result.getExecutionState());
-            if (!cancelDuringStartup) {
+                    deployment
+                            .get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                            .get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(expectedState, result.getExecutionState());
+            if (expectedState == FAILED) {
                 assertTrue(result.getThrowableMsg().contains(failureMessage));
             }
+            // An early stop still releases the startup latch. Replaying the interrupt after
+            // publication must neither initialize the delayed task nor run its cancel hook twice.
+            Assertions.assertFalse(delayedTask.started.get());
+            Assertions.assertNotNull(context.getClassLoaders());
+            delayedTask.releaseCancellation.complete(null);
+            await().atMost(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> context.getClassLoaders() == null);
+            assertEquals(1, delayedTask.cancellations.get());
         } finally {
+            delayedTask.releaseCancellation.complete(null);
             failFirstTask.countDown();
             startSecondWorker.countDown();
             if (deployment != null) {
@@ -265,9 +278,77 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             service.cancelTaskGroup(location);
             workers.shutdownNow();
             deployer.shutdownNow();
-            workers.awaitTermination(10, TimeUnit.SECONDS);
-            deployer.awaitTermination(10, TimeUnit.SECONDS);
+            workers.awaitTermination(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            deployer.awaitTermination(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            service.notifyCleanTaskGroupContext(location);
             ReflectionUtils.setField(service, "executorService", originalExecutor);
+        }
+    }
+
+    /** Hold back the second worker while allowing the first worker and cancel hooks to run. */
+    private static ExecutorService delayedStartupWorkers(
+            CountDownLatch startSecondWorker, CountDownLatch workersSubmitted) {
+        AtomicInteger workerNumber = new AtomicInteger();
+        return new ThreadPoolExecutor(
+                0,
+                Integer.MAX_VALUE,
+                1,
+                TimeUnit.MINUTES,
+                new SynchronousQueue<>(),
+                command -> {
+                    int number = workerNumber.incrementAndGet();
+                    Thread thread =
+                            new Thread(
+                                    () -> runStartupWorker(command, number, startSecondWorker),
+                                    "delayed-blocking-worker-" + number);
+                    thread.setDaemon(true);
+                    return thread;
+                }) {
+            @Override
+            public void execute(Runnable command) {
+                super.execute(command);
+                workersSubmitted.countDown();
+            }
+        };
+    }
+
+    private static void runStartupWorker(
+            Runnable command, int number, CountDownLatch startSecondWorker) {
+        try {
+            if (number == DELAYED_WORKER_NUMBER) {
+                startSecondWorker.await();
+            }
+            command.run();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Keep the cancel hook alive across the terminal report to verify classloader ownership. */
+    private static final class DelayedStartupTask extends TestTask {
+        private final AtomicBoolean started = new AtomicBoolean();
+        private final AtomicInteger cancellations = new AtomicInteger();
+        private final CompletableFuture<Void> releaseCancellation = new CompletableFuture<>();
+
+        private DelayedStartupTask() {
+            super(new AtomicBoolean(true), 0, false);
+        }
+
+        @Override
+        public void init() {
+            started.set(true);
+        }
+
+        @Override
+        public ProgressState call() {
+            started.set(true);
+            return ProgressState.DONE;
+        }
+
+        @Override
+        public void cancel() {
+            cancellations.incrementAndGet();
+            releaseCancellation.orTimeout(CANCEL_HOOK_TIMEOUT_SECONDS, TimeUnit.SECONDS).join();
         }
     }
 
@@ -681,8 +762,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     }
 
     /**
-     * Verifies that {@link TaskExecutionService#deployTask(Data)} is idempotent when the
-     * TaskGroupLocation is already present in {@code executionContexts} (task actively running).
+     * Verifies that {@link TaskExecutionService#deployTask(Data)} is idempotent when the task group
+     * at the same location is already running.
      *
      * <p>During master failover, the new master restores job state from the IMap and calls {@code
      * deployTask()} for every task group it finds in RUNNING or DEPLOYING state. Those task groups
@@ -735,104 +816,338 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         taskExecutionService.cancelTaskGroup(location);
     }
 
-    @Test
-    public void testStaleTaskDoneCleansOnlyOwnedGenerationResources() throws Exception {
-        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+    /** A late completion or failure can only stop work belonging to its own deployment. */
+    @ParameterizedTest
+    @EnumSource(
+            value = ExecutionState.class,
+            names = {"FINISHED", "FAILED"})
+    public void testStaleTaskDoneCleansOnlyOwnedGenerationResources(ExecutionState expectedState)
+            throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
         TaskGroupLocation location = newTaskGroupLocation();
-        Task oldTask = new TestTask(new AtomicBoolean(true), 0, true);
-        TaskGroup oldTaskGroup =
-                new TaskGroupDefaultImpl(location, "old-generation", Lists.newArrayList(oldTask));
-        TaskGroup newTaskGroup =
-                new TaskGroupDefaultImpl(
-                        location,
-                        "new-generation",
-                        Lists.newArrayList(new TestTask(new AtomicBoolean(true), 0, true)));
-        // The shared service can still be cleaning up deployments from another test.
-        long oldExecutionId = FLAKE_ID_GENERATOR.newId();
-        long newExecutionId = FLAKE_ID_GENERATOR.newId();
-        TaskGroupContext oldContext = newTaskGroupContext(oldExecutionId, oldTaskGroup);
-        TaskGroupContext newContext = newTaskGroupContext(newExecutionId, newTaskGroup);
-        CompletableFuture<Void> oldCancellationFuture = new CompletableFuture<>();
-        CompletableFuture<Void> newCancellationFuture = new CompletableFuture<>();
-        CompletableFuture<TaskExecutionState> oldResultFuture = new CompletableFuture<>();
-        TaskExecutionService.TaskGroupExecutionTracker oldTracker =
-                taskExecutionService
-                .new TaskGroupExecutionTracker(oldCancellationFuture, oldContext, oldResultFuture);
+        TaskLocation taskLocation = new TaskLocation(location, 1L, 0);
+        Task oldTask = taskAt(taskLocation);
+        Task otherTask = taskAt(new TaskLocation(location, 2L, 0));
+        TaskGroupExecutionTracker old = installExecution(service, location, oldTask, otherTask);
+        TaskGroupContext oldContext = service.getActiveExecutionContext(location);
+        ScheduledFuture<?> oldTimer =
+                service.registerTimerFlushTask(
+                        taskLocation, oldTask, () -> {}, PENDING_TIMER_INTERVAL_MS);
 
-        CompletableFuture<?> oldAsyncFuture = new CompletableFuture<>();
-        CompletableFuture<?> newAsyncFuture = new CompletableFuture<>();
-        Map<String, CompletableFuture<?>> oldAsyncFutures = new ConcurrentHashMap<>();
-        Map<String, CompletableFuture<?>> newAsyncFutures = new ConcurrentHashMap<>();
-        oldAsyncFutures.put("old-generation-async", oldAsyncFuture);
-        newAsyncFutures.put("new-generation-async", newAsyncFuture);
-        TaskLocation oldTaskLocation = new TaskLocation(location, oldTask.getTaskID(), 0);
-        TaskLocation newTaskLocation =
-                new TaskLocation(
-                        location, newTaskGroup.getTasks().iterator().next().getTaskID(), 0);
-        ScheduledFuture<?> oldTimerFlushFuture = newPendingScheduledFuture();
-        ScheduledFuture<?> newTimerFlushFuture = newPendingScheduledFuture();
-        ConcurrentMap<TaskLocation, ScheduledFuture<?>> oldTimerFlushFutures =
-                new ConcurrentHashMap<>();
-        ConcurrentMap<TaskLocation, ScheduledFuture<?>> newTimerFlushFutures =
-                new ConcurrentHashMap<>();
-        oldTimerFlushFutures.put(oldTaskLocation, oldTimerFlushFuture);
-        newTimerFlushFutures.put(newTaskLocation, newTimerFlushFuture);
-
-        ConcurrentMap<TaskGroupLocation, TaskGroupContext> executionContexts =
-                getField(taskExecutionService, "executionContexts");
-        ConcurrentMap<TaskGroupLocation, TaskGroupContext> finishedExecutionContexts =
-                getField(taskExecutionService, "finishedExecutionContexts");
-        ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellationFutures =
-                getField(taskExecutionService, "cancellationFutures");
-        ConcurrentMap<TaskGroupContext, Map<String, CompletableFuture<?>>> asyncFutures =
-                getField(taskExecutionService, "taskAsyncFunctionFuture");
-        ConcurrentMap<TaskGroupContext, ConcurrentMap<TaskLocation, ScheduledFuture<?>>>
-                timerFlushFutures = getField(taskExecutionService, "timerFlushFutures");
-        executionContexts.put(location, newContext);
-        cancellationFutures.put(oldContext, oldCancellationFuture);
-        cancellationFutures.put(newContext, newCancellationFuture);
-        asyncFutures.put(oldContext, oldAsyncFutures);
-        asyncFutures.put(newContext, newAsyncFutures);
-        timerFlushFutures.put(oldContext, oldTimerFlushFutures);
-        timerFlushFutures.put(newContext, newTimerFlushFutures);
-
+        Task replacement = taskAt(taskLocation);
+        TaskGroupExecutionTracker current = installExecution(service, location, replacement);
+        TaskGroupContext newContext = service.getActiveExecutionContext(location);
+        ScheduledFuture<?> newTimer =
+                service.registerTimerFlushTask(
+                        taskLocation, replacement, () -> {}, PENDING_TIMER_INTERVAL_MS);
         try {
-            // A previous fixture used ID 1: its late cleanup must not own this fixture's timers.
-            Task previousTask = new TestTask(new AtomicBoolean(true), 0, true);
-            TaskGroup previousGroup =
-                    new TaskGroupDefaultImpl(
-                            newTaskGroupLocation(),
-                            "previous-test",
-                            Lists.newArrayList(previousTask));
-            TaskGroupContext previousContext = newTaskGroupContext(1L, previousGroup);
-            TaskExecutionService.TaskGroupExecutionTracker previousTracker =
-                    taskExecutionService
-                    .new TaskGroupExecutionTracker(
-                            new CompletableFuture<>(), previousContext, new CompletableFuture<>());
-            previousTracker.taskDone(previousTask);
-            Mockito.verify(oldTimerFlushFuture, Mockito.never()).cancel(false);
-            oldTracker.taskDone(oldTask);
+            if (expectedState == FAILED) {
+                old.exception(new RuntimeException("stale generation task failed"));
+            }
+            old.taskDone(oldTask);
+            assertEquals(expectedState == FAILED, oldTimer.isCancelled());
+            Assertions.assertFalse(old.future.isDone());
+            old.taskDone(otherTask);
 
-            Assertions.assertSame(newContext, executionContexts.get(location));
-            Assertions.assertFalse(finishedExecutionContexts.containsKey(location));
-            assertEquals(oldExecutionId, oldContext.getExecutionId());
-            assertEquals(newExecutionId, newContext.getExecutionId());
-            Assertions.assertNull(oldContext.getClassLoaders());
+            assertEquals(
+                    expectedState,
+                    old.future
+                            .get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                            .getExecutionState());
+            Assertions.assertTrue(oldTimer.isCancelled());
+            await().atMost(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> oldContext.getClassLoaders() == null);
+            Assertions.assertSame(newContext, service.getActiveExecutionContext(location));
+            ConcurrentMap<TaskGroupLocation, TaskGroupContext> finished =
+                    getField(service, "finishedExecutionContexts");
+            Assertions.assertFalse(finished.containsKey(location));
             Assertions.assertNotNull(newContext.getClassLoaders());
-            Assertions.assertTrue(oldAsyncFuture.isCancelled());
-            Mockito.verify(oldTimerFlushFuture).cancel(false);
-            Assertions.assertFalse(newCancellationFuture.isCancelled());
-            Assertions.assertFalse(cancellationFutures.containsKey(oldContext));
-            Assertions.assertSame(newCancellationFuture, cancellationFutures.get(newContext));
-            Assertions.assertFalse(newAsyncFuture.isCancelled());
-            Mockito.verify(newTimerFlushFuture, Mockito.never()).cancel(false);
-            assertEquals(FINISHED, oldResultFuture.get().getExecutionState());
+            Assertions.assertFalse(current.executionCompletedExceptionally());
+
+            // A delayed registration or close for the same task ID must not replace or stop
+            // the timer in the restored group.
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () ->
+                            service.registerTimerFlushTask(
+                                    taskLocation, oldTask, () -> {}, PENDING_TIMER_INTERVAL_MS));
+            service.closeTimerFlushTask(taskLocation, oldTimer);
+            Assertions.assertFalse(newTimer.isCancelled());
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> service.asyncExecuteFunction(oldContext, () -> {}));
+            CountDownLatch called = new CountDownLatch(1);
+            service.asyncExecuteFunction(newContext, called::countDown);
+            assertTrue(called.await(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            service.cancelTaskGroup(location);
+            Assertions.assertTrue(newTimer.isCancelled());
+            current.taskDone(replacement);
+            assertEquals(
+                    CANCELED,
+                    current.future
+                            .get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                            .getExecutionState());
         } finally {
-            executionContexts.remove(location);
-            cancellationFutures.remove(newContext);
-            asyncFutures.remove(newContext);
-            timerFlushFutures.remove(newContext);
-            newAsyncFuture.cancel(true);
+            oldTimer.cancel(false);
+            newTimer.cancel(false);
+            activeExecutions(service).remove(location);
+            service.notifyCleanTaskGroupContext(location);
+        }
+    }
+
+    /**
+     * Stop the group either inside execute(), before submission returns, or after the executor
+     * queued the command. In both cases the worker must check the original deployment at entry.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testQueuedCallbackCannotStartAfterCleanup(boolean finishDuringSubmission) {
+        TaskExecutionService service = Mockito.spy(server.getTaskExecutionService());
+        ExecutorService executor = Mockito.mock(ExecutorService.class);
+        ReflectionUtils.setField(service, TaskExecutionService.class, "executorService", executor);
+        TaskGroupLocation location = newTaskGroupLocation();
+        Task task = taskAt(new TaskLocation(location, 1L, 0));
+        TaskGroupExecutionTracker tracker = installExecution(service, location, task);
+        TaskGroupContext context = service.getActiveExecutionContext(location);
+        AtomicReference<Runnable> queued = new AtomicReference<>();
+        Mockito.doAnswer(
+                        invocation -> {
+                            queued.set(invocation.getArgument(0));
+                            if (finishDuringSubmission) {
+                                tracker.taskDone(task);
+                            }
+                            return null;
+                        })
+                .when(executor)
+                .execute(Mockito.any(Runnable.class));
+        try {
+            AtomicBoolean called = new AtomicBoolean();
+            service.asyncExecuteFunction(location, () -> called.set(true));
+            if (!finishDuringSubmission) {
+                tracker.taskDone(task);
+            }
+            Assertions.assertTrue(service.isTaskGroupEnded(location));
+            Assertions.assertNull(context.getClassLoaders());
+            service.notifyCleanTaskGroupContext(location);
+            Task replacement = taskAt(new TaskLocation(location, 1L, 0));
+            installExecution(service, location, replacement);
+            queued.get().run();
+            Assertions.assertFalse(called.get());
+        } finally {
+            activeExecutions(service).remove(location);
+            service.notifyCleanTaskGroupContext(location);
+        }
+    }
+
+    /** Restore replaces the recipient between lookup and submission of a checkpoint barrier. */
+    @Test
+    public void testBarrierSubmissionDoesNotRetryAgainstReplacement() throws Exception {
+        TaskExecutionService service = Mockito.spy(server.getTaskExecutionService());
+        TaskGroupLocation location = newTaskGroupLocation();
+        TaskLocation target = new TaskLocation(location, 1L, 0);
+        Task original = taskAt(target);
+        Task replacement = taskAt(target);
+        TaskGroupExecutionTracker tracker = installExecution(service, location, original);
+        Mockito.doAnswer(
+                        invocation -> {
+                            Object resolved = invocation.callRealMethod();
+                            tracker.taskDone(original);
+                            service.notifyCleanTaskGroupContext(location);
+                            installExecution(service, location, replacement);
+                            return resolved;
+                        })
+                .doCallRealMethod()
+                .when(service)
+                .getActiveExecutionContext(location);
+
+        Barrier barrier = Mockito.mock(Barrier.class);
+        CheckpointBarrierTriggerOperation operation =
+                new CheckpointBarrierTriggerOperation(barrier, target);
+        operation.setService(workerWith(service));
+        try {
+            // The replacement is already available, so retrying the submission would succeed
+            // and deliver a barrier intended for the previous deployment.
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class, operation::runInternal);
+            Mockito.verify(service).getActiveExecutionContext(location);
+            Mockito.verify(original, Mockito.never()).triggerBarrier(barrier);
+            Mockito.verify(replacement, Mockito.never()).triggerBarrier(barrier);
+        } finally {
+            activeExecutions(service).remove(location);
+            service.notifyCleanTaskGroupContext(location);
+        }
+    }
+
+    /** A failed restore must leave the executor thread with its own original classloader. */
+    @Test
+    public void testRestoreFailureRestoresWorkerClassLoaderAndReportsError() throws Exception {
+        TaskExecutionService service = Mockito.spy(server.getTaskExecutionService());
+        TaskGroupLocation location = newTaskGroupLocation();
+        TaskLocation target = new TaskLocation(location, 1L, 0);
+        Task task = taskAt(target);
+        TaskExecutionContext execution = Mockito.mock(TaskExecutionContext.class);
+        Mockito.when(task.getExecutionContext()).thenReturn(execution);
+        AtomicReference<ClassLoader> duringRestore = new AtomicReference<>();
+        Mockito.doAnswer(
+                        invocation -> {
+                            duringRestore.set(Thread.currentThread().getContextClassLoader());
+                            throw new IllegalStateException("restore failed");
+                        })
+                .when(task)
+                .restoreState(Mockito.anyList());
+
+        // Use three distinct loaders so restoring the submitting thread's loader fails the test.
+        ClassLoader taskLoader = new ClassLoader() {};
+        ClassLoader workerLoader = new ClassLoader() {};
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        ReflectionUtils.setField(service, TaskExecutionService.class, "executorService", worker);
+        try {
+            installExecution(service, location, task);
+            service.getActiveExecutionContext(location)
+                    .getClassLoaders()
+                    .put(target.getTaskID(), taskLoader);
+            worker.submit(() -> Thread.currentThread().setContextClassLoader(workerLoader))
+                    .get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            NotifyTaskRestoreOperation operation =
+                    new NotifyTaskRestoreOperation(target, Collections.emptyList());
+            operation.setService(workerWith(service));
+            operation.runInternal();
+
+            // FIFO order guarantees the failure handler and loader restoration have both returned.
+            ClassLoader afterRestore =
+                    worker.submit(() -> Thread.currentThread().getContextClassLoader())
+                            .get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            Assertions.assertSame(taskLoader, duringRestore.get());
+            Assertions.assertSame(workerLoader, afterRestore);
+            Mockito.verify(execution)
+                    .sendToMaster(Mockito.isA(CheckpointErrorReportOperation.class));
+        } finally {
+            activeExecutions(service).remove(location);
+            worker.shutdownNow();
+        }
+    }
+
+    /** A throwing callback and a timer both hold the loader until the last user leaves. */
+    @Test
+    public void testRunningCallbacksDeferReleaseWithoutDelayingCompletion() throws Exception {
+        TaskExecutionService service = Mockito.spy(server.getTaskExecutionService());
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        ReflectionUtils.setField(service, TaskExecutionService.class, "executorService", executor);
+        DefaultClassLoaderService loaders = new DefaultClassLoaderService(true, null);
+        ReflectionUtils.setField(
+                service, TaskExecutionService.class, "classLoaderService", loaders);
+        TaskGroupLocation location = newTaskGroupLocation();
+        TaskLocation taskLocation = new TaskLocation(location, 1L, 0);
+        Task task = taskAt(taskLocation);
+        Task otherTask = taskAt(new TaskLocation(location, 2L, 0));
+        TaskGroupExecutionTracker tracker = installExecution(service, location, task, otherTask);
+        TaskGroupContext context = service.getActiveExecutionContext(location);
+        // Both tasks acquired the same cached loader. Cleanup must return both references.
+        Collection<URL> jars = Collections.emptyList();
+        for (Task member : context.getTaskGroup().getTasks()) {
+            ClassLoader loader = loaders.getClassLoader(location.getJobId(), jars);
+            context.getClassLoaders().put(member.getTaskID(), loader);
+            context.getJars().put(member.getTaskID(), jars);
+        }
+        ClassLoader loader = context.getClassLoader(task.getTaskID());
+        CountDownLatch entered = new CountDownLatch(2);
+        CompletableFuture<Void> finishAsync = new CompletableFuture<>();
+        CompletableFuture<Void> finishTimer = new CompletableFuture<>();
+        try {
+            service.asyncExecuteFunction(
+                    context,
+                    () -> {
+                        entered.countDown();
+                        finishAsync.join();
+                        throw new IllegalStateException("callback failed");
+                    });
+            ScheduledFuture<?> timer =
+                    service.registerTimerFlushTask(
+                            taskLocation,
+                            task,
+                            () -> {
+                                entered.countDown();
+                                finishTimer.join();
+                            },
+                            FIRST_TICK_INTERVAL_MS);
+            assertTrue(entered.await(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+
+            tracker.taskDone(otherTask);
+            CompletableFuture.runAsync(() -> tracker.taskDone(task))
+                    .get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(
+                    FINISHED,
+                    tracker.future
+                            .get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                            .getExecutionState());
+            Assertions.assertTrue(timer.isCancelled());
+            Assertions.assertSame(context, service.getExecutionContext(location));
+            service.notifyCleanTaskGroupContext(location);
+            assertEquals(2, loaders.queryClassLoaderReferenceCount(location.getJobId(), jars));
+
+            finishAsync.complete(null);
+            // A barrier on this single worker ensures even the exceptional callback has left.
+            executor.submit(() -> {}).get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            Assertions.assertSame(loader, context.getClassLoader(task.getTaskID()));
+            assertEquals(2, loaders.queryClassLoaderReferenceCount(location.getJobId(), jars));
+            finishTimer.complete(null);
+            await().atMost(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertNull(context.getClassLoaders());
+                                assertEquals(
+                                        0,
+                                        loaders.queryClassLoaderReferenceCount(
+                                                location.getJobId(), jars));
+                            });
+        } finally {
+            finishAsync.complete(null);
+            finishTimer.complete(null);
+            service.closeTimerFlushTask(taskLocation);
+            activeExecutions(service).remove(location);
+            service.notifyCleanTaskGroupContext(location);
+            executor.shutdownNow();
+            loaders.close();
+        }
+    }
+
+    /** A timer scheduled while its owner is finishing must never be left in the scheduler. */
+    @Test
+    public void testCleanupBeforeTimerRegistrationReturns() {
+        TaskExecutionService service = Mockito.spy(server.getTaskExecutionService());
+        ScheduledThreadPoolExecutor scheduler = Mockito.mock(ScheduledThreadPoolExecutor.class);
+        ReflectionUtils.setField(
+                service, TaskExecutionService.class, "timerFlushWorker", scheduler);
+        TaskGroupLocation location = newTaskGroupLocation();
+        TaskLocation taskLocation = new TaskLocation(location, 1L, 0);
+        Task task = taskAt(taskLocation);
+        TaskGroupExecutionTracker tracker = installExecution(service, location, task);
+        ScheduledFuture<?> scheduled = Mockito.mock(ScheduledFuture.class);
+        AtomicReference<Runnable> callback = new AtomicReference<>();
+        Mockito.doAnswer(
+                        invocation -> {
+                            callback.set(invocation.getArgument(0));
+                            tracker.taskDone(task);
+                            return scheduled;
+                        })
+                .when(scheduler)
+                .scheduleWithFixedDelay(
+                        Mockito.any(Runnable.class),
+                        Mockito.anyLong(),
+                        Mockito.anyLong(),
+                        Mockito.eq(TimeUnit.MILLISECONDS));
+        try {
+            AtomicBoolean called = new AtomicBoolean();
+            ScheduledFuture<?> returned =
+                    service.registerTimerFlushTask(
+                            taskLocation, task, () -> called.set(true), FLUSH_INTERVAL_MS);
+            Assertions.assertSame(scheduled, returned);
+            Mockito.verify(scheduled).cancel(false);
+            callback.get().run();
+            Assertions.assertFalse(called.get());
+        } finally {
+            activeExecutions(service).remove(location);
+            service.notifyCleanTaskGroupContext(location);
         }
     }
 
@@ -861,78 +1176,6 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         assertEquals(2, contexts.size());
         assertEquals("same-execution", contexts.get(first));
         assertEquals("different-execution", contexts.get(differentExecution));
-    }
-
-    @Test
-    public void testStaleFailedTaskDoneCleansOnlyOwnedGenerationResources() {
-        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
-        TaskGroupLocation location = newTaskGroupLocation();
-        Task oldTask1 = new TestTask(new AtomicBoolean(true), 0, true);
-        Task oldTask2 = new TestTask(new AtomicBoolean(true), 0, true);
-        TaskGroup oldTaskGroup =
-                new TaskGroupDefaultImpl(
-                        location, "old-generation", Lists.newArrayList(oldTask1, oldTask2));
-        TaskGroup newTaskGroup =
-                new TaskGroupDefaultImpl(
-                        location,
-                        "new-generation",
-                        Lists.newArrayList(new TestTask(new AtomicBoolean(true), 0, true)));
-        TaskGroupContext oldContext = newTaskGroupContext(FLAKE_ID_GENERATOR.newId(), oldTaskGroup);
-        TaskGroupContext newContext = newTaskGroupContext(FLAKE_ID_GENERATOR.newId(), newTaskGroup);
-        CompletableFuture<Void> oldCancellationFuture = new CompletableFuture<>();
-        CompletableFuture<TaskExecutionState> oldResultFuture = new CompletableFuture<>();
-        TaskExecutionService.TaskGroupExecutionTracker oldTracker =
-                taskExecutionService
-                .new TaskGroupExecutionTracker(oldCancellationFuture, oldContext, oldResultFuture);
-
-        CompletableFuture<?> oldAsyncFuture = new CompletableFuture<>();
-        CompletableFuture<?> newAsyncFuture = new CompletableFuture<>();
-        Map<String, CompletableFuture<?>> oldAsyncFutures = new ConcurrentHashMap<>();
-        Map<String, CompletableFuture<?>> newAsyncFutures = new ConcurrentHashMap<>();
-        oldAsyncFutures.put("old-generation-async", oldAsyncFuture);
-        newAsyncFutures.put("new-generation-async", newAsyncFuture);
-        ScheduledFuture<?> oldTimerFlushFuture = newPendingScheduledFuture();
-        ScheduledFuture<?> newTimerFlushFuture = newPendingScheduledFuture();
-        ConcurrentMap<TaskLocation, ScheduledFuture<?>> oldTimerFlushFutures =
-                new ConcurrentHashMap<>();
-        ConcurrentMap<TaskLocation, ScheduledFuture<?>> newTimerFlushFutures =
-                new ConcurrentHashMap<>();
-        oldTimerFlushFutures.put(
-                new TaskLocation(location, oldTask1.getTaskID(), 0), oldTimerFlushFuture);
-        newTimerFlushFutures.put(
-                new TaskLocation(
-                        location, newTaskGroup.getTasks().iterator().next().getTaskID(), 0),
-                newTimerFlushFuture);
-
-        ConcurrentMap<TaskGroupLocation, TaskGroupContext> executionContexts =
-                getField(taskExecutionService, "executionContexts");
-        ConcurrentMap<TaskGroupContext, Map<String, CompletableFuture<?>>> asyncFutures =
-                getField(taskExecutionService, "taskAsyncFunctionFuture");
-        ConcurrentMap<TaskGroupContext, ConcurrentMap<TaskLocation, ScheduledFuture<?>>>
-                timerFlushFutures = getField(taskExecutionService, "timerFlushFutures");
-        executionContexts.put(location, newContext);
-        asyncFutures.put(oldContext, oldAsyncFutures);
-        asyncFutures.put(newContext, newAsyncFutures);
-        timerFlushFutures.put(oldContext, oldTimerFlushFutures);
-        timerFlushFutures.put(newContext, newTimerFlushFutures);
-
-        try {
-            oldTracker.exception(new RuntimeException("stale generation task failed"));
-            oldTracker.taskDone(oldTask1);
-
-            Assertions.assertSame(newContext, executionContexts.get(location));
-            Assertions.assertTrue(oldAsyncFuture.isCancelled());
-            Mockito.verify(oldTimerFlushFuture).cancel(false);
-            Assertions.assertFalse(newAsyncFuture.isCancelled());
-            Mockito.verify(newTimerFlushFuture, Mockito.never()).cancel(false);
-            Assertions.assertFalse(oldResultFuture.isDone());
-        } finally {
-            executionContexts.remove(location);
-            oldTracker.taskDone(oldTask2);
-            asyncFutures.remove(newContext);
-            timerFlushFutures.remove(newContext);
-            newAsyncFuture.cancel(true);
-        }
     }
 
     public List<Task> buildFixedTestTask(
@@ -998,15 +1241,6 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         SinkAggregatedCommitterTask<?, ?> restoredCommitter =
                 Mockito.mock(SinkAggregatedCommitterTask.class);
         Mockito.when(restoredCommitter.getTaskID()).thenReturn(committer.getTaskID());
-        TaskGroupContext restoredContext =
-                newTaskGroupContext(
-                        FLAKE_ID_GENERATOR.newId(),
-                        new TaskGroupDefaultImpl(
-                                location,
-                                "restored-committer",
-                                Lists.newArrayList(restoredCommitter)));
-        ConcurrentMap<TaskGroupLocation, TaskGroupContext> executionContexts =
-                getField(taskExecutionService, "executionContexts");
         TaskExecutionService lookups = Mockito.spy(taskExecutionService);
         // The first lookup and one retry.
         CountDownLatch failedLookups = new CountDownLatch(2);
@@ -1037,13 +1271,13 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                     "the registration did not retry the lookup");
             Assertions.assertFalse(registration.isDone());
 
-            executionContexts.put(location, restoredContext);
+            installExecution(taskExecutionService, location, restoredCommitter);
             registration.get(REGISTRATION_WATCHDOG.toMillis(), TimeUnit.MILLISECONDS);
 
             Mockito.verify(restoredCommitter)
                     .receivedWriterRegister(writer, nodeEngine.getThisAddress());
         } finally {
-            executionContexts.remove(location, restoredContext);
+            activeExecutions(taskExecutionService).remove(location);
         }
     }
 
@@ -1164,12 +1398,16 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
      */
     private SinkRegisterOperation newSinkRegisterOperation(
             TaskLocation writer, TaskLocation committer, TaskExecutionService lookups) {
-        SeaTunnelServer service = Mockito.mock(SeaTunnelServer.class);
-        Mockito.when(service.getTaskExecutionService()).thenReturn(lookups);
         SinkRegisterOperation operation = new SinkRegisterOperation(writer, committer);
-        operation.setService(service);
+        operation.setService(workerWith(lookups));
         OperationAccessor.setCallerAddress(operation, nodeEngine.getThisAddress());
         return operation;
+    }
+
+    private static SeaTunnelServer workerWith(TaskExecutionService service) {
+        SeaTunnelServer worker = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(worker.getTaskExecutionService()).thenReturn(service);
+        return worker;
     }
 
     private TaskGroupLocation newTaskGroupLocation() {
@@ -1179,23 +1417,38 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
     private static TaskGroupContext newTaskGroupContext(long executionId, TaskGroup taskGroup) {
         ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
-        ConcurrentHashMap<Long, Collection<URL>> jars = new ConcurrentHashMap<>();
-        taskGroup
-                .getTasks()
-                .forEach(
-                        task -> {
-                            classLoaders.put(
-                                    task.getTaskID(),
-                                    Thread.currentThread().getContextClassLoader());
-                            jars.put(task.getTaskID(), Collections.emptyList());
-                        });
-        return new TaskGroupContext(executionId, taskGroup, classLoaders, jars);
+        for (Task task : taskGroup.getTasks()) {
+            classLoaders.put(task.getTaskID(), Thread.currentThread().getContextClassLoader());
+        }
+        // Synthetic tasks borrow the test loader without acquiring a reference from the service.
+        return new TaskGroupContext(
+                executionId, taskGroup, classLoaders, new ConcurrentHashMap<>());
     }
 
-    private static ScheduledFuture<?> newPendingScheduledFuture() {
-        ScheduledFuture<?> future = Mockito.mock(ScheduledFuture.class);
-        Mockito.when(future.isDone()).thenReturn(false);
-        return future;
+    private static Task taskAt(TaskLocation location) {
+        Task task = Mockito.mock(Task.class);
+        Mockito.when(task.getTaskID()).thenReturn(location.getTaskID());
+        return task;
+    }
+
+    /**
+     * Install a fully initialized tracker without starting workers so the test controls taskDone.
+     */
+    private static TaskGroupExecutionTracker installExecution(
+            TaskExecutionService service, TaskGroupLocation location, Task... tasks) {
+        TaskGroupContext context =
+                newTaskGroupContext(
+                        FLAKE_ID_GENERATOR.newId(),
+                        new TaskGroupDefaultImpl(location, "test", Arrays.asList(tasks)));
+        TaskGroupExecutionTracker tracker =
+                service.new TaskGroupExecutionTracker(context, new CompletableFuture<>());
+        activeExecutions(service).put(location, tracker);
+        return tracker;
+    }
+
+    private static ConcurrentMap<TaskGroupLocation, TaskGroupExecutionTracker> activeExecutions(
+            TaskExecutionService service) {
+        return getField(service, "activeExecutions");
     }
 
     @SuppressWarnings("unchecked")
@@ -1239,29 +1492,27 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         TaskExecutionService taskExecutionService = server.getTaskExecutionService();
         TaskGroupLocation groupLocation = new TaskGroupLocation(jobId, pipeLineId, 201L);
         TaskLocation taskLocation = new TaskLocation(groupLocation, 1L, 1);
-        TaskGroupContext context = installTestContext(taskExecutionService, groupLocation);
+        installExecution(taskExecutionService, groupLocation, taskAt(taskLocation));
 
         try {
             ScheduledFuture<?> future =
-                    taskExecutionService.registerTimerFlushTask(taskLocation, () -> {}, 1_000L);
+                    taskExecutionService.registerTimerFlushTask(
+                            taskLocation, () -> {}, FLUSH_INTERVAL_MS);
             Assertions.assertNotNull(future);
             Assertions.assertFalse(future.isCancelled());
 
             taskExecutionService.closeTimerFlushTask(taskLocation);
             Assertions.assertTrue(future.isCancelled());
 
-            // Closing the last timer must not detach the deployment-level bucket. The owning
-            // tracker is the only component allowed to remove that bucket during final cleanup.
-            ConcurrentMap<TaskGroupContext, ConcurrentMap<TaskLocation, ScheduledFuture<?>>>
-                    timerFlushFutures = getField(taskExecutionService, "timerFlushFutures");
-            Assertions.assertTrue(timerFlushFutures.containsKey(context));
-            Assertions.assertTrue(timerFlushFutures.get(context).isEmpty());
-
-            // closing again is idempotent
-            Assertions.assertDoesNotThrow(
-                    () -> taskExecutionService.closeTimerFlushTask(taskLocation));
+            // Closing the last timer is idempotent and leaves the group open for more timers.
+            taskExecutionService.closeTimerFlushTask(taskLocation);
+            ScheduledFuture<?> next =
+                    taskExecutionService.registerTimerFlushTask(
+                            taskLocation, () -> {}, FLUSH_INTERVAL_MS);
+            Assertions.assertFalse(next.isCancelled());
         } finally {
-            removeTestContext(taskExecutionService, groupLocation, context);
+            taskExecutionService.closeTimerFlushTask(taskLocation);
+            activeExecutions(taskExecutionService).remove(groupLocation);
         }
     }
 
@@ -1270,22 +1521,28 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         TaskExecutionService taskExecutionService = server.getTaskExecutionService();
         TaskGroupLocation groupLocation = new TaskGroupLocation(jobId, pipeLineId, 202L);
         TaskLocation taskLocation = new TaskLocation(groupLocation, 1L, 1);
-        TaskGroupContext context = installTestContext(taskExecutionService, groupLocation);
+        installExecution(taskExecutionService, groupLocation, taskAt(taskLocation));
 
         try {
             ScheduledFuture<?> first =
-                    taskExecutionService.registerTimerFlushTask(taskLocation, () -> {}, 1_000L);
+                    taskExecutionService.registerTimerFlushTask(
+                            taskLocation, () -> {}, FLUSH_INTERVAL_MS);
             ScheduledFuture<?> second =
-                    taskExecutionService.registerTimerFlushTask(taskLocation, () -> {}, 2_000L);
+                    taskExecutionService.registerTimerFlushTask(
+                            taskLocation, () -> {}, PENDING_TIMER_INTERVAL_MS);
 
             Assertions.assertNotSame(first, second);
             Assertions.assertTrue(
                     first.isCancelled(), "previous future must be cancelled on re-register");
             Assertions.assertFalse(second.isCancelled(), "new future must remain active");
 
-            taskExecutionService.closeTimerFlushTask(taskLocation);
+            taskExecutionService.closeTimerFlushTask(taskLocation, first);
+            Assertions.assertFalse(second.isCancelled());
+            taskExecutionService.closeTimerFlushTask(taskLocation, second);
+            Assertions.assertTrue(second.isCancelled());
         } finally {
-            removeTestContext(taskExecutionService, groupLocation, context);
+            taskExecutionService.closeTimerFlushTask(taskLocation);
+            activeExecutions(taskExecutionService).remove(groupLocation);
         }
     }
 
@@ -1296,37 +1553,6 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         TaskLocation unknown = new TaskLocation(groupLocation, 1L, 99);
 
         Assertions.assertDoesNotThrow(() -> taskExecutionService.closeTimerFlushTask(unknown));
-    }
-
-    private static TaskGroupContext installTestContext(
-            TaskExecutionService taskExecutionService, TaskGroupLocation location) {
-        TaskGroup taskGroup =
-                new TaskGroupDefaultImpl(location, "timer-test", Collections.emptyList());
-        TaskGroupContext context =
-                new TaskGroupContext(
-                        FLAKE_ID_GENERATOR.newId(),
-                        taskGroup,
-                        new ConcurrentHashMap<>(),
-                        new ConcurrentHashMap<>());
-        ConcurrentMap<TaskGroupLocation, TaskGroupContext> executionContexts =
-                getField(taskExecutionService, "executionContexts");
-        ConcurrentMap<TaskGroupContext, ConcurrentMap<TaskLocation, ScheduledFuture<?>>>
-                timerFlushFutures = getField(taskExecutionService, "timerFlushFutures");
-        timerFlushFutures.put(context, new ConcurrentHashMap<>());
-        executionContexts.put(location, context);
-        return context;
-    }
-
-    private static void removeTestContext(
-            TaskExecutionService taskExecutionService,
-            TaskGroupLocation location,
-            TaskGroupContext context) {
-        ConcurrentMap<TaskGroupLocation, TaskGroupContext> executionContexts =
-                getField(taskExecutionService, "executionContexts");
-        ConcurrentMap<TaskGroupContext, ConcurrentMap<TaskLocation, ScheduledFuture<?>>>
-                timerFlushFutures = getField(taskExecutionService, "timerFlushFutures");
-        executionContexts.remove(location, context);
-        timerFlushFutures.remove(context);
     }
 
     private static class ContextInitializationFailureTask implements Task {

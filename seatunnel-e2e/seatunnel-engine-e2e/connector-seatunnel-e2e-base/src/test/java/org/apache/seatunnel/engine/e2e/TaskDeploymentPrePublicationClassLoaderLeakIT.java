@@ -61,6 +61,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -78,10 +79,10 @@ import static java.util.Collections.emptySet;
  *
  * <p>{@code TaskExecutionService#deployTask} acquires one classloader reference per task while it
  * deserializes the tasks of a {@code TaskGroup}. Ownership of those references is only handed over
- * to the worker's regular bookkeeping when {@code deployLocalTask} publishes the {@link
- * TaskGroupContext} into {@code executionContexts}; from then on they are released by {@code
- * TaskGroupExecutionTracker#taskDone} when the group completes. Before #11812 a deployment could
- * fail at two distinct points without releasing what it had already acquired:
+ * to the worker's regular bookkeeping when {@code deployLocalTask} publishes the tracker for the
+ * {@link TaskGroupContext}. The tracker releases them once the group and its running callbacks have
+ * finished. Before #11812 a deployment could fail at two distinct points without releasing what it
+ * had already acquired:
  *
  * <ul>
  *   <li><b>Site A</b>: a task fails to deserialize inside {@code deployTask}'s per-task loop,
@@ -91,14 +92,14 @@ import static java.util.Collections.emptySet;
  *       {@code TaskDeploymentClassLoaderLeakIT} (#12028), which poisons the serialized payload of
  *       the last task in a group so that it cannot be deserialized.
  *   <li><b>Site B</b>: every task deserializes correctly and the {@code TaskGroup} is built, but
- *       {@code deployLocalTask} then fails before {@code executionContexts.put(...)} publishes the
- *       context. {@code deployLocalTask} never throws: it completes its result future
- *       exceptionally, so {@code deployTask} still returns {@code TaskDeployState.success()} to the
- *       caller synchronously, and the failure only surfaces asynchronously when the future's
- *       completion callback reports {@link ExecutionState#FAILED} to the master through {@code
- *       notifyTaskStatusToMaster}. #11812 releases the references from the {@code
- *       onFailureBeforeContextPublished} callback that {@code deployTask} wires into {@code
- *       deployLocalTask}. Until now this site was only exercised by {@code
+ *       {@code deployLocalTask} then fails before publishing the tracker. {@code deployLocalTask}
+ *       never throws: it completes its result future exceptionally, so {@code deployTask} still
+ *       returns {@code TaskDeployState.success()} to the caller synchronously, and the failure only
+ *       surfaces asynchronously when the future's completion callback reports {@link
+ *       ExecutionState#FAILED} to the master through {@code notifyTaskStatusToMaster}. #11812
+ *       releases the references from the {@code onFailureBeforeContextPublished} callback that
+ *       {@code deployTask} wires into {@code deployLocalTask}. Until now this site was only
+ *       exercised by {@code
  *       TaskExecutionServiceTest#testDeployTaskHandlesFailureBeforeContextPublication}, a unit test
  *       that stubs {@code notifyTaskStatusToMaster} out with Mockito and therefore never runs the
  *       asynchronous report against a master.
@@ -122,11 +123,9 @@ import static java.util.Collections.emptySet;
  * Task#setTaskExecutionContext(TaskExecutionContext)}, so {@link ContextInjectionFailureTask} fails
  * there - the same hook #11812's own unit test used.
  *
- * <p>A control deployment of a valid group runs first, proving on the same worker that the acquired
- * reference is owned by the published context while the group runs, is released once the group
- * finishes, and that the completion is reported to the master through the same asynchronous path.
- * That makes the Site B assertions demonstrably meaningful: they observe a reference count and a
- * master-side report that the control deployment has just shown to move.
+ * <p>A control deployment of a valid group runs first. An asynchronous callback keeps using its
+ * classloader while the worker reports completion to the master. The reference must be released
+ * when that callback exits, before the test proceeds to the pre-publication failure cases.
  */
 public class TaskDeploymentPrePublicationClassLoaderLeakIT {
 
@@ -145,6 +144,9 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
      * its job restore. Generous on purpose so the test fails on a real defect, not on CI load.
      */
     private static final long ASYNC_REPORT_TIMEOUT_SECONDS = 60;
+
+    // Allow one deadline for callback startup and another for the terminal RPC to the master.
+    private static final long CALLBACK_WATCHDOG_SECONDS = TimeUnit.MINUTES.toSeconds(2);
 
     /**
      * Source of distinct job ids for every deployed group, seeded from the wall clock so ids never
@@ -224,16 +226,9 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
     }
 
     /**
-     * Deploys a valid single-task group whose task blocks until the test opens its gate, and
-     * follows the reference through the successful lifecycle: while the group runs, the published
-     * {@link TaskGroupContext} owns the one acquired reference; once the gate opens and the task
-     * finishes, {@code taskDone} releases it, the context moves to the finished contexts, and the
-     * worker reports {@code FINISHED} to the master, which rejects it with {@code
-     * JobNotFoundException} because the synthetic job was never submitted.
-     *
-     * <p>This is the baseline the Site B assertions are compared against: the same counters and the
-     * same log lines, observed on the same worker and master, moving the way a healthy deployment
-     * moves them.
+     * Holds a task and an asynchronous callback on separate gates. Finishing the task must report
+     * {@code FINISHED} and close callback admission while the running callback still has access to
+     * the classloader. Releasing the last callback must bring the reference count back to baseline.
      */
     private void runControlDeployment(
             TaskExecutionService taskExecutionService,
@@ -241,12 +236,14 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             NodeEngine nodeEngine,
             EngineLogCapture engineLog,
             int baselineClassLoaderCount)
-            throws IOException {
+            throws IOException, InterruptedException {
         File controlTaskJar = File.createTempFile("pre-publication-control", ".jar");
         controlTaskJar.deleteOnExit();
         long controlJobId = JOB_ID_SEQUENCE.incrementAndGet();
         long controlTaskId = 1L;
         CountDownLatch completionGate = GatedTask.registerGate(controlJobId);
+        CountDownLatch callbackStarted = new CountDownLatch(1);
+        CompletableFuture<Void> releaseCallback = new CompletableFuture<>();
         try {
             Set<URL> controlTaskJars = Collections.singleton(controlTaskJar.toURI().toURL());
             TaskGroupLocation location = new TaskGroupLocation(controlJobId, 1, 1);
@@ -295,18 +292,42 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                     classLoaderService.queryClassLoaderCount(),
                     "A running group must add exactly one live classloader to the service");
 
+            taskExecutionService.asyncExecuteFunction(
+                    publishedContext,
+                    () -> {
+                        callbackStarted.countDown();
+                        releaseCallback
+                                .orTimeout(CALLBACK_WATCHDOG_SECONDS, TimeUnit.SECONDS)
+                                .join();
+                    });
+            Assertions.assertTrue(
+                    callbackStarted.await(ASYNC_REPORT_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+                    "The callback must start before the task finishes");
             completionGate.countDown();
+            awaitReportedToMaster(engineLog, location, ExecutionState.FINISHED, controlJobId);
 
+            Assertions.assertTrue(taskExecutionService.isTaskGroupEnded(location));
+            Assertions.assertSame(
+                    publishedContext, taskExecutionService.getExecutionContext(location));
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> taskExecutionService.getActiveExecutionContext(location),
+                    "A finished group must leave the active contexts");
+            Assertions.assertSame(
+                    cachedClassLoader, publishedContext.getClassLoader(controlTaskId));
+            Assertions.assertEquals(
+                    1,
+                    classLoaderService.queryClassLoaderReferenceCount(
+                            controlJobId, controlTaskJars),
+                    "The running callback still needs the deployment's classloader");
+
+            Assertions.assertTrue(releaseCallback.complete(null), "The held callback timed out");
             Awaitility.await()
                     .atMost(ASYNC_REPORT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
-                                Assertions.assertThrows(
-                                        TaskGroupContextNotFoundException.class,
-                                        () ->
-                                                taskExecutionService.getActiveExecutionContext(
-                                                        location),
-                                        "A finished group must leave the active contexts");
+                                Assertions.assertNull(
+                                        publishedContext.getClassLoader(controlTaskId));
                                 assertClassLoaderFullyReleased(
                                         classLoaderService,
                                         "control",
@@ -316,14 +337,10 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                                 Assertions.assertEquals(
                                         baselineClassLoaderCount,
                                         classLoaderService.queryClassLoaderCount(),
-                                        "The live classloader count must return to baseline once the control group finishes");
+                                        "The last callback must release the control group classloader");
                             });
-            // Unlike a Site B failure, a group that was published keeps a finished context.
-            Assertions.assertNotNull(
-                    taskExecutionService.getExecutionContext(location),
-                    "A finished group must still be resolvable through its finished context");
-            awaitReportedToMaster(engineLog, location, ExecutionState.FINISHED, controlJobId);
         } finally {
+            releaseCallback.complete(null);
             completionGate.countDown();
             GatedTask.unregisterGate(controlJobId);
             controlTaskJar.delete();

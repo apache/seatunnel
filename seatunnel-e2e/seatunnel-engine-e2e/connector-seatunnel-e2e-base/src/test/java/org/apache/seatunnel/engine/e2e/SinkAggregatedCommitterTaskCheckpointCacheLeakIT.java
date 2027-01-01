@@ -32,7 +32,6 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
-import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 
 import org.awaitility.Awaitility;
@@ -44,7 +43,6 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 
 import java.lang.reflect.Field;
 import java.util.Map;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -378,27 +376,17 @@ public class SinkAggregatedCommitterTaskCheckpointCacheLeakIT {
 
     /**
      * Waits for the streaming job's {@code SinkAggregatedCommitterTask} to be deployed on the
-     * worker and returns the live instance, found by scanning {@link TaskExecutionService}'s own
-     * execution-context bookkeeping via reflection (there is no public accessor from a {@code
-     * TaskGroupLocation} the client side can compute directly, since the committer task's own task
-     * id is an engine-internal implementation detail).
+     * worker and returns the live instance from the active task groups.
      */
     private static SinkAggregatedCommitterTask<?, ?> awaitSinkAggregatedCommitterTask(
-            TaskExecutionService taskExecutionService) throws Exception {
-        Field executionContextsField =
-                TaskExecutionService.class.getDeclaredField("executionContexts");
-        executionContextsField.setAccessible(true);
-
+            TaskExecutionService taskExecutionService) {
         SinkAggregatedCommitterTask<?, ?>[] found = new SinkAggregatedCommitterTask<?, ?>[1];
         Awaitility.await()
                 .atMost(30, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
-                            @SuppressWarnings("unchecked")
-                            ConcurrentMap<TaskGroupLocation, TaskGroupContext> contexts =
-                                    (ConcurrentMap<TaskGroupLocation, TaskGroupContext>)
-                                            executionContextsField.get(taskExecutionService);
-                            for (TaskGroupContext context : contexts.values()) {
+                            for (TaskGroupContext context :
+                                    TestUtils.getActiveExecutionContexts(taskExecutionService)) {
                                 for (Task task : context.getTaskGroup().getTasks()) {
                                     if (task instanceof SinkAggregatedCommitterTask) {
                                         found[0] = (SinkAggregatedCommitterTask<?, ?>) task;

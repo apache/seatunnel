@@ -405,6 +405,14 @@ public class SinkFlowLifeCycle<T> implements FlowLifeCycle {
 }
 ```
 
+### 4.4 Task group execution lifecycle
+
+A restore can reuse a `TaskGroupLocation`. The worker publishes one `TaskGroupExecutionTracker` for each deployment. It owns the deployment context, worker futures and source flush timers. Both shared and dedicated task threads use the classloader from their own deployment.
+
+The worker checks an asynchronous operation twice. Submission must name the active deployment. When the executor starts the callback, the tracker checks that the group is still running. Cancellation or failure closes admission immediately. For example, if a restore replaces a group while a source registration is queued, the old registration cannot run against the replacement. A source also closes only the timer it registered.
+
+The last task determines the terminal state and leaves the context available for final checkpoints and metrics until cleanup. A callback that already started can finish after the worker reports that state. The tracker releases the deployment's classloader references once the tasks, admitted callbacks and connector cleanup have all returned. A blocked callback can therefore delay resource release without delaying the terminal report.
+
 ## 5. Checkpoint Coordination
 
 ### 5.1 CheckpointCoordinator (per Pipeline)

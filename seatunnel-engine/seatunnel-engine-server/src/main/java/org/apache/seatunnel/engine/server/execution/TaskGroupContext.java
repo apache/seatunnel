@@ -65,7 +65,7 @@ public class TaskGroupContext {
      * finishes, allowing the deployment's classloaders to be reclaimed. This mutable cleanup state
      * must not affect the context's map-key identity.
      */
-    private ConcurrentHashMap<Long, ClassLoader> classLoaders;
+    private volatile ConcurrentHashMap<Long, ClassLoader> classLoaders;
 
     /**
      * Connector/plugin jar URLs acquired for each task, indexed by task ID.
@@ -88,11 +88,12 @@ public class TaskGroupContext {
     }
 
     public ClassLoader getClassLoader(long taskId) {
-        if (classLoaders != null) {
-            return classLoaders.get(taskId);
-        } else {
+        // Cleanup can clear the field between the null check and the lookup.
+        ConcurrentHashMap<Long, ClassLoader> loaders = classLoaders;
+        if (loaders == null) {
             return null;
         }
+        return loaders.get(taskId);
     }
 
     @Override

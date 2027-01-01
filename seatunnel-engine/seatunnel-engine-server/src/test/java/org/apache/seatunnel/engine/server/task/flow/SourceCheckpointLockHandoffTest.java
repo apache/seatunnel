@@ -48,6 +48,7 @@ import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
@@ -73,6 +74,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class SourceCheckpointLockHandoffTest {
 
+    private static final long FLUSH_INTERVAL_MS = TimeUnit.SECONDS.toMillis(1);
     private static final long JOIN_TIMEOUT_MS = 10_000L;
 
     @Test
@@ -248,6 +250,17 @@ public class SourceCheckpointLockHandoffTest {
     }
 
     @Test
+    public void closingSourceReleasesItsOwnTimerEvenIfReaderCloseFails() throws Exception {
+        LifecycleFixture fixture = new LifecycleFixture();
+        Mockito.doThrow(new IOException("reader close failure")).when(fixture.reader).close();
+
+        Assertions.assertThrows(IOException.class, fixture.flow::close);
+
+        Mockito.verify(fixture.service)
+                .closeTimerFlushTask(Mockito.eq(fixture.location), Mockito.same(fixture.timer));
+    }
+
+    @Test
     public void lifecycleFailuresReleaseBarrierAndTimerRegistrations() throws Exception {
         for (String failurePoint : Arrays.asList("snapshot", "barrier-forward", "flush-forward")) {
             LifecycleFixture fixture = new LifecycleFixture();
@@ -264,7 +277,7 @@ public class SourceCheckpointLockHandoffTest {
                 } else {
                     fixture.failForward.set(true);
                     if ("flush-forward".equals(failurePoint)) {
-                        fixture.timerTick.get().run();
+                        fixture.timerTick.getValue().run();
                     } else {
                         Assertions.assertThrows(
                                 IOException.class,
@@ -295,7 +308,8 @@ public class SourceCheckpointLockHandoffTest {
     public void queuedTimerDoesNotCrossClosingBarrier() throws Exception {
         LifecycleFixture fixture = new LifecycleFixture();
         AtomicReference<Throwable> failure = new AtomicReference<>();
-        Thread timer = thread("timer-behind-close", failure, () -> fixture.timerTick.get().run());
+        Thread timer =
+                thread("timer-behind-close", failure, () -> fixture.timerTick.getValue().run());
         try {
             fixture.releaseInjection.countDown();
             synchronized (fixture.collector.getCheckpointLock()) {
@@ -330,7 +344,7 @@ public class SourceCheckpointLockHandoffTest {
                         failure,
                         () -> {
                             if (timer) {
-                                fixture.timerTick.get().run();
+                                fixture.timerTick.getValue().run();
                             } else {
                                 fixture.flow.triggerBarrier(fixture.barrier);
                             }
@@ -450,7 +464,11 @@ public class SourceCheckpointLockHandoffTest {
         private final List<Record<?>> records = new ArrayList<>();
         private final List<String> barrierOrder = new ArrayList<>();
         private final AtomicReference<List<byte[]>> savedStates = new AtomicReference<>();
-        private final AtomicReference<Runnable> timerTick = new AtomicReference<>();
+        private final ArgumentCaptor<Runnable> timerTick = ArgumentCaptor.forClass(Runnable.class);
+        private final ScheduledFuture<?> timer = Mockito.mock(ScheduledFuture.class);
+        private final TaskLocation location =
+                new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0);
+        private final TaskExecutionService service = Mockito.mock(TaskExecutionService.class);
         private final SeaTunnelMetricsContext metrics = new SeaTunnelMetricsContext();
         private final SourceReader<SeaTunnelRow, SourceSplit> reader;
         private final SeaTunnelSourceCollector<SeaTunnelRow> collector;
@@ -460,10 +478,8 @@ public class SourceCheckpointLockHandoffTest {
 
         @SuppressWarnings("unchecked")
         private LifecycleFixture() throws Exception {
-            TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0);
             SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
             TaskExecutionContext execution = Mockito.mock(TaskExecutionContext.class);
-            TaskExecutionService service = Mockito.mock(TaskExecutionService.class);
             Mockito.when(task.getTaskLocation()).thenReturn(location);
             Mockito.when(task.getTaskID()).thenReturn(location.getTaskID());
             Mockito.when(task.getExecutionContext()).thenReturn(execution);
@@ -472,13 +488,13 @@ public class SourceCheckpointLockHandoffTest {
             InvocationFuture<Object> address = Mockito.mock(InvocationFuture.class);
             Mockito.when(address.get()).thenReturn(new Address("localhost", 5801));
             Mockito.doReturn(address).when(execution).sendToMaster(Mockito.any());
-            Mockito.doAnswer(
-                            call -> {
-                                timerTick.set(call.getArgument(1));
-                                return Mockito.mock(ScheduledFuture.class);
-                            })
+            Mockito.doReturn(timer)
                     .when(service)
-                    .registerTimerFlushTask(Mockito.eq(location), Mockito.any(), Mockito.eq(1000L));
+                    .registerTimerFlushTask(
+                            Mockito.eq(location),
+                            Mockito.same(task),
+                            timerTick.capture(),
+                            Mockito.eq(FLUSH_INTERVAL_MS));
             reader = Mockito.mock(SourceReader.class);
             SeaTunnelSource<SeaTunnelRow, SourceSplit, ?> source =
                     Mockito.mock(SeaTunnelSource.class);
@@ -570,7 +586,7 @@ public class SourceCheckpointLockHandoffTest {
                             location,
                             new CompletableFuture<>(),
                             metrics,
-                            1000L);
+                            FLUSH_INTERVAL_MS);
             flow.setCollector(collector);
             flow.init();
             flow.hook();

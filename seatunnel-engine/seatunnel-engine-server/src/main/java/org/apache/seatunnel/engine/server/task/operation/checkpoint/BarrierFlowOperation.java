@@ -17,12 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation.checkpoint;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
@@ -71,38 +70,20 @@ public class BarrierFlowOperation extends TaskOperation {
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    Task task =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(taskLocation.getTaskGroupLocation())
-                                    .getTaskGroup()
-                                    .getTask(taskLocation.getTaskID());
-                    task.getExecutionContext()
-                            .getTaskExecutionService()
-                            .asyncExecuteFunction(
-                                    taskLocation.getTaskGroupLocation(),
-                                    () -> {
-                                        try {
-                                            log.debug(
-                                                    "CheckpointBarrierTriggerOperation [{}]",
-                                                    taskLocation);
-                                            task.triggerBarrier(barrier);
-                                        } catch (Exception e) {
-                                            task.getExecutionContext()
-                                                    .sendToMaster(
-                                                            new CheckpointErrorReportOperation(
-                                                                    taskLocation, e));
-                                        }
-                                    });
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        TaskGroupContext groupContext =
+                resolveActiveGroup(server, taskLocation.getTaskGroupLocation());
+        Task task = groupContext.getTaskGroup().getTask(taskLocation.getTaskID());
+        TaskExecutionContext executionContext = task.getExecutionContext();
+        server.getTaskExecutionService()
+                .asyncExecuteFunction(groupContext, () -> triggerBarrier(task, executionContext));
+    }
+
+    private void triggerBarrier(Task task, TaskExecutionContext context) {
+        try {
+            log.debug("BarrierFlowOperation [{}]", taskLocation);
+            task.triggerBarrier(barrier);
+        } catch (Exception e) {
+            context.sendToMaster(new CheckpointErrorReportOperation(taskLocation, e));
+        }
     }
 }
