@@ -37,6 +37,7 @@ on:
           - 'SeaTunnelRowBenchmark'
           - 'IntermediateQueueBenchmark'
           - 'MultiTableSinkBenchmark'
+          - 'IpcBenchmark'
           - 'DebeziumJsonFormatBenchmark'
           - 'IncrementalSourceRecordEmitterBenchmark'
           - 'ProtoStuffSerializerBenchmark'
