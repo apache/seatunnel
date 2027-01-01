@@ -172,20 +172,20 @@ public class SplitClusterFaultToleranceIT {
                 engineClient.close();
             }
 
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
-
-            if (masterNode2 != null) {
-                masterNode2.shutdown();
-            }
-
             if (workerNode1 != null) {
                 workerNode1.shutdown();
             }
 
             if (workerNode2 != null) {
                 workerNode2.shutdown();
+            }
+
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
+            }
+
+            if (masterNode2 != null) {
+                masterNode2.shutdown();
             }
         }
     }
@@ -329,20 +329,20 @@ public class SplitClusterFaultToleranceIT {
                 engineClient.close();
             }
 
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
-
-            if (masterNode2 != null) {
-                masterNode2.shutdown();
-            }
-
             if (workerNode1 != null) {
                 workerNode1.shutdown();
             }
 
             if (workerNode2 != null) {
                 workerNode2.shutdown();
+            }
+
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
+            }
+
+            if (masterNode2 != null) {
+                masterNode2.shutdown();
             }
         }
     }
@@ -686,20 +686,20 @@ public class SplitClusterFaultToleranceIT {
                 engineClient.close();
             }
 
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
-
-            if (masterNode2 != null) {
-                masterNode2.shutdown();
-            }
-
             if (workerNode1 != null) {
                 workerNode1.shutdown();
             }
 
             if (workerNode2 != null) {
                 workerNode2.shutdown();
+            }
+
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
+            }
+
+            if (masterNode2 != null) {
+                masterNode2.shutdown();
             }
         }
     }
@@ -826,20 +826,20 @@ public class SplitClusterFaultToleranceIT {
                 engineClient.close();
             }
 
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
-
-            if (masterNode2 != null) {
-                masterNode2.shutdown();
-            }
-
             if (workerNode1 != null) {
                 workerNode1.shutdown();
             }
 
             if (workerNode2 != null) {
                 workerNode2.shutdown();
+            }
+
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
+            }
+
+            if (masterNode2 != null) {
+                masterNode2.shutdown();
             }
         }
     }
@@ -945,20 +945,20 @@ public class SplitClusterFaultToleranceIT {
                 engineClient.close();
             }
 
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
-
-            if (masterNode2 != null) {
-                masterNode2.shutdown();
-            }
-
             if (workerNode1 != null) {
                 workerNode1.shutdown();
             }
 
             if (workerNode2 != null) {
                 workerNode2.shutdown();
+            }
+
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
+            }
+
+            if (masterNode2 != null) {
+                masterNode2.shutdown();
             }
         }
     }
@@ -1124,16 +1124,16 @@ public class SplitClusterFaultToleranceIT {
                 engineClient.close();
             }
 
+            if (workerNode != null) {
+                workerNode.shutdown();
+            }
+
             if (masterNode1 != null) {
                 masterNode1.shutdown();
             }
 
             if (masterNode2 != null) {
                 masterNode2.shutdown();
-            }
-
-            if (workerNode != null) {
-                workerNode.shutdown();
             }
         }
     }
@@ -1259,20 +1259,20 @@ public class SplitClusterFaultToleranceIT {
                 engineClient.close();
             }
 
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
-
-            if (masterNode2 != null) {
-                masterNode2.shutdown();
-            }
-
             if (workerNode1 != null) {
                 workerNode1.shutdown();
             }
 
             if (workerNode2 != null) {
                 workerNode2.shutdown();
+            }
+
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
+            }
+
+            if (masterNode2 != null) {
+                masterNode2.shutdown();
             }
         }
     }
@@ -1442,16 +1442,16 @@ public class SplitClusterFaultToleranceIT {
                 engineClient.close();
             }
 
+            if (workerNode1 != null) {
+                workerNode1.shutdown();
+            }
+
             if (masterNode1 != null) {
                 masterNode1.shutdown();
             }
 
             if (masterNode2 != null) {
                 masterNode2.shutdown();
-            }
-
-            if (workerNode1 != null) {
-                workerNode1.shutdown();
             }
         }
     }
@@ -1698,20 +1698,20 @@ public class SplitClusterFaultToleranceIT {
                 engineClient.close();
             }
 
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
-
-            if (masterNode2 != null) {
-                masterNode2.shutdown();
-            }
-
             if (workerNode1 != null) {
                 workerNode1.shutdown();
             }
 
             if (workerNode2 != null) {
                 workerNode2.shutdown();
+            }
+
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
+            }
+
+            if (masterNode2 != null) {
+                masterNode2.shutdown();
             }
         }
     }
@@ -2113,16 +2113,16 @@ public class SplitClusterFaultToleranceIT {
                 engineClient.close();
             }
 
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
-
             if (workerNode1 != null) {
                 workerNode1.shutdown();
             }
 
             if (workerNode2 != null) {
                 workerNode2.shutdown();
+            }
+
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
             }
         }
     }
@@ -2325,14 +2325,14 @@ public class SplitClusterFaultToleranceIT {
             if (probeClient != null) {
                 probeClient.close();
             }
-            if (masterNode1 != null) {
-                masterNode1.shutdown();
-            }
             if (workerNode1 != null) {
                 workerNode1.shutdown();
             }
             if (workerNode2 != null) {
                 workerNode2.shutdown();
+            }
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
             }
         }
     }

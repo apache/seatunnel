@@ -358,11 +358,11 @@ public class SplitClusterWorkerRestartAfterFinalCheckpointIT {
             if (engineClient != null) {
                 engineClient.close();
             }
-            shutdownQuietly(masterNode1);
-            shutdownQuietly(masterNode2);
             shutdownQuietly(workerNode1);
             shutdownQuietly(workerNode2);
             shutdownQuietly(replacementWorker);
+            shutdownQuietly(masterNode1);
+            shutdownQuietly(masterNode2);
         }
     }
 

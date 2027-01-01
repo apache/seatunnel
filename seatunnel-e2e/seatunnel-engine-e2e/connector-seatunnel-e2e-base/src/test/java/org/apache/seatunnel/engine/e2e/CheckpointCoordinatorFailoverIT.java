@@ -642,14 +642,14 @@ public class CheckpointCoordinatorFailoverIT {
             if (engineClient != null) {
                 engineClient.close();
             }
+            if (workerNode != null) {
+                workerNode.shutdown();
+            }
             if (masterNode1 != null) {
                 masterNode1.shutdown();
             }
             if (masterNode2 != null) {
                 masterNode2.shutdown();
-            }
-            if (workerNode != null) {
-                workerNode.shutdown();
             }
         }
     }

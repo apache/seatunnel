@@ -609,10 +609,10 @@ public class CancelWinsOverWorkerFailureIT {
             if (engineClient != null) {
                 engineClient.close();
             }
-            shutdownQuietly(masterNode);
             for (HazelcastInstanceImpl worker : workers) {
                 shutdownQuietly(worker);
             }
+            shutdownQuietly(masterNode);
         }
     }
 

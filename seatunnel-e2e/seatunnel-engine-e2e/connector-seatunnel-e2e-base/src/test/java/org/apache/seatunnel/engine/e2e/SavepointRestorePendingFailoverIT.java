@@ -523,10 +523,10 @@ public class SavepointRestorePendingFailoverIT {
             cancelQuietly(restoredJob);
             cancelQuietly(holderJob);
             closeQuietly(engineClient);
-            shutdownQuietly(masterNode1);
-            shutdownQuietly(masterNode2);
             shutdownQuietly(workerNode1);
             shutdownQuietly(workerNode2);
+            shutdownQuietly(masterNode1);
+            shutdownQuietly(masterNode2);
             PendingRestoreProbe.remove(probeKey);
             PendingRestoreProbe.remove(holderProbeKey);
             Common.setDeployMode(originalDeployMode);

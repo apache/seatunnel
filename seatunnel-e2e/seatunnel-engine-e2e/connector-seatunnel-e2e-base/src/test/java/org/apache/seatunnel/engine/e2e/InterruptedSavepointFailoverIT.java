@@ -402,9 +402,9 @@ public class InterruptedSavepointFailoverIT {
             SavepointBarrierHoldGate.clear(holdKey);
             cancelJobQuietly(engineClient, jobId);
             closeClientQuietly(engineClient);
+            shutdownQuietly(workerNode);
             shutdownQuietly(masterNode1);
             shutdownQuietly(masterNode2);
-            shutdownQuietly(workerNode);
             restoreDeployModeQuietly(previousDeployMode);
         }
     }
