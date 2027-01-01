@@ -101,6 +101,8 @@ NON does not provide any guarantees: messages may be lost in case of issues on t
 
 For `EXACTLY_ONCE`, enable checkpoints and make sure every running job uses a unique `transaction_prefix`. Reusing the same transaction prefix across jobs can cause Kafka transaction conflicts.
 
+With `semantics = EXACTLY_ONCE`, each checkpoint also stores the commit information of its Kafka transactions. When the Zeta engine restores a job from a checkpoint, automatically or with `-r`, it commits the transactions of that checkpoint again, so a commit that failed or never ran is not lost. A transaction that Kafka already committed counts as committed. A transaction that was aborted or timed out (`transaction.timeout.ms`) fails the restore. A transaction whose transactional id the broker no longer knows (`transactional.id.expiration.ms` passed) also fails the restore, because Kafka can no longer tell whether it was committed or aborted. To go on after that, check the rows in Kafka and start the job without the checkpoint.
+
 ### Partition Key Fields
 
 For example, if you want to use value of fields from upstream data as key, you can assign field names to this property.
@@ -384,11 +386,10 @@ The input parameter requirements are as follows:
   "key": "dGVzdF9ieXRlc19kYXRh",
   "partition": 3,
   "timestamp": 1672531200000,
-  "timestampType": "CREATE_TIME",
   "value": "dGVzdF9ieXRlc19kYXRh"
 }
 ```
-Note：key/value is of type byte[].
+Note: key/value is of type byte[]. The sink NATIVE schema uses only `headers`, `key`, `partition`, `timestamp` and `value`; `timestampType` is produced by the source side and is not part of the sink input.
 
 ### Streaming EXACTLY_ONCE With Checkpoints
 
@@ -470,7 +471,7 @@ In production, we recommend creating topics explicitly in advance to control par
 
 ### What happens if `partition_key_fields` is not configured?
 
-If `partition_key_fields` is not set, SeaTunnel sends records with a **null** Kafka message key. Kafka then distributes records across partitions using its default round-robin strategy.
+If `partition_key_fields` is not set, SeaTunnel sends records with a **null** Kafka message key. Kafka then distributes records across partitions using its default partitioning strategy (a sticky partitioner for null-key records, not strict round-robin).
 
 This is suitable for load distribution but does **not** preserve ordering for records with the same business key. If you need records with the same business key to land in the same partition, configure `partition_key_fields` with the relevant field names.
 

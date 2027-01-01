@@ -35,7 +35,7 @@ RabbitMQ Sink 连接器会把每一行上游数据发布为一条 RabbitMQ 消�
 | username                   | string  | 否    | -     | 连接 Broker 时使用的用户名。 |
 | password                   | string  | 否    | -     | 连接时使用的密码；需要与 `username` 一起配置。 |
 | queue_name                 | string  | 是    | -     | 目标队列名；未配置 `routing_key` 时通过默认 exchange 写入。 |
-| format                     | string  | 否    | json  | 消息体格式，支持 `json` 和 `protobuf`。 |
+| format                     | enum    | 否    | json  | 消息体格式，支持 `json` 和 `protobuf`。 |
 | protobuf_schema            | string  | 否    | -     | `format` 为 `protobuf` 时使用的 Protobuf Schema。 |
 | protobuf_message_name      | string  | 否    | -     | `format` 为 `protobuf` 时使用的 Protobuf 消息名称。 |
 | url                        | string  | 否    | -     | 使用 AMQP URI 配置主机、端口、用户名、密码和 virtual host。 |
@@ -94,7 +94,7 @@ virtual host，连接 broker 使用的 vhost
 
 数据写入的队列名。该值不能为空或仅包含空白字符。如果没有配置 `routing_key`，连接器会通过默认 exchange 将消息直接写入该队列。
 
-### format [string]
+### format [enum]
 
 消息体格式，支持 `json` 和 `protobuf`，默认值为 `json`。
 

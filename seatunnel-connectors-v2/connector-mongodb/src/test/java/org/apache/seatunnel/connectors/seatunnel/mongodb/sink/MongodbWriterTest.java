@@ -24,11 +24,14 @@ import org.apache.seatunnel.common.utils.function.RunnableWithException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.exception.MongodbConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.internal.MongodbSingleCollectionProvider;
 import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.DocumentSerializer;
+import org.apache.seatunnel.connectors.seatunnel.mongodb.serde.RowDataDocumentSerializer;
 
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
@@ -36,7 +39,10 @@ import org.mockito.Mockito;
 import com.mongodb.MongoException;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.BulkWriteOptions;
+import com.mongodb.client.model.DeleteOneModel;
 import com.mongodb.client.model.InsertOneModel;
+import com.mongodb.client.model.UpdateOneModel;
+import com.mongodb.client.model.WriteModel;
 
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -46,6 +52,59 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class MongodbWriterTest {
+
+    @ParameterizedTest
+    @CsvSource({
+        "UPDATE_AFTER,true",
+        "DELETE,true",
+        "INSERT,true",
+        "UPDATE_AFTER,false",
+        "DELETE,false"
+    })
+    void shouldRejectPartialCompositeKey(RowKind kind, boolean upsert) {
+        MongodbConnectorException error =
+                Assertions.assertThrows(
+                        MongodbConnectorException.class,
+                        () -> serialize(kind, upsert, "{id: 7, amount: 900}"));
+        Assertions.assertTrue(error.getMessage().contains("tenant_id"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"3", "null"})
+    void shouldMatchOnBothKeysForUpdatesAndDeletes(String tenantId) {
+        String document = "{tenant_id: " + tenantId + ", id: 7, amount: 900}";
+        BsonDocument expected =
+                BsonDocument.parse("{$and: [{tenant_id: " + tenantId + "}, {id: 7}]}");
+
+        UpdateOneModel<?> update =
+                (UpdateOneModel<?>) serialize(RowKind.UPDATE_AFTER, true, document);
+        DeleteOneModel<?> delete = (DeleteOneModel<?>) serialize(RowKind.DELETE, true, document);
+        Assertions.assertEquals(expected, update.getFilter().toBsonDocument());
+        Assertions.assertEquals(expected, delete.getFilter().toBsonDocument());
+    }
+
+    @Test
+    void shouldAllowOrdinaryInsertWithoutKeyColumn() {
+        String document = "{id: 7, amount: 900}";
+        InsertOneModel<?> insert = (InsertOneModel<?>) serialize(RowKind.INSERT, false, document);
+        Assertions.assertEquals(BsonDocument.parse(document), insert.getDocument());
+    }
+
+    private WriteModel<BsonDocument> serialize(RowKind kind, boolean upsert, String document) {
+        MongodbWriterOptions options =
+                MongodbWriterOptions.builder()
+                        .withPrimaryKey(new String[] {"tenant_id", "id"})
+                        .withUpsertEnable(upsert)
+                        .build();
+        RowDataDocumentSerializer serializer =
+                new RowDataDocumentSerializer(
+                        row -> BsonDocument.parse(document),
+                        options,
+                        new MongoKeyExtractor(options));
+        SeaTunnelRow row = new SeaTunnelRow(0);
+        row.setRowKind(kind);
+        return serializer.serializeToWriteModel(row);
+    }
 
     @Test
     void shouldRegisterAndExecuteTimerFlushForNonTransactionWriter() throws Exception {

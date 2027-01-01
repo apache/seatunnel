@@ -124,7 +124,7 @@ sink {
 }
 ```
 
-和 source 一样，每个 transform 也有自己的专属参数。完整列表请查看 [数据转换目录](../../transforms)。
+和 source 一样，每个 transform 也有自己的专属参数。完整列表请查看 [数据转换目录](../../transforms/overview.md)。
 
 ### `sink`：数据写入目标
 
@@ -205,6 +205,69 @@ sql = """ select * from "table" """
 }
 
 ```
+
+## 支持的格式与自定义适配器
+
+SeaTunnel 根据配置文件扩展名选择解析器：
+
+| 扩展名 | 格式 | 提供方 |
+|---|---|---|
+| `.conf`，或下表未列出的其他扩展名 | HOCON | 内置，默认格式 |
+| `.json` | JSON | 内置，按 JSON 模式解析 |
+| `.sql` | SQL | `seatunnel-config-sql` 适配器 |
+
+三种格式使用同一条提交命令：
+
+```shell
+bin/seatunnel.sh --config job.conf -e local
+bin/seatunnel.sh --config job.json -e local
+bin/seatunnel.sh --config job.sql -e local
+```
+
+扩展名匹配由 `ConfigAdapter` SPI 实现，因此新增一种格式不需要修改 SeaTunnel 本身：你可以自己提供
+一个适配器。
+
+### 编写自定义适配器
+
+1. 实现 `org.apache.seatunnel.api.configuration.ConfigAdapter`：
+
+```java
+public class YamlConfigAdapter implements ConfigAdapter {
+
+    @Override
+    public String[] extensionIdentifiers() {
+        return new String[] {"yaml", "yml"};
+    }
+
+    @Override
+    public Map<String, Object> loadConfig(Path configFilePath) {
+        // 解析文件，返回与文档结构一致的嵌套 Map
+    }
+}
+```
+
+2. 为 `ServiceLoader` 注册实现。SeaTunnel 自带的适配器使用 `@AutoService(ConfigAdapter.class)`；
+   如果不使用该注解，请把类的全限定名写入
+   `META-INF/services/org.apache.seatunnel.api.configuration.ConfigAdapter`。
+3. 把 jar 放到 SeaTunnel 发行包的 `lib` 目录，然后用它声明的扩展名提交作业：
+   `bin/seatunnel.sh --config job.yaml -e local`。
+
+需要注意：
+
+- 扩展名就是契约。`.conf` 永远交给 HOCON 解析器，所以自定义格式必须使用自己的扩展名。
+- `loadConfig` 返回的嵌套 Map 会被转换成与 HOCON 相同的内部表示。因此 source/transform/sink 必须
+  使用数组形式，并在每个元素里写 `plugin_name`，例如
+  `"source": [{"plugin_name": "FakeSource"}]`；`source { FakeSource { ... } }` 这种块写法只适用于
+  HOCON。
+- `job.mode` 这类带点号的 key 会按路径处理；而 `^t_nova_.*$` 这类不是合法路径的 key 会作为字面量
+  保留。
+- `seatunnel-config-sql` 是该 SPI 的完整参考实现。
+
+:::tip
+`ConfigBuilder` 会打印实际选中的适配器，例如 `With config adapter spi
+org.apache.seatunnel.config.sql.SqlConfigAdapter`。这是确认自定义 jar 是否在类路径上、扩展名是否匹配
+的最快方式。
+:::
 
 ## 配置变量替换
 

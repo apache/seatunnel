@@ -31,6 +31,8 @@ import org.openjdk.jmh.annotations.Param;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.runner.Runner;
 import org.openjdk.jmh.runner.RunnerException;
+import org.openjdk.jmh.runner.options.CommandLineOptionException;
+import org.openjdk.jmh.runner.options.CommandLineOptions;
 import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
 import org.openjdk.jmh.runner.options.VerboseMode;
@@ -72,12 +74,14 @@ public class SeaTunnelRowBenchmark extends BenchmarkBase {
     private SeaTunnelRow[] cachedSizeRows;
     private int cursor;
 
-    public static void main(String[] args) throws RunnerException {
+    public static void main(String[] args) throws RunnerException, CommandLineOptionException {
         Options options =
                 new OptionsBuilder()
+                        .parent(new CommandLineOptions(args))
                         .verbosity(VerboseMode.NORMAL)
-                        .include(".*" + SeaTunnelRowBenchmark.class.getCanonicalName() + ".*")
+                        .include(SeaTunnelRowBenchmark.class.getCanonicalName())
                         .build();
+
         new Runner(options).run();
     }
 

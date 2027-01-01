@@ -218,7 +218,7 @@ OSS 端点，例如 `oss-cn-beijing.aliyuncs.com`。
 - txt: `lzo` `none`
 - json: `lzo` `none`
 - csv: `lzo` `none`
-- orc: `lzo` `snappy` `lz4` `zlib` `none`
+- orc: `lzo` `snappy` `lz4` `zlib` `zstd` `none`
 - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `none`
 
 提示：excel 格式不支持任何压缩格式。
@@ -242,6 +242,8 @@ Sink 插件通用参数，请参考 [Sink Common Options](../common-options/sink
 ### csv_string_quote_mode [enum]
 
 当文件格式为 CSV 时，CSV 的字符串引用模式。
+
+ARRAY、MAP 和 ROW 列的值包含字段分隔符、引号或换行符时，在 `ALL` 和 `MINIMAL` 模式下会加引号。
 
 - ALL：所有字符串字段都会被引用。
 - MINIMAL：仅引用包含特殊字符（如字段分隔符、引号字符或行分隔符中任意字符）的字段。

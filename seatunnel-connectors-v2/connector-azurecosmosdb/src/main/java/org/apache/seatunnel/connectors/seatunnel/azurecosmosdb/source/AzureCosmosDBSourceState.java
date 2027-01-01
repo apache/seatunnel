@@ -27,11 +27,25 @@ public class AzureCosmosDBSourceState implements Serializable {
 
     private final boolean shouldEnumerate;
     private final Map<Integer, List<AzureCosmosDBSourceSplit>> pendingSplits;
+    // Older checkpoints may have no reader state after the scan finishes.
+    private final boolean readerOwnsScan;
 
     public AzureCosmosDBSourceState(
             boolean shouldEnumerate, Map<Integer, List<AzureCosmosDBSourceSplit>> pendingSplits) {
+        this(shouldEnumerate, pendingSplits, false);
+    }
+
+    AzureCosmosDBSourceState(
+            boolean shouldEnumerate,
+            Map<Integer, List<AzureCosmosDBSourceSplit>> pendingSplits,
+            boolean readerOwnsScan) {
         this.shouldEnumerate = shouldEnumerate;
         this.pendingSplits = pendingSplits;
+        this.readerOwnsScan = readerOwnsScan;
+    }
+
+    boolean readerOwnsScan() {
+        return readerOwnsScan;
     }
 
     public boolean isShouldEnumerate() {

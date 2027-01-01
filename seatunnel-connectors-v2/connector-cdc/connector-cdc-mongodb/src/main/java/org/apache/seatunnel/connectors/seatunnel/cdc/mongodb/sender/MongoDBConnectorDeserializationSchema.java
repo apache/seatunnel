@@ -545,17 +545,13 @@ public class MongoDBConnectorDeserializationSchema
     private static int convertToInt(BsonValue bsonValue) {
         if (bsonValue.isInt32()) {
             return bsonValue.asInt32().getValue();
-        } else if (bsonValue.isNumber()) {
+        }
+        if (bsonValue.isNumber()
+                && (!bsonValue.isDouble() || Double.isFinite(bsonValue.asDouble().getValue()))) {
             long longValue = bsonValue.asNumber().longValue();
-            if (longValue > Integer.MAX_VALUE || longValue < Integer.MIN_VALUE) {
-                throw new MongodbConnectorException(
-                        UNSUPPORTED_DATA_TYPE,
-                        "Unable to convert to integer from unexpected value '"
-                                + bsonValue
-                                + "' of type "
-                                + bsonValue.getBsonType());
+            if (longValue >= Integer.MIN_VALUE && longValue <= Integer.MAX_VALUE) {
+                return (int) longValue;
             }
-            return (int) longValue;
         }
         throw new MongodbConnectorException(
                 UNSUPPORTED_DATA_TYPE,
@@ -594,15 +590,10 @@ public class MongoDBConnectorDeserializationSchema
             return bsonValue.asNumber().longValue();
         } else if (bsonValue.isDouble()) {
             double value = bsonValue.asNumber().doubleValue();
-            if (value > Long.MAX_VALUE || value < Long.MIN_VALUE) {
-                throw new MongodbConnectorException(
-                        UNSUPPORTED_DATA_TYPE,
-                        "Unable to convert to long from unexpected value '"
-                                + bsonValue
-                                + "' of type "
-                                + bsonValue.getBsonType());
+            // Long.MAX_VALUE rounds to 2^63 as a double, so the upper bound is exclusive.
+            if (value >= -0x1p63 && value < 0x1p63) {
+                return (long) value;
             }
-            return bsonValue.asNumber().longValue();
         }
         throw new MongodbConnectorException(
                 UNSUPPORTED_DATA_TYPE,

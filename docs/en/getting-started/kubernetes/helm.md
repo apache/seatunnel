@@ -28,7 +28,7 @@ minikube start --kubernetes-version=v1.23.3
 
 ## Install
 
-Chart 3.1.0 defaults to the 3.0.0 image. Set `image.tag` to deploy SeaTunnel 3.1.0.
+The chart's default image tag follows its `appVersion` (chart 3.1.1 defaults to the 3.1.0 image). Set `image.tag` explicitly to pin the SeaTunnel version.
 ```bash
 # Choose the corresponding version yourself
 export VERSION=3.1.0

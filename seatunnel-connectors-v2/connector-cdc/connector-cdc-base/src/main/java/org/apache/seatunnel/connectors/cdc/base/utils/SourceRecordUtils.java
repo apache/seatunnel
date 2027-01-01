@@ -102,9 +102,20 @@ public class SourceRecordUtils {
 
     public static boolean isSchemaChangeEvent(SourceRecord sourceRecord) {
         Schema keySchema = sourceRecord.keySchema();
-        return keySchema != null
-                && SUPPORT_SCHEMA_CHANGE_EVENT_KEY_NAME.stream()
-                        .anyMatch(name -> name.equalsIgnoreCase(keySchema.name()));
+        if (keySchema == null) {
+            return false;
+        }
+        String keySchemaName = keySchema.name();
+        if (keySchemaName == null) {
+            return false;
+        }
+        // A plain loop keeps this per-record check free of a stream pipeline and its lambda.
+        for (int i = 0; i < SUPPORT_SCHEMA_CHANGE_EVENT_KEY_NAME.size(); i++) {
+            if (SUPPORT_SCHEMA_CHANGE_EVENT_KEY_NAME.get(i).equalsIgnoreCase(keySchemaName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean isDataChangeRecord(SourceRecord record) {
@@ -131,7 +142,9 @@ public class SourceRecordUtils {
     }
 
     public static String getSchemaName(Struct source) {
-        if (source.schema().fields().stream().anyMatch(r -> SCHEMA_NAME_KEY.equals(r.name()))) {
+        // Resolving the field through the schema avoids iterating and streaming the field list for
+        // each record of the incremental phase.
+        if (source.schema().field(SCHEMA_NAME_KEY) != null) {
             return source.getString(SCHEMA_NAME_KEY);
         }
         return null;
@@ -143,11 +156,28 @@ public class SourceRecordUtils {
             SchemaNameAdjuster nameAdjuster) {
         // the split key field contains single field now
         String splitFieldName = nameAdjuster.adjust(splitBoundaryType.getFieldNames()[0]);
+        return getSplitKey(dataRecord, splitFieldName);
+    }
+
+    /**
+     * Reads the split key of the record with an already adjusted field name.
+     *
+     * <p>The name adjustment runs a regular expression and only depends on the table schema, so
+     * callers that check many records of the same table resolve the adjusted name once and reuse it
+     * here.
+     */
+    public static Object[] getSplitKey(SourceRecord dataRecord, String splitFieldName) {
         Struct key = (Struct) dataRecord.key();
         return new Object[] {key.get(splitFieldName)};
     }
 
-    /** Returns the specific key contains in the split key range or not. */
+    /**
+     * Returns the specific key contains in the split key range or not.
+     *
+     * <p>The comparisons are evaluated in plain loops instead of collecting them into arrays and
+     * streaming over them, because this runs for every change record while a table switches from
+     * snapshot to incremental reading.
+     */
     public static boolean splitKeyRangeContains(
             Object[] key, Object[] splitKeyStart, Object[] splitKeyEnd) {
         // for all range
@@ -156,32 +186,45 @@ public class SourceRecordUtils {
         }
         // first split
         if (splitKeyStart == null) {
-            int[] upperBoundRes = new int[key.length];
+            boolean anyBelowUpperBound = false;
+            boolean allAtOrBelowUpperBound = true;
             for (int i = 0; i < key.length; i++) {
-                upperBoundRes[i] = compareObjects(key[i], splitKeyEnd[i]);
+                int upperBoundRes = compareObjects(key[i], splitKeyEnd[i]);
+                if (upperBoundRes < 0) {
+                    anyBelowUpperBound = true;
+                } else if (upperBoundRes > 0) {
+                    allAtOrBelowUpperBound = false;
+                }
             }
-            return Arrays.stream(upperBoundRes).anyMatch(value -> value < 0)
-                    && Arrays.stream(upperBoundRes).allMatch(value -> value <= 0);
+            return anyBelowUpperBound && allAtOrBelowUpperBound;
         }
         // last split
         else if (splitKeyEnd == null) {
-            int[] lowerBoundRes = new int[key.length];
+            boolean allAtOrAboveLowerBound = true;
             for (int i = 0; i < key.length; i++) {
-                lowerBoundRes[i] = compareObjects(key[i], splitKeyStart[i]);
+                if (compareObjects(key[i], splitKeyStart[i]) < 0) {
+                    allAtOrAboveLowerBound = false;
+                }
             }
-            return Arrays.stream(lowerBoundRes).allMatch(value -> value >= 0);
+            return allAtOrAboveLowerBound;
         }
         // other split
         else {
-            int[] lowerBoundRes = new int[key.length];
-            int[] upperBoundRes = new int[key.length];
+            boolean anyAtOrAboveLowerBound = false;
+            boolean anyBelowUpperBound = false;
+            boolean allAtOrBelowUpperBound = true;
             for (int i = 0; i < key.length; i++) {
-                lowerBoundRes[i] = compareObjects(key[i], splitKeyStart[i]);
-                upperBoundRes[i] = compareObjects(key[i], splitKeyEnd[i]);
+                if (compareObjects(key[i], splitKeyStart[i]) >= 0) {
+                    anyAtOrAboveLowerBound = true;
+                }
+                int upperBoundRes = compareObjects(key[i], splitKeyEnd[i]);
+                if (upperBoundRes < 0) {
+                    anyBelowUpperBound = true;
+                } else if (upperBoundRes > 0) {
+                    allAtOrBelowUpperBound = false;
+                }
             }
-            return Arrays.stream(lowerBoundRes).anyMatch(value -> value >= 0)
-                    && Arrays.stream(upperBoundRes).anyMatch(value -> value < 0)
-                    && Arrays.stream(upperBoundRes).allMatch(value -> value <= 0);
+            return anyAtOrAboveLowerBound && anyBelowUpperBound && allAtOrBelowUpperBound;
         }
     }
 

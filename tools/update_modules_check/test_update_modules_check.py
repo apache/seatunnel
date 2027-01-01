@@ -68,7 +68,8 @@ class ConnectorItShardingTest(unittest.TestCase):
         self.assertIn(
             "it-modules: ${{ steps.it-modules.outputs.modules || '[]' }}", workflow
         )
-        self.assertIn("needs.changes.outputs.ut-modules != '[]'", workflow)
+        self.assertIn("(steps.ut-modules.outputs.modules || '[]') != '[]'", workflow)
+        self.assertIn("if: needs.changes.outputs.run-unit-tests == 'true'", workflow)
         self.assertIn("needs.changes.outputs.it-modules != '[]'", workflow)
 
     def test_every_module_is_assigned_once(self) -> None:

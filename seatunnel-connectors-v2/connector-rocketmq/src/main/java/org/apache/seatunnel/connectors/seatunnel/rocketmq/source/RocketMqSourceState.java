@@ -24,9 +24,21 @@ public class RocketMqSourceState implements Serializable {
 
     private static final long serialVersionUID = 3341725159083754488L;
     private Set<RocketMqSourceSplit> assignSplits;
+    // Null for older checkpoints, streaming, and snapshots taken before batch enumeration.
+    private Set<RocketMqSourceSplit> pendingBatchSplits;
 
     public RocketMqSourceState(Set<RocketMqSourceSplit> assignSplits) {
+        this(assignSplits, null);
+    }
+
+    RocketMqSourceState(
+            Set<RocketMqSourceSplit> assignSplits, Set<RocketMqSourceSplit> pendingBatchSplits) {
         this.assignSplits = assignSplits;
+        this.pendingBatchSplits = pendingBatchSplits;
+    }
+
+    Set<RocketMqSourceSplit> getPendingBatchSplits() {
+        return pendingBatchSplits;
     }
 
     public Set<RocketMqSourceSplit> getAssignSplits() {

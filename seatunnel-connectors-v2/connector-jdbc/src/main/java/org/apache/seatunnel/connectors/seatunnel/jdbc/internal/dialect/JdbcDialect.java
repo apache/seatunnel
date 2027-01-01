@@ -60,6 +60,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -308,11 +309,14 @@ public interface JdbcDialect extends Serializable {
         if (StringUtils.isEmpty(fieldIde)) {
             return identifier;
         }
-        switch (FieldIdeEnum.valueOf(fieldIde.toUpperCase())) {
+        // Locale.ROOT: under a Turkish or Azerbaijani default locale, upper casing "original"
+        // gives a dotted capital I that matches no FieldIdeEnum constant, and identifiers that
+        // contain i or I would change differently from every other worker.
+        switch (FieldIdeEnum.valueOf(fieldIde.toUpperCase(Locale.ROOT))) {
             case LOWERCASE:
-                return identifier.toLowerCase();
+                return identifier.toLowerCase(Locale.ROOT);
             case UPPERCASE:
-                return identifier.toUpperCase();
+                return identifier.toUpperCase(Locale.ROOT);
             default:
                 return identifier;
         }
@@ -369,6 +373,28 @@ public interface JdbcDialect extends Serializable {
             throws SQLException {
         return StringRangeSplitDecision.unsafe(
                 "string range split is not validated for this JDBC dialect");
+    }
+
+    /**
+     * Validates that a reader connection still uses the ordering accepted during split planning.
+     *
+     * <p>Range boundaries can be planned by one process and executed by another. Dialects that
+     * support String range splitting must independently validate any session-scoped comparison
+     * settings on each reader connection. The default preserves the existing behavior of external
+     * dialects that already opted into range splitting; dialects with session-scoped settings must
+     * override this method and fail closed when those settings are unsafe.
+     *
+     * @param connection active reader JDBC connection
+     * @return reader session safety decision
+     * @throws SQLException when the session settings cannot be read
+     */
+    default StringRangeSplitDecision validateStringRangeSplitSession(Connection connection)
+            throws SQLException {
+        return supportStringRangeSplit()
+                ? StringRangeSplitDecision.safe(
+                        "dialect has no reader-session-specific range split validation")
+                : StringRangeSplitDecision.unsafe(
+                        "string range split session is not validated for this JDBC dialect");
     }
 
     /** Returns whether this dialect has validated string range split support. */

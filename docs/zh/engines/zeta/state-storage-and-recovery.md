@@ -31,12 +31,12 @@ Checkpoint 在某一时间点捕获所有流水线算子状态的一致性快照
 ### 存储路径结构
 
 ```
-<namespace>/                          # 配置的 namespace，默认 /seatunnel/checkpoint/
+<namespace>/                          # 配置的 namespace
   <job-id>/
-    <pipeline-id>/
-      <checkpoint-id>/
-        <task-location>/state-data
+    <timestamp>-<random>-<pipeline-id>-<checkpoint-id>.ser   # 每次 checkpoint 一个扁平状态文件
 ```
+
+每次 checkpoint 都会以单个状态文件的形式直接写入 `<namespace>/<job-id>/` 目录下，不存在按 pipeline、checkpoint 或 task 划分的子目录。默认 namespace 取决于 `storage.type`：默认的 `localfile` 后端在 Linux 上使用 `/tmp/seatunnel/checkpoint/`，在 Windows 上使用 `C:\ProgramData\seatunnel\checkpoint\`；`hdfs` 后端（以及通过 `plugin-config` 配置的其他后端）在未设置 `namespace` 时回退到 `/seatunnel/checkpoint/`。
 
 ### 配置参考
 
@@ -56,7 +56,7 @@ seatunnel:
         plugin-config:
           namespace: /seatunnel/checkpoint/    # 必须以 / 结尾
           storage.type: hdfs       # hdfs 插件的后端文件系统：
-                                   # hdfs（默认）| local | s3 | oss | cos | gcs
+                                   # hdfs | local（默认）| s3 | oss | cos | gcs
           fs.defaultFS: hdfs://localhost:9000  # storage.type 为 hdfs 时必填
           # S3 示例（storage.type: s3）：
           # fs.s3a.endpoint: https://s3.amazonaws.com
@@ -112,6 +112,13 @@ curl -X POST http://<master>:8080/stop-job \
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 ```
 
+如果源作业没有 Savepoint，客户端会在作业规划阶段、创建作业之前拒绝提交，错误信息为
+`No checkpoint found for jobId=<源作业ID>, restoreMode=SAVEPOINT, restoreSourceJobId=<源作业ID>`，
+客户端不会退化为从头开始的重新运行。REST 与 Application 提交路径也执行相同的快速失败约束
+（参见 [REST API 作业生命周期](rest-api-job-lifecycle.md)）。
+
+如需通过 Savepoint 将整个 Zeta 集群从一个版本升级到另一个版本，请参阅[升级 SeaTunnel（Zeta）](upgrade.md)。
+
 ### 从最新成功完成的 Checkpoint 恢复
 
 ```bash
@@ -119,6 +126,13 @@ $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore <job-id>
 # 新一次运行会生成新的运行时 jobId。
 $SEATUNNEL_HOME/bin/seatunnel.sh --config job.conf --restore-with-checkpoint <job-id>
 ```
+
+如果源作业没有可用于恢复的成功 Checkpoint，提交会以
+`No checkpoint found for jobId=..., restoreMode=CHECKPOINT, restoreSourceJobId=...` 被拒绝，
+而不会重新开始一次全新执行。只有作业在取消时设置了
+`checkpoint.retain-after-job-cancelled: true`（或 `seatunnel.yaml` 中的对应配置），其 Checkpoint
+才会被保留；默认值为 `false`，取消时会删除 Checkpoint 数据，之后无法再从 Checkpoint 恢复。
+参见 [Checkpoint 保留与清理](#checkpoint-保留与清理)。
 
 ### Savepoint 路径结构
 

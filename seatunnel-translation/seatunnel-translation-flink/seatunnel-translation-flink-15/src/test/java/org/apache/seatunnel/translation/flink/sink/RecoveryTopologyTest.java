@@ -17,12 +17,16 @@
 
 package org.apache.seatunnel.translation.flink.sink;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
+import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.factory.MultiTableFactoryContext;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
 import org.apache.flink.api.common.typeinfo.TypeHint;
@@ -30,6 +34,7 @@ import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.api.connector.sink2.Committer;
 import org.apache.flink.api.connector.sink2.Sink;
 import org.apache.flink.api.connector.sink2.StatefulSink;
+import org.apache.flink.api.connector.sink2.TwoPhaseCommittingSink;
 import org.apache.flink.core.io.SimpleVersionedSerializer;
 import org.apache.flink.runtime.checkpoint.OperatorSubtaskState;
 import org.apache.flink.runtime.jobgraph.JobGraph;
@@ -43,6 +48,7 @@ import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.operators.OneInputStreamOperatorFactory;
 import org.apache.flink.streaming.api.transformations.SinkV1Adapter;
+import org.apache.flink.streaming.runtime.operators.sink.CommitterOperatorFactory;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
 import org.apache.flink.streaming.util.OneInputStreamOperatorTestHarness;
 import org.apache.flink.util.InstantiationUtil;
@@ -114,9 +120,10 @@ class RecoveryTopologyTest {
                 restored = openHarness(snapshot, localCommitter)) {
             receive(restored, "finished-after-restore", null, 1, 2);
             restored.endInput();
-            Assertions.assertEquals(Collections.emptyList(), RecordingCommitter.live);
             Assertions.assertEquals(
-                    Collections.singletonList("finished-before-restore|finished-after-restore"),
+                    Collections.singletonList("finished-after-restore"), RecordingCommitter.live);
+            Assertions.assertEquals(
+                    Collections.singletonList("finished-before-restore"),
                     RecordingCommitter.recovered);
             Assertions.assertEquals(
                     new LinkedHashSet<>(
@@ -154,11 +161,78 @@ class RecoveryTopologyTest {
             Assertions.assertEquals(
                     new LinkedHashSet<>(Arrays.asList("previous", "first", "second")),
                     RecordingCommitter.committed);
-            Assertions.assertEquals(
-                    Collections.singletonList("first|second"), RecordingCommitter.recovered);
+            Assertions.assertEquals(Arrays.asList("first", "second"), RecordingCommitter.recovered);
             Assertions.assertEquals(
                     Arrays.asList("previous", "first|second"), RecordingCommitter.live);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testRestoresWritersWithAnAlreadyCommittedMiddleTransaction(boolean localCommitter)
+            throws Exception {
+        RecordingCommitter.reset();
+        OperatorSubtaskState snapshot;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                harness = openHarness(null, localCommitter)) {
+            receive(harness, "first", 1L, 0, 3);
+            receive(harness, "second", 1L, 1, 3);
+            receive(harness, "third", 1L, 2, 3);
+            snapshot = harness.snapshot(1L, 1L);
+        }
+        RecordingCommitter.committed.add("second");
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                restored = openHarness(snapshot, localCommitter)) {
+            restored.notifyOfCompletedCheckpoint(1L);
+            Assertions.assertEquals(
+                    Arrays.asList("first", "second", "third"), RecordingCommitter.recovered);
+            Assertions.assertEquals(
+                    new LinkedHashSet<>(Arrays.asList("first", "second", "third")),
+                    RecordingCommitter.committed);
+            Assertions.assertTrue(RecordingCommitter.live.isEmpty());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testFailoverRecoveryCommitsRestoredPendingExactlyOnceWithoutLossOrDuplication(
+            boolean localCommitter) throws Exception {
+        RecordingCommitter.reset();
+        OperatorSubtaskState checkpointOne;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                harness = openHarness(null, localCommitter)) {
+            receive(harness, "tx-1", 1L, 0, 2);
+            receive(harness, "tx-2", 1L, 1, 2);
+            checkpointOne = harness.snapshot(1L, 1L);
+        }
+        RecordingCommitter.failRestore = true;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                firstFailover = openHarness(checkpointOne, localCommitter)) {
+            Assertions.assertThrows(
+                    IOException.class, () -> firstFailover.notifyOfCompletedCheckpoint(1L));
+            Assertions.assertEquals(
+                    Collections.singletonList("tx-1"), RecordingCommitter.commitHistory);
+            Assertions.assertTrue(RecordingCommitter.live.isEmpty());
+        }
+        RecordingCommitter.failRestore = false;
+        OperatorSubtaskState checkpointAfterRecovery;
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                secondFailover = openHarness(checkpointOne, localCommitter)) {
+            secondFailover.notifyOfCompletedCheckpoint(1L);
+            receive(secondFailover, "tx-3", 2L, 0, 1);
+            secondFailover.snapshot(2L, 2L);
+            secondFailover.notifyOfCompletedCheckpoint(2L);
+            checkpointAfterRecovery = secondFailover.snapshot(3L, 3L);
+        }
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                thirdFailover = openHarness(checkpointAfterRecovery, localCommitter)) {
+            thirdFailover.notifyOfCompletedCheckpoint(3L);
+        }
+        Assertions.assertEquals(
+                Arrays.asList("tx-1", "tx-2", "tx-3"), RecordingCommitter.commitHistory);
+        Assertions.assertEquals(
+                Arrays.asList("tx-1", "tx-2", "tx-1", "tx-2"), RecordingCommitter.recovered);
+        Assertions.assertEquals(Collections.singletonList("tx-3"), RecordingCommitter.live);
     }
 
     @ParameterizedTest
@@ -219,6 +293,132 @@ class RecoveryTopologyTest {
         Assertions.assertEquals(
                 SinkV1Adapter.wrap(noGlobal).getClass(),
                 RecoveryAwareSink.wrap(noGlobal).getClass());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Kafka", "Doris"})
+    void testKafkaAndDorisKeepTheOperatorsOfTheirFormerLocalCommitter(String pluginName) {
+        RecordingSink former = new RecordingSink(true, false);
+        RecordingSink current = new RecordingSink(pluginName, false, true);
+        assertSameOperators(former, current);
+        assertSameOperators(multiTable(former), multiTable(current));
+    }
+
+    /**
+     * Only a global committer marks restored committables, so the committables of Kafka and Doris,
+     * which commit in the sink subtasks, are not tracked.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"Kafka", "Doris", "Recording"})
+    void testOnlyCommittablesOfAGlobalCommitterAreTracked(String pluginName) {
+        Sink<SeaTunnelRow> sink =
+                RecoveryAwareSink.wrap(
+                        new FlinkSink<>(
+                                new RecordingSink(pluginName, false, true),
+                                Collections.emptyList(),
+                                2));
+        SimpleVersionedSerializer<?> serializer =
+                ((TwoPhaseCommittingSink<?, ?>) sink).getCommittableSerializer();
+        Assertions.assertEquals(
+                "Recording".equals(pluginName),
+                serializer instanceof RecoveryCommitSerializer,
+                serializer.getClass().getName());
+    }
+
+    /**
+     * The committer operator of the sink subtasks restores the committables of Kafka and Doris and
+     * commits them through the connector's {@code commit}, never its {@code restoreCommit}.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"Kafka", "Doris"})
+    void testRealCommitterOperatorCommitsRestoredCommittablesWithCommit(String pluginName)
+            throws Exception {
+        RecordingCommitter.reset();
+        OperatorSubtaskState snapshot;
+        try (OneInputStreamOperatorTestHarness<
+                        CommittableMessage<CommitWrapper<String>>,
+                        CommittableMessage<CommitWrapper<String>>>
+                harness = openCommitterHarness(pluginName, null)) {
+            receive(harness, "checkpoint-one", 1L, 0, 1);
+            snapshot = harness.snapshot(1L, 1L);
+        }
+        Assertions.assertEquals(Collections.emptySet(), RecordingCommitter.committed);
+        try (OneInputStreamOperatorTestHarness<
+                        CommittableMessage<CommitWrapper<String>>,
+                        CommittableMessage<CommitWrapper<String>>>
+                restored = openCommitterHarness(pluginName, snapshot)) {
+            restored.notifyOfCompletedCheckpoint(2L);
+            Assertions.assertEquals(
+                    Collections.singletonList("checkpoint-one"), RecordingCommitter.live);
+            Assertions.assertEquals(Collections.emptyList(), RecordingCommitter.recovered);
+        }
+    }
+
+    private OneInputStreamOperatorTestHarness<
+                    CommittableMessage<CommitWrapper<String>>,
+                    CommittableMessage<CommitWrapper<String>>>
+            openCommitterHarness(String pluginName, OperatorSubtaskState snapshot)
+                    throws Exception {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.fromElements(new SeaTunnelRow(new Object[] {"value"}))
+                .sinkTo(
+                        RecoveryAwareSink.wrap(
+                                new FlinkSink<>(
+                                        new RecordingSink(pluginName, false, true),
+                                        Collections.emptyList(),
+                                        1)));
+        OneInputStreamOperatorFactory<
+                        CommittableMessage<CommitWrapper<String>>,
+                        CommittableMessage<CommitWrapper<String>>>
+                factory =
+                        (OneInputStreamOperatorFactory<
+                                        CommittableMessage<CommitWrapper<String>>,
+                                        CommittableMessage<CommitWrapper<String>>>)
+                                env.getStreamGraph().getStreamNodes().stream()
+                                        .filter(
+                                                node ->
+                                                        node.getOperatorFactory()
+                                                                instanceof CommitterOperatorFactory)
+                                        .findFirst()
+                                        .orElseThrow(
+                                                () ->
+                                                        new AssertionError(
+                                                                "No committer operator in the sink topology"))
+                                        .getOperatorFactory();
+        // Clone the factory as Flink does when shipping an operator to its task.
+        factory = InstantiationUtil.clone(factory, getClass().getClassLoader());
+        OneInputStreamOperatorTestHarness<
+                        CommittableMessage<CommitWrapper<String>>,
+                        CommittableMessage<CommitWrapper<String>>>
+                harness = new OneInputStreamOperatorTestHarness<>(factory, 1, 1, 0);
+        harness.setup();
+        if (snapshot == null) {
+            harness.initializeEmptyState();
+        } else {
+            harness.initializeState(snapshot);
+        }
+        harness.open();
+        return harness;
+    }
+
+    private void assertSameOperators(
+            SeaTunnelSink<SeaTunnelRow, ?, ?, ?> former,
+            SeaTunnelSink<SeaTunnelRow, ?, ?, ?> current) {
+        Sink<SeaTunnelRow> expected =
+                RecoveryAwareSink.wrap(new FlinkSink<>(former, Collections.emptyList(), 2));
+        Sink<SeaTunnelRow> actual =
+                RecoveryAwareSink.wrap(new FlinkSink<>(current, Collections.emptyList(), 2));
+        Assertions.assertTrue(actual instanceof StatefulSink);
+        Assertions.assertFalse(actual instanceof WithPostCommitTopology);
+        Assertions.assertEquals(actualOperatorIds(expected), actualOperatorIds(actual));
+    }
+
+    private static MultiTableSink multiTable(SeaTunnelSink<?, ?, ?, ?> sink) {
+        return new MultiTableSink(
+                new MultiTableFactoryContext(
+                        ReadonlyConfig.fromMap(Collections.emptyMap()),
+                        RecoveryTopologyTest.class.getClassLoader(),
+                        Collections.singletonMap(TablePath.of("db.table"), sink)));
     }
 
     private Map<String, String> actualOperatorIds(Sink<SeaTunnelRow> sink) {
@@ -289,8 +489,7 @@ class RecoveryTopologyTest {
     }
 
     private void receive(
-            OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
-                    harness,
+            OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, ?> harness,
             String value,
             Long checkpoint,
             int subtask,
@@ -307,17 +506,24 @@ class RecoveryTopologyTest {
 
     private static final class RecordingSink
             implements SeaTunnelSink<SeaTunnelRow, String, String, String> {
+        private final String pluginName;
         private final boolean localCommitter;
         private final boolean aggregatedCommitter;
 
         private RecordingSink(boolean localCommitter, boolean aggregatedCommitter) {
+            this("Recording", localCommitter, aggregatedCommitter);
+        }
+
+        private RecordingSink(
+                String pluginName, boolean localCommitter, boolean aggregatedCommitter) {
+            this.pluginName = pluginName;
             this.localCommitter = localCommitter;
             this.aggregatedCommitter = aggregatedCommitter;
         }
 
         @Override
         public String getPluginName() {
-            return "Recording";
+            return pluginName;
         }
 
         @Override
@@ -372,13 +578,17 @@ class RecoveryTopologyTest {
         private static final List<String> live = new ArrayList<>();
         private static final List<String> recovered = new ArrayList<>();
         private static final Set<String> committed = new LinkedHashSet<>();
+        private static final List<String> commitHistory = new ArrayList<>();
         private static boolean fail;
+        private static boolean failRestore;
 
         static void reset() {
             live.clear();
             recovered.clear();
             committed.clear();
+            commitHistory.clear();
             fail = false;
+            failRestore = false;
         }
 
         @Override
@@ -392,10 +602,14 @@ class RecoveryTopologyTest {
                 if (fail) {
                     if (transactions.length > 1) {
                         committed.add(transactions[0]);
+                        commitHistory.add(transactions[0]);
                     }
                     return values;
                 }
-                committed.addAll(Arrays.asList(transactions));
+                for (String transaction : transactions) {
+                    committed.add(transaction);
+                    commitHistory.add(transaction);
+                }
             }
             return Collections.emptyList();
         }
@@ -403,7 +617,31 @@ class RecoveryTopologyTest {
         @Override
         public List<String> restoreCommit(List<String> values) {
             recovered.addAll(values);
-            values.forEach(value -> committed.addAll(Arrays.asList(value.split("\\|"))));
+            if (failRestore && values.size() > 1) {
+                for (String transaction : values.get(0).split("\\|")) {
+                    if (committed.add(transaction)) {
+                        commitHistory.add(transaction);
+                    }
+                }
+                return new ArrayList<>(values.subList(1, values.size()));
+            }
+            for (String value : values) {
+                String[] transactions = value.split("\\|");
+                boolean preparedSeen = false;
+                for (String transaction : transactions) {
+                    if (committed.contains(transaction)) {
+                        Assertions.assertFalse(
+                                preparedSeen, "Resolved transaction after a prepared transaction");
+                    } else {
+                        preparedSeen = true;
+                    }
+                }
+                for (String transaction : transactions) {
+                    if (committed.add(transaction)) {
+                        commitHistory.add(transaction);
+                    }
+                }
+            }
             return Collections.emptyList();
         }
 

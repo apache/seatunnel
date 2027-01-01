@@ -59,8 +59,8 @@ The following table lists the field data type mapping from MongoDB BSON type to 
 | ObjectId          | STRING              |
 | String            | STRING              |
 | Boolean           | BOOLEAN             |
-| Binary            | BINARY              |
-| Int32             | INTEGER             |
+| Binary            | BYTES               |
+| Int32             | INT                 |
 | Int64             | BIGINT              |
 | Double            | DOUBLE              |
 | Decimal128        | DECIMAL             |
@@ -68,6 +68,8 @@ The following table lists the field data type mapping from MongoDB BSON type to 
 | Timestamp         | Timestamp           |
 | Object            | ROW                 |
 | Array             | ARRAY               |
+
+When the schema maps a BSON `Double` to `INT` or `BIGINT`, the source truncates fractions toward zero. The read fails for `NaN`, infinity, or a truncated value outside the target range. For `BIGINT`, `-2^63` is valid and `2^63` is out of range.
 
 For specific types in MongoDB, the connector uses Extended JSON format and maps them to the
 SeaTunnel `STRING` type.
@@ -129,6 +131,14 @@ deadline (for example, DNS resolution is controlled by the JVM). Runtime setting
 >    split key should reference an indexed field for best performance.
 > 3. When `flat.sync-string = true`, the configured schema is ignored except for the single `STRING`
 >    field that receives the document.
+> 4. The split key may hold values of several BSON types, and may be missing or null in some
+>    documents. MongoDB compares a range bound only with values of its own type bracket (numbers,
+>    strings, ObjectIds, dates and so on), so the source builds the ranges of each type bracket of
+>    the sampled values separately, and one more split reads the documents whose split key is
+>    missing, null, NaN or of another type. That split can read many documents when most of them
+>    have no split key value. `match.query` applies to every split. A split key with a dot, such as
+>    `a.b`, names a field of an embedded document. The split key must not hold arrays: a range
+>    matches an array by each of its elements, so such a document can be read more than once.
 
 ## How to Create a MongoDB Data Synchronization Job
 

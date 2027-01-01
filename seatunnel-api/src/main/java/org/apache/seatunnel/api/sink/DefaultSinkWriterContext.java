@@ -27,21 +27,38 @@ public class DefaultSinkWriterContext implements SinkWriter.Context {
     private final int subtask;
     private final int numberOfParallelSubtasks;
     private final EventListener eventListener;
+    private final DirtyRecordCollector dirtyRecordCollector;
     private transient volatile boolean deferredTerminalWriteOutcomesEnabled;
 
     public DefaultSinkWriterContext(int subtask, int parallelism) {
-        this(subtask, parallelism, new DefaultEventProcessor());
+        this(subtask, parallelism, new DefaultEventProcessor(), NoOpDirtyRecordCollector.INSTANCE);
     }
 
     public DefaultSinkWriterContext(String jobId, int subtask, int parallelism) {
-        this(subtask, parallelism, new DefaultEventProcessor(jobId));
+        this(
+                subtask,
+                parallelism,
+                new DefaultEventProcessor(jobId),
+                NoOpDirtyRecordCollector.INSTANCE);
     }
 
     public DefaultSinkWriterContext(
             int subtask, int numberOfParallelSubtasks, EventListener eventListener) {
+        this(subtask, numberOfParallelSubtasks, eventListener, NoOpDirtyRecordCollector.INSTANCE);
+    }
+
+    public DefaultSinkWriterContext(
+            int subtask,
+            int numberOfParallelSubtasks,
+            EventListener eventListener,
+            DirtyRecordCollector dirtyRecordCollector) {
         this.subtask = subtask;
         this.numberOfParallelSubtasks = numberOfParallelSubtasks;
         this.eventListener = eventListener;
+        this.dirtyRecordCollector =
+                dirtyRecordCollector != null
+                        ? dirtyRecordCollector
+                        : NoOpDirtyRecordCollector.INSTANCE;
     }
 
     @Override
@@ -63,6 +80,11 @@ public class DefaultSinkWriterContext implements SinkWriter.Context {
     @Override
     public EventListener getEventListener() {
         return eventListener;
+    }
+
+    @Override
+    public DirtyRecordCollector getDirtyRecordCollector() {
+        return dirtyRecordCollector;
     }
 
     @Override
