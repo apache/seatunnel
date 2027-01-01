@@ -204,6 +204,114 @@ public class ConfigBuilderTest {
     }
 
     @Test
+    public void testConfigDesensitizationMasksCredentialsEmbeddedInUris() {
+        Map<String, Object> mongo = new LinkedHashMap<>();
+        mongo.put("plugin_name", "MongoDB");
+        mongo.put("uri", "mongodb://user:secret-password@127.0.0.1:27017/test_db?replicaSet=rs0");
+        Map<String, Object> activemq = new LinkedHashMap<>();
+        activemq.put("plugin_name", "ActiveMQ");
+        activemq.put("uri", "tcp://admin:admin@localhost:61616");
+        Map<String, Object> elasticsearch = new LinkedHashMap<>();
+        elasticsearch.put("plugin_name", "Elasticsearch");
+        elasticsearch.put(
+                "hosts",
+                Arrays.asList(
+                        "https://elastic:changeme@es1.example.com:9200",
+                        "https://es2.example.com:9200"));
+        Map<String, Object> http = new LinkedHashMap<>();
+        http.put("plugin_name", "Http");
+        http.put("url", "https://api.example.com/v1/items?user=alice@example.com");
+        http.put("hosts", "http://reader@proxy.example.com:8080,http://bob:pw@b.example.com:8080");
+        Map<String, Object> edgeCases = new LinkedHashMap<>();
+        edgeCases.put("raw_at_in_password", "mongodb+srv://user:p@ss@cluster.example.com/db");
+        edgeCases.put("ipv6", "http://admin:pw@[::1]:9200/_cluster/health");
+        edgeCases.put("query_only", "https://hooks.example.com?to=ops@example.com");
+        edgeCases.put("fragment_only", "https://docs.example.com#team@ops");
+        edgeCases.put("padded_jdbc", " jdbc:mysql://u:p@h:3306/db?password=x");
+
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("source", Arrays.asList(mongo, activemq, elasticsearch, http, edgeCases));
+
+        Map<String, Object> desensitized =
+                ConfigBuilder.configDesensitization(
+                        config, ConfigShadeUtils.getLogDesensitizationOptions(null));
+        List<?> sources = (List<?>) desensitized.get("source");
+
+        Assertions.assertEquals(
+                "mongodb://******@127.0.0.1:27017/test_db?replicaSet=rs0",
+                ((Map<?, ?>) sources.get(0)).get("uri"));
+        Assertions.assertEquals(
+                "tcp://******@localhost:61616", ((Map<?, ?>) sources.get(1)).get("uri"));
+        Assertions.assertEquals(
+                Arrays.asList(
+                        "https://******@es1.example.com:9200", "https://es2.example.com:9200"),
+                ((Map<?, ?>) sources.get(2)).get("hosts"));
+        // An '@' after the path or query is not user info.
+        Assertions.assertEquals(
+                "https://api.example.com/v1/items?user=alice@example.com",
+                ((Map<?, ?>) sources.get(3)).get("url"));
+        // A user name alone is masked too, and every URI in a host list is handled.
+        Assertions.assertEquals(
+                "http://******@proxy.example.com:8080,http://******@b.example.com:8080",
+                ((Map<?, ?>) sources.get(3)).get("hosts"));
+        Map<?, ?> edges = (Map<?, ?>) sources.get(4);
+        Assertions.assertEquals(
+                "mongodb+srv://******@cluster.example.com/db", edges.get("raw_at_in_password"));
+        Assertions.assertEquals("http://******@[::1]:9200/_cluster/health", edges.get("ipv6"));
+        Assertions.assertEquals(
+                "https://hooks.example.com?to=ops@example.com", edges.get("query_only"));
+        Assertions.assertEquals("https://docs.example.com#team@ops", edges.get("fragment_only"));
+        Assertions.assertEquals("******", edges.get("padded_jdbc"));
+        // The input is copied, not masked in place.
+        Assertions.assertEquals(
+                Arrays.asList(
+                        "https://elastic:changeme@es1.example.com:9200",
+                        "https://es2.example.com:9200"),
+                elasticsearch.get("hosts"));
+    }
+
+    @Test
+    public void testConfigDesensitizationMasksFieldEncryptKeyButNotDataKeys() {
+        Map<String, Object> fieldEncrypt = new LinkedHashMap<>();
+        fieldEncrypt.put("plugin_name", "FieldEncrypt");
+        fieldEncrypt.put("fields", Arrays.asList("card_number"));
+        fieldEncrypt.put("key", "0123456789abcdef");
+        Map<String, Object> nestedEncrypt = new LinkedHashMap<>();
+        nestedEncrypt.put("key", "fedcba9876543210");
+        Map<String, Object> tableTransform = new LinkedHashMap<>();
+        tableTransform.put("table_path", "db.orders");
+        tableTransform.putAll(nestedEncrypt);
+        Map<String, Object> multiTableEncrypt = new LinkedHashMap<>();
+        multiTableEncrypt.put("plugin_name", "FieldEncrypt");
+        multiTableEncrypt.put("table_transform", Arrays.asList(tableTransform));
+        Map<String, Object> redis = new LinkedHashMap<>();
+        redis.put("plugin_name", "Redis");
+        redis.put("key", "user:*");
+
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("source", Arrays.asList(redis));
+        config.put("transform", Arrays.asList(fieldEncrypt, multiTableEncrypt));
+
+        Map<String, Object> desensitized =
+                ConfigBuilder.configDesensitization(
+                        config, ConfigShadeUtils.getLogDesensitizationOptions(null));
+        List<?> transforms = (List<?>) desensitized.get("transform");
+        Map<?, ?> maskedTableTransform =
+                (Map<?, ?>)
+                        ((List<?>) ((Map<?, ?>) transforms.get(1)).get("table_transform")).get(0);
+
+        Assertions.assertEquals("******", ((Map<?, ?>) transforms.get(0)).get("key"));
+        Assertions.assertEquals(
+                Arrays.asList("card_number"), ((Map<?, ?>) transforms.get(0)).get("fields"));
+        Assertions.assertEquals("******", maskedTableTransform.get("key"));
+        Assertions.assertEquals("db.orders", maskedTableTransform.get("table_path"));
+        Assertions.assertEquals(
+                "user:*", ((Map<?, ?>) ((List<?>) desensitized.get("source")).get(0)).get("key"));
+        Assertions.assertFalse(
+                ConfigShadeUtils.getSensitiveOptions(null).contains("transform.key"));
+    }
+
+    @Test
     public void testConfigDesensitizationMasksKafkaJaasConfig() {
         Map<String, Object> jaasConfig = new LinkedHashMap<>();
         jaasConfig.put(

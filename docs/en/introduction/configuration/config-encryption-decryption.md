@@ -22,6 +22,12 @@ When SeaTunnel prints parsed configuration to logs, it also masks these options 
 configuration paths. The log masking matcher treats `.`, `_`, and `-` as equivalent separators, so
 for example `access.key`, `access_key`, and `access-key` can share the same masking rule.
 
+The log also masks credentials that are embedded in a value rather than set under a sensitive
+option: a JDBC URL is replaced as a whole, and the user information of any other URI is replaced, so
+`mongodb://user:password@host:27017/db` is printed as `mongodb://******@host:27017/db`. The
+`key` of the `FieldEncrypt` transform is masked in the log as well. These log-only rules do not
+change which options `shade.options` encrypts.
+
 Next, I'll show how to quickly use SeaTunnel's own `base64` encryption:
 
 1. Add new option `shade.identifier` and `shade.options` in env block of config file, `shade.identifier` indicate what the encryption method that you want to use, while `shade.options` specifies which parameters should be encrypted/decrypted. In this example, we should add `shade.identifier = base64` in config as the following shown:
