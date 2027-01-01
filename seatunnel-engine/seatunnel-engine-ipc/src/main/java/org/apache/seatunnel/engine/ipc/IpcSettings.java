@@ -37,7 +37,11 @@ public final class IpcSettings {
     public final int maxMessageBytes;
     /** Maximum number of frames per traffic class, including frames still being encoded. */
     public final int maxPending;
-    /** Byte allowance for normal outbound buffers, including the frame currently being written. */
+    /**
+     * Capacity of normal outbound buffers, including the frame currently being written. For a
+     * transferred slice each segment reserves its full backing array, even when only part is sent.
+     * The same accounting applies to the separate one-segment priority budget.
+     */
     public final int maxQueuedBytes;
 
     private final TrafficClass[] classes = new TrafficClass[256];
@@ -147,7 +151,8 @@ public final class IpcSettings {
 
         /**
          * Sets the normal outbound buffer budget. If omitted, the budget follows the message limit
-         * at build time. Priority traffic always has a separate one-segment allowance.
+         * at build time. A slice may fit the message limit but retain more than the budget allows.
+         * Priority traffic always has a separate one-segment allowance.
          *
          * @param maxQueuedBytes capacity for at least one maximum-sized normal payload
          * @return this builder

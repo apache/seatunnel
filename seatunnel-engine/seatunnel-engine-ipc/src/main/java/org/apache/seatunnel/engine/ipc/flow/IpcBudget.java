@@ -22,7 +22,8 @@ import java.util.concurrent.Semaphore;
 
 /**
  * Non-blocking admission for one traffic class. Each frame reserves a slot before encoding, even
- * for an empty payload. The encoder charges bytes as it grows the payload buffers.
+ * for an empty payload. The encoder charges allocated buffer capacity as it grows, or the full
+ * backing array capacity of a transferred payload at admission.
  *
  * <p>If encoding or enqueueing fails, the encoder releases the slot and any reserved bytes. Once
  * enqueued, the frame holds both until the writer flushes or discards it.
@@ -71,13 +72,18 @@ public final class IpcBudget {
          * @throws RejectedExecutionException if the class is out of capacity
          */
         public void grow(int amount) {
+            grow((long) amount);
+        }
+
+        /** A composite can retain more than Integer.MAX_VALUE bytes even when its length fits. */
+        public void grow(long amount) {
             if (reserved < 0) {
                 throw new IllegalStateException("IPC reservation already closed");
             }
-            if (!bytes.tryAcquire(amount)) {
+            if (amount > Integer.MAX_VALUE || !bytes.tryAcquire(Math.toIntExact(amount))) {
                 throw new RejectedExecutionException("IPC byte limit reached");
             }
-            reserved += amount;
+            reserved += (int) amount;
         }
 
         /** Returns both the accumulated buffer charge and the frame slot. */

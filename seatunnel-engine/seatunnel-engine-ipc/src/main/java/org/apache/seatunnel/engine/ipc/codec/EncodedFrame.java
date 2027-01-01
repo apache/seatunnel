@@ -58,8 +58,8 @@ public final class EncodedFrame {
             if (transferred.length() > limit) {
                 throw new IOException("IPC payload too large");
             }
-            // A shared or forwarded payload still consumes the entire queue budget per write.
-            reservation.grow(transferred.length());
+            // The queue holds the backing arrays until flush, but the peer sees only the slice.
+            reservation.grow(transferred.retainedBytes());
             buffer = null;
             header = new IpcFrameHeader(message.id, message.type, transferred.length());
             return;

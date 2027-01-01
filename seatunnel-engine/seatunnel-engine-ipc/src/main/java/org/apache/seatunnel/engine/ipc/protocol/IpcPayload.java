@@ -52,26 +52,25 @@ public final class IpcPayload implements OutboundFrame.PayloadWriter {
     // Exclusive logical ends. Regular decoder pages use arithmetic and need no index.
     private final int[] ends;
     private final int length;
+    private final long retainedBytes;
 
     private IpcPayload(byte[] bytes) {
         this.single = bytes;
         this.length = bytes.length;
+        this.retainedBytes = bytes.length;
         this.segments = null;
         this.offsets = null;
         this.ends = null;
     }
 
-    private IpcPayload(byte[][] segments, int[] offsets, int[] ends) {
+    private IpcPayload(byte[][] segments, int[] offsets, int[] ends, long retainedBytes) {
         this.single = null;
         this.segments = segments;
         this.offsets = offsets;
         this.ends = ends;
-        int last = segments.length - 1;
-        this.length =
-                ends == null
-                        ? Math.addExact(
-                                Math.multiplyExact(last, segments[0].length), segments[last].length)
-                        : ends[last];
+        this.retainedBytes = retainedBytes;
+        // Only complete, regularly sized pages can omit the logical index.
+        this.length = ends == null ? Math.toIntExact(retainedBytes) : ends[ends.length - 1];
     }
 
     /** Transfer a complete array without copying it. The array may be empty. */
@@ -103,7 +102,7 @@ public final class IpcPayload implements OutboundFrame.PayloadWriter {
             regular = arrays[i].length == width;
         }
         if (regular) {
-            return new IpcPayload(arrays, null, null);
+            return new IpcPayload(arrays, null, null, (long) last * width + tail);
         }
 
         // Compact empty segments while building the index for irregular arrays.
@@ -127,7 +126,7 @@ public final class IpcPayload implements OutboundFrame.PayloadWriter {
             arrays = Arrays.copyOf(arrays, count);
             ends = Arrays.copyOf(ends, count);
         }
-        return new IpcPayload(arrays, null, ends);
+        return new IpcPayload(arrays, null, ends, size);
     }
 
     /**
@@ -137,12 +136,14 @@ public final class IpcPayload implements OutboundFrame.PayloadWriter {
     public static IpcPayload compose(IpcPayload... parts) {
         int count = 0;
         int nonempty = 0;
+        long capacity = 0;
         boolean hasViews = false;
         IpcPayload only = EMPTY;
         for (IpcPayload part : parts) {
             if (part.length != 0) {
                 nonempty++;
                 count = Math.addExact(count, part.segmentCount());
+                capacity += part.retainedBytes;
                 hasViews |= part.offsets != null;
                 only = part;
             }
@@ -176,7 +177,7 @@ public final class IpcPayload implements OutboundFrame.PayloadWriter {
             }
             index += size;
         }
-        return hasViews ? new IpcPayload(arrays, offsets, ends) : fromArrays(arrays);
+        return hasViews ? new IpcPayload(arrays, offsets, ends, capacity) : fromArrays(arrays);
     }
 
     /**
@@ -204,23 +205,26 @@ public final class IpcPayload implements OutboundFrame.PayloadWriter {
         int[] offsets = new int[count];
         int[] ends = new int[count];
         int skip = offset - start(first);
-        int retained = 0;
+        int position = 0;
+        long capacity = 0;
         for (int i = 0; i < count; i++) {
             int index = first + i;
             byte[] bytes = array(index);
             int from = arrayOffset(index) + skip;
-            int size = Math.min(segmentLength(index) - skip, length - retained);
+            int size = Math.min(segmentLength(index) - skip, length - position);
             if (size < bytes.length - size) {
                 arrays[i] = Arrays.copyOfRange(bytes, from, from + size);
             } else {
                 arrays[i] = bytes;
                 offsets[i] = from;
             }
-            retained += size;
-            ends[i] = retained;
+            // A copied edge retains only its new array. A shared view pins the original array.
+            capacity += arrays[i].length;
+            position += size;
+            ends[i] = position;
             skip = 0;
         }
-        return new IpcPayload(arrays, offsets, ends);
+        return new IpcPayload(arrays, offsets, ends, capacity);
     }
 
     private int locate(int offset) {
@@ -254,9 +258,19 @@ public final class IpcPayload implements OutboundFrame.PayloadWriter {
         return ends == null ? array(index).length : ends[index] - start(index);
     }
 
-    /** Total logical byte count used for framing and queue admission. */
+    /** Logical bytes sent on the wire, used for framing and message size limits. */
     public int length() {
         return length;
+    }
+
+    /**
+     * Array capacity charged to the outbound queue per write. Each segment counts its entire
+     * backing array, even if another segment or frame shares it. This can reach twice the logical
+     * length and exceed the range of an int. Construction accounts for it once, so admission never
+     * has to walk the segments.
+     */
+    public long retainedBytes() {
+        return retainedBytes;
     }
 
     /** Number of local storage segments, independent of the channel's wire segment size. */
