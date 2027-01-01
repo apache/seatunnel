@@ -187,9 +187,12 @@ public class CalciteSQLEngine implements AutoCloseable {
     }
 
     private Object[] toCalciteRow(SeaTunnelRow row) {
+        String[] columns = inputRowType.getFieldNames();
         Object[] values = new Object[row.getArity()];
         for (int i = 0; i < row.getArity(); i++) {
-            values[i] = CalciteValueConverter.toCalcite(row.getField(i));
+            // A row can have more values than the schema has columns. SQL never reads those.
+            String column = i < columns.length ? columns[i] : null;
+            values[i] = CalciteValueConverter.toCalcite(row.getField(i), column);
         }
         return values;
     }

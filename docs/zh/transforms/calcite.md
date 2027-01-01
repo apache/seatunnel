@@ -484,7 +484,7 @@ transform {
 | 表名匹配 | SQL `FROM` 中的表名必须与 `plugin_input` 值完全一致 |
 | 仅标量 UDF | 仅支持标量函数，不支持表值函数和聚合 UDF |
 | 向量类型映射 | 向量类型内部映射为 VARBINARY。可使用内置向量 UDF（COSINE_DISTANCE、L1_DISTANCE 等）进行向量运算 |
-| ARRAY、MAP 和 ROW | 下标从 1 开始（`tags[1]`）。访问 ROW 的字段时需要写上表名（`source_table.addr.city`）。所有字段都为 NULL 的 ROW 会作为 NULL 返回。不支持包含 TIMESTAMP 字段的 ROW，也不支持从 ARRAY 或 MAP 中读取 TIMESTAMP |
+| ARRAY、MAP 和 ROW | 下标从 1 开始（`tags[1]`）。访问 ROW 的字段时需要写上表名（`source_table.addr.city`）。所有字段都为 NULL 的 ROW 会作为 NULL 返回。不支持包含 TIMESTAMP 字段的 ROW，也不支持从 ARRAY 或 MAP 中读取 TIMESTAMP。Calcite 只保留 TIME 的毫秒部分，如果 MAP 的 TIME 类型的键因此变得相同，SQL 读取该 MAP 时作业会失败。直接查询整个 MAP 列会保留所有条目 |
 
 :::tip CDC Schema 变更
 收到 `AlterTableEvent`（例如加列、删列）时，引擎会自动重建 SQL 执行计划并重新推导输出 Schema，无需手动干预。

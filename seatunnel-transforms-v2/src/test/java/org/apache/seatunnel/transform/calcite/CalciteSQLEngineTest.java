@@ -29,6 +29,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.api.table.type.VectorType;
+import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.VectorUtils;
 import org.apache.seatunnel.transform.calcite.engine.CalciteSQLEngine;
 import org.apache.seatunnel.transform.exception.TransformException;
@@ -3515,6 +3516,41 @@ class CalciteSQLEngineTest {
         Assertions.assertSame(values, evalNested("scores['k']", null, null, scores));
         Assertions.assertEquals(2, evalNested("scores['k'][2]", null, null, scores));
         Assertions.assertNull(evalNested("scores['other']", null, null, scores));
+    }
+
+    @Test
+    void testMapColumnWithTimeKeys() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "times"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE,
+                            new MapType<>(LocalTimeType.LOCAL_TIME_TYPE, BasicType.STRING_TYPE)
+                        });
+        Map<LocalTime, String> millis = new HashMap<>();
+        millis.put(LocalTime.parse("12:00:00.123"), "a");
+        millis.put(LocalTime.parse("12:00:00.124"), "b");
+        // Both keys are 12:00:00.123 in Calcite.
+        Map<LocalTime, String> micros = new HashMap<>();
+        micros.put(LocalTime.parse("12:00:00.123001"), "a");
+        micros.put(LocalTime.parse("12:00:00.123999"), "b");
+
+        try (CalciteSQLEngine engine = createAndInit("SELECT id, times FROM t", "t", rowType)) {
+            Assertions.assertSame(
+                    micros, exec(engine, new Object[] {1, micros}).get(0).getField(1));
+        }
+        try (CalciteSQLEngine engine =
+                createAndInit("SELECT id FROM t WHERE CARDINALITY(times) = 2", "t", rowType)) {
+            Assertions.assertEquals(1, exec(engine, new Object[] {1, millis}).size());
+            // A value without a column is ignored.
+            Assertions.assertEquals(1, exec(engine, new Object[] {1, millis, "extra"}).size());
+            TransformException e =
+                    Assertions.assertThrows(
+                            TransformException.class, () -> exec(engine, new Object[] {1, micros}));
+            Assertions.assertTrue(
+                    ExceptionUtils.getMessage(e).contains("Column 'times' has a MAP with keys"),
+                    ExceptionUtils.getMessage(e));
+        }
     }
 
     @Test

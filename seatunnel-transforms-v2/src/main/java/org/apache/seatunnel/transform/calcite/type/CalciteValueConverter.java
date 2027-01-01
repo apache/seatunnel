@@ -53,8 +53,10 @@ public final class CalciteValueConverter {
     /**
      * Converts a SeaTunnel runtime value into the representation Calcite expects when scanning a
      * row. {@code null} is returned as-is.
+     *
+     * @param column name of the input column, used in error messages
      */
-    public static Object toCalcite(Object value) {
+    public static Object toCalcite(Object value, String column) {
         if (value == null) {
             return null;
         }
@@ -83,16 +85,16 @@ public final class CalciteValueConverter {
             return new ByteString(bytes);
         }
         if (value instanceof Object[]) {
-            return new ArrayView((Object[]) value);
+            return new ArrayView((Object[]) value, column);
         }
         if (value instanceof Map) {
-            return new MapView((Map<?, ?>) value);
+            return new MapView((Map<?, ?>) value, column);
         }
         if (value instanceof SeaTunnelRow) {
             Object[] fields = ((SeaTunnelRow) value).getFields();
             Object[] converted = new Object[fields.length];
             for (int i = 0; i < fields.length; i++) {
-                converted[i] = toCalciteNested(fields[i]);
+                converted[i] = toCalciteNested(fields[i], column);
             }
             return converted;
         }
@@ -104,11 +106,11 @@ public final class CalciteValueConverter {
      * compute with a {@link Timestamp} either, and a value that is only passed through keeps its
      * full precision.
      */
-    private static Object toCalciteNested(Object value) {
+    private static Object toCalciteNested(Object value, String column) {
         if (value instanceof LocalDateTime || value instanceof OffsetDateTime) {
             return value;
         }
-        return toCalcite(value);
+        return toCalcite(value, column);
     }
 
     /**
@@ -274,14 +276,16 @@ public final class CalciteValueConverter {
     private static final class ArrayView extends AbstractList<Object> implements RandomAccess {
 
         private final Object[] source;
+        private final String column;
 
-        private ArrayView(Object[] source) {
+        private ArrayView(Object[] source, String column) {
             this.source = source;
+            this.column = column;
         }
 
         @Override
         public Object get(int index) {
-            return toCalciteNested(source[index]);
+            return toCalciteNested(source[index], column);
         }
 
         @Override
@@ -290,21 +294,36 @@ public final class CalciteValueConverter {
         }
     }
 
-    /** The same as {@link ArrayView} for a map. Its entries are converted on first use. */
+    /**
+     * The same as {@link ArrayView} for a map. Its entries are converted on first use. Calcite
+     * keeps only the milliseconds of a TIME, so different keys can become equal. That fails instead
+     * of dropping an entry.
+     */
     private static final class MapView extends AbstractMap<Object, Object> {
 
         private final Map<?, ?> source;
+        private final String column;
         private Map<Object, Object> converted;
 
-        private MapView(Map<?, ?> source) {
+        private MapView(Map<?, ?> source, String column) {
             this.source = source;
+            this.column = column;
         }
 
         private Map<Object, Object> converted() {
             if (converted == null) {
                 Map<Object, Object> entries = new LinkedHashMap<>();
                 source.forEach(
-                        (key, value) -> entries.put(toCalciteNested(key), toCalciteNested(value)));
+                        (key, value) -> {
+                            Object calciteKey = toCalciteNested(key, column);
+                            if (entries.containsKey(calciteKey)) {
+                                throw new IllegalArgumentException(
+                                        String.format(
+                                                "Column '%s' has a MAP with keys that Calcite cannot tell apart, one of them is '%s'. TIME keys are compared in milliseconds",
+                                                column, key));
+                            }
+                            entries.put(calciteKey, toCalciteNested(value, column));
+                        });
                 converted = entries;
             }
             return converted;

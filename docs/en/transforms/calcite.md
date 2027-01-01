@@ -486,7 +486,7 @@ Custom scalar functions can be added via the `CalciteUdf` SPI. For the full deve
 | Table name matching | The `FROM` table name in SQL must exactly match the `plugin_input` value |
 | Scalar UDFs only | Only scalar functions are supported. Table-valued functions and aggregate UDFs are not available |
 | Vector type mapping | Vector types are mapped to VARBINARY internally. Use built-in vector UDFs (COSINE_DISTANCE, L1_DISTANCE, etc.) for vector operations |
-| ARRAY, MAP and ROW | Indexes start at 1 (`tags[1]`). Write the table name before a ROW field (`source_table.addr.city`). A ROW whose fields are all NULL is returned as NULL. A ROW with a TIMESTAMP field is not supported, and a TIMESTAMP cannot be read from an ARRAY or MAP |
+| ARRAY, MAP and ROW | Indexes start at 1 (`tags[1]`). Write the table name before a ROW field (`source_table.addr.city`). A ROW whose fields are all NULL is returned as NULL. A ROW with a TIMESTAMP field is not supported, and a TIMESTAMP cannot be read from an ARRAY or MAP. Calcite keeps only the milliseconds of a TIME. If the TIME keys of a MAP become equal that way, the job fails when the SQL reads the MAP. Selecting the whole MAP column keeps all its entries |
 
 :::tip CDC schema changes
 When an `AlterTableEvent` is received (for example, add/drop columns), the engine automatically rebuilds the SQL plan and re-infers the output schema. No manual intervention is needed.
