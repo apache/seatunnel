@@ -88,5 +88,5 @@ SeaTunnel 是一个分布式数据集成平台，用统一的连接器模型处�
 - [场景教程](./recipes/overview.md)
 - [SeaTunnel 引擎（Zeta）安装部署](../engines/zeta/deployment.md)
 - [Kubernetes Application Mode](./application/overview.md)
-- [REST API 与 Web UI](../engines/zeta/rest-api-and-web-ui.md)
+- [REST API 与 Web UI](../engines/zeta/rest-api-and-web-ui.md)及[各版本 Web UI 能力](../faq.md#可以在-web-ui-创建作业吗)
 - [向远程 Zeta 集群提交作业](./submit-job-to-remote-zeta-cluster.md)

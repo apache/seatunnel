@@ -4,7 +4,7 @@ sidebar_position: 10
 
 # Connector FAQ
 
-This page is an index of frequently asked questions organized by connector category. Each entry links to the FAQ section inside the corresponding connector documentation page.
+This page covers common startup failures and links to FAQs for individual connectors.
 
 These FAQ sections are intended to be quick navigation, not a second source of truth. For exact
 option names, defaults, and full examples, always use the connector option table and linked
@@ -13,6 +13,22 @@ detailed sections on the connector page itself.
 For general SeaTunnel questions (engine setup, variable substitution, scheduling, etc.) see the [General FAQ](../faq.md).
 
 ---
+
+## Why do I get `API-06: Factory initialize failed`?
+
+This error reports a failure while SeaTunnel creates or prepares a connector. Read the
+`Caused by` chain in the submission output or in the engine log that handled the request.
+Choose the next check based on the nested error.
+
+| Nested error | What to check |
+| --- | --- |
+| Could not find a factory for the identifier | Compare the connector name in the submitted job with the available factory identifiers in the log. Verify that the connector package for your SeaTunnel version is installed where the job is parsed and run. |
+| `ClassNotFoundException`, `NoClassDefFoundError`, or `NoSuchMethodError` | Identify the class or method in the error. Check driver and dependency placement and versions on the affected nodes. The JDBC connector package and the database vendor's driver are separate JARs. |
+| A required option is missing or a value is invalid | Use the source or sink options for your exact connector and SeaTunnel version. Check the config that was actually submitted. |
+| Connection refused, authentication failed, or a TLS error | Check connectivity, permissions, and certificate trust from the process that tried to connect. |
+
+See [Diagnose Runtime Logs](../engines/zeta/log-analysis-with-ai.md) for an example exception chain
+and [Connector Isolated Dependency Loading](./connector-isolated-dependency.md) for dependency layout.
 
 ## CDC Connectors
 
