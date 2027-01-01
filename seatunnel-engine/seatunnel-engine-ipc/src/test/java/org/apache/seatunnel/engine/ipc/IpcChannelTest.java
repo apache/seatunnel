@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.ipc;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.channel.IpcDuplexHandler;
@@ -451,6 +452,131 @@ class IpcChannelTest {
             assertThrows(IOException.class, () -> channel.write(1));
             assertThrows(IllegalStateException.class, () -> channel.start(handlers -> {}));
             assertTrue(causes.isEmpty());
+        }
+    }
+
+    @Test
+    void ownerCanUnblockAWriterBeforeClosingThePipe() throws Exception {
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch notified = new CountDownLatch(1);
+        AtomicInteger closes = new AtomicInteger();
+        AtomicInteger notices = new AtomicInteger();
+        // Model Process.getOutputStream(): write holds the monitor needed by close and a
+        // thread interrupt cannot release it. Only the owner can terminate the stalled peer.
+        OutputStream pipe =
+                new OutputStream() {
+                    @Override
+                    public synchronized void write(int value) throws IOException {
+                        writing.countDown();
+                        while (notified.getCount() > 0) {
+                            try {
+                                if (!notified.await(5, TimeUnit.SECONDS)) {
+                                    throw new IOException("owner was not notified");
+                                }
+                            } catch (InterruptedException ignored) {
+                                // A native pipe write remains blocked.
+                            }
+                        }
+                        throw new IOException("peer terminated");
+                    }
+
+                    @Override
+                    public synchronized void close() {
+                        closes.incrementAndGet();
+                    }
+                };
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                IpcChannel channel =
+                        new IpcChannel(
+                                input,
+                                pipe,
+                                SETTINGS,
+                                cause -> {
+                                    notices.incrementAndGet();
+                                    notified.countDown();
+                                    assertEquals(0, closes.get());
+                                })) {
+            channel.start(pipeline -> {});
+            channel.write(new OutboundFrame(1, NORMAL, out -> {}));
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+            channel.close();
+            assertEquals(1, closes.get());
+            assertEquals(1, notices.get());
+        } finally {
+            notified.countDown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void inactiveSurvivesFailuresBeforeAndAfterForwarding(boolean forward) throws Exception {
+        List<Throwable> events = new ArrayList<>();
+        RuntimeException handlerFailure = new IllegalStateException("handler");
+        RuntimeException listenerFailure = new IllegalStateException("listener");
+        AtomicInteger closes = new AtomicInteger();
+        ByteArrayOutputStream output =
+                new ByteArrayOutputStream() {
+                    @Override
+                    public void close() {
+                        closes.incrementAndGet();
+                    }
+                };
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                IpcChannel channel =
+                        new IpcChannel(
+                                input,
+                                output,
+                                SETTINGS,
+                                cause -> {
+                                    events.add(cause);
+                                    throw listenerFailure;
+                                })) {
+            channel.start(
+                    pipeline ->
+                            pipeline.addLast(
+                                            new IpcChannelHandler() {
+                                                @Override
+                                                public void channelInactive(
+                                                        IpcChannelHandlerContext ctx,
+                                                        Throwable cause) {
+                                                    if (forward) {
+                                                        ctx.fireChannelInactive(cause);
+                                                    }
+                                                    throw handlerFailure;
+                                                }
+                                            })
+                                    .addLast(
+                                            new IpcChannelHandler() {
+                                                @Override
+                                                public void channelInactive(
+                                                        IpcChannelHandlerContext ctx,
+                                                        Throwable cause) {
+                                                    assertTrue(ctx.isInactive());
+                                                    assertThrows(
+                                                            IOException.class,
+                                                            () -> ctx.write("late"));
+                                                    events.add(cause);
+                                                    // Deliberately do not forward.
+                                                }
+                                            })
+                                    .addLast(
+                                            new IpcChannelHandler() {
+                                                @Override
+                                                public void channelInactive(
+                                                        IpcChannelHandlerContext ctx,
+                                                        Throwable cause) {
+                                                    events.add(cause);
+                                                }
+                                            }));
+            assertSame(listenerFailure, assertThrows(IllegalStateException.class, channel::close));
+            channel.close();
+            assertEquals(3, events.size());
+            assertSame(events.get(0), events.get(1));
+            assertSame(events.get(0), events.get(2));
+            assertSame(handlerFailure, events.get(0).getSuppressed()[0]);
+            assertEquals(1, closes.get());
         }
     }
 }

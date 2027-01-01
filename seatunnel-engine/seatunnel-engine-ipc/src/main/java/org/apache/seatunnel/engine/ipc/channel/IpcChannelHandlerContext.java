@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.ipc.channel;
 
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * One link per handler, shared by all messages on the channel. Continuations always start at the
@@ -28,6 +29,7 @@ public final class IpcChannelHandlerContext {
     private final IpcChannelPipeline pipeline;
     private final IpcChannelHandlerContext previous;
     private IpcChannelHandlerContext next;
+    private final AtomicBoolean notified = new AtomicBoolean();
 
     /** Head sentinel. Only real handlers participate in event delivery. */
     IpcChannelHandlerContext(IpcChannelPipeline pipeline) {
@@ -93,6 +95,9 @@ public final class IpcChannelHandlerContext {
     }
 
     <T> void writeFromHere(T message) throws Exception {
+        if (isInactive()) {
+            throw new IOException("IPC channel is not active");
+        }
         for (IpcChannelHandlerContext link = this; link != null; link = link.previous) {
             if (link.handler instanceof IpcOutboundHandler<?>) {
                 IpcOutboundHandler<?> sender = (IpcOutboundHandler<?>) link.handler;
@@ -126,8 +131,19 @@ public final class IpcChannelHandlerContext {
      * @param cause first terminal event observed by this connection
      */
     public void fireChannelInactive(Throwable cause) {
-        if (next != null) {
+        if (next == null || !next.notified.compareAndSet(false, true)) {
+            return;
+        }
+        try {
             next.handler.channelInactive(next, cause);
+        } catch (RuntimeException failure) {
+            if (failure != cause) {
+                cause.addSuppressed(failure);
+            }
+        } finally {
+            // A handler may omit forwarding, fail before forwarding, or forward and then fail.
+            // Each context claims delivery before entering user code, including on re-entry.
+            next.fireChannelInactive(cause);
         }
     }
 

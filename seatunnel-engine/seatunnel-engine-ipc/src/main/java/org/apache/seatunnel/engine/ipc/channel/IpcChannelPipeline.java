@@ -125,15 +125,18 @@ public final class IpcChannelPipeline {
         head.fireChannelActive();
     }
 
+    /** Reject buffered input and replies from in-flight handlers before notifying the owner. */
+    public void stopAdmission() {
+        inactive = true;
+    }
+
     /**
      * Propagates the first close cause so handlers can release their connection-local state.
      *
      * @param cause original reason for shutdown
      */
     public void fireChannelInactive(Throwable cause) {
-        // An inbound handler can close its own connection. Publish the terminal event to every
-        // context before any handler releases its state or returns to a suspended read.
-        inactive = true;
+        stopAdmission();
         head.fireChannelInactive(cause);
     }
 }

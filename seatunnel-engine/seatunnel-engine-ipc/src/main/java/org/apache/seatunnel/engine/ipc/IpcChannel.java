@@ -51,7 +51,9 @@ public final class IpcChannel implements AutoCloseable {
     private boolean started;
 
     /**
-     * Takes ownership of an established connection. Closing either stream must unblock its I/O.
+     * Takes ownership of an established connection. On disconnect the owner is notified before
+     * either stream is closed so it can unblock I/O, for example by terminating a stalled peer. The
+     * callback must not wait for physical stream closure.
      *
      * @param input bytes from the peer
      * @param output bytes to the peer
@@ -130,13 +132,21 @@ public final class IpcChannel implements AutoCloseable {
             closed = true;
             current = pipeline;
         }
+        if (current != null) {
+            current.stopAdmission();
+        }
+        transport.stop();
+        // Closing a process pipe can wait for a writer that only the owner can unblock.
         try {
-            transport.close(cause);
-            if (current != null) {
-                current.fireChannelInactive(cause);
-            }
-        } finally {
             disconnected.accept(cause);
+        } finally {
+            try {
+                if (current != null) {
+                    current.fireChannelInactive(cause);
+                }
+            } finally {
+                transport.close(cause);
+            }
         }
     }
 

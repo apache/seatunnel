@@ -84,19 +84,27 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame> {
         writer.enqueue(frame);
     }
 
-    /**
-     * Stops queue admission first, then wakes both sides of the transport. Close failures are
-     * attached to the original cause so they cannot hide the event that broke the connection.
-     *
-     * @param cause first close cause selected by the channel
-     */
-    public void close(Throwable cause) {
+    /** Stop accepting frames and wake both loops without waiting for either stream. */
+    public void stop() {
         closed = true;
         writer.close();
         interrupt(readerThread);
         interrupt(writerThread);
-        close(input, cause);
-        close(output, cause);
+    }
+
+    /**
+     * Close the physical streams after logical disconnection. A pipe can block in flush until the
+     * owner terminates its peer. Preserve the first cause if either close fails.
+     */
+    public void close(Throwable cause) {
+        if (!closed) {
+            stop();
+        }
+        try {
+            close(input, cause);
+        } finally {
+            close(output, cause);
+        }
     }
 
     private static void close(Closeable stream, Throwable cause) {
