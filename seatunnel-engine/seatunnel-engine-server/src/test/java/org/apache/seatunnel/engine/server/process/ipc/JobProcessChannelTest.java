@@ -21,6 +21,8 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -1746,6 +1748,65 @@ class JobProcessChannelTest {
             assertFalse(disconnected.get());
         } finally {
             releaseOrdinary.countDown();
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void checkpointNotificationCallbacksSkipFixedIpcTimeout() throws Exception {
+        long shortTimeoutMs = 150L;
+        try (var toChildIn = new PipedInputStream(16 * 1024);
+                var toChildOut = new PipedOutputStream(toChildIn);
+                var toParentIn = new PipedInputStream(16 * 1024);
+                var toParentOut = new PipedOutputStream(toParentIn);
+                var parent =
+                        new JobProcessChannel(
+                                serializer,
+                                () -> toParentIn,
+                                toChildOut,
+                                ignored -> {},
+                                shortTimeoutMs);
+                var child =
+                        new JobProcessChannel(
+                                serializer,
+                                () -> toChildIn,
+                                toParentOut,
+                                ignored -> {},
+                                shortTimeoutMs)) {
+            parent.start((command, data) -> null);
+            child.start(
+                    (command, data) -> {
+                        if (JobProcessChannel.CHECKPOINT_CALLBACK.equals(command)) {
+                            data.readObject();
+                            data.readObject();
+                            Thread.sleep(350L);
+                            return "committed";
+                        }
+                        Thread.sleep(350L);
+                        return "slow";
+                    });
+
+            TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0);
+            Address caller = new Address("127.0.0.1", 5801);
+            assertEquals(
+                    "committed",
+                    parent.request(
+                                    JobProcessChannel.CHECKPOINT_CALLBACK,
+                                    new CheckpointFinishedOperation(location, 1L, true),
+                                    caller)
+                            .get(5, TimeUnit.SECONDS));
+            assertEquals(
+                    "committed",
+                    parent.request(
+                                    JobProcessChannel.CHECKPOINT_CALLBACK,
+                                    new CheckpointEndOperation(location, 1L, true),
+                                    caller)
+                            .get(5, TimeUnit.SECONDS));
+            ExecutionException timedOut =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> parent.request("invoke", "slow").get(5, TimeUnit.SECONDS));
+            assertTrue(timedOut.getCause() instanceof TimeoutException);
         }
     }
 }

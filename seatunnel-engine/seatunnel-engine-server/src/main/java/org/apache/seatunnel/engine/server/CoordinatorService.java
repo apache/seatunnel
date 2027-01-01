@@ -2038,7 +2038,7 @@ public class CoordinatorService {
                 Object status = runningJobStateIMap.get(id);
                 if (status == null) {
                     recoverMissingStatus(id, registration);
-                    retireFailedRestore();
+                    retireFailedSubmission();
                     return true;
                 }
                 if (status == JobStatus.CREATED
@@ -2057,24 +2057,22 @@ public class CoordinatorService {
         }
 
         /**
-         * Only the submitting master knows that init returned with an error. A restore DAG skips
-         * cluster SaveMode, so its partial plan can be removed after recording the failure. Keep
-         * the registration on takeover or when SaveMode may have run.
+         * Only the submitting master knows that init returned with an error. Once failure is
+         * recorded, clear the registration so the caller can fix external setup (for example a
+         * SaveMode target) and resubmit with the same job ID, while takeover still refuses to
+         * replay an unconfirmed run after a master crash.
          */
-        private void retireFailedRestore() {
-            JobImmutableInformation job =
-                    deserializeJobImmutableInformation(registration.getJobImmutableInformation());
-            if (!job.isRestoreJob()) {
+        private void retireFailedSubmission() {
+            if (!ownsRecovery(owner, id, registration) || runningJobStateIMap.containsKey(id)) {
                 return;
             }
-            LogicalDag dag = nodeEngine.getSerializationService().toObject(job.getLogicalDag());
-            if (!dag.isStartWithSavePoint() || !ownsRecovery(owner, id, registration)) {
+            if (pendingJobCleanupIMap == null) {
+                runningJobInfoIMap.remove(id, registration);
                 return;
             }
             JobCleanupRecord cleanup =
                     createTerminalZombieCleanupRecord(id, registration, JobStatus.FAILED);
-            if (!runningJobStateIMap.containsKey(id)
-                    && pendingJobCleanupIMap.putIfAbsent(id, cleanup) == null) {
+            if (pendingJobCleanupIMap.putIfAbsent(id, cleanup) == null) {
                 retireJobRegistration(id, cleanup);
             }
         }

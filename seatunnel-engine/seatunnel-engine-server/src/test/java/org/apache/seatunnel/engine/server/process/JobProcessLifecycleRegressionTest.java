@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -60,6 +61,7 @@ import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.SlotAllocation;
@@ -68,6 +70,7 @@ import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionLease;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -75,9 +78,11 @@ import org.apache.seatunnel.engine.server.execution.TaskServices;
 import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord.Target;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.process.ipc.JobProcessChannel;
 import org.apache.seatunnel.engine.server.process.launcher.JobProcessDirectory;
+import org.apache.seatunnel.engine.server.process.launcher.JobProcessLauncher;
 import org.apache.seatunnel.engine.server.process.resource.JobProcessCgroup;
 import org.apache.seatunnel.engine.server.process.resource.WorkerLoadProtection;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -92,6 +97,7 @@ import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.context.SeaTunnelSplitEnumeratorContext;
 import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
+import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOperation;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
@@ -3867,5 +3873,109 @@ class JobProcessLifecycleRegressionTest extends AbstractSeaTunnelServerTest {
             await().atMost(10, TimeUnit.SECONDS).until(() -> manager.reserve(job + 1, "next"));
             manager.releaseSlot(job + 1, null, "next");
         }
+    }
+
+    @Test
+    void launcherForwardsModuleOpensAndCustomSystemPropertiesOnly() {
+        List<String> input =
+                List.of(
+                        "-Xms2g",
+                        "-Xmx4g",
+                        "-XX:+UseG1GC",
+                        "-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=5005",
+                        "-javaagent:/tmp/agent.jar",
+                        "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                        "--add-opens",
+                        "java.security.jgss/sun.security.krb5=ALL-UNNAMED",
+                        "--add-exports=java.base/sun.nio.ch=ALL-UNNAMED",
+                        "--add-reads",
+                        "java.base=ALL-UNNAMED",
+                        "-Dseatunnel.transform.python.enabled=true",
+                        "-Djava.security.krb5.conf=/etc/krb5.conf",
+                        "-Dcom.sun.management.jmxremote",
+                        "-Dcom.sun.management.jmxremote.port=9999",
+                        "-Dseatunnel.logs.file_name=seatunnel-engine-server",
+                        "-Dseatunnel.job.process.session=old-session",
+                        "-Dseatunnel.logs.path=/var/log/seatunnel",
+                        "-D=ignored",
+                        "-D");
+
+        assertEquals(
+                List.of(
+                        "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                        "--add-opens",
+                        "java.security.jgss/sun.security.krb5=ALL-UNNAMED",
+                        "--add-exports=java.base/sun.nio.ch=ALL-UNNAMED",
+                        "--add-reads",
+                        "java.base=ALL-UNNAMED",
+                        "-Dseatunnel.transform.python.enabled=true",
+                        "-Djava.security.krb5.conf=/etc/krb5.conf"),
+                JobProcessLauncher.inheritedJvmArgs(input));
+    }
+
+    @Test
+    void checkpointNotificationWrapsPluginExceptionsInEngineException() throws Exception {
+        TaskGroupLocation groupLocation = new TaskGroupLocation(99L, 1, 1L);
+        TaskLocation taskLocation = new TaskLocation(groupLocation, 7L, 0);
+        long taskId = taskLocation.getTaskID();
+        Task task = Mockito.mock(Task.class);
+        Mockito.doThrow(new IllegalStateException("plugin commit boom"))
+                .when(task)
+                .notifyCheckpointComplete(5L);
+        Mockito.doThrow(new IllegalStateException("plugin end boom"))
+                .when(task)
+                .notifyCheckpointEnd(5L);
+
+        org.apache.seatunnel.engine.server.execution.TaskGroup group =
+                Mockito.mock(org.apache.seatunnel.engine.server.execution.TaskGroup.class);
+        Mockito.when(group.getTask(taskId)).thenReturn(task);
+        TaskGroupContext context = Mockito.mock(TaskGroupContext.class);
+        Mockito.when(context.getTaskGroup()).thenReturn(group);
+        Mockito.when(context.getClassLoader(taskId))
+                .thenReturn(Thread.currentThread().getContextClassLoader());
+
+        TaskExecutionService taskExecutionService = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(taskExecutionService.getExecutionContext(groupLocation)).thenReturn(context);
+        TaskServices services = Mockito.mock(TaskServices.class);
+        Mockito.when(services.getTaskExecutionService()).thenReturn(taskExecutionService);
+
+        CheckpointFinishedOperation finished =
+                new CheckpointFinishedOperation(taskLocation, 5L, true);
+        finished.setService(services);
+        SeaTunnelEngineException finishedFailure =
+                assertThrows(SeaTunnelEngineException.class, finished::runInternal);
+        assertTrue(finishedFailure.getMessage().contains("plugin commit boom"));
+
+        CheckpointEndOperation end = new CheckpointEndOperation(taskLocation, 5L, true);
+        end.setService(services);
+        SeaTunnelEngineException endFailure =
+                assertThrows(SeaTunnelEngineException.class, end::runInternal);
+        assertTrue(endFailure.getMessage().contains("plugin end boom"));
+
+        Mockito.when(taskExecutionService.getExecutionContext(groupLocation))
+                .thenThrow(new TaskGroupContextNotFoundException("missing group"));
+        assertThrows(TaskGroupContextNotFoundException.class, finished::runInternal);
+    }
+
+    @Test
+    void cleanTaskGroupContextTreatsMissingOrReplacedWorkerAsCleaned() throws Exception {
+        com.hazelcast.spi.impl.NodeEngine node =
+                Mockito.mock(com.hazelcast.spi.impl.NodeEngine.class);
+        com.hazelcast.internal.cluster.ClusterService cluster =
+                Mockito.mock(com.hazelcast.internal.cluster.ClusterService.class);
+        Mockito.when(node.getClusterService()).thenReturn(cluster);
+        Address worker = new Address("127.0.0.1", 5809);
+        java.util.UUID oldUuid = java.util.UUID.randomUUID();
+        Target target = new Target(new TaskGroupLocation(101L, 1, 1L), 1L, worker, oldUuid + "/1");
+
+        Mockito.when(cluster.getMember(worker)).thenReturn(null);
+        assertTrue(CleanTaskGroupContextOperation.send(node, target));
+
+        com.hazelcast.cluster.impl.MemberImpl replacement =
+                Mockito.mock(com.hazelcast.cluster.impl.MemberImpl.class);
+        Mockito.when(replacement.getUuid()).thenReturn(java.util.UUID.randomUUID());
+        Mockito.when(cluster.getMember(worker)).thenReturn(replacement);
+        assertTrue(CleanTaskGroupContextOperation.send(node, target));
+        Mockito.verify(node, Mockito.never()).getOperationService();
     }
 }

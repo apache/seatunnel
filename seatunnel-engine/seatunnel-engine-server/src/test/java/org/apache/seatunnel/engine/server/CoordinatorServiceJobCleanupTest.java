@@ -780,6 +780,42 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    void failedFreshSubmissionInitReleasesJobIdForResubmission() throws Exception {
+        CoordinatorService coordinator = server.getCoordinatorService();
+        long id = System.currentTimeMillis();
+        Data data = createJobData(id, false, "stream_fake_to_console.conf");
+        IMap<Long, JobInfo> registrations =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> states =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Object, Object> flaky = Mockito.spy(states);
+        // Simulate an init failure (for example SaveMode target unavailable) before CREATED is
+        // written to runningJobStateIMap.
+        doThrow(new RuntimeException("save mode target unreachable"))
+                .doCallRealMethod()
+                .when(flaky)
+                .get(id);
+        try {
+            ReflectionUtils.setField(coordinator, "runningJobStateIMap", flaky);
+            CompletionException failure =
+                    Assertions.assertThrows(
+                            CompletionException.class,
+                            () -> coordinator.submitJob(id, data, false).join());
+            Assertions.assertTrue(
+                    failure.getCause().getMessage().contains("save mode target unreachable"));
+            Assertions.assertEquals(JobStatus.FAILED, coordinator.getJobStatus(id));
+            Assertions.assertFalse(registrations.containsKey(id));
+
+            // After the external issue is fixed, resubmitting with the same job ID must succeed.
+            coordinator.submitJob(id, data, false).get(15, TimeUnit.SECONDS);
+            Assertions.assertNotNull(coordinator.getJobMaster(id));
+        } finally {
+            ReflectionUtils.setField(coordinator, "runningJobStateIMap", states);
+            coordinator.cancelJob(id).get(15, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void failedQueueInsertionAfterInitializationCannotResurrectOnTakeover() throws Exception {
         verifySubmissionFailure(false, false);
     }

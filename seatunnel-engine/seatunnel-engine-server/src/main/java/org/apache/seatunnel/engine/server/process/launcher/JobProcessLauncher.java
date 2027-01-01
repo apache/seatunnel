@@ -32,9 +32,11 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.management.ManagementFactory;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
@@ -291,34 +293,94 @@ public final class JobProcessLauncher {
         return false;
     }
 
+    private static final List<String> REQUIRED_PROPERTIES =
+            List.of(
+                    "file.encoding",
+                    "seatunnel.config",
+                    "SEATUNNEL_HOME",
+                    "seatunnel.home",
+                    "log4j2.configurationFile",
+                    "seatunnel.logs.path");
+
     private ProcessBuilder command(int heapMb, int port, long haltMillis) {
-        ProcessBuilder builder =
-                new ProcessBuilder(
-                        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                        "-Xmx" + heapMb + "m",
-                        "-XX:+ExitOnOutOfMemoryError",
-                        JobProcessDirectory.SESSION + session,
-                        "-Dseatunnel.logs.file_name=worker-process-" + port + "-" + jobId,
-                        "-cp",
-                        System.getProperty(
-                                "surefire.real.class.path", System.getProperty("java.class.path")),
-                        JobProcessRunner.class.getName(),
-                        Long.toString(jobId),
-                        Long.toString(haltMillis));
-        for (String key :
-                List.of(
-                        "file.encoding",
-                        "seatunnel.config",
-                        "SEATUNNEL_HOME",
-                        "seatunnel.home",
-                        "log4j2.configurationFile",
-                        "seatunnel.logs.path")) {
-            if (System.getProperty(key) != null) {
-                builder.command().add(1, "-D" + key + "=" + System.getProperty(key));
+        List<String> args = new ArrayList<>();
+        args.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+        args.addAll(inheritedJvmArgs(ManagementFactory.getRuntimeMXBean().getInputArguments()));
+        for (String key : REQUIRED_PROPERTIES) {
+            String value = System.getProperty(key);
+            if (value != null) {
+                args.add("-D" + key + "=" + value);
             }
         }
+        args.add("-Xmx" + heapMb + "m");
+        args.add("-XX:+ExitOnOutOfMemoryError");
+        args.add(JobProcessDirectory.SESSION + session);
+        args.add("-Dseatunnel.logs.file_name=worker-process-" + port + "-" + jobId);
+        args.add("-cp");
+        args.add(
+                System.getProperty(
+                        "surefire.real.class.path", System.getProperty("java.class.path")));
+        args.add(JobProcessRunner.class.getName());
+        args.add(Long.toString(jobId));
+        args.add(Long.toString(haltMillis));
+        ProcessBuilder builder = new ProcessBuilder(args);
         builder.redirectError(ProcessBuilder.Redirect.INHERIT);
         return builder;
+    }
+
+    public static List<String> inheritedJvmArgs(List<String> inputArguments) {
+        List<String> forwarded = new ArrayList<>();
+        for (int i = 0; i < inputArguments.size(); i++) {
+            String arg = inputArguments.get(i);
+            if (arg == null || arg.isEmpty()) {
+                continue;
+            }
+            if (isTwoTokenModuleOption(arg)) {
+                if (i + 1 < inputArguments.size()) {
+                    forwarded.add(arg);
+                    forwarded.add(inputArguments.get(++i));
+                }
+                continue;
+            }
+            if (isSingleTokenModuleOption(arg)) {
+                forwarded.add(arg);
+                continue;
+            }
+            if (arg.startsWith("-D") && shouldForwardSystemProperty(arg)) {
+                forwarded.add(arg);
+            }
+        }
+        return forwarded;
+    }
+
+    private static boolean isTwoTokenModuleOption(String arg) {
+        return "--add-opens".equals(arg)
+                || "--add-exports".equals(arg)
+                || "--add-reads".equals(arg);
+    }
+
+    private static boolean isSingleTokenModuleOption(String arg) {
+        return arg.startsWith("--add-opens=")
+                || arg.startsWith("--add-exports=")
+                || arg.startsWith("--add-reads=");
+    }
+
+    private static boolean shouldForwardSystemProperty(String arg) {
+        int eq = arg.indexOf('=');
+        String key = eq >= 0 ? arg.substring(2, eq) : arg.substring(2);
+        if (key.isEmpty()) {
+            return false;
+        }
+        return !"seatunnel.job.process.session".equals(key)
+                && !"seatunnel.logs.file_name".equals(key)
+                && !"java.class.path".equals(key)
+                && !"surefire.real.class.path".equals(key)
+                && !"surefire.test.class.path".equals(key)
+                && !"basedir".equals(key)
+                && !"localRepository".equals(key)
+                && !"com.sun.management.jmxremote".equals(key)
+                && !key.startsWith("com.sun.management.jmxremote.")
+                && !REQUIRED_PROPERTIES.contains(key);
     }
 
     @FunctionalInterface

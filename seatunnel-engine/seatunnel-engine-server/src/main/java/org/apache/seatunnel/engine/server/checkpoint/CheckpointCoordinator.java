@@ -1305,7 +1305,7 @@ public class CheckpointCoordinator {
                                 },
                                 executorService);
             }
-            if (coordinatorConfig.isCheckpointEnable() || waiting != null) {
+            if (coordinatorConfig.isCheckpointEnable()) {
                 armTimeout(attempt, pending);
             }
         } catch (Exception failure) {

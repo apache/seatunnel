@@ -17,7 +17,9 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
+import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -78,6 +80,10 @@ abstract class CheckpointNotificationOperation extends TaskOperation {
         try (TemporaryClassLoaderContext ignored =
                 TemporaryClassLoaderContext.of(group.getClassLoader(taskId))) {
             notifyTask(group.getTaskGroup().getTask(taskId));
+        } catch (SeaTunnelEngineException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new SeaTunnelEngineException(ExceptionUtils.getMessage(e));
         }
     }
 

@@ -2065,6 +2065,75 @@ public class CheckpointCoordinatorTest
                 delivered,
                 scenario + ": every checkpointed subtask state must be restored exactly once");
     }
+
+    @Test
+    void testCompletedPointSkipsTimeoutWhenCheckpointDisabled() {
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        try {
+            TaskLocation task = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 0);
+            Set<TaskLocation> tasks = Collections.singleton(task);
+            CheckpointConfig checkpointConfig = new CheckpointConfig();
+            checkpointConfig.setStorage(new CheckpointStorageConfig());
+            checkpointConfig.setCheckpointEnable(false);
+            checkpointConfig.setCheckpointTimeout(100L);
+
+            CheckpointPlan plan =
+                    CheckpointPlan.builder()
+                            .pipelineId(1)
+                            .pipelineSubtasks(tasks)
+                            .startingSubtasks(tasks)
+                            .build();
+            CheckpointManager mockManager = Mockito.mock(CheckpointManager.class);
+            Mockito.when(mockManager.sendOperationToMemberNode(Mockito.any()))
+                    .thenReturn(Mockito.mock(InvocationFuture.class));
+            CheckpointCoordinator coordinator =
+                    new CheckpointCoordinator(
+                            mockManager,
+                            Mockito.mock(CheckpointStorage.class),
+                            checkpointConfig,
+                            1L,
+                            plan,
+                            Mockito.mock(CheckpointIDCounter.class),
+                            null,
+                            executorService,
+                            Mockito.mock(IMap.class),
+                            false,
+                            null);
+            FinalCheckpointHandover handover = Mockito.mock(FinalCheckpointHandover.class);
+            Mockito.when(handover.current())
+                    .thenReturn(Mockito.mock(FinalCheckpointHandover.Entry.class));
+            ReflectionUtils.setField(coordinator, "handover", handover);
+
+            CompletableFuture<CheckpointCoordinatorState> attempt =
+                    (CompletableFuture<CheckpointCoordinatorState>)
+                            ReflectionUtils.getField(coordinator, "checkpointCoordinatorFuture")
+                                    .orElseThrow(IllegalStateException::new);
+            @SuppressWarnings("unchecked")
+            Map<Long, PendingCheckpoint> pendingCheckpoints =
+                    (Map<Long, PendingCheckpoint>)
+                            ReflectionUtils.getField(coordinator, "pendingCheckpoints")
+                                    .orElseThrow(IllegalStateException::new);
+
+            PendingCheckpoint pending =
+                    new PendingCheckpoint(
+                            1L,
+                            1,
+                            1L,
+                            System.currentTimeMillis(),
+                            CheckpointType.COMPLETED_POINT_TYPE,
+                            new HashSet<>(Collections.singleton(task.getTaskID())),
+                            new HashMap<>(),
+                            new HashMap<>());
+            pendingCheckpoints.put(1L, pending);
+
+            ReflectionUtils.invoke(coordinator, "triggerRegisteredCheckpoint", attempt, pending);
+            Assertions.assertNull(
+                    pending.checkpointTimeOutFuture,
+                    "Batch jobs with checkpointing disabled must not arm checkpoint.timeout on the final flush barrier");
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
 }
 
 class TestCheckpointManager extends CheckpointManager {

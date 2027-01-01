@@ -20,6 +20,8 @@ package org.apache.seatunnel.engine.server.process.ipc;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.function.SupplierWithException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
 import org.apache.seatunnel.engine.server.exception.JobProcessBusyException;
 import org.apache.seatunnel.engine.server.process.ipc.PendingRequests.Request;
 import org.apache.seatunnel.engine.server.process.ipc.PendingRequests.TrafficClass;
@@ -211,11 +213,22 @@ public final class JobProcessChannel implements AutoCloseable {
         } else if (request.trafficClass == TrafficClass.TERMINAL) {
             // Start before serialization can wait for a large reply to drain.
             request.watchDrain(terminalTimeoutMillis, this::fail);
+        } else if (isCheckpointNotification(command, args)) {
+            // Sink commit callbacks can legitimately run longer than the fixed IPC request
+            // timeout; rely on child exit, disconnect, lease loss, or master cancellation.
         } else {
             request.expireAfter(timeoutMillis, dispatcher.replies(command), this::fail);
         }
         sendRequest(request, args);
         return (CompletableFuture<T>) (CompletableFuture<?>) request.result;
+    }
+
+    private static boolean isCheckpointNotification(String command, Object[] args) {
+        return CHECKPOINT_CALLBACK.equals(command)
+                && args != null
+                && args.length > 0
+                && (args[0] instanceof CheckpointFinishedOperation
+                        || args[0] instanceof CheckpointEndOperation);
     }
 
     /**

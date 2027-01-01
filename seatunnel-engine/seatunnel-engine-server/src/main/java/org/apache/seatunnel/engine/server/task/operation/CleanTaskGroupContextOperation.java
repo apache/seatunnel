@@ -48,11 +48,15 @@ public class CleanTaskGroupContextOperation extends TracingOperation
         this.taskGroupLocation = taskGroupLocation;
     }
 
-    /** Initial delivery and retries must address exactly the same execution. */
+    /**
+     * Initial delivery and retries must address exactly the same execution. A missing or replaced
+     * member can no longer host the original in-memory context, so treat it as already cleaned to
+     * avoid retrying pending pipeline cleanup indefinitely.
+     */
     public static boolean send(NodeEngine node, Target target) throws Exception {
         var member = node.getClusterService().getMember(target.getWorker());
         if (member == null || !SlotProfile.issuedBy(target.getSequence(), member.getUuid())) {
-            return false;
+            return true;
         }
         NodeEngineUtil.sendOperationToMemberNode(
                         node,
