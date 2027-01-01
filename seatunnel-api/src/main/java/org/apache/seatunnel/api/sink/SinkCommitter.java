@@ -35,6 +35,11 @@ public interface SinkCommitter<CommitInfoT> extends Serializable {
     /**
      * Commit message to third party data receiver, The method need to achieve idempotency.
      *
+     * <p>The same commit info can be passed again: on the Zeta engine a task restored from a
+     * checkpoint commits the commit info of that checkpoint again, because it cannot know whether
+     * the commit was made before the failure. A commit info that is already committed must be
+     * accepted without writing its data a second time.
+     *
      * @param commitInfos The list of commit message
      * @return The commit message need retry.
      * @throws IOException throw IOException when commit failed.
