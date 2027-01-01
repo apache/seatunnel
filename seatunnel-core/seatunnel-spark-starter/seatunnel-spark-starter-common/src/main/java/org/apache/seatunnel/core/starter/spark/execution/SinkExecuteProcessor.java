@@ -47,6 +47,7 @@ import org.apache.seatunnel.plugin.discovery.seatunnel.SeaTunnelSinkPluginDiscov
 import org.apache.seatunnel.translation.spark.execution.DatasetTableInfo;
 import org.apache.seatunnel.translation.spark.sink.SparkSinkInjector;
 
+import org.apache.spark.sql.DataFrameWriter;
 import org.apache.spark.sql.Dataset;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SaveMode;
@@ -128,11 +129,10 @@ public class SinkExecuteProcessor
             CatalogTable[] catalogTables =
                     datasetTableInfo.getCatalogTables().toArray(new CatalogTable[0]);
             CatalogTable firstCatalogTable = catalogTables.length > 0 ? catalogTables[0] : null;
-            DirtyRecordCollector dirtyCollector =
+            DataFrameWriter<Row> dataFrameWriter;
+            try (DirtyRecordCollector dirtyCollector =
                     DirtyCollectorConfigProcessor.processConfig(
-                            envConfig, sinkConfig, firstCatalogTable, catalogTables.length);
-            boolean dirtyCollectorClosed = false;
-            try {
+                            envConfig, sinkConfig, firstCatalogTable, catalogTables.length)) {
                 Dataset<Row> dataset = datasetTableInfo.getDataset();
                 int parallelism;
                 if (sinkConfig.hasPath(EnvCommonOptions.PARALLELISM.key())) {
@@ -193,8 +193,6 @@ public class SinkExecuteProcessor
                     }
                 }
                 if (sinks.isEmpty()) {
-                    dirtyCollectorClosed = true;
-                    DirtyCollectorConfigProcessor.closeAfterPlanningFailure(dirtyCollector, null);
                     continue;
                 }
                 SeaTunnelSink sink =
@@ -213,28 +211,22 @@ public class SinkExecuteProcessor
                                 .getStreamingContext()
                                 .sparkContext()
                                 .applicationId();
-                log.info(
-                        "Dirty record collector for sink [{}]: type={}, classLoader={}",
-                        sinkConfig.getString(PLUGIN_NAME.key()),
-                        dirtyCollector != null ? dirtyCollector.getClass().getName() : "null",
-                        Thread.currentThread().getContextClassLoader().getClass().getName());
-                SparkSinkInjector.inject(
-                                dataset.write(),
-                                sink,
-                                catalogTables,
-                                applicationId,
-                                parallelism,
-                                dirtyCollector)
-                        .option("checkpointLocation", "/tmp")
-                        .mode(SaveMode.Append)
-                        .save();
-            } catch (RuntimeException | Error failure) {
-                if (!dirtyCollectorClosed) {
-                    DirtyCollectorConfigProcessor.closeAfterPlanningFailure(
-                            dirtyCollector, failure);
-                }
+                dataFrameWriter =
+                        SparkSinkInjector.inject(
+                                        dataset.write(),
+                                        sink,
+                                        catalogTables,
+                                        applicationId,
+                                        parallelism,
+                                        dirtyCollector)
+                                .option("checkpointLocation", "/tmp")
+                                .mode(SaveMode.Append);
+            } catch (RuntimeException failure) {
                 throw failure;
+            } catch (Exception failure) {
+                throw new TaskExecuteException("Execute Spark sink failed", failure);
             }
+            dataFrameWriter.save();
         }
         if (!createdAnySink && !skippedTables.isEmpty()) {
             throw new TaskExecuteException(

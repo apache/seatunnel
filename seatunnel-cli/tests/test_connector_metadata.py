@@ -18,7 +18,7 @@
 import unittest
 from unittest.mock import patch
 
-from seatunnel_cli import connectors
+from seatunnel_cli import connectors, skills
 from seatunnel_cli.skills import PipelineSlot, SkillExecutor, StructuredPlan
 
 
@@ -88,7 +88,35 @@ def _api_transform_response():
     }
 
 
+def _jdbc_api():
+    required = [
+        {"key": "url", "type": "java.lang.String"},
+        {
+            "key": "schema_save_mode",
+            "type": "org.apache.seatunnel.api.sink.SchemaSaveMode",
+            "defaultValue": "CREATE_SCHEMA_WHEN_NOT_EXIST",
+        },
+    ]
+    conditional = [{"key": "query", "type": "java.lang.String"}]
+    return {
+        "pluginName": "Jdbc",
+        "pluginType": "sink",
+        "optionRule": {
+            "requiredOptions": [
+                {"ruleType": "ABSOLUTELY_REQUIRED", "options": required},
+                {"ruleType": "CONDITIONAL", "options": conditional},
+            ]
+        },
+    }
+
+
 class ConnectorMetadataSyncTest(unittest.TestCase):
+    def test_collect_required_options_from_runtime_api(self):
+        with patch.object(connectors, "_fetch_option_rules", return_value=_jdbc_api()):
+            required = skills._collect_required_options("Jdbc", "sink")
+
+        self.assertEqual([opt["key"] for opt in required], ["url"])
+
     def test_api_response_preserves_value_constraints(self):
         detail = connectors._api_response_to_detail(_api_transform_response())
 
@@ -400,6 +428,16 @@ class ValidateConnectorOptionsTest(unittest.TestCase):
     positive stopped the config from ever reaching the engine's own
     `--check`.
     """
+
+    def test_validate_required_options_from_runtime_api(self):
+        with patch.object(connectors, "_fetch_option_rules", return_value=_jdbc_api()):
+            missing = connectors.validate_connector_options("Jdbc", set(), "sink")
+            complete = connectors.validate_connector_options("Jdbc", {"url"}, "sink")
+
+        self.assertEqual(missing["missing_required"], ["url"])
+        self.assertFalse(missing["valid"])
+        self.assertEqual(complete["missing_required"], [])
+        self.assertTrue(complete["valid"])
 
     def test_a_required_option_with_a_default_is_not_reported_missing(self):
         metadata = {
