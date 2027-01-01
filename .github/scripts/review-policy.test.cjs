@@ -125,6 +125,7 @@ test('reject ambiguous or incomplete review groups before generating rules', () 
     ['# [A]\n# [B]\nb/**', /Empty review group/],
     ['# [A]\na/**\n# [A]\nb/**', /Duplicate review group/],
     ['# [A]\na/**\n# [B]\na/**', /Duplicate review pattern/],
+    ['# [A]\na/**\n!a/ui/**\n!a/ui/**', /Duplicate review pattern/],
     ['# [A]\n a/**', /whitespace/],
     ['# [A]\na/**\n!', /Empty exclusion/],
     ['# [A]\n!a/ui/**\na/**', /same group/],
@@ -150,6 +151,20 @@ test('keep valid gitignore exclusions after wildcard, unanchored and rooted incl
     assert.deepEqual(groups[0].patterns, [include, exclude]);
     assert.equal(policy.touchesProtectedPath([{ filename: ui }], groups), false, exclude);
     assert.equal(policy.touchesProtectedPath([{ filename: server }], groups), true, include);
+  }
+});
+
+test('keep a shared UI exclusion in each group when splitting Engine source and POM rules', () => {
+  const exclude = '!seatunnel-engine/seatunnel-engine-ui/**';
+  const split = parseGroups([
+    '# [Engine source]', 'seatunnel-engine/**/src/main/**', exclude,
+    '# [Engine POM]', 'seatunnel-engine/**/pom.xml', exclude,
+  ].join('\n'));
+  for (const file of ['src/main/App.java', 'pom.xml']) {
+    const ui = { filename: `seatunnel-engine/seatunnel-engine-ui/${file}` };
+    const server = { filename: `seatunnel-engine/seatunnel-engine-server/${file}` };
+    assert.equal(policy.touchesProtectedPath([ui], split), false, ui.filename);
+    assert.equal(policy.touchesProtectedPath([server], split), true, server.filename);
   }
 });
 
@@ -240,6 +255,20 @@ test('match all native groups in any order and report incomplete ASF synchroniza
   const partial = nativeRules().slice(1);
   assert.deepEqual(await missing([...partial, partial[0]]), [names[0]]);
   assert.deepEqual(await missing(nativeRules().slice(2)), names.slice(0, 2));
+});
+
+test('accept only the numeric committer team ID or its exact decimal string', async () => {
+  const rules = nativeRules();
+  const { github } = fixture({ rules });
+  const reviewer = rules[0].parameters.required_reviewers[0].reviewer;
+  for (const id of [5467871, '5467871']) {
+    reviewer.id = id;
+    assert.deepEqual(await policy.missingReviewGroups(github, repo), []);
+  }
+  for (const id of ['5467872', '05467871', '5467871 ', [5467871]]) {
+    reviewer.id = id;
+    assert.deepEqual(await policy.missingReviewGroups(github, repo), [groups[0].name]);
+  }
 });
 
 test('refresh the same PR against live rules before, during and after ASF synchronization', async () => {

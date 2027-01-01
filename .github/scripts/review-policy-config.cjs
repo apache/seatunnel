@@ -45,7 +45,7 @@ function hasPossibleInclusion(patterns, exclusion) {
 // detach a negation from the patterns it excludes.
 function parseGroups(source) {
   const groups = [];
-  const seen = new Set();
+  const inclusions = new Set();
   let group;
   for (const line of source.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -61,13 +61,18 @@ function parseGroups(source) {
     if (line.startsWith('#')) continue;
     if (!group) throw new Error(`Pattern outside a review group: ${line}`);
     if (line !== line.trim()) throw new Error(`Unexpected whitespace in pattern: ${line}`);
-    if (seen.has(line)) throw new Error(`Duplicate review pattern: ${line}`);
-    seen.add(line);
-    if (line.startsWith('!')) {
+    // Inclusions stay unique across the policy. Each ruleset needs its own exclusions.
+    const isExclusion = line.startsWith('!');
+    if (isExclusion ? group.patterns.includes(line) : inclusions.has(line)) {
+      throw new Error(`Duplicate review pattern: ${line}`);
+    }
+    if (isExclusion) {
       if (line === '!') throw new Error(`Empty exclusion in ${group.name}`);
       if (!hasPossibleInclusion(group.patterns, line.slice(1))) {
         throw new Error(`${group.name}: keep ${line} after its inclusion in the same group`);
       }
+    } else {
+      inclusions.add(line);
     }
     group.patterns.push(line);
     if (group.patterns.length > maxPatterns) {

@@ -144,7 +144,9 @@ If `Review Policy` says `Check ASF sync on dev`, compare the groups listed in th
 
 #### Maintaining protected paths
 
-Edit `.github/review-policy-paths`. Each header such as `# [Engine]` starts an independent ruleset. GitHub allows up to 15 patterns per required reviewer, including exclusions. Keep each `!` exclusion after the paths it excludes in the same group. For example, the Web UI exclusion belongs with the Engine production and POM patterns. If a group would exceed the limit, split it by responsibility and keep related patterns together.
+Edit `.github/review-policy-paths`. Each header such as `# [Engine]` starts an independent ruleset. GitHub allows up to 15 patterns per required reviewer, including exclusions. Keep each `!` exclusion after the paths it excludes in the same group. If a group would exceed the limit, split it by responsibility.
+
+List each inclusion only once across the file. Repeat a shared exclusion once in each group that needs it. For example, if you split Engine production code and POM files into separate groups, put `!seatunnel-engine/seatunnel-engine-ui/**` after the inclusions in both groups. It counts toward each group's limit.
 
 Run these commands from the repository root and commit the path list and the generated `.asf.yaml` together.
 

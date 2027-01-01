@@ -123,6 +123,12 @@ async function resolveHeads(github, context) {
   return [head];
 }
 
+function isCommitterTeam(reviewer) {
+  // GitHub can return the numeric team ID as a quoted decimal string.
+  return reviewer?.type === 'Team' &&
+    (reviewer.id === committerTeamId || reviewer.id === String(committerTeamId));
+}
+
 async function missingReviewGroups(github, repo) {
   const rules = await github.paginate('GET /repos/{owner}/{repo}/rules/branches/{branch}', {
     ...repo, branch, per_page: 100,
@@ -133,9 +139,7 @@ async function missingReviewGroups(github, repo) {
     rule.ruleset_source === `${repo.owner}/${repo.repo}` &&
     rule.parameters?.dismiss_stale_reviews_on_push === true)
     .flatMap(rule => rule.parameters.required_reviewers ?? [])
-    .filter(required =>
-      required.reviewer?.type === 'Team' && required.reviewer.id === committerTeamId &&
-      required.minimum_approvals === minimumApprovals);
+    .filter(required => isCommitterTeam(required.reviewer) && required.minimum_approvals === minimumApprovals);
   // GitHub can return rulesets in any order. Within a group the order of
   // file patterns matters because a later exclusion can change the result.
   return readGroups()
