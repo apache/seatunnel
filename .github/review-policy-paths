@@ -15,16 +15,28 @@
 # limitations under the License.
 #
 
-# Production engine, launcher, adapter, and shared API files.
+# Start each ruleset with a header like "# [Engine]". Put exclusions after
+# their inclusions in the same group. Each reviewer allows up to 15 patterns.
+# After editing, run node .github/scripts/review-policy-config.cjs --write
+
+# [Engine]
 seatunnel-engine/**/src/main/**
 seatunnel-engine/**/pom.xml
 !seatunnel-engine/seatunnel-engine-ui/**
+
+# [Core]
 seatunnel-core/**/src/main/**
 seatunnel-core/**/pom.xml
+
+# [Translation]
 seatunnel-translation/**/src/main/**
 seatunnel-translation/**/pom.xml
+
+# [API]
 seatunnel-api/src/main/**
 seatunnel-api/pom.xml
+
+# [Configuration]
 config/seatunnel.yaml
 config/hazelcast*.yaml
 config/seatunnel-env.sh
@@ -36,7 +48,8 @@ config/jvm_worker_options
 config/log4j2.properties
 config/log4j2_client.properties
 
-# JDBC split reading, writes, and transactions.
+# [JDBC]
+# Split reading, writes, and transactions.
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/source/*Split*.java
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/source/JdbcSource.java
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/source/JdbcSourceReader.java
@@ -50,6 +63,7 @@ seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/executor/**
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/internal/xa/**
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/state/**
 
+# [JDBC Dialects]
 # PostgreSQL-compatible JDBC dialects and catalogs.
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/psql/**
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/psqllow/**
@@ -61,7 +75,8 @@ seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/cockroachdb/**
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/dsql/**
 seatunnel-connectors-v2/connector-jdbc/src/main/**/jdbc/**/redshift/**
 
-# Kafka consumption, offset recovery, and publishing.
+# [Kafka]
+# Consumption, offset recovery, and publishing.
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/source/KafkaSource.java
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/source/KafkaSourceSplit*.java
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/source/*Reader.java
@@ -76,6 +91,7 @@ seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/*Sender.java
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/sink/MessageContentPartitioner.java
 seatunnel-connectors-v2/connector-kafka/src/main/**/kafka/state/**
 
+# [CDC]
 # MySQL CDC reading, offsets, and schema changes.
 seatunnel-connectors-v2/connector-cdc/connector-cdc-mysql/src/main/**/source/**
 seatunnel-connectors-v2/connector-cdc/connector-cdc-mysql/src/main/**/MySqlSpecificOffsetGuards.java
@@ -89,13 +105,16 @@ seatunnel-connectors-v2/connector-cdc/connector-cdc-opengauss/pom.xml
 seatunnel-connectors-v2/connector-cdc/connector-cdc-pg-base/src/main/**
 seatunnel-connectors-v2/connector-cdc/connector-cdc-pg-base/pom.xml
 
-# Shared CDC and file read, recovery, and commit paths.
+# Shared CDC reading and recovery.
 seatunnel-connectors-v2/connector-cdc/connector-cdc-base/src/main/**/source/**
 seatunnel-connectors-v2/connector-cdc/connector-cdc-base/src/main/**/schema/**
 seatunnel-connectors-v2/connector-cdc/connector-cdc-base/src/main/**/debezium/**
+
+# [File]
 seatunnel-connectors-v2/connector-file/connector-file-base/src/main/**/file/source/**
 seatunnel-connectors-v2/connector-file/connector-file-base/src/main/**/file/sink/**
 
+# [Governance]
 # The approval rules and their implementation.
 .asf.yaml
 .github/review-policy-paths

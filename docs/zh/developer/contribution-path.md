@@ -134,13 +134,25 @@ title: 贡献路径
 
 ### `dev` 分支的审批规则
 
-现有一票审批、`Build` 检查和合并队列规则继续生效。对于受保护路径，GitHub 的 **Protected paths review** 规则额外要求 ASF 管理的 SeaTunnel Committer 团队（`apache/seatunnel-committers`）提供两票审批。有影响评审内容的提交更新后，GitHub 会撤销过期审批。项目团队的合并队列备用路径不会绕过这条独立规则。
+现有一票审批、`Build` 检查和合并队列规则继续生效。PR 命中受保护路径时，对应的 `Review - <分组名>` 规则集要求两名 Committer 审批。所有分组使用同一个由 ASF 管理的团队（`apache/seatunnel-committers`）。提交影响评审内容的更新后，GitHub 会撤销过期审批。项目团队的合并队列备用路径无法绕过团队审批规则。
 
 受保护范围包括 Zeta 的运行代码与启动配置、Flink 和 Spark 的适配与启动代码、共用运行时 API，以及 JDBC、Kafka、MySQL CDC 和共享 CDC、文件模块中指定的读写、恢复与提交路径。PostgreSQL 系还包括 PostgreSQL CDC、openGauss CDC、共用的 PostgreSQL CDC 基础模块，以及 PostgreSQL（含旧版兼容模式）、openGauss、Kingbase、HighGo、Greenplum、CockroachDB、Aurora DSQL 和 Redshift 的 JDBC 方言及对应的 Catalog（如有）。ASF 规则、CI 工作流和动作、审批策略文件也在此范围内。普通连接器路径、文档、大多数测试和 Zeta Web UI 继续按现有规则审批。
 
-提示性的 `Review Policy` 状态用于检查匹配的 GitHub 原生团队审批规则是否已生效。审批人数及是否满足合并条件由 GitHub 的合并面板展示，无需配置团队成员读取密钥。原生规则未生效或无法读取时，该状态会报错。维护者应先确认 ASF 已根据 `.asf.yaml` 完成规则同步，再刷新此状态。
+PR 命中受保护路径或文件列表不完整时，提示性的 `Review Policy` 状态会逐组核对 `dev` 上已生效的规则。它会列出缺失或配置不符的分组，读取规则失败时也会报错。实际审批情况请查看 GitHub 合并面板，无需配置团队成员读取密钥。
 
-规则生效后，需要确认受保护的 fork PR 必须获得团队两票审批，撤销或过期审批无法满足规则，并核对合并队列及其备用路径。普通 PR 仍使用现有审批规则。若要刷新已打开且目标为 `dev` 的 PR 的提示状态，可以手动运行 **SeaTunnel review policy** 并填入 PR 编号。
+#### 维护受保护路径
+
+在 `.github/review-policy-paths` 中维护路径。每个形如 `# [Engine]` 的分组标题对应一个独立规则集。GitHub 对每个必需审批团队最多允许配置 15 条路径模式，排除项也计入上限。以 `!` 开头的排除项应与对应的包含项同组，且排在包含项之后。例如，Web UI 排除项应紧跟在 Engine 生产代码和 POM 的匹配规则之后。分组即将超限时，按职责拆分，保留相关规则的顺序和归属。
+
+在仓库根目录执行以下命令，将路径清单和生成的 `.asf.yaml` 一起提交。
+
+```shell
+node .github/scripts/review-policy-config.cjs --write
+node .github/scripts/review-policy-config.cjs --check
+node --test .github/scripts/review-policy.test.cjs
+```
+
+生成器只替换标记之间的团队审批配置。策略测试会检查生成内容是否与路径清单一致。合并并等待 ASF 同步后，分别用涉及受保护路径的 fork PR、跨组 PR 和普通 PR 核对 `dev` 上的规则。确认同两名 Committer 的审批可以满足所有命中分组的要求，过期审批会被撤销，合并队列及其备用路径仍然有效。要刷新已打开的 PR 的提示状态，可手动运行 **SeaTunnel review policy** 并填入 PR 编号。
 
 ## 理解 Backend CI 的覆盖范围
 

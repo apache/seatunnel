@@ -134,13 +134,25 @@ For code contributions, avoid mixing unrelated cleanup with the real fix.
 
 ### Review policy on `dev`
 
-The existing one-approval baseline, `Build`, and merge queue rules continue to apply. For a protected change, GitHub's **Protected paths review** ruleset additionally requires two approvals from the ASF-managed SeaTunnel Committer team (`apache/seatunnel-committers`). GitHub dismisses stale approvals on reviewable pushes. The project team's merge queue fallback does not bypass this separate ruleset.
+The one-approval baseline, `Build` and the merge queue still apply. Each `Review - <group>` ruleset requires two approvals from the same ASF-managed team (`apache/seatunnel-committers`) when a PR touches a protected path in that group. GitHub dismisses stale approvals on reviewable pushes. The project team's merge queue fallback cannot bypass the team review rules.
 
 Protected paths include production code and startup configuration for Zeta, Flink and Spark adapters and launchers, shared runtime APIs, selected read, write, recovery and commit paths in JDBC, Kafka, MySQL CDC, and the shared CDC and file modules. The PostgreSQL family includes PostgreSQL and openGauss CDC, the shared PostgreSQL CDC base, and the JDBC dialects and any catalogs for PostgreSQL (including legacy mode), openGauss, Kingbase, HighGo, Greenplum, CockroachDB, Aurora DSQL, and Redshift. ASF rulesets, CI workflows and actions, and the review policy files also count as protected. Ordinary connector changes, documentation, most tests, and the Zeta Web UI use the existing approval rule.
 
-The advisory `Review Policy` status checks whether the matching native team review rule is active. It does not represent the number of approvals. The GitHub merge box reports whether the required reviewers have approved the PR. No membership-token secret is needed. If the native rule is not active or cannot be read, the status reports an error. Repository maintainers should verify that ASF's ruleset reconciliation applied the configuration in `.asf.yaml` before refreshing the status.
+For protected PRs or incomplete file lists, the advisory `Review Policy` status checks all groups against the active rules on `dev`. It reports missing or mismatched groups and fails if it cannot read the rules. Check the GitHub merge box for actual approvals. No membership-token secret is needed.
 
-After rollout, check that a protected fork PR requires two team approvals and that dismissed or stale approvals do not satisfy the rule. Verify the merge queue and its fallback, and confirm that ordinary PRs still use the baseline. To refresh the advisory status on an existing open `dev` PR, manually run **SeaTunnel review policy** with its PR number.
+#### Maintaining protected paths
+
+Edit `.github/review-policy-paths`. Each header such as `# [Engine]` starts an independent ruleset. GitHub allows up to 15 patterns per required reviewer, including exclusions. Keep each `!` exclusion after the paths it excludes in the same group. For example, the Web UI exclusion belongs with the Engine production and POM patterns. If a group would exceed the limit, split it by responsibility and keep related patterns together.
+
+Run these commands from the repository root and commit the path list and the generated `.asf.yaml` together.
+
+```shell
+node .github/scripts/review-policy-config.cjs --write
+node .github/scripts/review-policy-config.cjs --check
+node --test .github/scripts/review-policy.test.cjs
+```
+
+The generator replaces only the marked team review block. The policy tests detect stale output. After ASF syncs the merged configuration, verify the rules on `dev` with a protected fork PR, a PR spanning multiple groups and an ordinary PR. Check that the same two Committer approvals satisfy the matching groups, stale approvals are dismissed and the queue and its fallback still work. To refresh an open PR, run **SeaTunnel review policy** with its PR number.
 
 ## Understand Backend CI Coverage
 
