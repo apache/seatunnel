@@ -188,9 +188,10 @@ sink {
     password = ""
     database = "inventory_dw"
     table = "${table_name}"
-    sink.properties.format = "json"
-    sink.properties.strip_outer_array = "true"
-    # Enable transaction for exactly-once
+    starrocks.config = {
+      format = "json"
+      strip_outer_array = "true"
+    }
     enable_upsert_delete = true
   }
 }
@@ -224,10 +225,12 @@ sink {
   Kafka {
     topic = "cdc.${database_name}.${table_name}"
     bootstrap.servers = "kafka:9092"
+    # Kafka transactions are only enabled by the dedicated semantics option;
+    # a transactional.id passed through kafka.config alone does not provide exactly-once
+    semantics = "EXACTLY_ONCE"
+    transaction_prefix = "seatunnel-cdc-kafka"
     kafka.config {
       acks = "all"
-      # Enable Kafka transactions for exactly-once
-      transactional.id = "seatunnel-cdc-${table_name}"
     }
   }
 }
@@ -353,7 +356,7 @@ On failure and restore:
 | DDL Operation | MySQL CDC | PostgreSQL CDC | Oracle CDC |
 |---|---|---|---|
 | ADD COLUMN | Supported (since 2.3.x) | Supported | Limited |
-| DROP COLUMN | Not propagated by default | Not propagated | Not propagated |
+| DROP COLUMN | Not propagated by default | Not propagated | Not propagated by default |
 | RENAME COLUMN | Supported with `schema-changes.enabled = true` | Not supported (only `ADD COLUMN`) | Supported with `schema-changes.enabled = true` |
 | ALTER COLUMN TYPE | Risky — may cause deserialization errors | Risky | Risky |
 | TRUNCATE TABLE | Not captured | Not captured | Not captured |
@@ -451,7 +454,7 @@ done
 | Error | Fix |
 |---|---|
 | Doris `Label already exists` | Duplicate label due to restart without savepoint; change `sink.label-prefix` |
-| StarRocks transaction timeout | Increase `sink.properties.timeout`; check StarRocks FE connection pooling |
+| StarRocks transaction timeout | Increase `label_state_timeout_ms` (and `http_socket_timeout_ms`); check StarRocks FE connection pooling |
 
 ---
 

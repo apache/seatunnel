@@ -31,7 +31,7 @@ The timeout (in milliseconds) for a checkpoint. If the checkpoint is not complet
 
 ### min-pause
 
-The minimum pause (in milliseconds) between two consecutive checkpoints. When the previous checkpoint completes, the next one is not triggered before this pause has elapsed, even if `checkpoint.interval` is shorter. Set to `-1` (default) to disable the minimum pause. Only works in the Zeta engine. This is the job-level counterpart of `min-pause` under `seatunnel.engine.checkpoint` in `seatunnel.yaml`.
+The minimum pause (in milliseconds) between two consecutive checkpoints. When the previous checkpoint completes, the next one is not triggered before this pause has elapsed, even if `checkpoint.interval` is shorter. Set to `-1` (default) to disable the minimum pause. Works in the Zeta and Flink engines (on Flink it maps to Flink's `execution.checkpointing.min-pause`; on Zeta it is the job-level counterpart of `min-pause` under `seatunnel.engine.checkpoint` in `seatunnel.yaml`).
 
 ### checkpoint.retain-after-job-cancelled
 

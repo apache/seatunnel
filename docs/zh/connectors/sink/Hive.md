@@ -41,7 +41,7 @@ import ChangeLog from '../changelog/connector-hive.md';
 |---------------------------------------|---------|----|----------------|---------------------------------------------------------------------------------|
 | table_name                            | string  | 是    | -              | 目标 Hive 表名，例如 `db1.table1`。多表模式下可使用 `${database_name}.${table_name}`，SeaTunnel 会用上游值进行替换。 |
 | metastore_uri                         | string  | 否    | -              | Hive Metastore URI。当未通过 `hive_site_path`、`hive.hadoop.conf-path` 或 `hive.hadoop.conf` 配置 `hive.metastore.client.factory.class` 时必填。多个值用逗号分隔可启用 HA 故障转移。 |
-| compress_codec                        | string  | 否    | none           | 显式指定输出压缩格式，优先于表属性。支持的格式见下方说明；继承表属性需开启 `use_table_compression`。 |
+| compress_codec                        | enum    | 否    | none           | 显式指定输出压缩格式，优先于表属性。支持的格式见下方说明；继承表属性需开启 `use_table_compression`。 |
 | use_table_compression                 | boolean | 否    | false          | 未显式设置 codec 时继承已有 ORC/Parquet 表的压缩属性；其他格式及自动建表流程跳过继承。 |
 | hdfs_site_path                        | string  | 否    | -              | `hdfs-site.xml` 的本地路径。新作业不建议使用——优先使用 `hive.hadoop.conf` 或 `hive.hadoop.conf-path`。 |
 | hive_site_path                        | string  | 否    | -              | `hive-site.xml` 的本地路径。 |
@@ -59,7 +59,7 @@ import ChangeLog from '../changelog/connector-hive.md';
 | save_mode_create_template             | string  | 否    | -              | 自动创建目标 Hive 表时使用的自定义 DDL 模板。变量：`${database}`、`${table}`、`${rowtype_fields}`、`${rowtype_partition_fields}`、`${table_location}`、`${current_timestamp}`。 |
 | common-options                        |         | 否    | -              | Sink 插件通用参数，详见 [Sink 常用选项](../common-options/sink-common-options.md)。 |
 
-### compress_codec [string]
+### compress_codec [enum]
 
 显式指定输出压缩格式，默认 `none`。Parquet 支持的继承压缩格式见 `use_table_compression`。ORC 支持 `NONE`、`SNAPPY`、`ZLIB`、`LZ4`、`LZO` 和 `ZSTD`。配置后优先于表属性；继承表属性请参阅 `use_table_compression`。
 

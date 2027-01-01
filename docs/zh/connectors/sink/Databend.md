@@ -124,7 +124,7 @@ Databend sink 内部通过 stage attachment 实现数据的批量导入。
 
 ```hocon
 env {
-  execution.parallelism = 1
+  parallelism = 1
   job.mode = "BATCH"
 }
 

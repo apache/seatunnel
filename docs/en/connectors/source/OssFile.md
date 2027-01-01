@@ -591,7 +591,7 @@ Need config schema file type, eg: `json`
 ```
 
 env {
-  execution.parallelism = 1
+  parallelism = 1
   spark.app.name = "SeaTunnel"
   spark.executor.instances = 2
   spark.executor.cores = 1

@@ -138,7 +138,7 @@ and `binary_output_format` do not affect this write.
 
 ```hocon
 env {
-  execution.parallelism = 1
+  parallelism = 1
   job.mode = "BATCH"
 }
 

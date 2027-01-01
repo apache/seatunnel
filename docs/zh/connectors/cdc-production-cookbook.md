@@ -185,8 +185,10 @@ sink {
     password = ""
     database = "inventory_dw"
     table = "${table_name}"
-    sink.properties.format = "json"
-    sink.properties.strip_outer_array = "true"
+    starrocks.config = {
+      format = "json"
+      strip_outer_array = "true"
+    }
     enable_upsert_delete = true
   }
 }
@@ -220,9 +222,12 @@ sink {
   Kafka {
     topic = "cdc.${database_name}.${table_name}"
     bootstrap.servers = "kafka:9092"
+    # Kafka 事务仅由专用的 semantics 选项开启；
+    # 仅通过 kafka.config 传入 transactional.id 并不能提供 exactly-once
+    semantics = "EXACTLY_ONCE"
+    transaction_prefix = "seatunnel-cdc-kafka"
     kafka.config {
       acks = "all"
-      transactional.id = "seatunnel-cdc-${table_name}"
     }
   }
 }
@@ -443,7 +448,7 @@ done
 | 错误 | 修复方法 |
 |---|---|
 | Doris `Label already exists` | 未通过 Savepoint 重启导致 label 重复；更改 `sink.label-prefix` |
-| StarRocks 事务超时 | 增大 `sink.properties.timeout`；检查 StarRocks FE 连接池配置 |
+| StarRocks 事务超时 | 增大 `label_state_timeout_ms`（及 `http_socket_timeout_ms`）；检查 StarRocks FE 连接池配置 |
 
 ---
 
