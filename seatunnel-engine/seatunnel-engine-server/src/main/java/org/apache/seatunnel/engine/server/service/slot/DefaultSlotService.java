@@ -159,7 +159,9 @@ public class DefaultSlotService implements SlotService {
     public void reset() {
         if (!initStatus) {
             synchronized (this) {
-                if (!initStatus) {
+                // A newly elected master may reset the worker after the job became
+                // terminal. A writer still in close owns its original allocation.
+                if (!initStatus && contexts.values().stream().noneMatch(SlotContext::isClosing)) {
                     this.close();
                     init();
                 }
@@ -182,8 +184,7 @@ public class DefaultSlotService implements SlotService {
             unassignedSlots.remove(profile.getSlotID());
             assignedSlots.put(profile.getSlotID(), profile);
             contexts.computeIfAbsent(
-                    profile.getSlotID(),
-                    p -> new SlotContext(profile.getSlotID(), taskExecutionService));
+                    profile.getSlotID(), p -> new SlotContext(p, taskExecutionService, this));
         }
         LOGGER.fine(
                 String.format(
@@ -193,12 +194,17 @@ public class DefaultSlotService implements SlotService {
     }
 
     @Override
-    public SlotContext getSlotContext(SlotProfile slotProfile) {
-        if (!contexts.containsKey(slotProfile.getSlotID())) {
+    public synchronized SlotContext getSlotContext(SlotProfile slotProfile) {
+        SlotContext context = contexts.get(slotProfile.getSlotID());
+        SlotProfile assigned = assignedSlots.get(slotProfile.getSlotID());
+        if (context == null
+                || context.isClosing()
+                || !slotProfile.equals(assigned)
+                || slotProfile.getOwnerJobID() != assigned.getOwnerJobID()) {
             throw new WrongTargetSlotException(
-                    "Unknown slot in slot service, slot profile: " + slotProfile);
+                    "Unknown, stale or closing slot in slot service, slot profile: " + slotProfile);
         }
-        return contexts.get(slotProfile.getSlotID());
+        return context;
     }
 
     @Override
@@ -222,6 +228,22 @@ public class DefaultSlotService implements SlotService {
                     String.format("The profile %s not belong with job %d", assignedSlot, jobId));
         }
 
+        SlotContext context = contexts.get(assignedSlot.getSlotID());
+        if (context.isClosing()) {
+            // Acknowledge the request now, but keep reporting this slot as assigned until
+            // cleanup exits. Duplicate releases must never free a subsequent allocation.
+            context.deferRelease(
+                    () -> {
+                        if (contexts.get(assignedSlot.getSlotID()) == context) {
+                            unassign(assignedSlot);
+                        }
+                    });
+            return;
+        }
+        unassign(assignedSlot);
+    }
+
+    private void unassign(SlotProfile assignedSlot) {
         assignedResource.accumulateAndGet(
                 assignedSlot.getResourceProfile(), ResourceProfile::subtract);
         unassignedResource.accumulateAndGet(

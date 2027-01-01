@@ -35,8 +35,8 @@ import org.apache.seatunnel.connectors.seatunnel.file.sink.config.FileSinkConfig
 import org.apache.seatunnel.connectors.seatunnel.file.sink.state.FileSinkState;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.writer.TextWriteStrategy;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.writer.WriteStrategy;
+import org.apache.seatunnel.connectors.seatunnel.file.util.LocalFileSystemConf;
 
-import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.Path;
 
 import org.junit.jupiter.api.Assertions;
@@ -131,11 +131,16 @@ class BaseFileSinkWriterTest {
         Mockito.when(context.getNumberOfParallelSubtasks()).thenReturn(1);
 
         BaseFileSinkWriter writer =
-                new BaseFileSinkWriter(writeStrategy, new LocalHadoopConf(), context, JOB_ID);
+                new BaseFileSinkWriter(
+                        writeStrategy,
+                        LocalFileSystemConf.withDefaultPermissions(),
+                        context,
+                        JOB_ID);
         writer.write(new SeaTunnelRow(new Object[] {1L}));
         Optional<FileCommitInfo> checkpoint1Commit = writer.prepareCommit();
         Assertions.assertTrue(checkpoint1Commit.isPresent());
-        String checkpoint1Dir = checkpoint1Commit.get().getTransactionDir();
+        java.nio.file.Path checkpoint1Dir =
+                java.nio.file.Paths.get(checkpoint1Commit.get().getTransactionDir());
         writer.snapshotState(1L);
 
         // Write uncommitted data to transaction 2, then close without prepareCommit (cancel path).
@@ -143,13 +148,13 @@ class BaseFileSinkWriterTest {
         writer.close();
 
         Assertions.assertTrue(
-                Files.exists(java.nio.file.Paths.get(checkpoint1Dir)),
+                Files.exists(checkpoint1Dir),
                 "checkpointed transaction 1 must remain intact on writer close");
         List<java.nio.file.Path> remaining = listRegularFiles(tmpRoot);
         Assertions.assertFalse(remaining.isEmpty());
         for (java.nio.file.Path file : remaining) {
             Assertions.assertTrue(
-                    file.toString().startsWith(checkpoint1Dir),
+                    file.startsWith(checkpoint1Dir),
                     "only checkpointed transaction 1 files may remain, found: " + file);
         }
     }
@@ -161,22 +166,6 @@ class BaseFileSinkWriterTest {
         }
         try (Stream<java.nio.file.Path> stream = Files.walk(root)) {
             return stream.filter(Files::isRegularFile).collect(Collectors.toList());
-        }
-    }
-
-    private static class LocalHadoopConf extends HadoopConf {
-        private LocalHadoopConf() {
-            super(CommonConfigurationKeysPublic.FS_DEFAULT_NAME_DEFAULT);
-        }
-
-        @Override
-        public String getFsHdfsImpl() {
-            return "org.apache.hadoop.fs.LocalFileSystem";
-        }
-
-        @Override
-        public String getSchema() {
-            return "file";
         }
     }
 }

@@ -28,13 +28,12 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.file.config.CompressFormat;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileFormat;
-import org.apache.seatunnel.connectors.seatunnel.file.config.HadoopConf;
 import org.apache.seatunnel.connectors.seatunnel.file.exception.FileConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.file.hadoop.HadoopFileSystemProxy;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.commit.FileCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.config.FileSinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.file.util.LocalFileSystemConf;
 
-import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
 import org.apache.hadoop.fs.FSDataOutputStream;
 import org.apache.hadoop.fs.Path;
 
@@ -401,7 +400,7 @@ class AbstractWriteStrategyTest {
 
         TextWriteStrategy strategy = new TextWriteStrategy(sinkConfig);
         strategy.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
-        strategy.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        strategy.init(LocalFileSystemConf.withDefaultPermissions(), JOB_ID, UUID_PREFIX, 0);
         strategy.beginTransaction(1L);
 
         // Write enough rows to cross batch_size and open multiple part files in the same
@@ -442,7 +441,7 @@ class AbstractWriteStrategyTest {
 
         TextWriteStrategy strategy = new TextWriteStrategy(sinkConfig);
         strategy.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
-        strategy.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        strategy.init(LocalFileSystemConf.withDefaultPermissions(), JOB_ID, UUID_PREFIX, 0);
         strategy.beginTransaction(1L);
 
         strategy.write(new SeaTunnelRow(new Object[] {1L}));
@@ -486,7 +485,7 @@ class AbstractWriteStrategyTest {
 
         TextWriteStrategy strategy = new TextWriteStrategy(sinkConfig);
         strategy.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
-        strategy.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        strategy.init(LocalFileSystemConf.withDefaultPermissions(), JOB_ID, UUID_PREFIX, 0);
         strategy.beginTransaction(1L);
 
         strategy.write(new SeaTunnelRow(new Object[] {42L}));
@@ -518,13 +517,13 @@ class AbstractWriteStrategyTest {
 
         TextWriteStrategy staleAttempt = new TextWriteStrategy(sinkConfig);
         staleAttempt.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
-        staleAttempt.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        staleAttempt.init(LocalFileSystemConf.withDefaultPermissions(), JOB_ID, UUID_PREFIX, 0);
         staleAttempt.beginTransaction(2L);
         staleAttempt.write(new SeaTunnelRow(new Object[] {100L}));
 
         TextWriteStrategy liveAttempt = new TextWriteStrategy(sinkConfig);
         liveAttempt.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
-        liveAttempt.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        liveAttempt.init(LocalFileSystemConf.withDefaultPermissions(), JOB_ID, UUID_PREFIX, 0);
         liveAttempt.beginTransaction(2L);
         liveAttempt.write(new SeaTunnelRow(new Object[] {200L}));
 
@@ -579,7 +578,7 @@ class AbstractWriteStrategyTest {
 
         TextWriteStrategy strategy = new TextWriteStrategy(sinkConfig);
         strategy.setCatalogTable(CatalogTableUtil.getCatalogTable("test", rowType));
-        strategy.init(new LocalHadoopConf(), JOB_ID, UUID_PREFIX, 0);
+        strategy.init(LocalFileSystemConf.withDefaultPermissions(), JOB_ID, UUID_PREFIX, 0);
         strategy.beginTransaction(1L);
         strategy.write(new SeaTunnelRow(new Object[] {1L, "2026", "12"}));
         Assertions.assertFalse(listRegularFiles(tmpRoot).isEmpty());
@@ -611,22 +610,6 @@ class AbstractWriteStrategyTest {
         }
         try (Stream<java.nio.file.Path> stream = Files.walk(root)) {
             return stream.filter(Files::isRegularFile).collect(Collectors.toList());
-        }
-    }
-
-    private static class LocalHadoopConf extends HadoopConf {
-        private LocalHadoopConf() {
-            super(CommonConfigurationKeysPublic.FS_DEFAULT_NAME_DEFAULT);
-        }
-
-        @Override
-        public String getFsHdfsImpl() {
-            return "org.apache.hadoop.fs.LocalFileSystem";
-        }
-
-        @Override
-        public String getSchema() {
-            return "file";
         }
     }
 

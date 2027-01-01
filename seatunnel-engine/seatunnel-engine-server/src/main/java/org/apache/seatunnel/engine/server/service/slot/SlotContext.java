@@ -22,10 +22,44 @@ import org.apache.seatunnel.engine.server.TaskExecutionService;
 public class SlotContext {
     private final TaskExecutionService taskExecutionService;
     private final int slotID;
+    private final Object allocationLock;
+    private int closingTasks;
+    private Runnable deferredRelease;
 
     public SlotContext(int slotID, TaskExecutionService taskExecutionService) {
+        this(slotID, taskExecutionService, new Object());
+    }
+
+    SlotContext(int slotID, TaskExecutionService taskExecutionService, Object allocationLock) {
         this.slotID = slotID;
         this.taskExecutionService = taskExecutionService;
+        this.allocationLock = allocationLock;
+    }
+
+    /** Serialize entry into close with slot release and master reset. */
+    public void beginClose() {
+        synchronized (allocationLock) {
+            closingTasks++;
+        }
+    }
+
+    /** The last closing worker honors a release already requested by the master. */
+    public void endClose() {
+        synchronized (allocationLock) {
+            if (--closingTasks == 0 && deferredRelease != null) {
+                deferredRelease.run();
+                deferredRelease = null;
+            }
+        }
+    }
+
+    // Called by the slot service while holding the allocation lock.
+    boolean isClosing() {
+        return closingTasks > 0;
+    }
+
+    void deferRelease(Runnable release) {
+        deferredRelease = release;
     }
 
     public int getSlotID() {

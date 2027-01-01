@@ -166,6 +166,7 @@ public class ForceCancelUnresponsiveTaskIT {
 
     private enum CloseMode {
         SLOW,
+        STUCK,
         INTERRUPTIBLE,
         THROWING
     }
@@ -266,10 +267,27 @@ public class ForceCancelUnresponsiveTaskIT {
                         .atMost(5, TimeUnit.SECONDS)
                         .untilAsserted(assertClosing::run);
             }
+            if (mode == CloseMode.STUCK) {
+                // An uninterruptible close must not prevent a terminal cancel result.
+                Assertions.assertEquals(
+                        JobStatus.CANCELED,
+                        result.get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS).getStatus());
+                reported.get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                Assertions.assertFalse(exited.isDone());
+                SlotProfile retained = assignedSlot(server, slotId);
+                Assertions.assertEquals(job.getJobId(), retained.getOwnerJobID());
+                Assertions.assertEquals(sequence, retained.getSequence());
+                Assertions.assertEquals(JobStatus.PENDING, probe.getJobStatus());
+            }
             release.countDown();
             JobResult terminal = result.get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             long reportTime = reported.get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            Assertions.assertTrue(exited.isDone() && exited.join() <= reportTime);
+            if (mode == CloseMode.STUCK) {
+                Assertions.assertTrue(
+                        reportTime <= exited.get(STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            } else {
+                Assertions.assertTrue(exited.isDone() && exited.join() <= reportTime);
+            }
             Assertions.assertEquals(
                     failWrite ? JobStatus.FAILED : JobStatus.CANCELED, terminal.getStatus());
             Assertions.assertEquals(

@@ -52,6 +52,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.service.jar.ServerConnectorPackageClient;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
@@ -471,6 +472,12 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @return the deployment state indicating success or failure
      */
     public TaskDeployState deployTask(@NonNull TaskGroupImmutableInformation taskImmutableInfo) {
+        return deployTask(taskImmutableInfo, null);
+    }
+
+    /** Bind a deployed group to its worker allocation before starting any tasks. */
+    public TaskDeployState deployTask(
+            @NonNull TaskGroupImmutableInformation taskImmutableInfo, SlotContext slot) {
         logger.info(
                 String.format(
                         "received deploying task executionId [%s]",
@@ -558,6 +565,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         taskGroup,
                         classLoaders,
                         taskJars,
+                        slot,
                         () -> classLoaderOwnershipTransferred.set(true),
                         failure -> {
                             releaseClassLoadersAfterFailedDeployment(
@@ -641,6 +649,24 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             ConcurrentHashMap<Long, Collection<URL>> jars,
             Runnable onContextPublished,
             Consumer<Throwable> onFailureBeforeContextPublished) {
+        return deployLocalTask(
+                executionId,
+                taskGroup,
+                classLoaders,
+                jars,
+                null,
+                onContextPublished,
+                onFailureBeforeContextPublished);
+    }
+
+    private PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
+            long executionId,
+            TaskGroup taskGroup,
+            ConcurrentHashMap<Long, ClassLoader> classLoaders,
+            ConcurrentHashMap<Long, Collection<URL>> jars,
+            SlotContext slot,
+            Runnable onContextPublished,
+            Consumer<Throwable> onFailureBeforeContextPublished) {
         CompletableFuture<TaskExecutionState> resultFuture = new CompletableFuture<>();
         resultFuture.whenCompleteAsync(
                 withTryCatch(
@@ -712,6 +738,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                     new TaskGroupContext(executionId, taskGroup, classLoaders, jars);
             TaskGroupExecutionTracker executionTracker =
                     new TaskGroupExecutionTracker(cancellationFuture, context, resultFuture);
+            executionTracker.slot = slot;
 
             // Publish a deployment in two phases:
             //
@@ -1263,6 +1290,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         private final TaskTracker tracker;
         private final CountDownLatch startedLatch;
         private boolean closeFinished;
+        private boolean reportedWhileClosing;
+        private ScheduledFuture<?> reportTimeout;
 
         private BlockingWorker(TaskTracker tracker, CountDownLatch startedLatch) {
             this.tracker = tracker;
@@ -1326,10 +1355,13 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                         closeTask(t);
                     }
                 } finally {
-                    taskGroupExecutionTracker.taskDone(t);
+                    taskGroupExecutionTracker.releaseClassLoaderReference();
+                    if (!reportedWhileClosing) {
+                        taskGroupExecutionTracker.reportTaskDone(t);
+                    }
+                    Thread.currentThread().setContextClassLoader(oldClassLoader);
                 }
             }
-            Thread.currentThread().setContextClassLoader(oldClassLoader);
         }
 
         /**
@@ -1356,17 +1388,32 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 // A callback may already be running when the timer is cancelled.
                 synchronized (this) {
                     closeFinished = true;
+                    if (reportTimeout != null) {
+                        reportTimeout.cancel(false);
+                    }
                 }
                 if (timeout != null) {
                     timeout.cancel(false);
                 }
                 Thread.interrupted();
+                SlotContext slot = tracker.taskGroupExecutionTracker.slot;
+                if (slot != null) {
+                    slot.endClose();
+                }
             }
         }
 
         private synchronized void interruptClose(Thread worker) {
             if (!closeFinished) {
                 worker.interrupt();
+                // Give an interruptible close time to unwind before reporting a stuck one.
+                if (tracker.taskGroupExecutionTracker.executionCompletedExceptionally()) {
+                    reportTimeout =
+                            scheduledExecutorService.schedule(
+                                    () -> executorService.execute(this::reportStuckClose),
+                                    CLOSE_INTERRUPT_DELAY_SECONDS,
+                                    TimeUnit.SECONDS);
+                }
                 logger.warning(
                         String.format(
                                 "Interrupted close of task %s in %s after %d seconds",
@@ -1374,6 +1421,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 tracker.taskGroupExecutionTracker.taskGroup.getTaskGroupLocation(),
                                 CLOSE_INTERRUPT_DELAY_SECONDS));
             }
+        }
+
+        private void reportStuckClose() {
+            synchronized (this) {
+                if (closeFinished) {
+                    return;
+                }
+                reportedWhileClosing = true;
+            }
+            // Only the result may advance. The worker still owns its slot and classloader.
+            tracker.taskGroupExecutionTracker.reportTaskDone(tracker.task);
         }
     }
 
@@ -1574,6 +1632,10 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         private final Set<Long> closingTaskIds = ConcurrentHashMap.newKeySet();
 
         private final AtomicInteger completionLatch;
+        // One reference per worker and one for the active execution context. The context
+        // may finish first if a worker is still closing after the reporting deadline.
+        private final AtomicInteger classLoaderUsers;
+        private SlotContext slot;
         private final AtomicReference<Throwable> executionException = new AtomicReference<>();
 
         private final AtomicBoolean isCancel = new AtomicBoolean(false);
@@ -1591,6 +1653,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             this.context = context;
             this.taskGroup = context.getTaskGroup();
             this.completionLatch = new AtomicInteger(taskGroup.getTasks().size());
+            this.classLoaderUsers = new AtomicInteger(taskGroup.getTasks().size() + 1);
             cancellationFuture.whenComplete(
                     withTryCatch(
                             logger,
@@ -1618,6 +1681,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
 
         void beginTaskClose(long taskId) {
             synchronized (cancelInterruptLock) {
+                if (slot != null) {
+                    slot.beginClose();
+                }
                 closingTaskIds.add(taskId);
                 // Clear any cancellation interrupt before Task#close() runs so teardown I/O
                 // (e.g., closing file streams and deleting uncommitted staging files) is not
@@ -1685,13 +1751,27 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             cancelTimerFlushFutures(context);
         }
 
+        void taskDone(Task task) {
+            releaseClassLoaderReference();
+            reportTaskDone(task);
+        }
+
+        private void releaseClassLoaderReference() {
+            if (classLoaderUsers.decrementAndGet() == 0) {
+                try {
+                    recycleClassLoader(taskGroup.getTaskGroupLocation(), context);
+                } catch (Throwable t) {
+                    logger.severe("recycle classloader failed", t);
+                }
+            }
+        }
+
         /**
          * Marks a task as done and handles completion logic for the task group.
          *
          * <p>When the last task completes (completionLatch reaches zero):
          *
          * <ol>
-         *   <li>Recycle the class loader
          *   <li>Move execution context from active to finished
          *   <li>Cancel async functions and update metrics
          *   <li>Complete the future with final state (FINISHED, CANCELED, or FAILED)
@@ -1702,7 +1782,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
          *
          * @param task the task that completed
          */
-        void taskDone(Task task) {
+        private void reportTaskDone(Task task) {
             TaskGroupLocation taskGroupLocation = taskGroup.getTaskGroupLocation();
             logger.info(
                     String.format(
@@ -1789,11 +1869,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                                 "Task group %s execution %s finished after it was superseded",
                                 taskGroupLocation, context.getExecutionId()));
             }
-            try {
-                recycleClassLoader(taskGroupLocation, context);
-            } catch (Throwable t) {
-                logger.severe("recycle classloader failed", t);
-            }
+            releaseClassLoaderReference();
             try {
                 cancelAsyncFunctionFutures(context);
             } catch (Throwable t) {
