@@ -150,16 +150,25 @@ public class OrcWriteStrategy extends AbstractWriteStrategy<Writer> {
         if (writer == null) {
             TypeDescription schema = buildSchemaWithRowType();
             Path path = new Path(filePath);
+            // reuse the identity the proxy authenticated at initialization, so no fresh
+            // keytab login happens for every new file
             try {
-                OrcFile.WriterOptions options =
-                        OrcFile.writerOptions(getConfiguration(hadoopConf))
-                                .setSchema(schema)
-                                .compress(compressFormat.getOrcCompression())
-                                // use orc version 0.12
-                                .version(OrcFile.Version.V_0_12)
-                                .fileSystem(hadoopFileSystemProxy.getFileSystem())
-                                .overwrite(true);
-                Writer newWriter = OrcFile.createWriter(path, options);
+                Writer newWriter =
+                        hadoopFileSystemProxy.doWithProxyAuth(
+                                () -> {
+                                    OrcFile.WriterOptions options =
+                                            OrcFile.writerOptions(
+                                                            hadoopFileSystemProxy
+                                                                    .getConfiguration())
+                                                    .setSchema(schema)
+                                                    .compress(compressFormat.getOrcCompression())
+                                                    // use orc version 0.12
+                                                    .version(OrcFile.Version.V_0_12)
+                                                    .fileSystem(
+                                                            hadoopFileSystemProxy.getFileSystem())
+                                                    .overwrite(true);
+                                    return OrcFile.createWriter(path, options);
+                                });
                 this.beingWrittenWriter.put(filePath, newWriter);
                 return newWriter;
             } catch (IOException e) {
