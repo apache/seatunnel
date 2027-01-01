@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.connectors.seatunnel.salesforce.client;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
@@ -86,6 +88,16 @@ public class SalesforceClient implements Closeable {
     private String accessToken;
     private String authorizedInstanceUrl;
 
+    /**
+     * Tracks CDC exchanges and strict-mode authentication so cancellation can abort network I/O.
+     *
+     * <p>The volatile handle is installed before checking the sticky cancellation flag.
+     */
+    private volatile HttpPost streamingRequest;
+
+    private volatile boolean closed;
+    private volatile boolean streamingCancelled;
+
     public SalesforceClient(SalesforceParameters params) {
         this(params, false);
     }
@@ -93,6 +105,88 @@ public class SalesforceClient implements Closeable {
     /** Create a write client with explicit retries and no credential-forwarding redirects. */
     public static SalesforceClient forSink(SalesforceParameters params) {
         return new SalesforceClient(params, true);
+    }
+
+    /**
+     * Reuses bounded authentication and disables redirects and implicit HTTP retries for CDC.
+     *
+     * <p>Subscription retries must be controlled by the replay-aware state machine.
+     */
+    static SalesforceClient forStreaming(SalesforceParameters params) {
+        return new SalesforceClient(params, true);
+    }
+
+    /**
+     * Executes one Bayeux exchange. Transport failures are retried by the subscription state
+     * machine from the last emitted replay ID, never by HttpClient behind the reader's back.
+     */
+    JsonNode executeStreamingRequest(ObjectNode message, int timeoutMs) throws IOException {
+        HttpPost request =
+                new HttpPost(
+                        authorizedInstanceUrl + "/cometd/" + params.getApiVersion().substring(1));
+        request.setConfig(
+                RequestConfig.custom()
+                        .setConnectTimeout(timeoutMs)
+                        .setSocketTimeout(timeoutMs)
+                        .setConnectionRequestTimeout(timeoutMs)
+                        .build());
+        request.setHeader(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken);
+        request.setEntity(new StringEntity("[" + message + "]", ContentType.APPLICATION_JSON));
+        streamingRequest = request;
+        try {
+            if (closed
+                    || (streamingCancelled
+                            && !"/meta/disconnect".equals(message.path("channel").asText()))) {
+                throw new IOException("Salesforce CDC client is closed");
+            }
+            try (CloseableHttpResponse response = httpClient.execute(request)) {
+                int status = response.getStatusLine().getStatusCode();
+                if (status == 401 || status == 408 || status == 429 || status >= 500) {
+                    throw new IOException("Transient Salesforce CDC HTTP status " + status);
+                }
+                if (status != 200 || response.getEntity() == null) {
+                    throw new IllegalStateException(
+                            "Salesforce CDC HTTP request rejected: " + status);
+                }
+                try (InputStream input = response.getEntity().getContent();
+                        ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        if (output.size() + count > 16 * 1024 * 1024) {
+                            throw new IllegalStateException(
+                                    "Salesforce CDC response exceeds 16 MiB; replay position was not advanced");
+                        }
+                        output.write(buffer, 0, count);
+                    }
+                    try {
+                        return objectMapper
+                                .reader()
+                                .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                                .readTree(output.toByteArray());
+                    } catch (IOException malformed) {
+                        throw new IllegalStateException(
+                                "Malformed Salesforce CDC JSON response; replay position was not advanced");
+                    }
+                }
+            }
+        } finally {
+            streamingRequest = null;
+            request.releaseConnection();
+        }
+    }
+
+    /**
+     * Interrupts a pending long poll without waiting for the server timeout.
+     *
+     * <p>Cancellation remains effective if it races with creation of the next HTTP request.
+     */
+    void cancelStreamingRequest() {
+        streamingCancelled = true;
+        HttpPost request = streamingRequest;
+        if (request != null) {
+            request.abort();
+        }
     }
 
     private SalesforceClient(SalesforceParameters params, boolean sinkMode) {
@@ -112,6 +206,23 @@ public class SalesforceClient implements Closeable {
     }
 
     public void authenticate() {
+        try {
+            authenticate(false);
+        } catch (IOException failure) {
+            throw new SalesforceConnectorException(
+                    SalesforceConnectorErrorCode.AUTH_FAILED, failure);
+        }
+    }
+
+    /**
+     * Let the subscription retry temporary token endpoint failures within its existing budget.
+     * Rejected credentials and invalid token responses terminate the job without disclosing bodies.
+     */
+    void authenticateForStreaming() throws IOException {
+        authenticate(true);
+    }
+
+    private void authenticate(boolean streaming) throws IOException {
         String tokenUrl = params.getInstanceUrl() + TOKEN_PATH;
         HttpPost post = new HttpPost(tokenUrl);
 
@@ -125,9 +236,22 @@ public class SalesforceClient implements Closeable {
                         "password", params.getPassword() + params.getSecurityToken()));
 
         try {
+            if (streaming) {
+                streamingRequest = post;
+                if (closed || streamingCancelled) {
+                    throw new IOException("Salesforce client is closed");
+                }
+            }
             post.setEntity(new UrlEncodedFormEntity(form, StandardCharsets.UTF_8));
             try (CloseableHttpResponse response = httpClient.execute(post)) {
                 int status = response.getStatusLine().getStatusCode();
+                if (streaming && status != 200) {
+                    if (status == 408 || status == 429 || status >= 500) {
+                        throw new IOException("Temporary token endpoint failure");
+                    }
+                    throw new SalesforceConnectorException(
+                            SalesforceConnectorErrorCode.AUTH_FAILED, "HTTP " + status);
+                }
                 String body =
                         sinkMode
                                 ? readSinkBody(response)
@@ -144,14 +268,18 @@ public class SalesforceClient implements Closeable {
                             || !json.path("access_token").isTextual()
                             || json.path("access_token").asText().isEmpty()
                             || !json.path("instance_url").isTextual()) {
-                        throw new IOException("Invalid authentication response");
+                        throw new SalesforceConnectorException(
+                                SalesforceConnectorErrorCode.AUTH_FAILED,
+                                "Invalid authentication response");
                     }
                     SalesforceSinkConfig.validateInstanceUrl(json.path("instance_url").asText());
                     if (params.getInstanceUrl().regionMatches(true, 0, "https:", 0, 6)
                             && !json.path("instance_url")
                                     .asText()
                                     .regionMatches(true, 0, "https:", 0, 6)) {
-                        throw new IOException("Authentication returned an insecure instance");
+                        throw new SalesforceConnectorException(
+                                SalesforceConnectorErrorCode.AUTH_FAILED,
+                                "Authentication returned an insecure instance");
                     }
                 }
                 this.accessToken = json.get("access_token").asText();
@@ -161,12 +289,22 @@ public class SalesforceClient implements Closeable {
         } catch (SalesforceConnectorException e) {
             throw e;
         } catch (Exception e) {
+            if (streaming && e instanceof IOException && !(e instanceof JsonProcessingException)) {
+                throw new IOException(
+                        "Salesforce CDC authentication transport failure ("
+                                + e.getClass().getSimpleName()
+                                + ")");
+            }
             if (sinkMode) {
                 throw new SalesforceConnectorException(
                         SalesforceConnectorErrorCode.AUTH_FAILED,
                         "Authentication failed (" + e.getClass().getSimpleName() + ")");
             }
             throw new SalesforceConnectorException(SalesforceConnectorErrorCode.AUTH_FAILED, e);
+        } finally {
+            if (streaming) {
+                streamingRequest = null;
+            }
         }
     }
 
@@ -554,6 +692,8 @@ public class SalesforceClient implements Closeable {
 
     @Override
     public void close() throws IOException {
+        closed = true;
+        cancelStreamingRequest();
         httpClient.close();
     }
 }

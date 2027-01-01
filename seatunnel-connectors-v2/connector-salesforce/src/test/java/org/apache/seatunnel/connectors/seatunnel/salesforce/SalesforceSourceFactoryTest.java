@@ -20,6 +20,11 @@ package org.apache.seatunnel.connectors.seatunnel.salesforce;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
+import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.connectors.seatunnel.salesforce.config.SalesforceCdcConfig;
+import org.apache.seatunnel.connectors.seatunnel.salesforce.config.SalesforceSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.salesforce.source.SalesforceCdcSource;
 import org.apache.seatunnel.connectors.seatunnel.salesforce.source.SalesforceSourceFactory;
 
 import org.junit.jupiter.api.Assertions;
@@ -152,6 +157,51 @@ class SalesforceSourceFactoryTest {
         config.put("password", "test_password");
         config.put("instance_url", "https://test.salesforce.com");
         return config;
+    }
+
+    @Test
+    void cdcFactoryProducesStreamingEnvelopeWithoutDescribingObjects() {
+        Map<String, Object> config = requiredAuthConfig();
+        Assertions.assertFalse(ReadonlyConfig.fromMap(config).get(SalesforceSourceOptions.CDC));
+        config.put("cdc", true);
+        config.put("cdc_channel", "/data/AccountChangeEvent");
+        ReadonlyConfig options = ReadonlyConfig.fromMap(config);
+        ConfigValidator.of(options).validate(FACTORY.optionRule());
+        Object source =
+                FACTORY.createSource(
+                                new TableSourceFactoryContext(options, getClass().getClassLoader()))
+                        .createSource();
+        Assertions.assertTrue(source instanceof SalesforceCdcSource);
+        Assertions.assertEquals(
+                Boundedness.UNBOUNDED, ((SalesforceCdcSource) source).getBoundedness());
+        Assertions.assertEquals(
+                7,
+                ((SalesforceCdcSource) source)
+                        .getProducedCatalogTables()
+                        .get(0)
+                        .getSeaTunnelRowType()
+                        .getTotalFields());
+    }
+
+    @Test
+    void cdcRejectsMissingChannelBatchOptionsAndUnsafeInitialCursor() {
+        Map<String, Object> config = requiredAuthConfig();
+        config.put("cdc", true);
+        Assertions.assertThrows(
+                OptionValidationException.class,
+                () ->
+                        ConfigValidator.of(ReadonlyConfig.fromMap(config))
+                                .validate(FACTORY.optionRule()));
+        config.put("cdc_channel", "/data/AccountChangeEvent");
+        config.put("object_name", "Account");
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> new SalesforceCdcConfig(ReadonlyConfig.fromMap(config)));
+        config.remove("object_name");
+        config.put("cdc_replay_id", -1L);
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> new SalesforceCdcConfig(ReadonlyConfig.fromMap(config)));
     }
 
     private static List<Map<String, Object>> multiObjectTablesConfigs() {
