@@ -140,6 +140,8 @@ title: 贡献路径
 
 PR 命中受保护路径或文件列表不完整时，提示性的 `Review Policy` 状态会逐组核对 `dev` 上已生效的规则。它会列出缺失或配置不符的分组，读取规则失败时也会报错。实际审批情况请查看 GitHub 合并面板，无需配置团队成员读取密钥。
 
+如果 `Review Policy` 提示 `Check ASF sync on dev`，请将工作流摘要中列出的分组与 `dev` 上已生效的规则集逐一对照。修复 `.asf.yaml` 的 PR 即使通过了策略测试，线上检查仍可能报错。修复合并后，先查看 ASF 的同步通知，确认规则已生效，再手动运行 **SeaTunnel review policy**，填入受影响且仍处于打开状态的 PR 编号来刷新检查结果。
+
 #### 维护受保护路径
 
 在 `.github/review-policy-paths` 中维护路径。每个形如 `# [Engine]` 的分组标题对应一个独立规则集。GitHub 对每个必需审批团队最多允许配置 15 条路径模式，排除项也计入上限。以 `!` 开头的排除项应与对应的包含项同组，且排在包含项之后。例如，Web UI 排除项应紧跟在 Engine 生产代码和 POM 的匹配规则之后。分组即将超限时，按职责拆分，保留相关规则的顺序和归属。
@@ -152,7 +154,7 @@ node .github/scripts/review-policy-config.cjs --check
 node --test .github/scripts/review-policy.test.cjs
 ```
 
-生成器只替换标记之间的团队审批配置。策略测试会检查生成内容是否与路径清单一致。合并并等待 ASF 同步后，分别用涉及受保护路径的 fork PR、跨组 PR 和普通 PR 核对 `dev` 上的规则。确认同两名 Committer 的审批可以满足所有命中分组的要求，过期审批会被撤销，合并队列及其备用路径仍然有效。要刷新已打开的 PR 的提示状态，可手动运行 **SeaTunnel review policy** 并填入 PR 编号。
+生成器只替换标记之间的团队审批配置。策略测试会检查生成内容是否与路径清单一致。合并并等待 ASF 同步后，分别用涉及受保护路径的 fork PR、跨组 PR 和普通 PR 核对 `dev` 上的规则。确认同两名 Committer 的审批可以满足所有命中分组的要求，过期审批会被撤销，合并队列及其备用路径仍然有效。
 
 ## 理解 Backend CI 的覆盖范围
 

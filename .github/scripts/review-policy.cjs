@@ -152,7 +152,11 @@ async function approvalResult(github, repo, pull, getMissingGroups) {
   }
   const missing = await getMissingGroups();
   if (missing.length) {
-    return { state: 'error', description: `PR #${pull.number}: Missing or invalid rules: ${missing.join(', ')}` };
+    // A PR can fix .asf.yaml while the base branch still lacks the active rules.
+    return {
+      state: 'error',
+      description: `PR #${pull.number}: Check ASF sync on ${branch} for ${missing.join(', ')}`,
+    };
   }
   // The merge box checks actual approvals. The status only checks the rules.
   return { state: 'success', description: `PR #${pull.number}: GitHub enforces two committer approvals` };

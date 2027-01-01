@@ -126,10 +126,30 @@ test('reject ambiguous or incomplete review groups before generating rules', () 
     ['# [A]\na/**\n# [A]\nb/**', /Duplicate review group/],
     ['# [A]\na/**\n# [B]\na/**', /Duplicate review pattern/],
     ['# [A]\n a/**', /whitespace/],
+    ['# [A]\na/**\n!', /Empty exclusion/],
     ['# [A]\n!a/ui/**\na/**', /same group/],
     ['# [A]\na/**\n# [B]\nb/**\n!a/ui/**', /same group/],
+    ['# [A]\n/a/**\n!/b/ui/**', /same group/],
   ]) {
     assert.throws(() => parseGroups(source), error);
+  }
+});
+
+test('keep valid gitignore exclusions after wildcard, unanchored and rooted inclusions', () => {
+  const ui = 'seatunnel-engine/seatunnel-engine-ui/pom.xml';
+  const server = 'seatunnel-engine/seatunnel-engine-server/pom.xml';
+  for (const [include, exclude] of [
+    ['**/pom.xml', '!seatunnel-engine/seatunnel-engine-ui/**'],
+    ['seatunnel-*/**/pom.xml', '!seatunnel-engine/seatunnel-engine-ui/**'],
+    ['pom.xml', '!seatunnel-engine/seatunnel-engine-ui/**'],
+    ['/seatunnel-engine/**/pom.xml', '!seatunnel-engine/seatunnel-engine-ui/**'],
+    ['seatunnel-engine/**/pom.xml', '!/seatunnel-engine/seatunnel-engine-ui/**'],
+    ['seatunnel-engine/**/pom.xml', '!**/seatunnel-engine-ui/**'],
+  ]) {
+    const groups = parseGroups(`# [POM]\n${include}\n${exclude}`);
+    assert.deepEqual(groups[0].patterns, [include, exclude]);
+    assert.equal(policy.touchesProtectedPath([{ filename: ui }], groups), false, exclude);
+    assert.equal(policy.touchesProtectedPath([{ filename: server }], groups), true, include);
   }
 });
 
@@ -222,6 +242,26 @@ test('match all native groups in any order and report incomplete ASF synchroniza
   assert.deepEqual(await missing(nativeRules().slice(2)), names.slice(0, 2));
 });
 
+test('refresh the same PR against live rules before, during and after ASF synchronization', async () => {
+  // The Merge Queue baseline can be active even when the team rules failed to sync.
+  const baseline = nativeRule([]);
+  delete baseline.parameters.required_reviewers;
+  baseline.parameters.required_approving_review_count = 1;
+  const rules = [baseline];
+  const { github, writes } = fixture({ rules, files: { 42: [{ filename: '.asf.yaml' }] } });
+  const [first, ...others] = nativeRules();
+  const before = await policy.evaluate(github, context, head);
+  assert.match(before[0].description, /Check ASF sync on dev/);
+  assert.ok(before[0].description.endsWith(groups.map(group => group.name).join(', ')));
+  rules.push(...others);
+  const partial = await policy.evaluate(github, context, head);
+  assert.equal(partial[0].description, `PR #42: Check ASF sync on dev for ${groups[0].name}`);
+  rules.push(first);
+  await policy.evaluate(github, context, head);
+  assert.deepEqual(writes.map(status => status.state), ['error', 'error', 'success']);
+  assert.ok(writes.every(status => status.sha === head && status.description.length <= 140));
+});
+
 test('reject a group with the wrong source, team, approval settings or ordered patterns', async () => {
   for (const change of [
     rule => { rule.type = 'other'; },
@@ -250,7 +290,7 @@ test('check native rules only for protected or incomplete file lists', async () 
     { state: 'success', description: 'PR #42: standard review' });
   const incomplete = { ...pull, changed_files: 3001 };
   assert.deepEqual(await policy.approvalResult(github, repo, incomplete, unavailable),
-    { state: 'error', description: 'PR #42: Missing or invalid rules: Engine' });
+    { state: 'error', description: 'PR #42: Check ASF sync on dev for Engine' });
   assert.equal((await policy.approvalResult(github, repo, incomplete, async () => [])).state, 'success');
   const protectedFixture = fixture();
   assert.deepEqual(await policy.approvalResult(protectedFixture.github, repo, pull, async () => []),
@@ -336,7 +376,7 @@ test('publish the strictest result for open PRs sharing a SHA and do nothing whe
   pulls.set(43, { ...pull, number: 43 });
   const results = await policy.evaluate(github, context, head);
   assert.equal(writes[0].state, 'error');
-  assert.match(writes[0].description, /^PR #43: Missing or invalid rules:/);
+  assert.match(writes[0].description, /^PR #43: Check ASF sync on dev for /);
   assert.ok(writes[0].description.length <= 140);
   assert.ok(results[1].description.endsWith(groups.map(group => group.name).join(', ')));
   pulls.clear();

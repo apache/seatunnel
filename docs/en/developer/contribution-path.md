@@ -140,6 +140,8 @@ Protected paths include production code and startup configuration for Zeta, Flin
 
 For protected PRs or incomplete file lists, the advisory `Review Policy` status checks all groups against the active rules on `dev`. It reports missing or mismatched groups and fails if it cannot read the rules. Check the GitHub merge box for actual approvals. No membership-token secret is needed.
 
+If `Review Policy` says `Check ASF sync on dev`, compare the groups listed in the workflow summary with the active rulesets on `dev`. A PR that fixes `.asf.yaml` can pass its policy tests while the live check still reports an error. After the fix merges, check the ASF sync notifications and refresh the status on any affected open PR by running **SeaTunnel review policy** with its PR number.
+
 #### Maintaining protected paths
 
 Edit `.github/review-policy-paths`. Each header such as `# [Engine]` starts an independent ruleset. GitHub allows up to 15 patterns per required reviewer, including exclusions. Keep each `!` exclusion after the paths it excludes in the same group. For example, the Web UI exclusion belongs with the Engine production and POM patterns. If a group would exceed the limit, split it by responsibility and keep related patterns together.
@@ -152,7 +154,7 @@ node .github/scripts/review-policy-config.cjs --check
 node --test .github/scripts/review-policy.test.cjs
 ```
 
-The generator replaces only the marked team review block. The policy tests detect stale output. After ASF syncs the merged configuration, verify the rules on `dev` with a protected fork PR, a PR spanning multiple groups and an ordinary PR. Check that the same two Committer approvals satisfy the matching groups, stale approvals are dismissed and the queue and its fallback still work. To refresh an open PR, run **SeaTunnel review policy** with its PR number.
+The generator replaces only the marked team review block. The policy tests detect stale output. After ASF syncs the merged configuration, verify the rules on `dev` with a protected fork PR, a PR spanning multiple groups and an ordinary PR. Check that the same two Committer approvals satisfy the matching groups, stale approvals are dismissed and the queue and its fallback still work.
 
 ## Understand Backend CI Coverage
 

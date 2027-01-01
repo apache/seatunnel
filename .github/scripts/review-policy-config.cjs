@@ -26,6 +26,21 @@ const policyFile = path.join(__dirname, '..', 'review-policy-paths');
 const begin = '    # BEGIN GENERATED TEAM REVIEWS';
 const end = '    # END GENERATED TEAM REVIEWS';
 
+// Only reject roots that are provably different. A glob such as **/pom.xml
+// or a bare filename can match in any directory. Leave matching to Git.
+function literalRoot(pattern) {
+  return /^\/?([A-Za-z0-9._-]+)\/./.exec(pattern)?.[1];
+}
+
+function hasPossibleInclusion(patterns, exclusion) {
+  const root = literalRoot(exclusion);
+  return patterns.some(pattern => {
+    if (pattern.startsWith('!')) return false;
+    const includedRoot = literalRoot(pattern);
+    return !root || !includedRoot || includedRoot === root;
+  });
+}
+
 // A group is one ordered gitignore list. Splitting it at an arbitrary line could
 // detach a negation from the patterns it excludes.
 function parseGroups(source) {
@@ -49,8 +64,8 @@ function parseGroups(source) {
     if (seen.has(line)) throw new Error(`Duplicate review pattern: ${line}`);
     seen.add(line);
     if (line.startsWith('!')) {
-      const root = line.slice(1).split('/')[0];
-      if (!group.patterns.some(pattern => pattern.split('/')[0] === root)) {
+      if (line === '!') throw new Error(`Empty exclusion in ${group.name}`);
+      if (!hasPossibleInclusion(group.patterns, line.slice(1))) {
         throw new Error(`${group.name}: keep ${line} after its inclusion in the same group`);
       }
     }
