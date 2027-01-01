@@ -277,7 +277,7 @@ jobs:
           echo "standalone=$true_or_false" >> $GITHUB_OUTPUT
           echo "standalone_files=$file_list" >> $GITHUB_OUTPUT
 
-          shared_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-api/**" "seatunnel-common/**" "seatunnel-config/**" "seatunnel-core/**" "seatunnel-e2e/seatunnel-e2e-common/**" "seatunnel-formats/**" "seatunnel-plugin-discovery/**" "seatunnel-transforms-v2/**" "seatunnel-e2e/seatunnel-transforms-v2-e2e/**" "pom.xml" "**/workflows/**" "tools/**" "seatunnel-dist/**"`
+          shared_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-api/**" "seatunnel-common/**" "seatunnel-config/**" "seatunnel-core/**" "seatunnel-e2e/seatunnel-e2e-common/**" "seatunnel-formats/**" "seatunnel-plugin-discovery/**" "seatunnel-transforms-v2/**" "seatunnel-e2e/seatunnel-transforms-v2-e2e/**" "pom.xml" ".mvn/**" "mvnw" "mvnw.cmd" "**/workflows/**" "tools/**" "seatunnel-dist/**"`
           shared=${shared_files%%$'\n'*}
           shared_file_list=${shared_files#*$'\n'}
 
@@ -2274,7 +2274,13 @@ jobs:
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
-    timeout-minutes: 150
+    # A green run of this job takes around 95-100 minutes on ubuntu-latest and goes over 120
+    # minutes on slower runners. Cancellations before the last test classes finished were
+    # originally observed under the historical 120-minute budget, where timed-out jobs are
+    # reported as "cancelled" rather than "failure" and turn otherwise green runs red. Although
+    # the baseline was later raised to 150 minutes, setting this job to 210 minutes provides
+    # consistent headroom for runner variance, matching the other long connector IT shards.
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK ${{ matrix.java }}
