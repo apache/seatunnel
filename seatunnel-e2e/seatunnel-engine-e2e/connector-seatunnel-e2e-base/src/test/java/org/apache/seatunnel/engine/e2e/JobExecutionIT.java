@@ -458,11 +458,13 @@ public class JobExecutionIT {
             TaskGroupContext committerContext = findCommitterContext(taskExecutionService);
             TaskGroupLocation committerLocation =
                     committerContext.getTaskGroup().getTaskGroupLocation();
-            int endedCommitterDeployment = committerDeployment(committerContext);
 
             taskExecutionService.cancelTaskGroup(committerLocation);
             await().atMost(60, TimeUnit.SECONDS)
                     .until(() -> hasEnded(taskExecutionService, committerLocation));
+            // The context can be visible before init() assigns the deployment number. Read it
+            // from the retained context after the committer stops, while writers are still held.
+            int endedCommitterDeployment = committerDeployment(committerContext);
             // An operation resolved before cancellation must never register its work in a
             // replacement committer's bucket, even while the old context is retained.
             Assertions.assertThrows(

@@ -56,25 +56,29 @@ public class SinkRegisterOperation extends WorkerTaskOperation {
     }
 
     /**
-     * Registers the calling writer with the aggregated committer on this node. Retries while the
-     * committer is not deployed yet, and fails at once when its task group has already ended.
+     * Registers the calling writer with the aggregated committer on this node. The task group is
+     * published before the committer's init() creates its writer address map, so registration can
+     * still fail after a successful lookup. Retry both steps until the committer is ready, but fail
+     * at once if its task group has ended.
      */
     @Override
     public void runInternal() throws Exception {
         TaskOperationService service = getService();
         Address readerAddress = getCallerAddress();
         TaskExecutionService taskExecutionService = service.getTaskExecutionService();
-        SinkAggregatedCommitterTask<?, ?> task =
-                RetryUtils.retryWithException(
-                        () -> getCommitterTask(taskExecutionService),
-                        new RetryUtils.RetryMaterial(
-                                Constant.OPERATION_RETRY_TIME,
-                                true,
-                                e ->
-                                        e instanceof TaskGroupContextNotFoundException
-                                                || e instanceof NullPointerException,
-                                Constant.OPERATION_RETRY_SLEEP));
-        task.receivedWriterRegister(writerTaskID, readerAddress);
+        RetryUtils.retryWithException(
+                () -> {
+                    SinkAggregatedCommitterTask<?, ?> task = getCommitterTask(taskExecutionService);
+                    task.receivedWriterRegister(writerTaskID, readerAddress);
+                    return null;
+                },
+                new RetryUtils.RetryMaterial(
+                        Constant.OPERATION_RETRY_TIME,
+                        true,
+                        e ->
+                                e instanceof TaskGroupContextNotFoundException
+                                        || e instanceof NullPointerException,
+                        Constant.OPERATION_RETRY_SLEEP));
     }
 
     /**

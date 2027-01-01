@@ -977,6 +977,28 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         }
     }
 
+    /** A published committer can be found before init() creates its writer address map. */
+    @Test
+    public void testSinkRegisterRetriesUntilCommitterIsInitialized() throws Exception {
+        TaskLocation committer = new TaskLocation(newTaskGroupLocation(), 1L, 0);
+        TaskLocation writer = new TaskLocation(newTaskGroupLocation(), 2L, 0);
+        TaskExecutionService lookups = Mockito.mock(TaskExecutionService.class);
+        SinkAggregatedCommitterTask<?, ?> task = Mockito.mock(SinkAggregatedCommitterTask.class);
+        Mockito.when(lookups.getTask(committer)).thenReturn(task);
+        // The lookup succeeds on both attempts. Only the first registration races with init().
+        Mockito.doThrow(new NullPointerException("writerAddressMap"))
+                .doNothing()
+                .when(task)
+                .receivedWriterRegister(writer, nodeEngine.getThisAddress());
+
+        SinkRegisterOperation operation = newSinkRegisterOperation(writer, committer, lookups);
+        Assertions.assertTimeoutPreemptively(REGISTRATION_WATCHDOG, operation::runInternal);
+
+        Mockito.verify(lookups, Mockito.times(2)).getTask(committer);
+        Mockito.verify(task, Mockito.times(2))
+                .receivedWriterRegister(writer, nodeEngine.getThisAddress());
+    }
+
     /**
      * A pipeline restore cleans the ended committer's context and deploys the committer again at
      * the same location. A restored writer that registers in between keeps retrying and registers
