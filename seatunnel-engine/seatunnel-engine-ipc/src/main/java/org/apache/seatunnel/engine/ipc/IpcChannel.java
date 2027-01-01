@@ -49,6 +49,10 @@ public final class IpcChannel implements AutoCloseable {
     private volatile IpcChannelPipeline pipeline;
     private volatile boolean closed;
     private boolean started;
+    // Guarded by this. A concurrent close can notify the owner immediately, but must not
+    // deliver channelInactive ahead of a channelActive callback already in progress.
+    private Thread activatingThread;
+    private Throwable deferredClose;
 
     /**
      * Takes ownership of an established connection. On disconnect the owner is notified before
@@ -77,11 +81,13 @@ public final class IpcChannel implements AutoCloseable {
      * @param endpoint installs application handlers in read order
      * @throws IllegalStateException if this channel has already been started or closed
      */
-    public synchronized void start(IpcChannelInitializer endpoint) {
-        if (started || closed) {
-            throw new IllegalStateException("IPC channel already started or closed");
+    public void start(IpcChannelInitializer endpoint) {
+        synchronized (this) {
+            if (started || closed) {
+                throw new IllegalStateException("IPC channel already started or closed");
+            }
+            started = true;
         }
-        started = true;
         try {
             IpcChannelPipeline installed =
                     IpcChannelPipeline.initialize(
@@ -92,14 +98,33 @@ public final class IpcChannel implements AutoCloseable {
                                         .addLast(new IpcFrameEncoder(settings));
                                 endpoint.initChannel(handlers);
                             });
-            if (closed) {
-                throw new IllegalStateException("IPC channel closed during initialization");
-            }
-            pipeline = installed;
-            installed.fireChannelActive();
+            activate(installed);
         } catch (RuntimeException | Error failure) {
             disconnect(failure);
             throw failure;
+        }
+    }
+
+    private void activate(IpcChannelPipeline installed) {
+        synchronized (this) {
+            if (closed) {
+                throw new IllegalStateException("IPC channel closed during initialization");
+            }
+            activatingThread = Thread.currentThread();
+            pipeline = installed;
+        }
+        try {
+            installed.fireChannelActive();
+        } finally {
+            Throwable cause;
+            synchronized (this) {
+                activatingThread = null;
+                cause = deferredClose;
+                deferredClose = null;
+            }
+            if (cause != null) {
+                finishClose(installed, cause);
+            }
         }
     }
 
@@ -132,26 +157,46 @@ public final class IpcChannel implements AutoCloseable {
             }
             closed = true;
             current = pipeline;
-        }
-        if (current != null) {
-            current.stopAdmission();
+            if (current != null) {
+                current.stopAdmission();
+            }
         }
         transport.stop();
         // Closing a process pipe can wait for a writer that only the owner can unblock.
         try {
             disconnected.accept(cause);
         } finally {
-            try {
-                if (current != null) {
-                    current.fireChannelInactive(cause);
-                }
-            } finally {
-                transport.close(cause);
+            if (!deferCloseDuringActivation(cause)) {
+                finishClose(current, cause);
             }
         }
     }
 
-    /** Aborts this connection and releases queued buffers. Repeated closes are harmless. */
+    // Never wait for the activating thread. A handler may itself be waiting for this close.
+    // An inline ctx.close() keeps its synchronous teardown.
+    private synchronized boolean deferCloseDuringActivation(Throwable cause) {
+        if (activatingThread == null || activatingThread == Thread.currentThread()) {
+            return false;
+        }
+        deferredClose = cause;
+        return true;
+    }
+
+    private void finishClose(IpcChannelPipeline current, Throwable cause) {
+        try {
+            if (current != null) {
+                current.fireChannelInactive(cause);
+            }
+        } finally {
+            transport.close(cause);
+        }
+    }
+
+    /**
+     * Aborts this connection and releases queued buffers. Repeated closes are harmless. If another
+     * thread is activating a handler, it delivers the terminal event and closes the streams on
+     * return. The owner is still notified immediately so it can unblock the peer.
+     */
     @Override
     public void close() {
         disconnect(new IOException("IPC channel closed"));

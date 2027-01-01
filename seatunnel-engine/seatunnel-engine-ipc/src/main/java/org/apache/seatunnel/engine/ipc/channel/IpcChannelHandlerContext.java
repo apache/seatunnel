@@ -120,7 +120,7 @@ public final class IpcChannelHandlerContext {
 
     /** Forwards activation to the next handler before the transport starts reading. */
     public void fireChannelActive() {
-        if (next != null) {
+        if (next != null && !isInactive()) {
             next.handler.channelActive(next);
         }
     }

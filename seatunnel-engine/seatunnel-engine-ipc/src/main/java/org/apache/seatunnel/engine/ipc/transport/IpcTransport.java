@@ -60,13 +60,17 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame> {
     @Override
     public void channelActive(IpcChannelHandlerContext ctx) {
         ctx.fireChannelActive();
-        if (closed) {
-            return;
+        // An endpoint can close inline or from another thread during activation. Publish and
+        // start both loops under the same lock that stop uses to take their references.
+        synchronized (this) {
+            if (closed || ctx.isInactive()) {
+                return;
+            }
+            readerThread = daemon(() -> read(ctx), "ipc-reader");
+            writerThread = daemon(() -> writer.drain(ctx::close), "ipc-writer");
+            writerThread.start();
+            readerThread.start();
         }
-        readerThread = daemon(() -> read(ctx), "ipc-reader");
-        writerThread = daemon(() -> writer.drain(ctx::close), "ipc-writer");
-        writerThread.start();
-        readerThread.start();
     }
 
     private void read(IpcChannelHandlerContext ctx) {
@@ -86,10 +90,16 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame> {
 
     /** Stop accepting frames and wake both loops without waiting for either stream. */
     public void stop() {
-        closed = true;
+        Thread reader;
+        Thread sender;
+        synchronized (this) {
+            closed = true;
+            reader = readerThread;
+            sender = writerThread;
+        }
         writer.close();
-        interrupt(readerThread);
-        interrupt(writerThread);
+        interrupt(reader);
+        interrupt(sender);
     }
 
     /**

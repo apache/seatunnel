@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.ipc;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
+import org.apache.seatunnel.engine.ipc.channel.IpcChannelInitializer;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.channel.IpcDuplexHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
@@ -44,6 +45,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
@@ -56,6 +58,8 @@ import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -530,6 +534,136 @@ class IpcChannelTest {
                     IllegalStateException.class, () -> pipeline.get().addLast((ctx, frame) -> {}));
             channel.write(41);
             assertEquals(42, decoded.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void startupFailureClosesOutsideTheChannelMonitor(boolean initializerFails) {
+        AtomicReference<IpcChannel> owner = new AtomicReference<>();
+        List<String> events = new ArrayList<>();
+        RuntimeException failure = new IllegalStateException("startup");
+        OutputStream pipe =
+                new ByteArrayOutputStream() {
+                    @Override
+                    public void close() {
+                        assertFalse(Thread.holdsLock(owner.get()));
+                        events.add("close");
+                    }
+                };
+        try (IpcChannel channel =
+                new IpcChannel(
+                        InputStream.nullInputStream(),
+                        pipe,
+                        SETTINGS,
+                        cause -> {
+                            assertFalse(Thread.holdsLock(owner.get()));
+                            assertSame(failure, cause);
+                            events.add("owner");
+                        })) {
+            owner.set(channel);
+            if (initializerFails) {
+                assertSame(
+                        failure,
+                        assertThrows(
+                                IllegalStateException.class,
+                                () ->
+                                        channel.start(
+                                                pipeline -> {
+                                                    throw failure;
+                                                })));
+            } else {
+                channel.start(
+                        pipeline ->
+                                pipeline.addLast(
+                                        new IpcChannelHandler() {
+                                            @Override
+                                            public void channelActive(
+                                                    IpcChannelHandlerContext ctx) {
+                                                ctx.close(failure);
+                                            }
+
+                                            @Override
+                                            public void channelInactive(
+                                                    IpcChannelHandlerContext ctx, Throwable cause) {
+                                                assertFalse(Thread.holdsLock(channel));
+                                                assertSame(failure, cause);
+                                                events.add("inactive");
+                                            }
+                                        }));
+            }
+        }
+        assertEquals(
+                initializerFails
+                        ? List.of("owner", "close")
+                        : List.of("owner", "inactive", "close"),
+                events);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void concurrentCloseWinsDuringStartup(boolean duringInit) {
+        List<String> events = new ArrayList<>();
+        ExecutorService closer = Executors.newSingleThreadExecutor();
+        try (IpcChannel channel =
+                new IpcChannel(
+                        InputStream.nullInputStream(),
+                        OutputStream.nullOutputStream(),
+                        SETTINGS,
+                        cause -> events.add("owner"))) {
+            // A handler can depend on a peer shutdown from another thread. It must be possible
+            // to return from close without waiting for this initializer or handler to return.
+            Runnable close =
+                    () -> {
+                        try {
+                            closer.submit(channel::close).get(5, TimeUnit.SECONDS);
+                        } catch (Exception e) {
+                            throw new AssertionError(e);
+                        }
+                    };
+            IpcChannelInitializer initializer =
+                    pipeline -> {
+                        if (duringInit) {
+                            close.run();
+                        }
+                        pipeline.addLast(
+                                        new IpcChannelHandler() {
+                                            @Override
+                                            public void channelActive(
+                                                    IpcChannelHandlerContext ctx) {
+                                                events.add("active");
+                                                close.run();
+                                                assertTrue(ctx.isInactive());
+                                                ctx.fireChannelActive();
+                                                events.add("return");
+                                            }
+
+                                            @Override
+                                            public void channelInactive(
+                                                    IpcChannelHandlerContext ctx, Throwable cause) {
+                                                events.add("inactive");
+                                            }
+                                        })
+                                .addLast(
+                                        new IpcChannelHandler() {
+                                            @Override
+                                            public void channelActive(
+                                                    IpcChannelHandlerContext ctx) {
+                                                events.add("late activation");
+                                            }
+                                        });
+                    };
+            if (duringInit) {
+                assertThrows(IllegalStateException.class, () -> channel.start(initializer));
+                assertEquals(List.of("owner"), events);
+            } else {
+                channel.start(initializer);
+                assertEquals(List.of("active", "owner", "return", "inactive"), events);
+            }
+            assertThrows(IOException.class, () -> channel.write(1));
+            assertThrows(IllegalStateException.class, () -> channel.start(initializer));
+        } finally {
+            closer.shutdownNow();
         }
     }
 
