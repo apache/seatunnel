@@ -1835,16 +1835,33 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                             },
                     true);
 
-            assertFullPool(slots, owners);
+            Map<Integer, String> allocations = assertFullPool(slots, owners);
             log.info("Before failover: jobs={}, ports={}, assigned=12, free=0", jobs, members);
             PendingJobInfo head = restoreWaiterFirst(active, standby, jobs, slots, owners);
             SeaTunnelServer promoted =
                     standby.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             CoordinatorService coordinator = promoted.getCoordinatorService();
-            Awaitility.await().atMost(20, TimeUnit.SECONDS).until(() -> head.getCheckTimes() > 0);
+            // The scheduler can increment the counter before publishing the diagnostic.
+            Awaitility.await()
+                    .atMost(20, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    head.getCheckTimes() > 0
+                                            && head.getLastSnapshot() != null
+                                            && head.getLastSnapshot().getCheckCount() > 0);
+            Assertions.assertEquals(1, head.getLastSnapshot().getCheckCount());
             Assertions.assertTrue(head.getLastSnapshot().getLackingTaskGroups() > 0);
-            assertFullPool(slots, owners);
-            log.info("Blocked restore head W2={} failed its resource check", head.getJobId());
+            Assertions.assertEquals(
+                    allocations,
+                    assertFullPool(slots, owners),
+                    "The first blocked check must see the original slot allocations");
+            for (TaskGroupLocation group : original) {
+                Assertions.assertEquals(
+                        ExecutionState.RUNNING, states.get(group), group.toString());
+            }
+            log.info(
+                    "Blocked restore head W2={} failed its first resource check with all 12 original allocations held",
+                    head.getJobId());
             Files.delete(holdOwners);
             // Inspect every output even on a timeout: workers may commit while all jobs still
             // appear pending on the new master.
@@ -2022,7 +2039,7 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
         return config;
     }
 
-    private static void assertFullPool(DefaultSlotService slots, Set<Long> owners) {
+    private static Map<Integer, String> assertFullPool(DefaultSlotService slots, Set<Long> owners) {
         WorkerProfile profile = slots.getWorkerProfile();
         Assertions.assertEquals(0, profile.getUnassignedSlots().length);
         for (long owner : owners) {
@@ -2033,6 +2050,9 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                             .count(),
                     "Slots held by " + owner);
         }
+        // SlotProfile instances are mutable. Snapshot the sequence of each assignment.
+        return Arrays.stream(profile.getAssignedSlots())
+                .collect(Collectors.toMap(SlotProfile::getSlotID, SlotProfile::getSequence));
     }
 
     /**
@@ -2070,8 +2090,16 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                                     PendingJobInfo job = queue.getById(id);
                                     Assertions.assertNotNull(
                                             job, "Missing restore entry for " + id);
-                                    Assertions.assertEquals(
-                                            JobStatus.PENDING, job.getJobMaster().getJobStatus());
+                                    // A restored owner can keep its durable RUNNING phase
+                                    // while queued for takeover. Waiters must always be PENDING.
+                                    JobStatus status = job.getJobMaster().getJobStatus();
+                                    if (status == JobStatus.RUNNING) {
+                                        Assertions.assertTrue(
+                                                owners.contains(id),
+                                                "Waiter started before W2's check: " + id);
+                                    } else {
+                                        Assertions.assertEquals(JobStatus.PENDING, status);
+                                    }
                                 }
                             });
             List<String> order = Arrays.asList("W2", "O1", "O2", "O3", "O4", "W1", "W3");
