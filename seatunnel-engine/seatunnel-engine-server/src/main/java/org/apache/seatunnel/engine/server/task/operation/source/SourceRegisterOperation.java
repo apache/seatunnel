@@ -17,14 +17,12 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.cluster.Address;
@@ -54,47 +52,27 @@ public class SourceRegisterOperation extends WorkerTaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        TaskOperationService service = getService();
+        TaskGroupContext group = resolveActiveGroup();
+        long taskId = getTargetTaskLocation().getTaskID();
+        SourceSplitEnumeratorTask<?> task = group.getTaskGroup().getTask(taskId);
         Address readerAddress = getCallerAddress();
-        RetryUtils.retryWithException(
-                () -> {
-                    ClassLoader classLoader =
-                            service.getTaskExecutionService()
-                                    .getExecutionContext(enumeratorTaskID.getTaskGroupLocation())
-                                    .getClassLoader(enumeratorTaskID.getTaskID());
-                    ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
-                    SourceSplitEnumeratorTask<?> task =
-                            service.getTaskExecutionService().getTask(enumeratorTaskID);
-                    task.getExecutionContext()
-                            .getTaskExecutionService()
-                            .asyncExecuteFunction(
-                                    enumeratorTaskID.getTaskGroupLocation(),
-                                    () -> {
-                                        try {
-                                            Thread.currentThread()
-                                                    .setContextClassLoader(classLoader);
-                                            task.receivedReader(readerTaskID, readerAddress);
-                                        } catch (Exception e) {
-                                            task.getExecutionContext()
-                                                    .getOperations()
-                                                    .sendToMaster(
-                                                            new CheckpointErrorReportOperation(
-                                                                    enumeratorTaskID, e));
-                                        } finally {
-                                            Thread.currentThread()
-                                                    .setContextClassLoader(oldClassLoader);
-                                        }
-                                    });
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !service.taskIsEnded(
-                                                enumeratorTaskID.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        ClassLoader loader = group.getClassLoader(taskId);
+        task.getExecutionContext()
+                .getTaskExecutionService()
+                .asyncExecuteFunction(
+                        group,
+                        () -> {
+                            try (TemporaryClassLoaderContext ignored =
+                                    TemporaryClassLoaderContext.of(loader)) {
+                                task.receivedReader(readerTaskID, readerAddress);
+                            } catch (Exception e) {
+                                task.getExecutionContext()
+                                        .getOperations()
+                                        .sendToMaster(
+                                                new CheckpointErrorReportOperation(
+                                                        enumeratorTaskID, e));
+                            }
+                        });
     }
 
     @Override

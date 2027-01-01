@@ -64,19 +64,17 @@ public class SinkRegisterOperation extends WorkerTaskOperation {
         TaskOperationService service = getService();
         Address readerAddress = getCallerAddress();
         TaskExecutionService taskExecutionService = service.getTaskExecutionService();
-        RetryUtils.retryWithException(
-                () -> {
-                    SinkAggregatedCommitterTask<?, ?> task = getCommitterTask(taskExecutionService);
-                    task.receivedWriterRegister(writerTaskID, readerAddress);
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        e ->
-                                e instanceof TaskGroupContextNotFoundException
-                                        || e instanceof NullPointerException,
-                        Constant.OPERATION_RETRY_SLEEP));
+        SinkAggregatedCommitterTask<?, ?> task =
+                RetryUtils.retryWithException(
+                        () -> getCommitterTask(taskExecutionService),
+                        new RetryUtils.RetryMaterial(
+                                Constant.OPERATION_RETRY_TIME,
+                                true,
+                                e ->
+                                        e instanceof TaskGroupContextNotFoundException
+                                                || e instanceof NullPointerException,
+                                Constant.OPERATION_RETRY_SLEEP));
+        task.receivedWriterRegister(writerTaskID, readerAddress);
     }
 
     /**
@@ -95,7 +93,7 @@ public class SinkRegisterOperation extends WorkerTaskOperation {
     private SinkAggregatedCommitterTask<?, ?> getCommitterTask(
             TaskExecutionService taskExecutionService) {
         try {
-            return taskExecutionService.getTask(committerTaskID);
+            return taskExecutionService.getTask(getTargetTaskLocation());
         } catch (TaskGroupContextNotFoundException e) {
             if (taskExecutionService.isTaskGroupEnded(committerTaskID.getTaskGroupLocation())) {
                 throw new SeaTunnelEngineException(

@@ -88,11 +88,9 @@ public class TaskGroupContext {
     }
 
     public ClassLoader getClassLoader(long taskId) {
-        if (classLoaders != null) {
-            return classLoaders.get(taskId);
-        } else {
-            return null;
-        }
+        // Cleanup can clear the field between the null check and the lookup.
+        ConcurrentHashMap<Long, ClassLoader> loaders = classLoaders;
+        return loaders == null ? null : loaders.get(taskId);
     }
 
     @Override

@@ -18,14 +18,11 @@
 package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.api.source.SourceEvent;
-import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SerializationUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 
 /**
  * For {@link org.apache.seatunnel.api.source.SourceReader} send event to the {@link
@@ -46,27 +43,11 @@ public class SourceReaderEventOperation extends SourceEventOperation {
 
     @Override
     public void runInternal() throws Exception {
-        TaskOperationService service = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    SourceSplitEnumeratorTask<?> task =
-                            service.getTaskExecutionService().getTask(taskLocation);
-                    ClassLoader classLoader =
-                            service.getTaskExecutionService()
-                                    .getExecutionContext(taskLocation.getTaskGroupLocation())
-                                    .getClassLoader(task.getTaskID());
-                    task.handleSourceEvent(
-                            currentTaskLocation.getTaskIndex(),
-                            SerializationUtils.deserialize(sourceEvent, classLoader));
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !service.taskIsEnded(
-                                                taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        TaskGroupContext group = resolveActiveGroup();
+        long taskId = getTargetTaskLocation().getTaskID();
+        SourceSplitEnumeratorTask<?> task = group.getTaskGroup().getTask(taskId);
+        task.handleSourceEvent(
+                currentTaskLocation.getTaskIndex(),
+                SerializationUtils.deserialize(sourceEvent, group.getClassLoader(taskId)));
     }
 }

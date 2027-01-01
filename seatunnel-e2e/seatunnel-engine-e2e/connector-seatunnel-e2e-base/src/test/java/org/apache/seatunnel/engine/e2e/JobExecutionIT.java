@@ -463,6 +463,11 @@ public class JobExecutionIT {
             taskExecutionService.cancelTaskGroup(committerLocation);
             await().atMost(60, TimeUnit.SECONDS)
                     .until(() -> hasEnded(taskExecutionService, committerLocation));
+            // An operation resolved before cancellation must never register its work in a
+            // replacement committer's bucket, even while the old context is retained.
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> taskExecutionService.asyncExecuteFunction(committerContext, () -> {}));
             Assertions.assertEquals(JobStatus.RUNNING, clientJobProxy.getJobStatus());
             return new HeldRegistration(clientJobProxy, endedCommitterDeployment);
         } finally {

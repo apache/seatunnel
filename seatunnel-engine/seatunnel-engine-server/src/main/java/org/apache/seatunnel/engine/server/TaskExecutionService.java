@@ -888,14 +888,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @throws TaskGroupContextNotFoundException if the task group has no active deployment
      */
     public void asyncExecuteFunction(TaskGroupLocation taskGroupLocation, Runnable task) {
-        // The ID distinguishes multiple async functions owned by the same deployment and lets each
-        // completion callback remove only its own future.
+        asyncExecuteFunction(getActiveExecutionContext(taskGroupLocation), task);
+    }
+
+    /**
+     * Register work against the resolved recipient. If cleanup already claimed its bucket, reject
+     * the submission instead of registering old work on a replacement at this location.
+     */
+    public void asyncExecuteFunction(TaskGroupContext context, Runnable task) {
+        TaskGroupLocation taskGroupLocation = context.getTaskGroup().getTaskGroupLocation();
         String id = UUID.randomUUID().toString();
         logger.fine("accept async execute function from " + taskGroupLocation + " with id " + id);
-
-        // Capture the active deployment once. Never resolve taskGroupLocation again for this
-        // function: a restore may publish another context at the same location while it is running.
-        TaskGroupContext context = getActiveExecutionContext(taskGroupLocation);
         Map<String, CompletableFuture<?>> taskGroupFutures = taskAsyncFunctionFuture.get(context);
         if (taskGroupFutures == null) {
             // Deployment publishes this bucket before publishing the active context. A missing

@@ -18,20 +18,29 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.operation.source.RequestSplitOperation;
+import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -53,16 +62,89 @@ class WorkerTaskOperationTest {
 
     @Test
     void dispatchesSplitRequestToEnumeratorWithReaderIndex() throws Exception {
-        TaskGroupContext group = mock(TaskGroupContext.class);
+        TaskGroupContext original = mock(TaskGroupContext.class);
+        TaskGroupContext replacement = mock(TaskGroupContext.class);
+        TaskGroup group = mock(TaskGroup.class);
         SourceSplitEnumeratorTask<?> task = mock(SourceSplitEnumeratorTask.class);
-        when(tasks.getExecutionContext(enumerator.getTaskGroupLocation())).thenReturn(group);
-        when(group.getClassLoader(enumerator.getTaskID())).thenReturn(getClass().getClassLoader());
-        when(tasks.getTask(enumerator)).thenReturn(task);
+        ClassLoader loader = new ClassLoader() {};
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        // Any second lookup sees the replacement, including one made just to fetch the loader.
+        when(tasks.getActiveExecutionContext(enumerator.getTaskGroupLocation()))
+                .thenReturn(original, replacement);
+        when(original.getTaskGroup()).thenReturn(group);
+        when(original.getClassLoader(enumerator.getTaskID())).thenReturn(loader);
+        when(group.getTask(enumerator.getTaskID())).thenReturn(task);
+        doAnswer(
+                        call -> {
+                            assertSame(loader, Thread.currentThread().getContextClassLoader());
+                            return null;
+                        })
+                .when(task)
+                .requestSplit(reader.getTaskIndex());
 
+        assertSame(enumerator, request.getTargetTaskLocation());
         request.run();
 
         verify(tasks).executeOperation(request);
+        verify(tasks).getActiveExecutionContext(enumerator.getTaskGroupLocation());
         verify(task).requestSplit(reader.getTaskIndex());
+        assertSame(previous, Thread.currentThread().getContextClassLoader());
+    }
+
+    @Test
+    void doesNotRetryAfterEnteringTheCallback() throws Exception {
+        TaskGroupContext original = mock(TaskGroupContext.class);
+        TaskGroup group = mock(TaskGroup.class);
+        SourceSplitEnumeratorTask<?> task = mock(SourceSplitEnumeratorTask.class);
+        when(tasks.getActiveExecutionContext(enumerator.getTaskGroupLocation()))
+                .thenReturn(original);
+        when(original.getTaskGroup()).thenReturn(group);
+        when(group.getTask(enumerator.getTaskID())).thenReturn(task);
+        TaskGroupContextNotFoundException failure =
+                new TaskGroupContextNotFoundException("callback");
+        doThrow(failure).when(task).requestSplit(reader.getTaskIndex());
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        assertSame(failure, assertThrows(TaskGroupContextNotFoundException.class, request::run));
+        verify(tasks).getActiveExecutionContext(enumerator.getTaskGroupLocation());
+        verify(service, never()).taskIsEnded(any());
+        assertSame(previous, Thread.currentThread().getContextClassLoader());
+    }
+
+    @Test
+    void registrationUsesTheResolvedAsyncBucket() throws Exception {
+        SourceRegisterOperation registration = new SourceRegisterOperation(reader, enumerator);
+        registration.setService(service);
+        TaskGroupContext original = mock(TaskGroupContext.class);
+        TaskGroup group = mock(TaskGroup.class);
+        SourceSplitEnumeratorTask<?> task = mock(SourceSplitEnumeratorTask.class);
+        TaskExecutionContext execution = mock(TaskExecutionContext.class);
+        when(tasks.getActiveExecutionContext(enumerator.getTaskGroupLocation()))
+                .thenReturn(original);
+        when(original.getTaskGroup()).thenReturn(group);
+        when(group.getTask(enumerator.getTaskID())).thenReturn(task);
+        when(task.getExecutionContext()).thenReturn(execution);
+        when(execution.getTaskExecutionService()).thenReturn(tasks);
+        registration.runInternal();
+        verify(tasks).asyncExecuteFunction(eq(original), any(Runnable.class));
+    }
+
+    @Test
+    void retainedCallbackRestoresTheLoaderEvenOnFailure() throws Exception {
+        CheckpointFinishedOperation callback =
+                new CheckpointFinishedOperation(enumerator, 87L, true);
+        callback.setService(service);
+        TaskGroupContext retained = mock(TaskGroupContext.class);
+        TaskGroup group = mock(TaskGroup.class);
+        SourceSplitEnumeratorTask<?> task = mock(SourceSplitEnumeratorTask.class);
+        when(tasks.getExecutionContext(enumerator.getTaskGroupLocation())).thenReturn(retained);
+        when(retained.getTaskGroup()).thenReturn(group);
+        when(group.getTask(enumerator.getTaskID())).thenReturn(task);
+        IllegalStateException failure = new IllegalStateException("commit failed");
+        doThrow(failure).when(task).notifyCheckpointComplete(87L);
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        assertSame(failure, assertThrows(IllegalStateException.class, callback::runInternal));
+        verify(task).notifyCheckpointComplete(87L);
+        assertSame(previous, Thread.currentThread().getContextClassLoader());
     }
 
     @Test
@@ -70,11 +152,11 @@ class WorkerTaskOperationTest {
         TaskGroupLocation group = enumerator.getTaskGroupLocation();
         TaskGroupContextNotFoundException missing =
                 new TaskGroupContextNotFoundException("removed");
-        when(tasks.getExecutionContext(group)).thenThrow(missing);
+        when(tasks.getActiveExecutionContext(group)).thenThrow(missing);
         when(service.taskIsEnded(group)).thenReturn(true);
 
         assertSame(missing, assertThrows(TaskGroupContextNotFoundException.class, request::run));
         verify(service).taskIsEnded(group);
-        verify(tasks).getExecutionContext(group);
+        verify(tasks).getActiveExecutionContext(group);
     }
 }

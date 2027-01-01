@@ -17,7 +17,13 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
@@ -44,6 +50,37 @@ public abstract class WorkerTaskOperation extends TracingOperation
      * @return the recipient encoded in this operation's payload
      */
     public abstract TaskLocation getTargetTaskLocation();
+
+    /**
+     * Resolve the recipient before invoking user code. Only a missing group can retry. Once
+     * resolved, take the task, its loader and any async registration from this same deployment.
+     */
+    protected final TaskGroupContext resolveActiveGroup() throws Exception {
+        return resolveGroup(false);
+    }
+
+    /** Completion and end callbacks may still need a finished group's retained state. */
+    protected final TaskGroupContext resolveCheckpointGroup() throws Exception {
+        return resolveGroup(true);
+    }
+
+    private TaskGroupContext resolveGroup(boolean allowFinished) throws Exception {
+        TaskOperationService service = getService();
+        TaskExecutionService tasks = service.getTaskExecutionService();
+        TaskGroupLocation group = getTargetTaskLocation().getTaskGroupLocation();
+        return RetryUtils.retryWithException(
+                () ->
+                        allowFinished
+                                ? tasks.getExecutionContext(group)
+                                : tasks.getActiveExecutionContext(group),
+                new RetryUtils.RetryMaterial(
+                        Constant.OPERATION_RETRY_TIME,
+                        true,
+                        failure ->
+                                failure instanceof TaskGroupContextNotFoundException
+                                        && !service.taskIsEnded(group),
+                        Constant.OPERATION_RETRY_SLEEP));
+    }
 
     /**
      * Routes the original invocation through the bound {@link TaskOperationService} while the trace

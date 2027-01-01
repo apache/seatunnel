@@ -48,20 +48,21 @@ public class NotifyTaskStartOperation extends TaskOperation {
     @Override
     public void runInternal() throws Exception {
         TaskOperationService service = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    AbstractTask task = service.getTaskExecutionService().getTask(taskLocation);
-                    task.startCall();
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        || exception instanceof NullPointerException
-                                                && !service.taskIsEnded(
-                                                        taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        AbstractTask task =
+                RetryUtils.retryWithException(
+                        () ->
+                                service.getTaskExecutionService()
+                                        .<AbstractTask>getTask(getTargetTaskLocation()),
+                        new RetryUtils.RetryMaterial(
+                                Constant.OPERATION_RETRY_TIME,
+                                true,
+                                exception ->
+                                        exception instanceof TaskGroupContextNotFoundException
+                                                || exception instanceof NullPointerException
+                                                        && !service.taskIsEnded(
+                                                                taskLocation
+                                                                        .getTaskGroupLocation()),
+                                Constant.OPERATION_RETRY_SLEEP));
+        task.startCall();
     }
 }

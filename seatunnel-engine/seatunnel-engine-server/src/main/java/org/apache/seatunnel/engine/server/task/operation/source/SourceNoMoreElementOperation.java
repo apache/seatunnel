@@ -17,13 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -51,29 +49,13 @@ public class SourceNoMoreElementOperation extends WorkerTaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        TaskOperationService service = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    ClassLoader classLoader =
-                            service.getTaskExecutionService()
-                                    .getExecutionContext(enumeratorTaskID.getTaskGroupLocation())
-                                    .getClassLoader(enumeratorTaskID.getTaskID());
-                    ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
-                    Thread.currentThread().setContextClassLoader(classLoader);
-                    SourceSplitEnumeratorTask<?> task =
-                            service.getTaskExecutionService().getTask(enumeratorTaskID);
-                    task.readerFinished(currentTaskID);
-                    Thread.currentThread().setContextClassLoader(oldClassLoader);
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !service.taskIsEnded(
-                                                enumeratorTaskID.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        TaskGroupContext group = resolveActiveGroup();
+        long taskId = getTargetTaskLocation().getTaskID();
+        SourceSplitEnumeratorTask<?> task = group.getTaskGroup().getTask(taskId);
+        try (TemporaryClassLoaderContext ignored =
+                TemporaryClassLoaderContext.of(group.getClassLoader(taskId))) {
+            task.readerFinished(currentTaskID);
+        }
     }
 
     @Override
