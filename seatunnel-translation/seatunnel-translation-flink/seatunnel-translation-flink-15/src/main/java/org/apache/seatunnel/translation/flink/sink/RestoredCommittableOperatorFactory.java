@@ -18,6 +18,8 @@
 package org.apache.seatunnel.translation.flink.sink;
 
 import org.apache.flink.streaming.api.connector.sink2.CommittableMessage;
+import org.apache.flink.streaming.api.environment.ExecutionCheckpointingOptions;
+import org.apache.flink.streaming.api.graph.StreamConfig;
 import org.apache.flink.streaming.api.operators.AbstractStreamOperatorFactory;
 import org.apache.flink.streaming.api.operators.ChainingStrategy;
 import org.apache.flink.streaming.api.operators.OneInputStreamOperator;
@@ -42,7 +44,14 @@ final class RestoredCommittableOperatorFactory<T, R> extends AbstractStreamOpera
         delegate.setProcessingTimeService(parameters.getProcessingTimeService());
         OneInputStreamOperator<CommittableMessage<CommitWrapper<T>>, R> operator =
                 delegate.createStreamOperator(parameters);
-        return (O) new RestoredCommittableOperator<>(operator);
+        StreamConfig config = parameters.getStreamConfig();
+        boolean waitsForFinalCheckpoint =
+                config.isCheckpointingEnabled()
+                        && config.getConfiguration()
+                                .get(
+                                        ExecutionCheckpointingOptions
+                                                .ENABLE_CHECKPOINTS_AFTER_TASKS_FINISH);
+        return (O) new RestoredCommittableOperator<>(operator, waitsForFinalCheckpoint);
     }
 
     public void setChainingStrategy(ChainingStrategy strategy) {
