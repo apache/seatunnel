@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.sink.DirtyDataAwareSinkWriter;
 import org.apache.seatunnel.api.sink.DirtyDataValidator;
 import org.apache.seatunnel.api.sink.DirtyRecordCollector;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.ValidatingDirtyRecordCollector;
@@ -35,6 +36,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.translation.spark.execution.MultiTableManager;
 import org.apache.seatunnel.translation.spark.sink.write.SeaTunnelSparkDataWriter;
 import org.apache.seatunnel.translation.spark.sink.write.SeaTunnelSparkDataWriterFactory;
+import org.apache.seatunnel.translation.spark.sink.write.SeaTunnelSparkWriterCommitMessage;
 import org.apache.seatunnel.translation.spark.utils.TypeConverterUtils;
 
 import org.apache.spark.sql.Dataset;
@@ -42,6 +44,7 @@ import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SaveMode;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.expressions.GenericRow;
+import org.apache.spark.sql.connector.write.WriterCommitMessage;
 import org.apache.spark.sql.types.ArrayType;
 import org.apache.spark.sql.types.DecimalType;
 import org.apache.spark.sql.types.MapType;
@@ -73,6 +76,9 @@ import static org.apache.spark.sql.types.DataTypes.NullType;
 import static org.apache.spark.sql.types.DataTypes.ShortType;
 import static org.apache.spark.sql.types.DataTypes.StringType;
 import static org.apache.spark.sql.types.DataTypes.TimestampType;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 public class SparkSinkTest {
 
@@ -684,5 +690,24 @@ public class SparkSinkTest {
 
         Assertions.assertThrows(IllegalStateException.class, dataWriter::abort);
         Assertions.assertEquals(Collections.emptyList(), abortedCommitInfos.get(1));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testAbortSkipsTheMessageOfAFailedPartition() throws Exception {
+        SinkAggregatedCommitter<String, String> committer = mock(SinkAggregatedCommitter.class);
+        when(committer.combine(Collections.singletonList("prepared"))).thenReturn("combined");
+        SeaTunnelSink<SeaTunnelRow, Void, String, String> sink = mock(SeaTunnelSink.class);
+        when(sink.createAggregatedCommitter()).thenReturn(Optional.of(committer));
+        SeaTunnelSparkWriterCommitMessage<String> prepared =
+                mock(SeaTunnelSparkWriterCommitMessage.class);
+        when(prepared.getMessage()).thenReturn("prepared");
+        SeaTunnelBatchWrite<Void, String, String> batchWrite =
+                new SeaTunnelBatchWrite<>(sink, new CatalogTable[0], "job", 2);
+
+        // Spark passes null for a partition that failed before it returned its message
+        batchWrite.abort(new WriterCommitMessage[] {prepared, null});
+
+        verify(committer).abort(Collections.singletonList("combined"));
     }
 }
