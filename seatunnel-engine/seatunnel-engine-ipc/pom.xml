@@ -31,9 +31,21 @@
         <engine.contract.check.phase>validate</engine.contract.check.phase>
     </properties>
 
-    <!-- The parent POMs add shared libraries to every module. Keep them off the IPC
-         compile and runtime classpaths so a peer only needs this jar and the JDK. -->
     <dependencies>
+        <!-- IPC tests only need the engine CompletableFuture, without Hazelcast or the API. -->
+        <dependency>
+            <groupId>org.apache.seatunnel</groupId>
+            <artifactId>seatunnel-engine-common</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>*</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <!-- Keep the shared libraries inherited from the parent POMs on the test classpath. -->
         <dependency>
             <groupId>com.google.auto.service</groupId>
             <artifactId>auto-service</artifactId>
