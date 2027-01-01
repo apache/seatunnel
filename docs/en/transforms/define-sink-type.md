@@ -11,7 +11,7 @@
 DefineSinkType declares the target storage type (`sinkType`) of selected columns in the produced catalog schema. Use it when a sink enables save mode automatic table creation and you want specific columns created with an explicit sink-side type (for example `nvarchar2(10)` or `datetime(6)`). It does not modify row values, table identifiers, primary keys, or constraint keys: rows pass through unchanged, and columns not listed in `columns` keep their existing schema definition.
 
 :::caution
-Every column listed in `columns` must exist in the target table schema; otherwise transform initialization fails with an `IllegalArgumentException`. Note also that DefineSinkType is not listed as supporting `schema-changes.enabled = true` (see [Schema Evolution](../introduction/configuration/schema-evolution.md)).
+Every column listed in `columns` must exist in the upstream table schema; otherwise transform initialization fails with an `IllegalArgumentException`. Note also that DefineSinkType is not listed as supporting `schema-changes.enabled = true` (see [Schema Evolution](../introduction/configuration/schema-evolution.md)).
 :::
 
 ## Options

@@ -11,7 +11,7 @@
 DefineSinkType 用于在输出的目录表结构中为指定字段声明目标存储类型（`sinkType`）。当 Sink 开启 `savemode` 自动建表，且需要将某些字段显式创建为特定目标类型（例如 `nvarchar2(10)` 或 `datetime(6)`）时使用。该插件不会修改行数据、表标识、主键或约束键：数据行会原样透传，未在 `columns` 中列出的字段保留原有结构定义。
 
 :::caution
-`columns` 中列出的每个字段都必须存在于目标表的结构中，否则转换初始化会抛出 `IllegalArgumentException`。此外，DefineSinkType 目前未列为支持 `schema-changes.enabled = true`（参见[模式变更](../introduction/configuration/schema-evolution.md)）。
+`columns` 中列出的每个字段都必须存在于上游表的结构中，否则转换初始化会抛出 `IllegalArgumentException`。此外，DefineSinkType 目前未列为支持 `schema-changes.enabled = true`（参见[模式变更](../introduction/configuration/schema-evolution.md)）。
 :::
 
 ## 属性
