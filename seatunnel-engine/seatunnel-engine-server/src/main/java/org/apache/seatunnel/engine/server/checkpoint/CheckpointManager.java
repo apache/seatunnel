@@ -228,14 +228,16 @@ public class CheckpointManager {
      * {@code null} result would start the job from scratch and silently discard the recovery point
      * the restore asked for.
      *
-     * <p>That guarantee covers only the candidates that the checkpoint storage plugin returns.
-     * Selection never sees a candidate that the plugin dropped before returning it: the bundled
-     * local-file and HDFS plugins catch a per-file read or envelope-decode {@code IOException}, log
-     * it and omit that file from the returned list. When every matching file of this pipeline was
-     * omitted that way {@code pipelineStates} is empty and this method returns {@code null}, so the
-     * coordinator starts the pipeline from scratch; that case is outside the guarantee. A backend
-     * failure that reaches this method, for example a failure to list the checkpoint directory,
-     * still fails the restore.
+     * <p>That guarantee covers only the candidates that the checkpoint storage plugin returns, and
+     * a file that fails to decode inside the plugin never becomes a candidate. The bundled HDFS
+     * plugin catches a per-file read or decode failure in its per-pipeline listing, logs it and
+     * omits the file; when every matching file of this pipeline was omitted that way {@code
+     * pipelineStates} is empty and this method returns {@code null}, so the coordinator starts the
+     * pipeline from scratch, which is outside the guarantee. The bundled local-file plugin only
+     * catches {@code IOException} there, and a truncated file fails to decode with a {@code
+     * RuntimeException} that propagates out of the storage call, so the restore fails instead of
+     * falling back. A backend failure that reaches this method, for example a failure to list the
+     * checkpoint directory, still fails the restore.
      */
     private PipelineState getLatestCheckpointStateByType(
             String sourceJobId, String pipelineId, RestoreMode restoreMode) throws Exception {
@@ -252,12 +254,12 @@ public class CheckpointManager {
             try {
                 checkpoint = deserializeCheckpoint(pipelineState);
             } catch (Exception e) {
-                // A checkpoint file that cannot be deserialized (a truncated or partially
-                // published write, a damaged disk block) must not abort the restore while older
-                // healthy checkpoints are still available. Skipping it replays the data produced
-                // after the selected older checkpoint, which is what any checkpoint restore
-                // already promises; the WARN below tells the operator why more data may be
-                // reprocessed.
+                // A returned candidate whose payload cannot be deserialized (a payload that was
+                // truncated or only partially published, a damaged disk block) must not abort the
+                // restore while older healthy checkpoints are still available. Skipping it replays
+                // the data produced after the selected older checkpoint, which is what any
+                // checkpoint restore already promises; the WARN below tells the operator why more
+                // data may be reprocessed.
                 latestCorruptedCheckpoint = newest(latestCorruptedCheckpoint, pipelineState);
                 log.warn(
                         "Skip corrupted checkpoint {} of job {} pipeline {} while restoring with {}: "

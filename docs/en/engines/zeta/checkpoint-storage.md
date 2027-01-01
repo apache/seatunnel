@@ -392,10 +392,11 @@ seatunnel:
 ### Restore when a checkpoint is damaged
 
 When a job is restored with `CHECKPOINT` or `SAVEPOINT` mode, SeaTunnel Engine inspects the
-candidates of every pipeline individually instead of trusting the newest file. A candidate whose
-payload cannot be deserialized (a truncated or partially published write, a damaged disk block) is
-skipped with a `WARN` log that names the job, the pipeline and the checkpoint id, and the newest
-remaining healthy candidate of that pipeline is used instead.
+candidates of every pipeline individually instead of trusting the newest file. A candidate that
+the storage plugin returned but whose checkpoint payload cannot be deserialized (a payload that
+was truncated or only partially published, a damaged disk block) is skipped with a `WARN` log that
+names the job, the pipeline and the checkpoint id, and the newest remaining healthy candidate of
+that pipeline is used instead.
 
 Falling back to an older checkpoint means the source replays the data produced after it. A sink
 that is not idempotent can therefore observe duplicated records for the replayed interval, so use
@@ -408,13 +409,16 @@ started from scratch in that case, because that would silently discard the recov
 restore asked for. Repair or remove the damaged checkpoint data, or restore without a checkpoint if
 starting over is really intended.
 
-That guarantee is scoped to the candidates the checkpoint storage plugin returns. Selection only
-sees that list, so it cannot report a candidate the plugin dropped before returning it: the bundled
-local-file and HDFS plugins catch a per-file read or envelope-decode `IOException`, log it and omit
-the file from the returned list. A pipeline whose only candidate was omitted that way therefore
-looks to the selector exactly like a pipeline that never wrote a checkpoint, and the fail-closed
-error above does not cover it. A failure the plugin propagates to the selector instead, for example
-a failure to list the checkpoint directory, still fails the restore.
+That guarantee is scoped to the candidates the checkpoint storage plugin returns, and a file that
+fails to decode inside the plugin never becomes a candidate. The bundled plugins handle that case
+differently. The HDFS plugin catches a per-file read or decode failure in its per-pipeline listing,
+logs it and omits the file, so a pipeline whose only candidate was omitted that way looks to the
+selector exactly like a pipeline that never wrote a checkpoint, and the fail-closed error above does
+not cover it. The local-file plugin only catches `IOException` there, and a truncated file fails to
+decode with a `RuntimeException`, so the restore fails instead of falling back to an older
+checkpoint. An empty file decodes to a candidate without a payload and is rejected by the selector
+like any other unreadable candidate. A failure the plugin propagates to the selector instead, for
+example a failure to list the checkpoint directory, still fails the restore.
 
 Rejecting an individual backend read failure would require the storage call to return or propagate
 that failure together with its pipeline identity. Until then, treat a checkpoint read error in the

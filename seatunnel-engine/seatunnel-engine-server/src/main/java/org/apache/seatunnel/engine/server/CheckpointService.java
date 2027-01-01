@@ -117,14 +117,16 @@ public class CheckpointService {
      * </ul>
      *
      * <p>The fail-closed guarantee above covers only the candidates that the checkpoint storage
-     * plugin returns. Selection never sees a candidate that the plugin dropped before returning it:
-     * the bundled local-file and HDFS plugins catch a per-file read or envelope-decode {@code
-     * IOException}, log it and omit that file from the returned list. A pipeline whose only
-     * candidate was omitted that way is indistinguishable here from a pipeline that never wrote a
-     * checkpoint, so it is outside the guarantee. A backend failure that reaches this method, for
-     * example a failure to list the checkpoint directory, still fails the restore. Rejecting
-     * individual backend read failures would require the storage call to return or propagate them
-     * together with their pipeline identity.
+     * plugin returns, and a file that fails to decode inside the plugin never becomes a candidate.
+     * The bundled HDFS plugin catches a per-file read or decode failure in its per-pipeline
+     * listing, logs it and omits the file; a pipeline whose only candidate was omitted that way is
+     * indistinguishable here from a pipeline that never wrote a checkpoint, so it is outside the
+     * guarantee. The bundled local-file plugin only catches {@code IOException} there, and a
+     * truncated file fails to decode with a {@code RuntimeException}, so the restore fails instead
+     * of falling back. A backend failure that reaches this method, for example a failure to list
+     * the checkpoint directory, still fails the restore. Rejecting individual backend read failures
+     * would require the storage call to return or propagate them together with their pipeline
+     * identity.
      *
      * <p>Restoring from an older checkpoint replays the source data produced after it, so a
      * downstream sink that is not idempotent can observe duplicated records for the replayed
@@ -141,10 +143,11 @@ public class CheckpointService {
             try {
                 checkpoint = deserializeCheckpoint(pipelineState);
             } catch (Exception e) {
-                // A checkpoint that cannot be deserialized (a truncated or partially published
-                // write, a damaged disk block) must not abort the restore while older healthy
-                // checkpoints still exist. Skipping it replays the data produced after the
-                // selected older checkpoint; the WARN below tells the operator why.
+                // A returned candidate whose payload cannot be deserialized (a payload that was
+                // truncated or only partially published, a damaged disk block) must not abort the
+                // restore while older healthy checkpoints still exist. Skipping it replays the data
+                // produced after the selected older checkpoint; the WARN below tells the operator
+                // why.
                 latestCorruptedCheckpointByPipeline.merge(
                         pipelineState.getPipelineId(), pipelineState.getCheckpointId(), Math::max);
                 log.warn(
