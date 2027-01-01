@@ -224,22 +224,6 @@ java -jar seatunnel-benchmarks/target/benchmarks.jar \
 Change one workload parameter at a time when exploring its effect. Keep the selector, parameters,
 thread count, JDK, and JVM settings identical when comparing revisions.
 
-### IPC forwarding across JVMs
-
-`IpcBenchmark.forward` replaces a 128-byte prefix and sends the body to a peer JVM. Compare the
-same input using a copying writer and a new `IpcPayload.slice` and `IpcPayload.compose` per send.
-
-```bash
-java -jar seatunnel-benchmarks/target/benchmarks.jar 'IpcBenchmark.forward$' \
-  -p bodyMiB=1,16 -p layout=SINGLE,PAGES,MIXED -p transferOwnership=false,true -prof gc
-```
-
-`SINGLE` uses one array, `PAGES` uses wire-sized pages, and `MIXED` alternates 4 KiB and 12 KiB
-arrays. A slice copies only the edges that would retain less than half of a backing array.
-Compare `gc.alloc.rate.norm` within each layout for sender allocation. The timed round trip
-includes pipe I/O and checksum verification. The peer's heap allocation is measured separately
-only if you profile that JVM.
-
 ## Performance Diagnostics and Comparison
 
 ### Compare a PR
