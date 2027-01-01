@@ -65,6 +65,13 @@ class RunEnginesTest(unittest.TestCase):
             run_engines_for_groups(["engine", "connectors"]),
         )
 
+    def test_transform_changes_run_every_engine(self) -> None:
+        for group in ("transforms", "transforms-e2e"):
+            with self.subTest(group=group):
+                self.assertEqual(
+                    ["flink", "spark", "zeta"], run_engines_for_groups([group])
+                )
+
     def test_shared_changes_run_every_engine(self) -> None:
         for group in ("shared", "connectors", "connector-e2e", "dist", "standalone"):
             with self.subTest(group=group):

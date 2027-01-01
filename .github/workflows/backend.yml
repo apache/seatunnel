@@ -145,6 +145,8 @@ jobs:
       translation-spark: ${{ steps.filter.outputs.translation-spark }}
       run-engines: ${{ steps.run-engines.outputs.engines || '["flink","spark","zeta"]' }}
       engine: ${{ steps.filter.outputs.engine }}
+      transforms: ${{ steps.filter.outputs.transforms }}
+      transforms-e2e: ${{ steps.filter.outputs.transforms-e2e }}
       ui: ${{ steps.filter.outputs.ui }}
       engine-e2e: ${{ steps.filter.outputs.engine-e2e }}
       engine-it-shards: ${{ steps.engine-it-shards.outputs.shards }}
@@ -277,7 +279,23 @@ jobs:
           echo "standalone=$true_or_false" >> $GITHUB_OUTPUT
           echo "standalone_files=$file_list" >> $GITHUB_OUTPUT
 
-          shared_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-api/**" "seatunnel-common/**" "seatunnel-config/**" "seatunnel-core/**" "seatunnel-e2e/seatunnel-e2e-common/**" "seatunnel-formats/**" "seatunnel-plugin-discovery/**" "seatunnel-transforms-v2/**" "seatunnel-e2e/seatunnel-transforms-v2-e2e/**" "pom.xml" ".mvn/**" "mvnw" "mvnw.cmd" "**/workflows/**" "tools/**" "seatunnel-dist/**"`
+          # Transform changes have their own route instead of the API matrix: the unit-test job
+          # (ut-modules lists seatunnel-transforms-v2 and its reactor dependents), transform-v2-it,
+          # engine-v2-it, the Kafka connector canary and the dependency license check. A change to
+          # the transform E2E suites only runs transform-v2-it.
+          transforms_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-transforms-v2/**"`
+          true_or_false=${transforms_files%%$'\n'*}
+          file_list=${transforms_files#*$'\n'}
+          echo "transforms=$true_or_false" >> $GITHUB_OUTPUT
+          echo "transforms_files=$file_list" >> $GITHUB_OUTPUT
+
+          transforms_e2e_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-e2e/seatunnel-transforms-v2-e2e/**"`
+          true_or_false=${transforms_e2e_files%%$'\n'*}
+          file_list=${transforms_e2e_files#*$'\n'}
+          echo "transforms-e2e=$true_or_false" >> $GITHUB_OUTPUT
+          echo "transforms-e2e_files=$file_list" >> $GITHUB_OUTPUT
+
+          shared_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-api/**" "seatunnel-common/**" "seatunnel-config/**" "seatunnel-core/**" "seatunnel-e2e/seatunnel-e2e-common/**" "seatunnel-formats/**" "seatunnel-plugin-discovery/**" "pom.xml" ".mvn/**" "mvnw" "mvnw.cmd" "**/workflows/**" "tools/**" "seatunnel-dist/**"`
           shared=${shared_files%%$'\n'*}
           shared_file_list=${shared_files#*$'\n'}
 
@@ -337,6 +355,8 @@ jobs:
           TRANSLATION_SPARK: ${{ steps.filter.outputs.translation-spark }}
           ENGINE: ${{ steps.filter.outputs.engine }}
           ENGINE_E2E: ${{ steps.filter.outputs.engine-e2e }}
+          TRANSFORMS: ${{ steps.filter.outputs.transforms }}
+          TRANSFORMS_E2E: ${{ steps.filter.outputs.transforms-e2e }}
         run: |
           # Every E2E job passes this list to the tests as RUN_ENGINES, so a job only starts the
           # containers of the engines the change can affect. Unknown or empty scopes keep every
@@ -351,7 +371,9 @@ jobs:
               --translation-flink "${TRANSLATION_FLINK:-false}" \
               --translation-spark "${TRANSLATION_SPARK:-false}" \
               --engine "${ENGINE:-false}" \
-              --engine-e2e "${ENGINE_E2E:-false}"); then
+              --engine-e2e "${ENGINE_E2E:-false}" \
+              --transforms "${TRANSFORMS:-false}" \
+              --transforms-e2e "${TRANSFORMS_E2E:-false}"); then
             echo "::warning::Engine scope helper failed; running every engine"
             engines='["flink","spark","zeta"]'
           fi
@@ -404,6 +426,16 @@ jobs:
           echo $modules
           echo "modules=$modules" >> $GITHUB_OUTPUT
 
+      - name: Check Transform Update
+        id: transforms-modules
+        if: ${{ steps.filter.outputs.transforms == 'true' }}
+        env:
+          TRANSFORMS_FILES: ${{ steps.filter.outputs.transforms_files }}
+        run: |
+          modules=`python tools/update_modules_check/update_modules_check.py transforms "$TRANSFORMS_FILES"`
+          echo $modules
+          echo "modules=$modules" >> $GITHUB_OUTPUT
+
       - name: Check Deleted Modules
         id: deleted-modules
         if: ${{ steps.filter.outputs.deleted-poms == 'true' }}
@@ -415,14 +447,15 @@ jobs:
       - name: Make unit test modules
         id: ut-modules
         timeout-minutes: 60
-        if: ${{ steps.filter.outputs.api == 'false' && (steps.engine-modules.outputs.modules != '' || steps.cv2-modules.outputs.modules != '' || steps.filter.outputs.dist == 'true' || steps.standalone-modules.outputs.modules != '') }}
+        if: ${{ steps.filter.outputs.api == 'false' && (steps.engine-modules.outputs.modules != '' || steps.cv2-modules.outputs.modules != '' || steps.transforms-modules.outputs.modules != '' || steps.filter.outputs.dist == 'true' || steps.standalone-modules.outputs.modules != '') }}
         run: |
           dist_modules=''
           if [[ '${{ steps.filter.outputs.dist }}' == 'true' ]]; then
             dist_modules=',seatunnel-dist'
           fi
           standalone_modules='${{ steps.standalone-modules.outputs.modules }}'
-          modules='${{ steps.engine-modules.outputs.modules }}${{ steps.cv2-modules.outputs.modules }}'$dist_modules$standalone_modules
+          transforms_modules='${{ steps.transforms-modules.outputs.modules }}'
+          modules='${{ steps.engine-modules.outputs.modules }}${{ steps.cv2-modules.outputs.modules }}'$transforms_modules$dist_modules$standalone_modules
           modules=${modules: 1}
           pl_modules=`python tools/update_modules_check/update_modules_check.py replace "$modules"`
           # remove deleted modules
@@ -437,13 +470,13 @@ jobs:
 
           engine_modules='${{ steps.engine-modules.outputs.modules }}'
           connector_modules='${{ steps.cv2-modules.outputs.modules }}'
-          if [[ "zz${engine_modules}${connector_modules}" == "zz" && "zz${dist_modules}${standalone_modules}" != "zz" ]];then
+          if [[ "zz${engine_modules}${connector_modules}${transforms_modules}" == "zz" && "zz${dist_modules}${standalone_modules}" != "zz" ]];then
             echo $pl_modules
             modules_json=$(python tools/update_modules_check/update_modules_check.py json "$pl_modules")
             echo "modules=$modules_json" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ "zz"$connector_modules == "zz" && "zz"$engine_modules != "zz" ]];then
+          if [[ "zz${connector_modules}${transforms_modules}" == "zz" && "zz"$engine_modules != "zz" ]];then
             # Engine changes already route the full downstream engine test set through engine=true.
             # Keep the fixed smoke modules as the output without resolving the Maven dependency tree.
             echo $pl_modules
@@ -512,6 +545,7 @@ jobs:
           steps.filter.outputs.api == 'true' ||
           steps.filter.outputs.engine == 'true' ||
           steps.filter.outputs.engine-e2e == 'true' ||
+          steps.filter.outputs.transforms == 'true' ||
           contains(fromJSON(steps.filter.outputs.shared_files), 'tools/update_modules_check/engine_it_shards.py') ||
           contains(fromJSON(steps.filter.outputs.shared_files), 'tools/update_modules_check/test_engine_it_shards.py')
         run: |
@@ -570,7 +604,7 @@ jobs:
         run: deploy/kubernetes/helm-tests/test-chart.sh install
 
   dependency-license:
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
+    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || needs.changes.outputs.transforms == 'true'
     name: Dependency licenses
     needs: [ changes, sanity-check ]
     runs-on: ubuntu-latest
@@ -1264,10 +1298,11 @@ jobs:
   transform-v2-it:
     name: transform-v2-it-part-${{ matrix.shard.part }} (${{ matrix.java }}, ${{ matrix.os }})
     needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
+    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || needs.changes.outputs.transforms == 'true' || needs.changes.outputs.transforms-e2e == 'true'
     runs-on: ${{ matrix.os }}
     env:
-      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api }}
+      # Transforms run inside every engine, so a transform change keeps the full PR engine set.
+      RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api == 'true' || needs.changes.outputs.transforms == 'true' || needs.changes.outputs.transforms-e2e == 'true' }}
       RUN_ZETA_CONTAINER: ${{ needs.changes.outputs.engine }}
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
     strategy:
@@ -2027,9 +2062,11 @@ jobs:
         with:
           id: ${{ matrix.java }}-${{ matrix.os }}
 
+  # Connector canary of the transform route: its suites run Sql, Replace and Metadata transforms
+  # between a real source and sink on every engine, including a MySQL CDC to Kafka pipeline.
   kafka-connector-it:
     needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-kafka-e2e')
+    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || needs.changes.outputs.transforms == 'true' || contains(fromJSON(needs.changes.outputs.it-modules), 'connector-kafka-e2e')
     runs-on: ${{ matrix.os }}
     env:
       RUN_ENGINES: ${{ needs.changes.outputs.run-engines }}
