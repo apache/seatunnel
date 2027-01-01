@@ -52,6 +52,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -122,6 +123,7 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
         ExecutorService clientCalls = null;
         ClientJobProxy holderJob = null;
         ClientJobProxy nextJob = null;
+        CompletableFuture<Void> resumeHeartbeat = new CompletableFuture<>();
 
         try {
             SeaTunnelConfig seaTunnelConfig = seaTunnelConfig(testClusterName, hazelcastPort);
@@ -189,11 +191,11 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
             awaitCachedPoolFree(finalNode, workerAddress);
             awaitJobMasterReleased(finalNode, holderJobId);
 
-            // Stop the periodic worker heartbeat for the controlled interval. Its next tick could
+            // Pause the periodic worker heartbeat for the controlled interval. Its next tick could
             // otherwise replace the replayed snapshot with a fresh profile between injection and
             // the admission pre-check, so the test would no longer exercise the delayed-heartbeat
             // path deterministically.
-            stopWorkerHeartbeat(finalNode);
+            pauseWorkerHeartbeat(finalNode, resumeHeartbeat);
 
             // (3) Replay the heartbeat produced before the release. This is the production entry
             // point used by worker heartbeats and slot-operation responses; the worker's own state
@@ -242,6 +244,9 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
             // no-slot request while assigning exactly the five slots.
             awaitJobRunning(clientCalls, nextJob);
             awaitLivePoolOwnedBy(finalNode, nextJobId);
+            // Admission has succeeded against the stale cache. Slot replies can arrive out of
+            // order, so let normal heartbeats reconcile the master cache through cancellation.
+            resumeHeartbeat.complete(null);
             awaitCachedPoolOwnedBy(finalNode, workerAddress, nextJobId);
             Assertions.assertNotEquals(
                     holderJobId,
@@ -263,6 +268,7 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
             awaitLivePoolFree(finalNode);
             awaitCachedPoolFree(finalNode, workerAddress);
         } finally {
+            resumeHeartbeat.complete(null);
             final ExecutorService executorToStop = clientCalls;
             cleanupQuietly("stop client-call executor", () -> executorToStop.shutdownNow());
             final SeaTunnelClient clientToClose = engineClient;
@@ -484,11 +490,12 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
     }
 
     /**
-     * Stops the worker's periodic heartbeat and waits until the scheduler has terminated, so the
-     * deliberately replayed stale snapshot is the cached view the admission pre-check observes.
+     * Queue a barrier on the single heartbeat thread. Each tick waits for its master operation, so
+     * reaching the barrier also drains any heartbeat already in flight before the replay.
      */
-    private static void stopWorkerHeartbeat(HazelcastInstanceImpl node)
-            throws InterruptedException {
+    private static void pauseWorkerHeartbeat(
+            HazelcastInstanceImpl node, CompletableFuture<Void> resumeHeartbeat)
+            throws InterruptedException, ExecutionException, TimeoutException {
         DefaultSlotService slotService =
                 (DefaultSlotService) seaTunnelServer(node).getSlotService();
         ScheduledExecutorService heartbeatScheduler =
@@ -498,10 +505,13 @@ public class FixedSlotStaleHeartbeatAdmissionIT {
                                         () ->
                                                 new AssertionError(
                                                         "DefaultSlotService must expose its heartbeat scheduler"));
-        slotService.close();
-        Assertions.assertTrue(
-                heartbeatScheduler.awaitTermination(10, TimeUnit.SECONDS),
-                "the worker heartbeat scheduler must stop before the stale snapshot is replayed");
+        CompletableFuture<Void> paused = new CompletableFuture<>();
+        heartbeatScheduler.execute(
+                () -> {
+                    paused.complete(null);
+                    resumeHeartbeat.join();
+                });
+        paused.get(10, TimeUnit.SECONDS);
     }
 
     private static SeaTunnelServer seaTunnelServer(HazelcastInstanceImpl node) {

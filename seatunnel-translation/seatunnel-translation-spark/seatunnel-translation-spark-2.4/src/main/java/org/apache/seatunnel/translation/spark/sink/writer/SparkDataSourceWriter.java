@@ -132,6 +132,8 @@ public class SparkDataSourceWriter<StateT, CommitInfoT, AggregatedCommitInfoT>
         }
         List<CommitInfoT> commitInfos =
                 Arrays.stream(messages)
+                        // Spark leaves the entry of a partition that did not finish as null
+                        .filter(Objects::nonNull)
                         .map(m -> ((SparkWriterCommitMessage<CommitInfoT>) m).getMessage())
                         .filter(Objects::nonNull)
                         .collect(Collectors.toList());

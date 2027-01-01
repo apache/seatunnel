@@ -18,8 +18,14 @@
 package org.apache.seatunnel.connectors.doris.sink.committer;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.connectors.doris.config.DorisSinkConfig;
 import org.apache.seatunnel.connectors.doris.exception.DorisConnectorException;
+import org.apache.seatunnel.connectors.doris.sink.DorisSink;
 import org.apache.seatunnel.connectors.doris.util.HttpUtil;
 
 import org.apache.http.Header;
@@ -36,17 +42,28 @@ import org.apache.http.protocol.HttpContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -55,6 +72,7 @@ import java.util.concurrent.Executors;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -82,7 +100,7 @@ public class DorisCommitterTest {
                         DorisConnectorException.class,
                         () ->
                                 committer.commit(
-                                        Collections.singletonList(
+                                        oneCheckpoint(
                                                 new DorisCommitInfo("fe1:8030", "test_db", 11L))));
 
         Assertions.assertTrue(exception.getMessage().contains("307 Temporary Redirect"));
@@ -111,7 +129,7 @@ public class DorisCommitterTest {
             DorisConnectorException exception =
                     Assertions.assertThrows(
                             DorisConnectorException.class,
-                            () -> committer.commit(Collections.singletonList(commitInfo)));
+                            () -> committer.commit(oneCheckpoint(commitInfo)));
 
             Assertions.assertTrue(exception.getMessage().contains("redirect follow-up failed"));
             Assertions.assertTrue(exception.getMessage().contains("Location=" + location));
@@ -129,7 +147,7 @@ public class DorisCommitterTest {
                 .thenReturn(response);
 
         DorisCommitter committer = new DorisCommitter(createSinkConfig(true, true), httpClient);
-        committer.abort(Collections.singletonList(new DorisCommitInfo("fe1:8030", "test_db", 11L)));
+        committer.abort(oneCheckpoint(new DorisCommitInfo("fe1:8030", "test_db", 11L)));
 
         verify(httpClient, times(1)).execute(any(HttpUriRequest.class), any(HttpContext.class));
     }
@@ -144,8 +162,7 @@ public class DorisCommitterTest {
 
         DorisCommitter committer =
                 new DorisCommitter(createMultiFrontendConfig(true, true), httpClient);
-        committer.commit(
-                Collections.singletonList(new DorisCommitInfo("fe1:8030", "test_db", 12L)));
+        committer.commit(oneCheckpoint(new DorisCommitInfo("fe1:8030", "test_db", 12L)));
 
         ArgumentCaptor<HttpPut> requestCaptor = ArgumentCaptor.forClass(HttpPut.class);
         verify(httpClient, times(2)).execute(requestCaptor.capture(), any(HttpContext.class));
@@ -173,8 +190,7 @@ public class DorisCommitterTest {
                 new DorisCommitter(createSinkConfig(true, true), httpClient, sleepRetries::add);
 
         committer.commit(
-                Collections.singletonList(
-                        new DorisCommitInfo("fe1:8030", "test_db", 12L, "job_label")));
+                oneCheckpoint(new DorisCommitInfo("fe1:8030", "test_db", 12L, "job_label")));
 
         ArgumentCaptor<HttpUriRequest> requestCaptor =
                 ArgumentCaptor.forClass(HttpUriRequest.class);
@@ -203,7 +219,7 @@ public class DorisCommitterTest {
                         DorisConnectorException.class,
                         () ->
                                 committer.commit(
-                                        Collections.singletonList(
+                                        oneCheckpoint(
                                                 new DorisCommitInfo(
                                                         "fe1:8030", "test_db", 13L, "job_label"))));
 
@@ -227,7 +243,7 @@ public class DorisCommitterTest {
                         DorisConnectorException.class,
                         () ->
                                 committer.commit(
-                                        Collections.singletonList(
+                                        oneCheckpoint(
                                                 new DorisCommitInfo(
                                                         "fe1:8030", "test_db", 14L, "job_label"))));
 
@@ -254,7 +270,7 @@ public class DorisCommitterTest {
                         DorisConnectorException.class,
                         () ->
                                 committer.commit(
-                                        Collections.singletonList(
+                                        oneCheckpoint(
                                                 new DorisCommitInfo(
                                                         "fe1:8030", "test_db", 15L, "job_label"))));
 
@@ -280,8 +296,7 @@ public class DorisCommitterTest {
                         sleepRetries::add);
 
         committer.commit(
-                Collections.singletonList(
-                        new DorisCommitInfo("fe1:8030", "test_db", 16L, "job_label")));
+                oneCheckpoint(new DorisCommitInfo("fe1:8030", "test_db", 16L, "job_label")));
 
         ArgumentCaptor<HttpUriRequest> requestCaptor =
                 ArgumentCaptor.forClass(HttpUriRequest.class);
@@ -299,7 +314,7 @@ public class DorisCommitterTest {
 
         DorisCommitter committer =
                 new DorisCommitter(createMultiFrontendConfig(true, true), httpClient);
-        committer.abort(Collections.singletonList(new DorisCommitInfo("fe1:8030", "test_db", 12L)));
+        committer.abort(oneCheckpoint(new DorisCommitInfo("fe1:8030", "test_db", 12L)));
 
         ArgumentCaptor<HttpPut> requestCaptor = ArgumentCaptor.forClass(HttpPut.class);
         verify(httpClient, times(2)).execute(requestCaptor.capture(), any(HttpContext.class));
@@ -328,8 +343,7 @@ public class DorisCommitterTest {
                 IOException.class,
                 () ->
                         committer.commit(
-                                Collections.singletonList(
-                                        new DorisCommitInfo("fe1:8030", "test_db", 21L))));
+                                oneCheckpoint(new DorisCommitInfo("fe1:8030", "test_db", 21L))));
         Assertions.assertEquals(Arrays.asList(1, 2), sleepRetries);
     }
 
@@ -349,8 +363,7 @@ public class DorisCommitterTest {
                 IOException.class,
                 () ->
                         committer.abort(
-                                Collections.singletonList(
-                                        new DorisCommitInfo("fe1:8030", "test_db", 22L))));
+                                oneCheckpoint(new DorisCommitInfo("fe1:8030", "test_db", 22L))));
         Assertions.assertEquals(Arrays.asList(1, 2), sleepRetries);
     }
 
@@ -365,8 +378,7 @@ public class DorisCommitterTest {
                 .thenReturn(successResponse);
 
         DorisCommitter committer = new DorisCommitter(createSinkConfig(true, true), httpClient);
-        committer.commit(
-                Collections.singletonList(new DorisCommitInfo("fe1:8030", "test_db", 23L)));
+        committer.commit(oneCheckpoint(new DorisCommitInfo("fe1:8030", "test_db", 23L)));
 
         verify(failedResponse, times(1)).close();
         verify(successResponse, times(1)).close();
@@ -383,10 +395,237 @@ public class DorisCommitterTest {
                 .thenReturn(successResponse);
 
         DorisCommitter committer = new DorisCommitter(createSinkConfig(true, true), httpClient);
-        committer.abort(Collections.singletonList(new DorisCommitInfo("fe1:8030", "test_db", 24L)));
+        committer.abort(oneCheckpoint(new DorisCommitInfo("fe1:8030", "test_db", 24L)));
 
         verify(failedResponse, times(1)).close();
         verify(successResponse, times(1)).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testCommitAcceptsATransactionCommittedBeforeTheRestore(boolean restore)
+            throws IOException {
+        CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
+        CloseableHttpResponse alreadyVisible =
+                responseWithStatus(
+                        200,
+                        "OK",
+                        new StringEntity(
+                                // As Doris 2.1.0 answers a commit of a visible transaction.
+                                "{\"status\":\"ANALYSIS_ERROR\",\"msg\":\"TStatus: errCode = 2,"
+                                        + " detailMessage = transaction [14] is already visible,"
+                                        + " not pre-committed.\"}"));
+        when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenReturn(alreadyVisible)
+                .thenReturn(loadStateResponse("VISIBLE"));
+        DorisCommitter committer =
+                new DorisCommitter(createSinkConfig(true, true), httpClient, attempts -> {});
+
+        commit(
+                committer,
+                restore,
+                oneCheckpoint(new DorisCommitInfo("fe1:8030", "test_db", 14L, "job_label")));
+
+        verify(httpClient, times(2)).execute(any(HttpUriRequest.class), any(HttpContext.class));
+    }
+
+    /**
+     * Doris no longer knows an old transaction, so it cannot tell whether it was committed or
+     * aborted. The restore fails instead of moving past rows that may not be visible, through
+     * {@code commit}, which Flink 1.13 to 1.18 calls for restored and new transactions, as through
+     * {@code restoreCommit}, which Zeta calls on a restore.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testCommitFailsForATransactionDorisNoLongerKnows(boolean restore) throws IOException {
+        CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
+        CloseableHttpResponse notFound =
+                responseWithStatus(
+                        200,
+                        "OK",
+                        new StringEntity(
+                                // As Doris 2.1.0 answers a commit of an unknown transaction.
+                                "{\"status\":\"ANALYSIS_ERROR\",\"msg\":\"TStatus: errCode = 2,"
+                                        + " detailMessage = transaction [15] not found\"}"));
+        when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenReturn(notFound);
+        DorisCommitter committer =
+                new DorisCommitter(createSinkConfig(true, true), httpClient, attempts -> {});
+
+        DorisConnectorException exception =
+                Assertions.assertThrows(
+                        DorisConnectorException.class,
+                        () ->
+                                commit(
+                                        committer,
+                                        restore,
+                                        oneCheckpoint(
+                                                new DorisCommitInfo(
+                                                        "fe1:8030", "test_db", 15L, "job_label"))));
+        Assertions.assertTrue(
+                exception.getMessage().contains("transaction 15 (label job_label)"),
+                exception.getMessage());
+        Assertions.assertTrue(
+                exception.getMessage().contains("no longer known"), exception.getMessage());
+        verify(httpClient, times(1)).execute(any(HttpUriRequest.class), any(HttpContext.class));
+    }
+
+    /** An aborted transaction lost the checkpoint's rows, so the restore fails. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testCommitFailsForAnAbortedTransaction(boolean restore) throws IOException {
+        CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
+        CloseableHttpResponse aborted =
+                responseWithStatus(
+                        200,
+                        "OK",
+                        new StringEntity(
+                                // As Doris 2.1.0 answers a commit of an aborted transaction.
+                                "{\"status\":\"ANALYSIS_ERROR\",\"msg\":\"TStatus: errCode = 2,"
+                                        + " detailMessage = transaction [16] is already aborted."
+                                        + " abort reason: User Abort\"}"));
+        when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenReturn(aborted);
+        DorisCommitter committer =
+                new DorisCommitter(createSinkConfig(true, true), httpClient, attempts -> {});
+
+        DorisConnectorException exception =
+                Assertions.assertThrows(
+                        DorisConnectorException.class,
+                        () ->
+                                commit(
+                                        committer,
+                                        restore,
+                                        oneCheckpoint(
+                                                new DorisCommitInfo(
+                                                        "fe1:8030", "test_db", 16L, "job_label"))));
+        Assertions.assertTrue(
+                exception.getMessage().contains("transaction [16] is already aborted"));
+    }
+
+    /**
+     * The sink commits through the aggregated committer, whose commit info Zeta stores with each
+     * checkpoint, and no longer through a plain committer.
+     */
+    @Test
+    public void testSinkCommitsThroughTheAggregatedCommitter() throws IOException {
+        DorisSink sink = dorisSink(true);
+        Assertions.assertFalse(sink.createCommitter().isPresent());
+        Assertions.assertTrue(sink.createAggregatedCommitter().get() instanceof DorisCommitter);
+        Assertions.assertTrue(sink.getCommitInfoSerializer().isPresent());
+        Assertions.assertTrue(sink.getAggregatedCommitInfoSerializer().isPresent());
+    }
+
+    /** Every writer's transaction of a checkpoint ends up in the stored commit info. */
+    @Test
+    public void testCombineKeepsTheTransactionOfEveryWriter() {
+        DorisCommitter committer =
+                new DorisCommitter(createSinkConfig(true, true), mock(CloseableHttpClient.class));
+        DorisCommitInfo first = new DorisCommitInfo("fe1:8030", "test_db", 31L);
+        DorisCommitInfo second = new DorisCommitInfo("fe1:8030", "test_db", 32L);
+
+        DorisAggregatedCommitInfo combined = committer.combine(Arrays.asList(first, second));
+
+        Assertions.assertEquals(Arrays.asList(first, second), combined.getCommitInfos());
+    }
+
+    /**
+     * {@code SinkAggregatedCommitterTask} aborts with null for a checkpoint without commit info,
+     * which must not reach Doris.
+     */
+    @Test
+    public void testAbortWithoutCommitInfoDoesNothing() throws Exception {
+        CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
+        DorisCommitter committer = new DorisCommitter(createSinkConfig(true, true), httpClient);
+
+        committer.abort(null);
+
+        verify(httpClient, never()).execute(any(HttpUriRequest.class), any(HttpContext.class));
+    }
+
+    /** Zeta deploys the committer inside a serialized task, before it opens any connection. */
+    @Test
+    public void testCommitterCanBeSerialized() throws Exception {
+        DorisCommitter committer = new DorisCommitter(createSinkConfig(true, true));
+        try (ObjectOutputStream output = new ObjectOutputStream(new ByteArrayOutputStream())) {
+            output.writeObject(committer);
+        }
+        committer.close();
+    }
+
+    /**
+     * Zeta stores the sink in the job plan. The 3.1.0 release jars serialized this DorisSink with
+     * 2PC enabled. A plan stored by 3.1.0 must still load, and then commits through the aggregated
+     * committer.
+     */
+    @Test
+    public void testSinkStoredBy310StillLoads() throws Exception {
+        DorisSink sink = (DorisSink) readFixture("/serialization/doris-sink-3.1.0.base64");
+        Assertions.assertFalse(sink.createCommitter().isPresent());
+        Assertions.assertTrue(sink.createAggregatedCommitter().get() instanceof DorisCommitter);
+    }
+
+    private static void commit(
+            DorisCommitter committer, boolean restore, List<DorisAggregatedCommitInfo> checkpoint)
+            throws IOException {
+        if (restore) {
+            committer.restoreCommit(checkpoint);
+        } else {
+            committer.commit(checkpoint);
+        }
+    }
+
+    private static List<DorisAggregatedCommitInfo> oneCheckpoint(DorisCommitInfo commitInfo) {
+        return Collections.singletonList(
+                new DorisAggregatedCommitInfo(Collections.singletonList(commitInfo)));
+    }
+
+    private static Object readFixture(String resource) throws Exception {
+        try (InputStream input = DorisCommitterTest.class.getResourceAsStream(resource)) {
+            Assertions.assertNotNull(input);
+            BufferedReader reader =
+                    new BufferedReader(new InputStreamReader(input, StandardCharsets.US_ASCII));
+            String line;
+            while ((line = reader.readLine()) != null && !"-----BEGIN BASE64-----".equals(line)) {
+                // Skip the license header.
+            }
+            Assertions.assertNotNull(line);
+            StringBuilder encoded = new StringBuilder();
+            while ((line = reader.readLine()) != null) {
+                encoded.append(line);
+            }
+            try (ObjectInputStream objects =
+                    new ObjectInputStream(
+                            new ByteArrayInputStream(
+                                    Base64.getDecoder().decode(encoded.toString())))) {
+                return objects.readObject();
+            }
+        }
+    }
+
+    private DorisSink dorisSink(Boolean enable2PC) {
+        Map<String, Object> options = new HashMap<>();
+        options.put("fenodes", "fe1:8030");
+        options.put("username", "root");
+        options.put("password", "");
+        options.put("database", "test_db");
+        options.put("table", "test_table");
+        options.put("sink.label-prefix", "test_job");
+        if (enable2PC != null) {
+            options.put("sink.enable-2pc", enable2PC);
+        }
+        CatalogTable table =
+                CatalogTable.of(
+                        TableIdentifier.of("doris", "test_db", "test_table"),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "id", BasicType.INT_TYPE, 0, true, null, null))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        return new DorisSink(ReadonlyConfig.fromMap(options), table);
     }
 
     private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC) {

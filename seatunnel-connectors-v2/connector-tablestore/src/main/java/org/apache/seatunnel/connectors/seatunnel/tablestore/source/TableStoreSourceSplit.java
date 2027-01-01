@@ -18,19 +18,64 @@ package org.apache.seatunnel.connectors.seatunnel.tablestore.source;
 
 import org.apache.seatunnel.api.source.SourceSplit;
 
+import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.Setter;
 
-@AllArgsConstructor
 @Getter
 @Setter
+@AllArgsConstructor(access = AccessLevel.PRIVATE)
 public class TableStoreSourceSplit implements SourceSplit {
 
     private static final long serialVersionUID = 6471832674315580956L;
     private Integer splitId;
     private String tableName;
     private String primaryKey;
+
+    // Unassigned splits and checkpoints written before tunnel tracking have no tunnel ID.
+    @Getter(AccessLevel.PACKAGE)
+    private final String tunnelId;
+
+    @Getter(AccessLevel.PACKAGE)
+    private final String replayTunnelName;
+
+    // The SDK can advance the service cursor beyond a restored SeaTunnel checkpoint.
+    @Getter(AccessLevel.PACKAGE)
+    private final long streamStartMillis;
+
+    @Getter(AccessLevel.PACKAGE)
+    private final boolean baseReadComplete;
+
+    public TableStoreSourceSplit(Integer splitId, String tableName, String primaryKey) {
+        this(splitId, tableName, primaryKey, null);
+    }
+
+    TableStoreSourceSplit(Integer splitId, String tableName, String primaryKey, String tunnelId) {
+        this(splitId, tableName, primaryKey, tunnelId, null, 0L, false);
+    }
+
+    TableStoreSourceSplit withTunnel(String tunnelId, String replayTunnelName) {
+        return new TableStoreSourceSplit(
+                splitId,
+                tableName,
+                primaryKey,
+                tunnelId,
+                replayTunnelName,
+                streamStartMillis,
+                baseReadComplete);
+    }
+
+    TableStoreSourceSplit withProgress(long streamStartMillis, boolean baseReadComplete) {
+        return new TableStoreSourceSplit(
+                splitId,
+                tableName,
+                primaryKey,
+                tunnelId,
+                replayTunnelName,
+                streamStartMillis,
+                baseReadComplete);
+    }
 
     @Override
     public String splitId() {
