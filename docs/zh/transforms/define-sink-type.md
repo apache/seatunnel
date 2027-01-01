@@ -16,9 +16,11 @@ DefineSinkType 转换用于指定 sink 在创建目标表时部分字段所使�
 
 对于使用默认 schema 保存模式处理逻辑的 sink（例如 JDBC），声明的类型按以下方式生效：
 
-- `CREATE_SCHEMA_WHEN_NOT_EXIST`：表不存在时，按声明的类型建表。已存在的表及其数据保持不变，因此声明的类型对它不起作用。
+- `CREATE_SCHEMA_WHEN_NOT_EXIST`：表不存在时，按声明的类型建表。已存在的表的结构保持不变，因此声明的类型对它不起作用。
 - `RECREATE_SCHEMA`：作业作为新作业提交时，已存在的表会**连同其全部数据一起被删除**，然后按声明的类型重新建表。不要仅仅为了修改字段类型而对存有需要保留的数据的表使用该模式。作业从恢复状态启动时，已存在的表会被保留（与 `CREATE_SCHEMA_WHEN_NOT_EXIST` 相同），只会创建不存在的表。
 - `ERROR_WHEN_SCHEMA_NOT_EXIST` 和 `IGNORE`：sink 不会建表，因此不会使用声明的类型。
+
+schema 保存模式只决定表结构如何处理。表中已有的数据由 `data_save_mode` 单独处理，新提交的作业会在 schema 保存模式之后应用它：例如，即使使用 `CREATE_SCHEMA_WHEN_NOT_EXIST`，`DROP_DATA` 也会删除已有的数据，而 `APPEND_DATA` 会保留这些数据。
 
 :::
 
@@ -314,7 +316,7 @@ sink {
 
 ### 在 sink 建表时使用 sink 类型
 
-在实际作业中，该转换位于会创建目标表的 sink 之前。下面的作业通过 JDBC sink 写入 MySQL：由于 `test.abc` 还不存在，sink 会创建该表，并且 `name` 字段会被建成 `varchar(64)`，而不是 sink 根据 `string` 字段推导出的类型。如果 `test.abc` 已经存在，`CREATE_SCHEMA_WHEN_NOT_EXIST` 会保留该表及其数据不变，声明的类型不会生效。请把连接配置替换为你自己的配置；需要先安装 MySQL JDBC 驱动，参见 [JDBC sink](../connectors/sink/Jdbc.md)。
+在实际作业中，该转换位于会创建目标表的 sink 之前。下面的作业通过 JDBC sink 写入 MySQL：由于 `test.abc` 还不存在，sink 会创建该表，并且 `name` 字段会被建成 `varchar(64)`，而不是 sink 根据 `string` 字段推导出的类型。如果 `test.abc` 已经存在，`CREATE_SCHEMA_WHEN_NOT_EXIST` 会保留该表的结构，因此声明的类型不会生效，而 `APPEND_DATA` 会保留表中已有的数据。请把连接配置替换为你自己的配置；需要先安装 MySQL JDBC 驱动，参见 [JDBC sink](../connectors/sink/Jdbc.md)。
 
 ```hocon
 env {
