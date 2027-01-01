@@ -27,6 +27,7 @@ import org.apache.seatunnel.connectors.seatunnel.clickhouse.config.ReaderOption;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.exception.ClickhouseConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.shard.Shard;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.shard.ShardMetadata;
+import org.apache.seatunnel.connectors.seatunnel.clickhouse.sink.client.executor.SqlUtils;
 import org.apache.seatunnel.connectors.seatunnel.clickhouse.util.ClickhouseProxy;
 
 import org.junit.jupiter.api.Assertions;
@@ -49,6 +50,61 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class ClickhouseSinkWriterTest {
+
+    @Test
+    void shouldPreserveLightweightDeleteThroughJdbcParsing() throws SQLException {
+        Properties configured = new Properties();
+        configured.setProperty("socket_timeout", "45000");
+        String[] keys = {"id"};
+        ReaderOption option =
+                ReaderOption.builder()
+                        .properties(configured)
+                        .primaryKeys(keys)
+                        .allowExperimentalLightweightDelete(true)
+                        .build();
+
+        Properties properties =
+                ClickhouseSinkWriter.buildJdbcProperties(option, "ReplicatedMergeTree");
+        Assertions.assertEquals("45000", properties.getProperty("socket_timeout"));
+        Assertions.assertNull(configured.getProperty("jdbcCompliant"));
+
+        // Supplying the server metadata lets the driver parse SQL without a live server.
+        try (ClickHouseConnectionImpl connection =
+                new ClickHouseConnectionImpl(
+                        "jdbc:clickhouse://localhost:8123/default?server_time_zone=UTC&server_version=23.3.13.6",
+                        properties)) {
+            String sql = SqlUtils.getDeleteStatement("sink_table", keys, false).replace(":id", "?");
+            Assertions.assertEquals(sql, connection.parse(sql, null)[0].getSQL());
+        }
+    }
+
+    @Test
+    void shouldKeepExplicitJdbcComplianceAndLeaveOtherWritesUnchanged() {
+        Properties configured = new Properties();
+        ReaderOption.ReaderOptionBuilder builder =
+                ReaderOption.builder()
+                        .properties(configured)
+                        .allowExperimentalLightweightDelete(true);
+        Assertions.assertNull(
+                ClickhouseSinkWriter.buildJdbcProperties(builder.build(), "MergeTree")
+                        .getProperty("jdbcCompliant"));
+
+        ReaderOption keyed = builder.primaryKeys(new String[] {"id"}).build();
+        Assertions.assertNull(
+                ClickhouseSinkWriter.buildJdbcProperties(keyed, "Log")
+                        .getProperty("jdbcCompliant"));
+        Assertions.assertNull(
+                ClickhouseSinkWriter.buildJdbcProperties(
+                                builder.allowExperimentalLightweightDelete(false).build(),
+                                "MergeTree")
+                        .getProperty("jdbcCompliant"));
+
+        configured.setProperty("jdbcCompliant", "true");
+        Assertions.assertEquals(
+                "true",
+                ClickhouseSinkWriter.buildJdbcProperties(keyed, "MergeTree")
+                        .getProperty("jdbcCompliant"));
+    }
 
     @Test
     void shouldRegisterTimerFlushAction() throws Exception {

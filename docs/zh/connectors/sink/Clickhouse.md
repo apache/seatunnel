@@ -349,6 +349,9 @@ sink {
 
 处理 CDC 更新/删除数据时，需要配置 `primary_key`。只有目标 `*MergeTree` 表可以使用 ClickHouse lightweight delete 时，才设置 `allow_experimental_lightweight_delete=true`。
 
+在上述配置下，接收端默认将写入连接的 `jdbcCompliant` 设为 `false`，使 JDBC 驱动保留 `DELETE FROM` 语句。
+如果在 `clickhouse.config` 中显式设置了 `jdbcCompliant`，则以该值为准。设为 `true` 时，驱动可能将语句改写为 `ALTER TABLE ... DELETE`。
+
 ```hocon
 sink {
   Clickhouse {
