@@ -424,6 +424,60 @@ class IpcChannelTest {
                 bytes.toByteArray());
     }
 
+    @Test
+    void headersUseBulkIoAndKeepFrameBoundaries() throws IOException {
+        AtomicInteger writes = new AtomicInteger();
+        ByteArrayOutputStream wire =
+                new ByteArrayOutputStream() {
+                    @Override
+                    public void write(int b) {
+                        writes.incrementAndGet();
+                        super.write(b);
+                    }
+
+                    @Override
+                    public void write(byte[] bytes, int offset, int length) {
+                        writes.incrementAndGet();
+                        super.write(bytes, offset, length);
+                    }
+                };
+        DataOutputStream output = new DataOutputStream(wire);
+        new IpcFrameHeader(42L, NORMAL, 0).writeTo(output);
+        new IpcFrameHeader(Long.MAX_VALUE, 255, 1).writeTo(output);
+        assertEquals(2, writes.get());
+        assertEquals(36, wire.size());
+        output.writeByte(101);
+
+        // A pipe need not return a complete header in one read.
+        ByteArrayInputStream pipe =
+                new ByteArrayInputStream(wire.toByteArray()) {
+                    @Override
+                    public int read(byte[] bytes, int offset, int length) {
+                        return super.read(bytes, offset, Math.min(2, length));
+                    }
+                };
+        DataInputStream input = new DataInputStream(pipe);
+        IpcFrameHeader first = IpcFrameHeader.readFrom(input, 1);
+        IpcFrameHeader second = IpcFrameHeader.readFrom(input, 1);
+        assertEquals(42L, first.id);
+        assertEquals(NORMAL, first.type);
+        assertEquals(0, first.length);
+        assertEquals(Long.MAX_VALUE, second.id);
+        assertEquals(255, second.type);
+        assertEquals(1, second.length);
+        assertEquals(101, input.readUnsignedByte());
+    }
+
+    @Test
+    void rejectsInvalidPrefixesWithoutWaitingForTheRestOfTheHeader() {
+        for (byte[] prefix : List.of(new byte[4], new byte[] {0x53, 0x54, 0x49, 0x50, 2})) {
+            DataInputStream input = new DataInputStream(new ByteArrayInputStream(prefix));
+            IOException error =
+                    assertThrows(IOException.class, () -> IpcFrameHeader.readFrom(input, 1));
+            assertFalse(error instanceof EOFException);
+        }
+    }
+
     private enum Fault {
         OVERSIZED,
         INVALID_MARKER,

@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.ipc.protocol;
 import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 
 /**
  * Fixed 18-byte STIP v1 header in network byte order. The type and ID are opaque to the channel.
@@ -28,6 +29,13 @@ import java.io.IOException;
 public final class IpcFrameHeader {
     private static final int MAGIC = 0x53544950; // STIP
     private static final int VERSION = 1;
+    private static final int TYPE_OFFSET = Integer.BYTES + Byte.BYTES;
+    private static final int HEADER_BYTES = TYPE_OFFSET + Byte.BYTES + Long.BYTES + Integer.BYTES;
+
+    // Each channel has one reader and one writer. Only those threads touch the wire, including
+    // interleaved headers. Reuse their fixed-size buffers without staging any payload bytes.
+    private static final ThreadLocal<ByteBuffer> HEADER =
+            ThreadLocal.withInitial(() -> ByteBuffer.allocate(HEADER_BYTES));
 
     /** Another segment of the current frame follows immediately. */
     public static final int CONTINUE_PAYLOAD = 0;
@@ -64,11 +72,10 @@ public final class IpcFrameHeader {
      * @throws IOException if the header cannot be written
      */
     public void writeTo(DataOutput output) throws IOException {
-        output.writeInt(MAGIC);
-        output.writeByte(VERSION);
-        output.writeByte(type);
-        output.writeLong(id);
-        output.writeInt(length);
+        ByteBuffer bytes = HEADER.get();
+        bytes.clear();
+        bytes.putInt(MAGIC).put((byte) VERSION).put((byte) type).putLong(id).putInt(length);
+        output.write(bytes.array());
     }
 
     /**
@@ -80,16 +87,22 @@ public final class IpcFrameHeader {
      * @throws IOException if the header is incomplete, unsupported or exceeds the limit
      */
     public static IpcFrameHeader readFrom(DataInput input, int maxMessageBytes) throws IOException {
-        if (input.readInt() != MAGIC) {
+        // A peer using a different protocol may never send 18 bytes. Reject an invalid prefix
+        // as soon as it is available, then read the remaining fields together.
+        ByteBuffer bytes = HEADER.get();
+        input.readFully(bytes.array(), 0, Integer.BYTES);
+        if (bytes.getInt(0) != MAGIC) {
             throw new IOException("Invalid IPC magic");
         }
         int version = input.readUnsignedByte();
         if (version != VERSION) {
             throw new IOException("Unsupported IPC version " + version);
         }
-        int type = input.readUnsignedByte();
-        long id = input.readLong();
-        int length = input.readInt();
+        bytes.position(TYPE_OFFSET);
+        input.readFully(bytes.array(), TYPE_OFFSET, bytes.remaining());
+        int type = Byte.toUnsignedInt(bytes.get());
+        long id = bytes.getLong();
+        int length = bytes.getInt();
         if (id <= 0 || length < 0 || length > maxMessageBytes) {
             throw new IOException("Invalid IPC frame ID " + id + " or length " + length);
         }
