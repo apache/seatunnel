@@ -25,6 +25,30 @@ import org.apache.seatunnel.connectors.seatunnel.file.ftp.system.FtpConnectionMo
 import static org.apache.seatunnel.connectors.seatunnel.file.ftp.system.FtpConnectionMode.ACTIVE_LOCAL;
 
 public class FtpFileBaseOptions extends FileBaseOptions {
+    /**
+     * Selects when TLS starts on the control connection. NONE keeps the existing plain FTP
+     * behavior.
+     */
+    public enum FtpsMode {
+        NONE,
+        EXPLICIT,
+        IMPLICIT
+    }
+
+    // Encryption is opt-in so existing active and passive FTP jobs keep their wire protocol.
+    public static final Option<FtpsMode> FTPS_MODE =
+            Options.key("ftps_mode")
+                    .enumType(FtpsMode.class)
+                    .defaultValue(FtpsMode.NONE)
+                    .withDescription(
+                            "Use plain FTP, upgrade with AUTH TLS (EXPLICIT), or start TLS immediately (IMPLICIT)");
+    // The path belongs to the connector process, not to the remote FTP filesystem.
+    public static final Option<String> FTPS_CA_CERT_PATH =
+            Options.key("ftps_ca_cert_path")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Local PEM trust bundle for FTPS instead of the JVM trust store");
     public static final Option<String> FTP_PASSWORD =
             Options.key("password")
                     .stringType()

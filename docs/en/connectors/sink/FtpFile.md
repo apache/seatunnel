@@ -49,6 +49,8 @@ By default, we use 2PC commit to ensure `exactly-once`
 | path                                  | string  | yes      | -                                          |                                                                                                                                                                        |
 | tmp_path                              | string  | no       | /tmp/seatunnel                             | The result file will write to a tmp path first and then use `mv` to submit tmp dir to target dir. Need a FTP dir.                                                      |
 | connection_mode                       | string  | no       | active_local                               | The target ftp connection mode                                                                                                                                         |
+| ftps_mode                             | string  | no       | NONE                                       | FTP over TLS mode |
+| ftps_ca_cert_path                     | string  | no       | -                                          | Local PEM trust bundle |
 | remote_verification_enabled           | boolean | no       | true                                       | Whether to enable remote host verification for FTP data channels                                                                                                       |
 | control_encoding                      | string  | no       | UTF-8                                      | Character encoding for the FTP control connection, useful for paths with spaces or non-ASCII characters                                                               |
 | control_timeout                       | int     | no       | 60000                                      | Timeout in milliseconds for reading a reply from the FTP server on the control connection; 0 waits indefinitely                                                       |
@@ -115,6 +117,24 @@ The target dir path is required.
 The target ftp connection mode , default is active mode, supported as the following modes:
 
 `active_local` `passive_local`
+
+### ftps_mode [string]
+
+`NONE` (default) keeps plain FTP. `EXPLICIT` sends `AUTH TLS` before login, typically on port 21. `IMPLICIT` starts TLS immediately, typically on port 990. Specify the server port explicitly.
+
+For FTPS, set `connection_mode = "passive_local"` and keep `remote_verification_enabled = true`. The connector verifies the hostname, requires the same server certificate on both channels and uses `PROT P` to encrypt file transfers. Negotiation failures abort the connection without falling back to plain FTP. Servers that require TLS session reuse for data connections are unsupported.
+
+### ftps_ca_cert_path [string]
+
+By default the connector uses the JVM trust store. For a private CA, specify a PEM bundle to replace the default trust roots. Make the file readable at the same local path on every node running the connector. Set these connection options inside the existing `FtpFile` block.
+
+```hocon
+host = "ftp.example.com"
+port = 21
+ftps_mode = "EXPLICIT"
+connection_mode = "passive_local"
+ftps_ca_cert_path = "/etc/seatunnel/ftp-ca.pem"
+```
 
 ### remote_verification_enabled [boolean]
 
