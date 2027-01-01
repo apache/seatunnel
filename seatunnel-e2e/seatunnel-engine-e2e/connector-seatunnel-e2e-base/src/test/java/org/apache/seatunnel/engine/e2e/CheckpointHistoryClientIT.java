@@ -75,6 +75,9 @@ public class CheckpointHistoryClientIT {
 
     private static final int HISTORY_LIMIT = 20;
 
+    /** Any job id works for the read sent before the first job is submitted. */
+    private static final long IDLE_QUERY_JOB_ID = 1L;
+
     @Test
     public void testCheckpointHistoryAndOverviewThroughClientProtocol() throws Exception {
         String testCaseName = "testCheckpointHistoryAndOverviewThroughClientProtocol";
@@ -107,12 +110,30 @@ public class CheckpointHistoryClientIT {
             ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
             clientConfig.setClusterName(clusterName);
             engineClient = new SeaTunnelClient(clientConfig);
+            JobClient jobClient = engineClient.getJobClient();
+
+            // The first read sent to an idle master creates the checkpoint monitor store, which
+            // registers a cluster listener and scans the map. That must not run on the thread
+            // serving the request: with assertions enabled it used to fail right here with the
+            // same AssertionError as the blocking read above, because a running job always created
+            // the store first. No job has been submitted yet, so every job id is unknown.
+            Assertions.assertTrue(
+                    jobClient
+                            .getCheckpointHistory(IDLE_QUERY_JOB_ID, null, HISTORY_LIMIT, null)
+                            .isEmpty(),
+                    "The history of a job requested from an idle master must be empty");
+            CheckpointOverview idleOverview = jobClient.getCheckpointOverview(IDLE_QUERY_JOB_ID);
+            Assertions.assertNotNull(
+                    idleOverview, "The overview served by an idle master must not be null");
+            Assertions.assertTrue(
+                    idleOverview.getPipelines().isEmpty(),
+                    "The overview served by an idle master must not report pipelines");
+
             ClientJobExecutionEnvironment jobExecutionEnv =
                     engineClient.createExecutionContext(
                             TestUtils.getResource(CONF), jobConfig, masterConfig);
             ClientJobProxy clientJobProxy = jobExecutionEnv.execute();
             long jobId = clientJobProxy.getJobId();
-            JobClient jobClient = engineClient.getJobClient();
 
             // Wait for the real checkpoint schedule to complete more than one checkpoint so the
             // history has a deterministic, non-empty window to filter. The overview itself is part
