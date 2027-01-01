@@ -20,7 +20,6 @@ package org.apache.seatunnel.connectors.seatunnel.starrocks.client;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.common.utils.JsonUtils;
-import org.apache.seatunnel.common.utils.function.FunctionWithException;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.config.SinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.exception.StarRocksConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.exception.StarRocksConnectorException;
@@ -28,35 +27,25 @@ import org.apache.seatunnel.connectors.seatunnel.starrocks.serialize.StarRocksDe
 import org.apache.seatunnel.connectors.seatunnel.starrocks.serialize.StarRocksSinkOP;
 
 import org.apache.commons.codec.binary.Base64;
-import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.github.luben.zstd.Zstd;
-import net.jpountz.lz4.LZ4FrameOutputStream;
-
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
-import java.util.zip.GZIPOutputStream;
-
-import static net.jpountz.lz4.LZ4FrameOutputStream.BLOCKSIZE.SIZE_256KB;
 
 public class StarRocksStreamLoadVisitor {
 
     private static final Logger LOG = LoggerFactory.getLogger(StarRocksStreamLoadVisitor.class);
 
     private final HttpHelper httpHelper;
-    private final FunctionWithException<byte[], byte[], IOException> compressor;
+    private final StreamLoadCompression compression;
     private static final int MAX_SLEEP_TIME = 5;
     private static final long DEFAULT_LABEL_STATE_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(3);
 
@@ -116,51 +105,7 @@ public class StarRocksStreamLoadVisitor {
         }
         this.labelStateTimeoutMs = Math.max(1, configuredTimeoutMs);
         checkBatchMaxBytes(sinkConfig.getBatchMaxBytes(), sinkConfig.getBatchMaxSize());
-        this.compressor = createCompressor(sinkConfig);
-    }
-
-    private static FunctionWithException<byte[], byte[], IOException> createCompressor(
-            SinkConfig config) {
-        if (config.getLoadFormat() != SinkConfig.StreamLoadFormat.JSON) {
-            return data -> data;
-        }
-        String codec = null;
-        for (Map.Entry<String, Object> entry : config.getStreamLoadProps().entrySet()) {
-            String key = entry.getKey();
-            if ("compression".equalsIgnoreCase(key) || "Content-Encoding".equalsIgnoreCase(key)) {
-                if (codec != null) {
-                    throw new IllegalArgumentException(
-                            "Specify only one of compression and Content-Encoding in starrocks.config");
-                }
-                codec = entry.getValue().toString().trim().toUpperCase(Locale.ROOT);
-            }
-        }
-        switch (codec == null ? "" : codec) {
-            case "":
-            case "NO_COMPRESSION":
-                return data -> data;
-            case "ZSTD":
-                return data -> Zstd.compress(data, 1);
-            case "LZ4_FRAME":
-                return data -> compress(data, out -> new LZ4FrameOutputStream(out, SIZE_256KB));
-            case "GZIP":
-                return data -> compress(data, GZIPOutputStream::new);
-            case "BZIP2":
-                return data -> compress(data, BZip2CompressorOutputStream::new);
-            default:
-                throw new IllegalArgumentException(
-                        "Unsupported StarRocks JSON Stream Load compression: " + codec);
-        }
-    }
-
-    private static byte[] compress(
-            byte[] data, FunctionWithException<OutputStream, OutputStream, IOException> encoder)
-            throws IOException {
-        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        try (OutputStream out = encoder.apply(buffer)) {
-            out.write(data);
-        }
-        return buffer.toByteArray();
+        this.compression = StreamLoadCompression.from(sinkConfig);
     }
 
     public Boolean doStreamLoad(StarRocksFlushTuple flushData) throws IOException {
@@ -189,7 +134,7 @@ public class StarRocksStreamLoadVisitor {
         Map<String, Object> loadResult =
                 httpHelper.doHttpPut(
                         loadUrl,
-                        compressor.apply(joinRows(flushData.getRows(), flushData.getBytes())),
+                        compression.compress(joinRows(flushData.getRows(), flushData.getBytes())),
                         getStreamLoadHttpHeader(flushData.getLabel()));
         final String keyStatus = "Status";
         if (null == loadResult || !loadResult.containsKey(keyStatus)) {

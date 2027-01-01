@@ -102,6 +102,15 @@ public class StarRocksStreamLoadVisitorTest {
     }
 
     @Test
+    void rejectsUnknownJsonCompression() {
+        SinkConfig config = createSinkConfig();
+        when(config.getStreamLoadProps()).thenReturn(Map.of("compression", "LZ4"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new StarRocksStreamLoadVisitor(config, createTableSchema()));
+    }
+
+    @Test
     void throwsExceptionWhenBatchMaxBytesExceedsLimitForCSVFormat() {
         SinkConfig sinkConfig = mock(SinkConfig.class);
         when(sinkConfig.getLoadFormat()).thenReturn(SinkConfig.StreamLoadFormat.CSV);
