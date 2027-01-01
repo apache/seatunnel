@@ -210,7 +210,7 @@ flowchart TD
 env { ... }
 
 source {
-  MySQL-CDC { table = "orders" }
+  MySQL-CDC { table-names = ["my_db.orders"] }
   Kafka { topic = "events" }
 }
 

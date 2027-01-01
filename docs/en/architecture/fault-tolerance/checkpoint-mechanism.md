@@ -178,29 +178,54 @@ public class ActionSubtaskState implements Serializable {
 
 ### 2.3 CheckpointStorage
 
-Abstraction for checkpoint persistence.
+Abstraction for checkpoint persistence. Checkpoints are stored as `PipelineState` records (one per pipeline).
 
 ```java
 public interface CheckpointStorage {
     /**
-     * Store completed checkpoint
+     * Save checkpoint to storage
      */
-    void storeCheckpoint(CompletedCheckpoint checkpoint) throws IOException;
+    String storeCheckPoint(PipelineState state) throws CheckpointStorageException;
 
     /**
-     * Get latest checkpoint
+     * Async save checkpoint to storage
      */
-    Optional<CompletedCheckpoint> getLatestCheckpoint() throws IOException;
+    void asyncStoreCheckPoint(PipelineState state) throws CheckpointStorageException;
 
     /**
-     * Get specific checkpoint by ID
+     * Get all checkpoints of a job; returns an empty list if no data is found
      */
-    Optional<CompletedCheckpoint> getCheckpoint(long checkpointId) throws IOException;
+    List<PipelineState> getAllCheckpoints(String jobId) throws CheckpointStorageException;
 
     /**
-     * Delete old checkpoint
+     * Get the latest checkpoint of every pipeline of a job
      */
-    void deleteCheckpoint(long checkpointId) throws IOException;
+    List<PipelineState> getLatestCheckpoint(String jobId) throws CheckpointStorageException;
+
+    /**
+     * Get the latest checkpoint of one pipeline
+     */
+    PipelineState getLatestCheckpointByJobIdAndPipelineId(String jobId, String pipelineId)
+            throws CheckpointStorageException;
+
+    /**
+     * Get all checkpoints of one pipeline
+     */
+    List<PipelineState> getCheckpointsByJobIdAndPipelineId(String jobId, String pipelineId)
+            throws CheckpointStorageException;
+
+    /**
+     * Get one checkpoint by id
+     */
+    PipelineState getCheckpoint(String jobId, String pipelineId, String checkpointId)
+            throws CheckpointStorageException;
+
+    /**
+     * Delete checkpoint data by job, by pipeline, or by a list of checkpoint ids
+     */
+    void deleteCheckpoint(String jobId);
+    void deleteCheckpoint(String jobId, String pipelineId, String checkpointId);
+    void deleteCheckpoint(String jobId, String pipelineId, List<String> checkpointIdList);
 }
 ```
 
@@ -233,7 +258,7 @@ sequenceDiagram
         Coord->>Task: Send CheckpointBarrierTriggerOperation(123)
     end
 
-    Coord->>Coord: Start timeout timer (10 minutes)
+    Coord->>Coord: Start timeout timer (default 30s)
 ```
 
 **Trigger Conditions**:
@@ -403,7 +428,7 @@ private void startCheckpointTimeout(long checkpointId, long timeoutMs) {
 ```
 
 **Timeout Handling**:
-- Default timeout: 10 minutes
+- Default timeout: 30 seconds (30000 ms engine default); jobs can override it via the env option `checkpoint.timeout`
 - If timeout, checkpoint fails
 - Job continues with previous checkpoint
 - Next checkpoint will be triggered per schedule

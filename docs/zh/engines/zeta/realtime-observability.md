@@ -56,8 +56,8 @@ env {
       # async boundary 队列默认容量（0 表示使用引擎默认）
       edge_buffer_capacity = 2000
 
-      # 可选：把 Sink IO 从上游执行流拆出来（插入队列），以便统计“上游 emit 被 Sink 顶住”的背压
-      # 默认 false（避免额外队列带来的开销）。建议在需要可视化 Sink 背压时开启。
+      # 可选：仅为兼容保留。Sink IO 始终会从上游执行流拆出（插入独立队列）；
+      # 开启该配置（且未显式设置 enabled）时，只会触发指标采集的自动启用。
       split_sink_io = true
 
       # 可选：按 boundary name 覆写容量
@@ -145,7 +145,7 @@ env.engine.observability.async_boundaries = ["t_join"]
 在构建 Source 对应的 flow 列表时，对每个 flow root 递归执行：
 
 - `splitAsyncBoundaryFromFlow(root)`：对满足条件的边插入 `IntermediateExecutionFlow(IntermediateQueue)`
-- `splitSinkFromFlow(root)`：当 `split_sink_io = true` 时，把 Sink IO 从上游执行流拆出来（插入队列）
+- `splitSinkFromFlow(root)`：始终把 Sink IO 从上游执行流拆出来（插入队列）；不受 `split_sink_io` 控制，该配置只影响指标采集的自动启用
 
 async boundary 的识别条件（当前实现）：
 
@@ -446,7 +446,7 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 调度线程：
 
 - 单线程定时任务，线程名：`realtime-metrics-collector`
-- 固定 1s 轮询一次（`POLL_INTERVAL_MS = 1000`）
+- 固定 5s 轮询一次（`POLL_INTERVAL_MS = 5000`）
 
 启停逻辑：
 
@@ -598,7 +598,7 @@ Sink 侧通常已经有“Sink 前队列”作为天然观测点，因此：
 
 ### 11.2 Master 侧开销
 
-- 每秒一次调用 `CoordinatorService.getRunningJobMetrics()`（已有能力）
+- 采集线程每 5 秒调用一次 `CoordinatorService.getRunningJobMetrics()`（已有能力）
 - 内存：每个 job 最多 `retentionMinutes * 60 / (bucketMs/1000)` 个 bucket，bucket 保存 edges/vertices 的聚合结果（只保留窗口内）
 
 ---

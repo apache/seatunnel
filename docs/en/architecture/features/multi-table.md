@@ -34,8 +34,8 @@ SeaTunnel's multi-table synchronization aims to:
 source {
   MySQL-CDC {
     # Capture all tables in database
-    database-name = "my_db"
-    table-name = ".*" # Regex: all tables
+    database-names = ["my_db"]
+    table-pattern = ".*" # Regex: all tables
   }
 }
 
@@ -51,7 +51,7 @@ sink {
 ```hocon
 source {
   MySQL-CDC {
-    table-name = "order_.*|user_.*|product_.*" # Multiple table patterns
+    table-pattern = "order_.*|user_.*|product_.*" # Multiple table patterns
   }
 }
 
@@ -109,7 +109,7 @@ Unique identifier for sink writers (table + replica index).
 
 ```java
 public class SinkIdentifier implements Serializable {
-    private final TableIdentifier tableIdentifier;
+    private final String tableIdentifier; // Table identifier
     private final int index; // Replica index
 
     // For multi-table: one identifier per table per replica
@@ -136,8 +136,13 @@ not mandate a fixed source-side structure.
 ### 4.1 Structure
 
 ```java
-public class MultiTableSink<IN, StateT, CommitInfoT, AggregatedCommitInfoT>
-    implements SeaTunnelSink<IN, StateT, CommitInfoT, AggregatedCommitInfoT> {
+public class MultiTableSink
+    implements SeaTunnelSink<
+            SeaTunnelRow,
+            MultiTableState,
+            MultiTableCommitInfo,
+            MultiTableAggregatedCommitInfo>,
+        SupportSchemaEvolutionSink {
 
     // Underlying sinks (one per table)
     private final Map<TablePath, SeaTunnelSink> sinks;
@@ -145,8 +150,11 @@ public class MultiTableSink<IN, StateT, CommitInfoT, AggregatedCommitInfoT>
     // Number of writer replicas per table
     private final int replicaNum;
 
-    // Input catalog tables
-    private final List<CatalogTable> catalogTables;
+    // Failure policy and retry settings for failed tables
+    private final MultiTableFailurePolicy failurePolicy;
+    private final List<MultiTableFailedTable> initialFailedTables;
+    private final int tableRetryTimes;
+    private final int tableRetryIntervalSeconds;
 }
 ```
 
@@ -340,18 +348,11 @@ expression can produce a negative index for the same reason the hash is masked a
 
 ### 6.1 Independent Schemas
 
-Each table maintains its own schema:
-
-```java
-public class MultiTableSink {
-    // Schema per table
-    private final Map<TablePath, CatalogTable> catalogTables;
-
-    public CatalogTable getCatalogTable(TablePath tablePath) {
-        return catalogTables.get(tablePath);
-    }
-}
-```
+Each table maintains its own schema. `MultiTableSink` does not keep a separate schema
+registry: each per-table `SeaTunnelSink` in its `sinks` map (`Map<TablePath, SeaTunnelSink>`)
+is created from that table's `CatalogTable` and carries the schema of exactly one table.
+Schema changes are applied to the matching sub-sink through the writer path described in
+[6.2](#62-schema-evolution-routing).
 
 ### 6.2 Schema Evolution Routing
 
@@ -521,19 +522,18 @@ public class MultiTableSinkWriter {
 
 ### 9.1 Key Metrics
 
-**Per-Table Metrics**:
-- `table.{tableName}.records_written`: Records written per table
-- `table.{tableName}.bytes_written`: Bytes written per table
-- `table.{tableName}.write_latency`: Write latency per table
+Multi-table jobs report the standard job metrics, broken down per table (table id comes
+from the upstream `TablePath`):
 
-**Per-Replica Metrics**:
-- `table.{tableName}.replica.{index}.records`: Records per replica
-- `table.{tableName}.replica.{index}.utilization`: Replica utilization
+**Per-Table Counters and Rates** (exposed through the job-info REST response `metrics`
+field and the Web UI):
+- `TableSourceReceivedCount` / `TableSourceReceivedQPS`: Records received per table
+- `TableSinkWriteCount` / `TableSinkWriteQPS`: Records written per table
+- `TableSinkWriteBytes` / `TableSinkWriteBytesPerSeconds`: Bytes written per table
+- `TableSinkCommittedCount` / `TableSinkCommittedQPS`: Records committed per table
 
-**Global Metrics**:
-- `multitable.tables.total`: Total number of tables
-- `multitable.writers.total`: Total number of writers (tables × replicas)
-- `multitable.throughput`: Aggregate throughput
+These metric names are defined by the engine (`RestConstant`, `MetricNames`); there are no
+separate `table.{tableName}.*` or `multitable.*` metric families.
 
 ### 9.2 Monitoring Dashboard
 
@@ -597,14 +597,14 @@ CREATE TABLE products (...);
 ```hocon
 sink {
   JDBC {
-    # Auto-create missing tables
-    schema-evolution {
-      enabled = true
-      auto-create-table = true
-    }
+    # Auto-create missing tables on job start
+    schema_save_mode = "CREATE_SCHEMA_WHEN_NOT_EXIST"
   }
 }
 ```
+
+Note: runtime schema changes are driven by the CDC source's `schema-changes.enabled` option,
+not by a sink-side `schema-evolution` block (which does not exist).
 
 ### 10.4 Error Handling
 
@@ -650,9 +650,9 @@ Shared failures such as source connection loss, checkpoint coordinator failures,
 **High-Throughput Tables**:
 ```hocon
 # Option 1: Separate job for hot tables
-job-1 { source { table-name = "orders" } } # Dedicated job
+job-1 { source { table-names = ["my_db.orders"] } } # Dedicated job
 
-job-2 { source { table-name = "user_.*|product_.*" } } # Rest
+job-2 { source { table-pattern = "user_.*|product_.*" } } # Rest
 ```
 
 **Memory Optimization**:

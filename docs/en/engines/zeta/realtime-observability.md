@@ -56,9 +56,9 @@ env {
       # async boundary queue default capacity (0 means use engine default)
       edge_buffer_capacity = 2000
 
-      # Optional: Split Sink IO from upstream execution flow (insert queue)
-      # to track "upstream emit blocked by Sink" backpressure
-      # Default false (avoid overhead from additional queue). Enable when visualizing Sink backpressure.
+      # Optional: kept for configuration compatibility. The Sink is always split from
+      # upstream execution flow into its own queue; when enabled (and `enabled` is not
+      # explicitly set), this flag only triggers automatic enablement of metric collection.
       split_sink_io = true
 
       # Optional: Override capacity by boundary name
@@ -146,7 +146,7 @@ Entry class:
 When building Source's flow list, recursively execute for each flow root:
 
 - `splitAsyncBoundaryFromFlow(root)`: Insert `IntermediateExecutionFlow(IntermediateQueue)` for edges satisfying conditions
-- `splitSinkFromFlow(root)`: When `split_sink_io = true`, split Sink IO from upstream execution flow (insert queue)
+- `splitSinkFromFlow(root)`: Always split Sink IO from upstream execution flow (insert queue); not gated by `split_sink_io`, which only affects automatic enablement of metric collection
 
 Async boundary identification conditions (current implementation):
 
@@ -447,7 +447,7 @@ Startup location (Master only):
 Scheduling thread:
 
 - Single-threaded scheduled task, thread name: `realtime-metrics-collector`
-- Fixed 1s polling once (`POLL_INTERVAL_MS = 1000`)
+- Fixed 5-second polling (`POLL_INTERVAL_MS = 5000`)
 
 Start/stop logic:
 
@@ -599,7 +599,7 @@ In Job Detail's DAG view:
 
 ### 11.2 Master Side Overhead
 
-- Once per second call to `CoordinatorService.getRunningJobMetrics()` (existing capability)
+- Every 5 seconds the collector calls `CoordinatorService.getRunningJobMetrics()` (existing capability)
 - Memory: Each job max `retentionMinutes * 60 / (bucketMs/1000)` buckets, bucket saves edges/vertices aggregation results (only within window)
 
 ---
