@@ -36,8 +36,10 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oceanbase
 import org.apache.commons.collections4.CollectionUtils;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -60,6 +62,8 @@ public class OceanBaseMysqlCreateTableSqlBuilder {
     private List<ConstraintKey> constraintKeys;
 
     private String fieldIde;
+
+    private Map<String, String> sourceOptions = Collections.emptyMap();
 
     private final OceanBaseMySqlTypeConverter typeConverter;
     private boolean createIndex;
@@ -92,7 +96,8 @@ public class OceanBaseMysqlCreateTableSqlBuilder {
                 .primaryKey(tableSchema.getPrimaryKey())
                 .constraintKeys(tableSchema.getConstraintKeys())
                 .addColumn(tableSchema.getColumns())
-                .fieldIde(catalogTable.getOptions().get("fieldIde"));
+                .fieldIde(catalogTable.getOptions().get("fieldIde"))
+                .sourceOptions(catalogTable.getOptions());
     }
 
     public OceanBaseMysqlCreateTableSqlBuilder addColumn(List<Column> columns) {
@@ -108,6 +113,11 @@ public class OceanBaseMysqlCreateTableSqlBuilder {
 
     public OceanBaseMysqlCreateTableSqlBuilder fieldIde(String fieldIde) {
         this.fieldIde = fieldIde;
+        return this;
+    }
+
+    private OceanBaseMysqlCreateTableSqlBuilder sourceOptions(Map<String, String> sourceOptions) {
+        this.sourceOptions = sourceOptions;
         return this;
     }
 
@@ -193,7 +203,8 @@ public class OceanBaseMysqlCreateTableSqlBuilder {
                 && column.getScale() != null) {
             BasicTypeDefine<OceanBaseMysqlType> typeDefine = typeConverter.reconvert(column);
             type = typeDefine.getColumnType();
-        } else if (StringUtils.equals(catalogName, DatabaseIdentifier.MYSQL)
+        } else if ((StringUtils.equals(catalogName, DatabaseIdentifier.MYSQL)
+                        || OceanBaseMySqlCatalog.isMysqlModeTable(catalogName, sourceOptions))
                 && StringUtils.isNotBlank(column.getSourceType())) {
             type = column.getSourceType();
         } else {
@@ -245,7 +256,11 @@ public class OceanBaseMysqlCreateTableSqlBuilder {
                                     String columnName = constraintKeyColumn.getColumnName();
                                     boolean withLength = false;
                                     if (columnTypeMap.containsKey(columnName)) {
-                                        String columnType = columnTypeMap.get(columnName);
+                                        // Types kept from the source are in lower case.
+                                        String columnType =
+                                                columnTypeMap
+                                                        .get(columnName)
+                                                        .toUpperCase(Locale.ROOT);
                                         if (columnType.endsWith("BLOB")
                                                 || columnType.endsWith("TEXT")) {
                                             withLength = true;

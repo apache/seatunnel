@@ -18,9 +18,11 @@
 package org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.oceanbase;
 
 import org.apache.seatunnel.api.table.catalog.Column;
+import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcCommonOptions;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -67,19 +69,32 @@ class OceanBaseMySqlCatalogTest {
         }
     }
 
+    /** The mode tells a sink that the source column types are MySQL types. */
+    @Test
+    void shouldRecordMysqlModeInTableOptions() {
+        Assertions.assertEquals(
+                "mysql",
+                createCatalog()
+                        .buildConnectorOptions(TablePath.of("test", "orders"))
+                        .get(JdbcCommonOptions.COMPATIBLE_MODE.key()));
+    }
+
     private static Column buildColumn(String columnType, String dataType) throws SQLException {
         ResultSet resultSet = mock(ResultSet.class);
         when(resultSet.getString("COLUMN_NAME")).thenReturn("test");
         when(resultSet.getString("COLUMN_TYPE")).thenReturn(columnType);
         when(resultSet.getString("DATA_TYPE")).thenReturn(dataType);
         when(resultSet.getString("IS_NULLABLE")).thenReturn("YES");
+        return createCatalog().buildColumn(resultSet);
+    }
+
+    private static OceanBaseMySqlCatalog createCatalog() {
         // The constructor does not connect, so no server is needed.
         return new OceanBaseMySqlCatalog(
-                        "oceanbase",
-                        "user",
-                        "pwd",
-                        JdbcUrlUtil.getUrlInfo("jdbc:mysql://127.0.0.1:2881/test"),
-                        "com.mysql.cj.jdbc.Driver")
-                .buildColumn(resultSet);
+                "oceanbase",
+                "user",
+                "pwd",
+                JdbcUrlUtil.getUrlInfo("jdbc:mysql://127.0.0.1:2881/test"),
+                "com.mysql.cj.jdbc.Driver");
     }
 }
