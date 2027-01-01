@@ -84,6 +84,10 @@ public interface SensorsDataOptions {
                     .defaultValue(false)
                     .withDescription("Enable time_free for events, true/false(default)");
 
+    /**
+     * The built-in SensorsData SDK sink does not read this option. It is kept for code outside this
+     * repository that uses the shared format classes.
+     */
     Option<List<TargetColumnConfig>> TARGET_COLUMNS =
             Options.key("target_columns").listType(TargetColumnConfig.class).noDefaultValue();
 
@@ -108,6 +112,10 @@ public interface SensorsDataOptions {
                     .withDescription(
                             "Specify a column as the item type for items when record_type = \"items\".");
 
+    /**
+     * The built-in SensorsData SDK sink does not read this option. It is kept for code outside this
+     * repository that uses the shared format classes.
+     */
     Option<String> JSON_COLUMN_NAME =
             Options.key("json_column_name")
                     .stringType()
