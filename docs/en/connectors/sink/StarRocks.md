@@ -320,6 +320,8 @@ sink {
 
 ### Use JSON format to import data
 
+With StarRocks 3.2.7 or later, set `compression = "ZSTD"` in `starrocks.config` to compress each JSON request body. Supported values are `ZSTD`, `LZ4_FRAME`, `GZIP`, and `BZIP2`. Use either `compression` or `Content-Encoding`. Compression is off by default.
+
 ```hocon
 sink {
   StarRocks {

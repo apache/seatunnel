@@ -44,8 +44,9 @@ import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.lifecycle.Startables;
@@ -170,9 +171,12 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
                 .untilAsserted(this::initializeJdbcConnection);
     }
 
-    @Test
-    public void flushesRowsBufferedBelowBatchThresholdBeforeSchemaChange() throws Exception {
-        String table = "schema_change_buffered_rows";
+    @ParameterizedTest
+    @ValueSource(strings = {"", "ZSTD", "LZ4_FRAME", "GZIP", "BZIP2"})
+    public void flushesRowsBufferedBelowBatchThresholdBeforeSchemaChange(String compression)
+            throws Exception {
+        String table =
+                "schema_change_buffered_rows" + (compression.isEmpty() ? "" : "_" + compression);
         String qualifiedTable = DATABASE + "." + table;
         try (Statement statement = starRocksConnection.createStatement()) {
             statement.execute(
@@ -198,6 +202,10 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
                                         null,
                                         null))
                         .build();
+        Map<String, String> loadOptions =
+                compression.isEmpty()
+                        ? Map.of("format", "JSON")
+                        : Map.of("format", "JSON", "compression", compression);
         SinkConfig config =
                 SinkConfig.of(
                         ReadonlyConfig.fromMap(
@@ -225,8 +233,8 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
                                         10,
                                         "batch_max_bytes",
                                         1048576L,
-                                        "starrocks.config.format",
-                                        "JSON")));
+                                        "starrocks.config",
+                                        loadOptions)));
         String select = "SELECT id, quantity, note FROM " + qualifiedTable + " ORDER BY id";
         List<List<Object>> beforeChange =
                 Arrays.asList(Arrays.asList(1, 10, null), Arrays.asList(2, 20, null));
