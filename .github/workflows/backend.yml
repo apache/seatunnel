@@ -145,7 +145,9 @@ jobs:
       translation-spark: ${{ steps.filter.outputs.translation-spark }}
       run-engines: ${{ steps.run-engines.outputs.engines || '["flink","spark","zeta"]' }}
       engine: ${{ steps.filter.outputs.engine }}
+      ui: ${{ steps.filter.outputs.ui }}
       engine-e2e: ${{ steps.filter.outputs.engine-e2e }}
+      engine-it-shards: ${{ steps.engine-it-shards.outputs.shards }}
       edge-agent: ${{ steps.filter.outputs.edge-agent }}
       edge-agent-e2e: ${{ steps.filter.outputs.edge-agent-e2e }}
       resource-managers: ${{ steps.filter.outputs.resource-managers }}
@@ -199,6 +201,12 @@ jobs:
           file_list=${engine_files#*$'\n'}
           echo "engine=$true_or_false" >> $GITHUB_OUTPUT
           echo "engine_files=$file_list" >> $GITHUB_OUTPUT
+
+          ui_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-engine/seatunnel-engine-ui/**"`
+          true_or_false=${ui_files%%$'\n'*}
+          file_list=${ui_files#*$'\n'}
+          echo "ui=$true_or_false" >> $GITHUB_OUTPUT
+          echo "ui_files=$file_list" >> $GITHUB_OUTPUT
           
           deleted_poms_files=`python tools/update_modules_check/check_file_updates.py d $workspace apache/dev origin/$current_branch "**/pom.xml"`
           true_or_false=${deleted_poms_files%%$'\n'*}
@@ -269,7 +277,7 @@ jobs:
           echo "standalone=$true_or_false" >> $GITHUB_OUTPUT
           echo "standalone_files=$file_list" >> $GITHUB_OUTPUT
 
-          shared_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-api/**" "seatunnel-common/**" "seatunnel-config/**" "seatunnel-core/**" "seatunnel-e2e/seatunnel-e2e-common/**" "seatunnel-formats/**" "seatunnel-plugin-discovery/**" "seatunnel-transforms-v2/**" "seatunnel-e2e/seatunnel-transforms-v2-e2e/**" "pom.xml" "**/workflows/**" "tools/**" "seatunnel-dist/**"`
+          shared_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-api/**" "seatunnel-common/**" "seatunnel-config/**" "seatunnel-core/**" "seatunnel-e2e/seatunnel-e2e-common/**" "seatunnel-formats/**" "seatunnel-plugin-discovery/**" "seatunnel-transforms-v2/**" "seatunnel-e2e/seatunnel-transforms-v2-e2e/**" "pom.xml" ".mvn/**" "mvnw" "mvnw.cmd" "**/workflows/**" "tools/**" "seatunnel-dist/**"`
           shared=${shared_files%%$'\n'*}
           shared_file_list=${shared_files#*$'\n'}
 
@@ -498,6 +506,18 @@ jobs:
           modules_json=$(python tools/update_modules_check/update_modules_check.py json "$build_modules")
           echo "modules=$modules_json" >> "$GITHUB_OUTPUT"
 
+      - name: Plan engine integration test shards
+        id: engine-it-shards
+        if: >-
+          steps.filter.outputs.api == 'true' ||
+          steps.filter.outputs.engine == 'true' ||
+          steps.filter.outputs.engine-e2e == 'true' ||
+          contains(fromJSON(steps.filter.outputs.shared_files), 'tools/update_modules_check/engine_it_shards.py') ||
+          contains(fromJSON(steps.filter.outputs.shared_files), 'tools/update_modules_check/test_engine_it_shards.py')
+        run: |
+          shards=$(python3 tools/update_modules_check/engine_it_shards.py --matrix)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
       - name: Make updated integration test shards
         id: updated-it-shards
         if: ${{ steps.it-modules.outputs.modules != '' && steps.it-modules.outputs.modules != '[]' }}
@@ -615,7 +635,7 @@ jobs:
           npm run build
 
   seatunnel-ui:
-    if: needs.changes.outputs.api == 'true'
+    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.ui == 'true'
     needs: [ changes, sanity-check ]
     name: Build SeaTunnel UI
     runs-on: ubuntu-latest
@@ -1119,15 +1139,17 @@ jobs:
           id: ${{ matrix.java }}-${{ matrix.os }}
 
   engine-v2-it:
+    name: engine-v2-it-part-${{ matrix.shard }} (${{ matrix.java }}, ${{ matrix.os }})
     needs: [ changes, sanity-check ]
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true' || needs.changes.outputs.engine-e2e == 'true'
+    if: needs.changes.outputs.engine-it-shards != ''
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
-    timeout-minutes: 150
+        shard: ${{ fromJSON(needs.changes.outputs.engine-it-shards) }}
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK ${{ matrix.java }}
@@ -1138,16 +1160,21 @@ jobs:
           cache: 'maven'
       - name: free disk space
         run: tools/github/free_disk_space.sh
-      - name: run seatunnel zeta integration test
-        run: |
-          ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -D"license.skipAddThirdParty"=true --no-snapshot-updates -pl :connector-seatunnel-e2e-base,:connector-console-seatunnel-e2e -am -Pci
+      - name: Run Zeta integration tests
         env:
           MAVEN_OPTS: -Xmx4096m
+          SHARD: ${{ matrix.shard }}
+        run: |
+          helper=tools/update_modules_check/engine_it_shards.py
+          filter=$(python3 "$helper" --shard "$SHARD" --output "$RUNNER_TEMP/engine-it.txt")
+          ./mvnw -T 1 -B verify -DskipUT=true -DskipIT=false -Dlicense.skipAddThirdParty=true \
+            --no-snapshot-updates -pl :connector-seatunnel-e2e-base,:connector-console-seatunnel-e2e -am -Pci "$filter"
+          python3 "$helper" --shard "$SHARD" --verify
       - name: Upload test reports
-        if: failure()
+        if: ${{ !cancelled() }}
         uses: ./.github/actions/upload-test-reports
         with:
-          id: ${{ matrix.java }}-${{ matrix.os }}
+          id: part-${{ matrix.shard }}-${{ matrix.java }}-${{ matrix.os }}
 
   edge-agent-it:
     needs: [ changes, sanity-check ]
@@ -1370,7 +1397,7 @@ jobs:
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
-    timeout-minutes: 180
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK ${{ matrix.java }}
@@ -1484,7 +1511,7 @@ jobs:
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
-    timeout-minutes: 180
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK ${{ matrix.java }}
@@ -1522,7 +1549,7 @@ jobs:
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
-    timeout-minutes: 180
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK ${{ matrix.java }}
@@ -1630,10 +1657,10 @@ jobs:
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
-    # A green run of this job takes 113-115 minutes on ubuntu-latest (JdbcOracleIT alone is
-    # about 25 minutes), so the previous 120 minute budget left ordinary runner variance no
-    # room and cancelled roughly every other run one or two classes before the end.
-    timeout-minutes: 150
+    # A green run of this job takes 112-146 minutes on ubuntu-latest (JdbcOracleIT alone is
+    # about 25 minutes), so the previous 150 minute budget left ordinary runner variance no
+    # room and cancelled slower runs in the last test class.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK ${{ matrix.java }}
@@ -2247,7 +2274,13 @@ jobs:
       matrix:
         java: [ '11', '17' ]
         os: [ 'ubuntu-latest' ]
-    timeout-minutes: 150
+    # A green run of this job takes around 95-100 minutes on ubuntu-latest and goes over 120
+    # minutes on slower runners. Cancellations before the last test classes finished were
+    # originally observed under the historical 120-minute budget, where timed-out jobs are
+    # reported as "cancelled" rather than "failure" and turn otherwise green runs red. Although
+    # the baseline was later raised to 150 minutes, setting this job to 210 minutes provides
+    # consistent headroom for runner variance, matching the other long connector IT shards.
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK ${{ matrix.java }}

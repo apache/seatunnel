@@ -24,4 +24,5 @@ export default {
   commit: '提交',
   language: '语言',
   darkMode: '深色模式',
+  pendingJobs: '等待中'
 }

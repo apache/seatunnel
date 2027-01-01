@@ -249,6 +249,29 @@ public class RocketMqIT extends TestSuiteBase implements TestResource {
     }
 
     @TestTemplate
+    public void testAsyncSinkRocketMq(TestContainer container)
+            throws IOException, InterruptedException {
+        final String topicName = "test_async_topic_" + uniqueTestSuffix();
+        waitForTopicRoute(topicName);
+
+        // The client rejects messages above max.message.size in its asynchronous callback
+        Container.ExecResult rejected =
+                container.executeJob(
+                        "/rocketmq-async-sink_fake_to_rocketmq.conf",
+                        Arrays.asList("sinkTopic=" + topicName, "maxMessageSize=1"));
+        Assertions.assertNotEquals(0, rejected.getExitCode());
+        Assertions.assertEquals(0, getTopicMaxOffset(topicName));
+
+        Container.ExecResult accepted =
+                container.executeJob(
+                        "/rocketmq-async-sink_fake_to_rocketmq.conf",
+                        Arrays.asList("sinkTopic=" + topicName, "maxMessageSize=4194304"));
+        Assertions.assertEquals(0, accepted.getExitCode(), accepted.getStderr());
+        awaitSinkRowsVisible(topicName);
+        Assertions.assertEquals(EXPECTED_SINK_ROWS, getTopicMaxOffset(topicName));
+    }
+
+    @TestTemplate
     public void testBatchSourceReadsMoreThanOnePull(TestContainer container) throws Exception {
         String suffix = uniqueTestSuffix();
         String topic = "test_batch_paged_" + suffix;
