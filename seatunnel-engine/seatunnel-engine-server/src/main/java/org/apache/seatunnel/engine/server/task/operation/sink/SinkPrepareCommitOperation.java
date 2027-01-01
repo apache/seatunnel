@@ -65,7 +65,7 @@ public class SinkPrepareCommitOperation<CommitInfoT> extends BarrierFlowOperatio
 
     @Override
     public void runInternal() throws Exception {
-        TaskGroupContext group = resolveActiveGroup();
+        TaskGroupContext group = getActiveGroup();
         long taskId = getTargetTaskLocation().getTaskID();
         SinkAggregatedCommitterTask<CommitInfoT, ?> committerTask =
                 group.getTaskGroup().getTask(taskId);

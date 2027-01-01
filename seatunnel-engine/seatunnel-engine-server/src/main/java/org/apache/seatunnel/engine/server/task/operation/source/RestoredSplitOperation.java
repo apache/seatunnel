@@ -79,7 +79,7 @@ public class RestoredSplitOperation extends TaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        TaskGroupContext group = resolveActiveGroup();
+        TaskGroupContext group = awaitActiveGroup();
         long taskId = getTargetTaskLocation().getTaskID();
         SourceSplitEnumeratorTask<SourceSplit> task = group.getTaskGroup().getTask(taskId);
         try (TemporaryClassLoaderContext ignored =

@@ -17,13 +17,19 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
+import org.apache.seatunnel.common.utils.RetryUtils;
+import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
@@ -77,7 +83,18 @@ public class NotifyTaskRestoreOperation extends TaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        TaskGroupContext group = resolveActiveGroup();
+        TaskOperationService service = getService();
+        TaskGroupLocation location = getTargetTaskLocation().getTaskGroupLocation();
+        TaskGroupContext group =
+                RetryUtils.retryWithException(
+                        this::getRestoreTarget,
+                        new RetryUtils.RetryMaterial(
+                                Constant.OPERATION_RETRY_TIME,
+                                true,
+                                failure ->
+                                        failure instanceof TaskGroupContextNotFoundException
+                                                && !service.taskIsEnded(location),
+                                Constant.OPERATION_RETRY_SLEEP));
         long taskId = getTargetTaskLocation().getTaskID();
         Task task = group.getTaskGroup().getTask(taskId);
         ClassLoader loader = group.getClassLoader(taskId);
@@ -101,5 +118,23 @@ public class NotifyTaskRestoreOperation extends TaskOperation {
                                                         taskLocation, e));
                             }
                         });
+    }
+
+    /**
+     * A finished context used to make restore submission fail immediately. Keep that boundary even
+     * while the master still reports the group as running. Waiting for the next deployment here
+     * could restore it with state sent to its predecessor.
+     */
+    private TaskGroupContext getRestoreTarget() {
+        try {
+            return getActiveGroup();
+        } catch (TaskGroupContextNotFoundException missing) {
+            TaskOperationService service = getService();
+            if (service.getTaskExecutionService()
+                    .isTaskGroupEnded(getTargetTaskLocation().getTaskGroupLocation())) {
+                throw new SeaTunnelException(missing);
+            }
+            throw missing;
+        }
     }
 }

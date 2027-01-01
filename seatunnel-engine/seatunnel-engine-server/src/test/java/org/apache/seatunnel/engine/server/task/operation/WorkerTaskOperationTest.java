@@ -17,10 +17,12 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
+import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskStartOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
@@ -29,15 +31,20 @@ import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
+import org.apache.seatunnel.engine.server.task.operation.sink.SinkPrepareCommitOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.RequestSplitOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.stubbing.Answer;
+
+import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -51,6 +58,7 @@ import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class WorkerTaskOperationTest {
@@ -135,6 +143,112 @@ class WorkerTaskOperationTest {
         when(execution.getTaskExecutionService()).thenReturn(tasks);
         registration.runInternal();
         verify(tasks).asyncExecuteFunction(eq(original), any(Runnable.class));
+    }
+
+    @Test
+    void prepareCommitDoesNotWaitForAReplacementCommitter() {
+        TaskLocation committer = new TaskLocation(new TaskGroupLocation(1, 1, 3), 1, 0);
+        SinkPrepareCommitOperation<?> prepare =
+                new SinkPrepareCommitOperation<>(mock(Barrier.class), committer, null);
+        prepare.setService(service);
+        TaskGroupContextNotFoundException missing =
+                new TaskGroupContextNotFoundException("committer removed");
+        SinkAggregatedCommitterTask<?, ?> replacement = mock(SinkAggregatedCommitterTask.class);
+        TaskGroupContext redeployed = groupWith(committer, replacement);
+        when(tasks.getActiveExecutionContext(committer.getTaskGroupLocation()))
+                .thenThrow(missing)
+                .thenReturn(redeployed);
+
+        assertSame(
+                missing,
+                assertThrows(TaskGroupContextNotFoundException.class, prepare::runInternal));
+        verifyNoInteractions(replacement);
+        verify(service, never()).taskIsEnded(any());
+    }
+
+    @Test
+    void checkpointCompletionDoesNotWaitForAReplacement() {
+        assertMissingCheckpointGroup(new CheckpointFinishedOperation(reader, 87L, true));
+    }
+
+    @Test
+    void checkpointEndDoesNotWaitForAReplacement() {
+        assertMissingCheckpointGroup(new CheckpointEndOperation(reader, 87L, true));
+    }
+
+    private void assertMissingCheckpointGroup(TaskOperation operation) {
+        operation.setService(service);
+        Task replacement = mock(Task.class);
+        TaskGroupContext redeployed = groupWith(reader, replacement);
+        when(tasks.getExecutionContext(reader.getTaskGroupLocation()))
+                .thenThrow(new TaskGroupContextNotFoundException("checkpoint group removed"))
+                .thenReturn(redeployed);
+
+        SeaTunnelEngineException failure =
+                assertThrows(SeaTunnelEngineException.class, operation::runInternal);
+        assertTrue(failure.getMessage().contains("checkpoint group removed"));
+        assertNull(failure.getCause());
+        verifyNoInteractions(replacement);
+        verify(service, never()).taskIsEnded(any());
+    }
+
+    @Test
+    void restoreStopsAtTheLocallyFinishedGroupBeforeTheMasterSeesItsTerminalState() {
+        TaskGroupLocation location = reader.getTaskGroupLocation();
+        Task replacement = restoreTask();
+        TaskGroupContextNotFoundException missing =
+                new TaskGroupContextNotFoundException("no active task group");
+        TaskGroupContext redeployed = groupWith(reader, replacement);
+        when(tasks.getActiveExecutionContext(location)).thenThrow(missing).thenReturn(redeployed);
+        when(tasks.isTaskGroupEnded(location)).thenReturn(true);
+        when(service.taskIsEnded(location)).thenReturn(false);
+        NotifyTaskRestoreOperation restore =
+                new NotifyTaskRestoreOperation(reader, Collections.emptyList());
+        restore.setService(service);
+
+        SeaTunnelException failure = assertThrows(SeaTunnelException.class, restore::runInternal);
+        assertSame(missing, failure.getCause());
+        verifyNoInteractions(replacement);
+        verify(tasks).getActiveExecutionContext(location);
+    }
+
+    @Test
+    void restoreWaitsForDeploymentButDoesNotRetryRejectedSubmission() {
+        TaskGroupLocation location = reader.getTaskGroupLocation();
+        TaskGroupContext original = groupWith(reader, restoreTask());
+        Task replacement = restoreTask();
+        TaskGroupContext redeployed = groupWith(reader, replacement);
+        when(tasks.getActiveExecutionContext(location))
+                .thenThrow(new TaskGroupContextNotFoundException("deploying"))
+                .thenReturn(original, redeployed);
+        TaskGroupContextNotFoundException rejected =
+                new TaskGroupContextNotFoundException("deployment closed during submission");
+        doThrow(rejected).when(tasks).asyncExecuteFunction(eq(original), any(Runnable.class));
+        NotifyTaskRestoreOperation restore =
+                new NotifyTaskRestoreOperation(reader, Collections.emptyList());
+        restore.setService(service);
+
+        assertSame(
+                rejected,
+                assertThrows(TaskGroupContextNotFoundException.class, restore::runInternal));
+        verify(tasks).asyncExecuteFunction(eq(original), any(Runnable.class));
+        verifyNoInteractions(replacement);
+    }
+
+    private Task restoreTask() {
+        Task task = mock(Task.class);
+        TaskExecutionContext execution = mock(TaskExecutionContext.class);
+        when(task.getExecutionContext()).thenReturn(execution);
+        when(execution.getTaskExecutionService()).thenReturn(tasks);
+        return task;
+    }
+
+    private static TaskGroupContext groupWith(TaskLocation location, Task task) {
+        TaskGroup group = mock(TaskGroup.class);
+        when(group.getTask(location.getTaskID())).thenReturn(task);
+        TaskGroupContext context = mock(TaskGroupContext.class);
+        when(context.getTaskGroup()).thenReturn(group);
+        return context;
     }
 
     @ParameterizedTest

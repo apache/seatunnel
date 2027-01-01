@@ -63,13 +63,11 @@ public class SinkRegisterOperation extends WorkerTaskOperation {
      */
     @Override
     public void runInternal() throws Exception {
-        TaskOperationService service = getService();
-        Address readerAddress = getCallerAddress();
-        TaskExecutionService taskExecutionService = service.getTaskExecutionService();
+        Address writerAddress = getCallerAddress();
         RetryUtils.retryWithException(
                 () -> {
-                    SinkAggregatedCommitterTask<?, ?> task = getCommitterTask(taskExecutionService);
-                    task.receivedWriterRegister(writerTaskID, readerAddress);
+                    SinkAggregatedCommitterTask<?, ?> task = getCommitterTask();
+                    task.receivedWriterRegister(writerTaskID, writerAddress);
                     return null;
                 },
                 new RetryUtils.RetryMaterial(
@@ -94,12 +92,13 @@ public class SinkRegisterOperation extends WorkerTaskOperation {
      * active. If that best-effort cleanup failed, a restored writer that registers before the new
      * committer is active fails the same way, and the restore attempt fails instead of waiting.
      */
-    private SinkAggregatedCommitterTask<?, ?> getCommitterTask(
-            TaskExecutionService taskExecutionService) {
+    private SinkAggregatedCommitterTask<?, ?> getCommitterTask() {
         try {
-            return taskExecutionService.getTask(getTargetTaskLocation());
+            return getActiveGroup().getTaskGroup().getTask(committerTaskID.getTaskID());
         } catch (TaskGroupContextNotFoundException e) {
-            if (taskExecutionService.isTaskGroupEnded(committerTaskID.getTaskGroupLocation())) {
+            TaskOperationService service = getService();
+            if (service.getTaskExecutionService()
+                    .isTaskGroupEnded(committerTaskID.getTaskGroupLocation())) {
                 throw new SeaTunnelEngineException(
                         String.format(
                                 "Writer %s cannot register with the aggregated committer %s"

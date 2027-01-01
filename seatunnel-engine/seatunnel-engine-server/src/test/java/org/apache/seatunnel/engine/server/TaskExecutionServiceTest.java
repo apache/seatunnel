@@ -971,7 +971,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             Assertions.assertTrue(
                     e.getMessage().contains("task group has already ended"), e.getMessage());
             // One lookup and no retry.
-            Mockito.verify(lookups, Mockito.times(1)).getTask(committer);
+            Mockito.verify(lookups).getActiveExecutionContext(committer.getTaskGroupLocation());
         } finally {
             taskExecutionService.notifyCleanTaskGroupContext(committer.getTaskGroupLocation());
         }
@@ -984,7 +984,13 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         TaskLocation writer = new TaskLocation(newTaskGroupLocation(), 2L, 0);
         TaskExecutionService lookups = Mockito.mock(TaskExecutionService.class);
         SinkAggregatedCommitterTask<?, ?> task = Mockito.mock(SinkAggregatedCommitterTask.class);
-        Mockito.when(lookups.getTask(committer)).thenReturn(task);
+        TaskGroupLocation location = committer.getTaskGroupLocation();
+        Mockito.when(task.getTaskID()).thenReturn(committer.getTaskID());
+        TaskGroupContext context =
+                newTaskGroupContext(
+                        FLAKE_ID_GENERATOR.newId(),
+                        new TaskGroupDefaultImpl(location, "committer", Lists.newArrayList(task)));
+        Mockito.when(lookups.getActiveExecutionContext(location)).thenReturn(context);
         // The lookup succeeds on both attempts. Only the first registration races with init().
         Mockito.doThrow(new NullPointerException("writerAddressMap"))
                 .doNothing()
@@ -994,7 +1000,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         SinkRegisterOperation operation = newSinkRegisterOperation(writer, committer, lookups);
         Assertions.assertTimeoutPreemptively(REGISTRATION_WATCHDOG, operation::runInternal);
 
-        Mockito.verify(lookups, Mockito.times(2)).getTask(committer);
+        Mockito.verify(lookups, Mockito.times(2)).getActiveExecutionContext(location);
         Mockito.verify(task, Mockito.times(2))
                 .receivedWriterRegister(writer, nodeEngine.getThisAddress());
     }
@@ -1043,7 +1049,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                             }
                         })
                 .when(lookups)
-                .getTask(committer);
+                .getActiveExecutionContext(location);
         SinkRegisterOperation operation = newSinkRegisterOperation(writer, committer, lookups);
         try {
             Future<Void> registration =

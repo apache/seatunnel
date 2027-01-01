@@ -66,7 +66,7 @@ public class CheckpointBarrierTriggerOperation extends TaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        TaskGroupContext group = resolveActiveGroup();
+        TaskGroupContext group = awaitActiveGroup();
         long taskId = getTargetTaskLocation().getTaskID();
         Task task = group.getTaskGroup().getTask(taskId);
         task.getExecutionContext()

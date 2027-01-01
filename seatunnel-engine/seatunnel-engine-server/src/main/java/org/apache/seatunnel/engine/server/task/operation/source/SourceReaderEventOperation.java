@@ -43,7 +43,7 @@ public class SourceReaderEventOperation extends SourceEventOperation {
 
     @Override
     public void runInternal() throws Exception {
-        TaskGroupContext group = resolveActiveGroup();
+        TaskGroupContext group = awaitActiveGroup();
         long taskId = getTargetTaskLocation().getTaskID();
         SourceSplitEnumeratorTask<?> task = group.getTaskGroup().getTask(taskId);
         task.handleSourceEvent(

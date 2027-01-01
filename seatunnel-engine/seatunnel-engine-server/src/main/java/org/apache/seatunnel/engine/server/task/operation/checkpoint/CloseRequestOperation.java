@@ -46,7 +46,7 @@ public class CloseRequestOperation extends WorkerTaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        TaskGroupContext group = resolveActiveGroup();
+        TaskGroupContext group = awaitActiveGroup();
         long taskId = getTargetTaskLocation().getTaskID();
         SourceSeaTunnelTask<?, ?> task = group.getTaskGroup().getTask(taskId);
         task.close();

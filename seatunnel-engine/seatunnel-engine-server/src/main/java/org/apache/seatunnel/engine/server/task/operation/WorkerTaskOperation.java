@@ -20,7 +20,6 @@ package org.apache.seatunnel.engine.server.task.operation;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -52,27 +51,55 @@ public abstract class WorkerTaskOperation extends TracingOperation
     public abstract TaskLocation getTargetTaskLocation();
 
     /**
-     * Resolve the recipient before invoking user code. Only a missing group can retry. Once
-     * resolved, take the task, its loader and any async registration from this same deployment.
+     * Looks up the active deployment once. Use this for a request that must fail if its recipient
+     * is missing, or when the operation owns the retry policy. For example, a writer may need to
+     * retry registration even after the committer has been published.
+     *
+     * <p>Use the returned context for the task, its classloader and any asynchronous submission. A
+     * second lookup by location could select a replacement deployment.
+     *
+     * @return the active context for the target task
+     * @throws TaskGroupContextNotFoundException if the group is missing or has finished
      */
-    protected final TaskGroupContext resolveActiveGroup() throws Exception {
-        return resolveGroup(false);
-    }
-
-    /** Completion and end callbacks may still need a finished group's retained state. */
-    protected final TaskGroupContext resolveCheckpointGroup() throws Exception {
-        return resolveGroup(true);
-    }
-
-    private TaskGroupContext resolveGroup(boolean allowFinished) throws Exception {
+    protected final TaskGroupContext getActiveGroup() {
         TaskOperationService service = getService();
-        TaskExecutionService tasks = service.getTaskExecutionService();
+        return service.getTaskExecutionService()
+                .getActiveExecutionContext(getTargetTaskLocation().getTaskGroupLocation());
+    }
+
+    /**
+     * Looks up the recipient of a checkpoint completion, abort or end notification once. The worker
+     * retains a finished group so it can still receive these callbacks. Once cleanup has removed
+     * that context, waiting for another deployment could deliver the old notification to a
+     * different task at the same location.
+     *
+     * @return the active context, or the retained context if the group has finished
+     * @throws TaskGroupContextNotFoundException if neither context is available
+     */
+    protected final TaskGroupContext getCheckpointGroup() {
+        TaskOperationService service = getService();
+        return service.getTaskExecutionService()
+                .getExecutionContext(getTargetTaskLocation().getTaskGroupLocation());
+    }
+
+    /**
+     * Waits for an active deployment when the request can arrive before its recipient. Only a
+     * missing group is retried, within the operation retry budget and while the cluster has not
+     * recorded a terminal state.
+     *
+     * <p>Use this only when a later deployment at the same location may receive the request.
+     * Callback execution and asynchronous submission stay outside the retry loop, even if they fail
+     * with {@link TaskGroupContextNotFoundException}.
+     *
+     * @return the first active context found for the target task
+     * @throws Exception if the lookup fails, the retry budget is exhausted or the wait is
+     *     interrupted
+     */
+    protected final TaskGroupContext awaitActiveGroup() throws Exception {
+        TaskOperationService service = getService();
         TaskGroupLocation group = getTargetTaskLocation().getTaskGroupLocation();
         return RetryUtils.retryWithException(
-                () ->
-                        allowFinished
-                                ? tasks.getExecutionContext(group)
-                                : tasks.getActiveExecutionContext(group),
+                this::getActiveGroup,
                 new RetryUtils.RetryMaterial(
                         Constant.OPERATION_RETRY_TIME,
                         true,

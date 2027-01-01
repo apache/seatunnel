@@ -74,12 +74,14 @@ public class CheckpointEndOperation extends TaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        TaskGroupContext group = resolveCheckpointGroup();
-        long taskId = getTargetTaskLocation().getTaskID();
-        Task task = group.getTaskGroup().getTask(taskId);
-        try (TemporaryClassLoaderContext ignored =
-                TemporaryClassLoaderContext.of(group.getClassLoader(taskId))) {
-            task.notifyCheckpointEnd(checkpointId);
+        try {
+            TaskGroupContext group = getCheckpointGroup();
+            long taskId = getTargetTaskLocation().getTaskID();
+            Task task = group.getTaskGroup().getTask(taskId);
+            try (TemporaryClassLoaderContext ignored =
+                    TemporaryClassLoaderContext.of(group.getClassLoader(taskId))) {
+                task.notifyCheckpointEnd(checkpointId);
+            }
         } catch (Exception failure) {
             // The master may not have the plugin exception class. Send its stack trace as text
             // without the original cause so the remote invocation can complete exceptionally.

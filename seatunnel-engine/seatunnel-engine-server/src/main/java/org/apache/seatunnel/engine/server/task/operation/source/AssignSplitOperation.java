@@ -52,7 +52,7 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends WorkerTask
 
     @Override
     public void runInternal() throws Exception {
-        TaskGroupContext group = resolveActiveGroup();
+        TaskGroupContext group = awaitActiveGroup();
         long taskId = getTargetTaskLocation().getTaskID();
         SourceSeaTunnelTask<?, SplitT> task = group.getTaskGroup().getTask(taskId);
         List<SplitT> deserializeSplits = new ArrayList<>();

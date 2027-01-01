@@ -49,7 +49,7 @@ public class SourceNoMoreElementOperation extends WorkerTaskOperation {
 
     @Override
     public void runInternal() throws Exception {
-        TaskGroupContext group = resolveActiveGroup();
+        TaskGroupContext group = awaitActiveGroup();
         long taskId = getTargetTaskLocation().getTaskID();
         SourceSplitEnumeratorTask<?> task = group.getTaskGroup().getTask(taskId);
         try (TemporaryClassLoaderContext ignored =

@@ -17,16 +17,21 @@
 
 package org.apache.seatunnel.engine.e2e;
 
+import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -34,6 +39,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.sink.SinkPrepareCommitOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.awaitility.Awaitility;
@@ -94,6 +100,7 @@ class CheckpointCallbackFailureIT {
             Awaitility.await()
                     .atMost(30, TimeUnit.SECONDS)
                     .until(() -> master.getCluster().getMembers().size() == 2);
+            NodeEngine coordinator = master.node.getNodeEngine();
             NodeEngine node = worker.node.getNodeEngine();
             SeaTunnelServer server = node.getService(SeaTunnelServer.SERVICE_NAME);
             TaskExecutionService tasks = server.getTaskExecutionService();
@@ -118,24 +125,45 @@ class CheckpointCallbackFailureIT {
                                 new CheckpointFinishedOperation(task, 1L, true),
                                 new CheckpointFinishedOperation(task, 2L, false),
                                 new CheckpointEndOperation(task, 3L, true))) {
-                    // Match the coordinator's wait for the remote result, with a deadline for a
-                    // lost response.
-                    CompletableFuture<Void> reply =
-                            CompletableFuture.allOf(
-                                    NodeEngineUtil.sendOperationToMemberNode(
-                                            master.node.getNodeEngine(),
-                                            operation,
-                                            node.getThisAddress()));
-                    ExecutionException failure =
-                            assertThrows(
-                                    ExecutionException.class,
-                                    () -> reply.get(10, TimeUnit.SECONDS));
                     SeaTunnelEngineException error =
-                            assertInstanceOf(SeaTunnelEngineException.class, failure.getCause());
+                            assertInstanceOf(
+                                    SeaTunnelEngineException.class,
+                                    remoteFailure(coordinator, node, operation));
                     assertTrue(error.getMessage().contains("plugin.WorkerFailure: checkpoint "));
                 }
             } finally {
                 tasks.cancelTaskGroup(group);
+            }
+
+            // The worker has finished, but this standalone deployment has no master-side terminal
+            // record. A late restore must still fail before cleanup removes the retained context.
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .until(() -> tasks.isTaskGroupEnded(group));
+            Throwable restore =
+                    remoteFailure(
+                            coordinator, node, new NotifyTaskRestoreOperation(task, List.of()));
+            assertInstanceOf(SeaTunnelException.class, restore);
+            assertInstanceOf(TaskGroupContextNotFoundException.class, restore.getCause());
+
+            // Once cleaned, the old checkpoint must fail instead of waiting for a new deployment.
+            tasks.notifyCleanTaskGroupContext(group);
+            CheckpointBarrier barrier =
+                    new CheckpointBarrier(
+                            4L, System.currentTimeMillis(), CheckpointType.CHECKPOINT_TYPE);
+            assertInstanceOf(
+                    TaskGroupContextNotFoundException.class,
+                    remoteFailure(
+                            coordinator,
+                            node,
+                            new SinkPrepareCommitOperation<>(barrier, task, null)));
+            for (TaskOperation operation :
+                    List.of(
+                            new CheckpointFinishedOperation(task, barrier.getId(), true),
+                            new CheckpointEndOperation(task, barrier.getId(), true))) {
+                Throwable failure = remoteFailure(coordinator, node, operation);
+                assertInstanceOf(SeaTunnelEngineException.class, failure);
+                assertTrue(failure.getMessage().contains("task group " + group + " not found"));
             }
         } finally {
             if (worker != null) {
@@ -143,6 +171,17 @@ class CheckpointCallbackFailureIT {
             }
             master.shutdown();
         }
+    }
+
+    private static Throwable remoteFailure(
+            NodeEngine caller, NodeEngine worker, TaskOperation operation) {
+        // Match the coordinator's wait, with a deadline shorter than the lookup retry budget.
+        CompletableFuture<Void> reply =
+                CompletableFuture.allOf(
+                        NodeEngineUtil.sendOperationToMemberNode(
+                                caller, operation, worker.getThisAddress()));
+        return assertThrows(ExecutionException.class, () -> reply.get(10, TimeUnit.SECONDS))
+                .getCause();
     }
 
     private static SeaTunnelConfig config(String cluster) {
