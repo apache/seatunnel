@@ -111,6 +111,7 @@ Sink 插件通用参数，详情请参考 [Sink 常用选项](../common-options/
 ## 注意事项
 
 - 任务启动前，目标 keyspace 和表必须已经存在。
+- `list`、`set` 和 `map` 列中的值与标量列使用相同的转换规则。例如，`ARRAY<STRING>` 字段可以写入 `list<uuid>`、`set<inet>` 或 `list<varint>` 列。如果 `map` 中的两个键在转换后相等，任务会失败。
 - `fields` 适合上游数据有额外字段、只想写入其中一部分字段的场景；它不是建表配置。
 - `async_write = true`（默认）下每行都会作为独立的异步语句发送，每发送 `batch_size` 行，Sink 会等待正在进行的写入完成；`async_write = false` 时，行才会按 `batch_type` 聚合成一个批次，每次 flush 最多包含 `batch_size` 条。
   每次 checkpoint 时，Sink 会写入缓冲的行并等待正在进行的写入完成，因此 Sink 提供至少一次（at-least-once）语义：恢复后的作业可能会再次写入部分行。

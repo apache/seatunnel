@@ -115,6 +115,8 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
     private static final String NULL_PRIMARY_KEY_JOB_CONFIG =
             "/fake_null_primary_key_to_cassandra.conf";
     private static final String OVERSIZED_ROW_JOB_CONFIG = "/fake_oversized_row_to_cassandra.conf";
+    private static final String COLLECTION_JOB_CONFIG = "/fake_collections_to_cassandra.conf";
+    private static final String COLLECTION_SINK_TABLE = "collection_sink";
     private static final String CASSANDRA_DRIVER_CONFIG = "/application.conf";
     private static final String DATACENTER = "datacenter1";
     private static final String KEYSPACE = "test";
@@ -445,6 +447,39 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
     }
 
     @TestTemplate
+    public void testCollectionValuesAreConverted(TestContainer container) throws Exception {
+        Container.ExecResult execResult = container.executeJob(COLLECTION_JOB_CONFIG);
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+        Row row =
+                session.execute(
+                                SimpleStatement.builder("select * from " + COLLECTION_SINK_TABLE)
+                                        .setKeyspace(KEYSPACE)
+                                        .build())
+                        .one();
+        Assertions.assertNotNull(row, "the sink row must exist");
+        Assertions.assertEquals(
+                Collections.singletonList(UUID.fromString("123e4567-e89b-12d3-a456-426614174000")),
+                row.getList("c_list_uuid", UUID.class));
+        Assertions.assertEquals(
+                Arrays.asList(new BigDecimal("10.5"), new BigDecimal("-1.25")),
+                row.getList("c_list_decimal", BigDecimal.class));
+        Assertions.assertEquals(
+                Collections.singleton(InetAddress.getByName("10.0.0.1")),
+                row.getSet("c_set_inet", InetAddress.class));
+        Assertions.assertEquals(
+                Collections.singletonMap("k", new BigInteger("12345678901234567890")),
+                row.getMap("c_map_varint", String.class, BigInteger.class));
+        // The scalar column holds the same time, so this does not depend on the engine time zone.
+        Assertions.assertEquals(
+                Collections.singletonMap("k", row.getInstant("c_timestamp")),
+                row.getMap("c_map_timestamp", String.class, Instant.class));
+        session.execute(
+                SimpleStatement.builder("truncate table " + COLLECTION_SINK_TABLE)
+                        .setKeyspace(KEYSPACE)
+                        .build());
+    }
+
+    @TestTemplate
     public void testNullPrimaryKeyFailsTheJob(TestContainer container) throws Exception {
         Container.ExecResult execResult = container.executeJob(NULL_PRIMARY_KEY_JOB_CONFIG);
         Assertions.assertNotEquals(0, execResult.getExitCode());
@@ -532,6 +567,11 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                             .build());
             session.execute(
                     SimpleStatement.builder(config.getString(SINK_TABLE))
+                            .setKeyspace(KEYSPACE)
+                            .setTimeout(Duration.ofSeconds(10))
+                            .build());
+            session.execute(
+                    SimpleStatement.builder(config.getString(COLLECTION_SINK_TABLE))
                             .setKeyspace(KEYSPACE)
                             .setTimeout(Duration.ofSeconds(10))
                             .build());
