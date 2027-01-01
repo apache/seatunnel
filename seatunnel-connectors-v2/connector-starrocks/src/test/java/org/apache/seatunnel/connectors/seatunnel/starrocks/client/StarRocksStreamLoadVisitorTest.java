@@ -22,6 +22,9 @@ import org.apache.seatunnel.connectors.seatunnel.starrocks.config.SinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.exception.StarRocksConnectorException;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +33,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -40,6 +44,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -47,6 +52,38 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class StarRocksStreamLoadVisitorTest {
+
+    private static Stream<Arguments> commitResponseFailures() {
+        return Stream.of("VISIBLE", "COMMITTED", "ABORTED", "UNKNOWN", "PREPARED")
+                .flatMap(
+                        state ->
+                                Stream.of(
+                                        Arguments.of(state, new IOException("lost response")),
+                                        Arguments.of(
+                                                state, new RuntimeException("truncated JSON"))));
+    }
+
+    @ParameterizedTest
+    @MethodSource("commitResponseFailures")
+    void failedCommitResponseRequiresAConfirmedTransaction(String state, Exception failure)
+            throws IOException {
+        HttpHelper http = mock(HttpHelper.class);
+        StarRocksTransactionClient client =
+                new StarRocksTransactionClient(createSinkConfig(), http);
+        when(http.tryHttpConnection(anyString())).thenReturn(true);
+        when(http.executeStreamLoadRequest(any(), any())).thenThrow(failure);
+        when(http.doHttpGet(
+                        eq("http://localhost:8030/api/test_db/get_load_state?label=test-label"),
+                        any(),
+                        anyInt()))
+                .thenReturn(Map.of("state", state));
+
+        if ("VISIBLE".equals(state) || "COMMITTED".equals(state)) {
+            assertDoesNotThrow(() -> client.commit("test-label"));
+        } else {
+            assertThrows(failure.getClass(), () -> client.commit("test-label"));
+        }
+    }
 
     @Test
     void throwsExceptionWhenBatchMaxBytesExceedsLimitForCSVFormat() {

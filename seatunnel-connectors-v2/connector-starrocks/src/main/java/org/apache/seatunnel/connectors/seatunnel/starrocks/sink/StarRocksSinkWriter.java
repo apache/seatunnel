@@ -29,7 +29,6 @@ import org.apache.seatunnel.api.table.schema.handler.TableSchemaChangeEventDispa
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonError;
-import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.client.StarRocksSinkManager;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.config.SinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.config.StarRocksBaseOptions;
@@ -38,18 +37,20 @@ import org.apache.seatunnel.connectors.seatunnel.starrocks.serialize.StarRocksIS
 import org.apache.seatunnel.connectors.seatunnel.starrocks.serialize.StarRocksJsonSerializer;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.util.SchemaUtils;
 
-import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.Optional;
 
 @Slf4j
-public class StarRocksSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
-        implements SupportMultiTableSinkWriter<Void>, SupportSchemaEvolutionSinkWriter {
+public class StarRocksSinkWriter
+        implements SinkWriter<SeaTunnelRow, String, Void>,
+                SupportMultiTableSinkWriter<Void>,
+                SupportSchemaEvolutionSinkWriter {
     private StarRocksISerializer serializer;
     private StarRocksSinkManager manager;
     private TableSchema tableSchema;
@@ -92,6 +93,10 @@ public class StarRocksSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
      */
     @Override
     public void applySchemaChange(SchemaChangeEvent event) {
+        if (manager.requiresCheckpointBeforeSchemaChange()) {
+            throw new IllegalStateException(
+                    "A checkpoint is required before changing the schema of " + sinkTablePath);
+        }
         try {
             this.manager.close();
         } catch (IOException e) {
@@ -140,12 +145,18 @@ public class StarRocksSinkWriter extends AbstractSinkWriter<SeaTunnelRow, Void>
         return sinkTablePath == null ? Optional.empty() : Optional.of(sinkTablePath.getFullName());
     }
 
-    @SneakyThrows
     @Override
-    public Optional<Void> prepareCommit() {
-        // Flush to storage before snapshot state is performed
-        manager.flush();
-        return super.prepareCommit();
+    public Optional<String> prepareCommit() throws IOException {
+        return manager.prepareCommit();
+    }
+
+    @Override
+    public void abortPrepare() {
+        try {
+            manager.abortPrepare();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private void timerFlush() throws IOException {

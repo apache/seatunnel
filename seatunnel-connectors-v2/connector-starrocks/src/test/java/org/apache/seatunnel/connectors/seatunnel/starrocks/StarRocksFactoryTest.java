@@ -17,18 +17,34 @@
 
 package org.apache.seatunnel.connectors.seatunnel.starrocks;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
+import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
+import org.apache.seatunnel.connectors.seatunnel.starrocks.config.StarRocksSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.config.StarRocksSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.sink.StarRocksSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.source.StarRocksSourceFactory;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 class StarRocksFactoryTest {
 
     @Test
     void optionRule() {
-        Assertions.assertNotNull((new StarRocksSinkFactory()).optionRule());
+        Assertions.assertTrue(
+                new StarRocksSinkFactory()
+                        .optionRule()
+                        .getOptionalOptions()
+                        .contains(StarRocksSinkOptions.SINK_ENABLE_2PC));
         StarRocksSourceFactory sourceFactory = new StarRocksSourceFactory();
         Assertions.assertNotNull(sourceFactory.optionRule());
         Assertions.assertTrue(
@@ -36,5 +52,32 @@ class StarRocksFactoryTest {
                         .optionRule()
                         .getOptionalOptions()
                         .contains(StarRocksSourceOptions.BE_HOST_PORT_MAPPING));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void registersCommitterAndSerializersOnlyWhen2pcIsEnabled(boolean enabled) throws IOException {
+        Map<String, Object> options = new HashMap<>();
+        options.put("nodeUrls", List.of("localhost:8030"));
+        options.put("base-url", "jdbc:mysql://localhost:9030");
+        options.put("database", "test");
+        options.put("username", "root");
+        options.put("password", "");
+        if (enabled) {
+            options.put("sink.enable-2pc", true);
+        }
+        TableSinkFactoryContext context =
+                new TableSinkFactoryContext(
+                        CatalogTableUtil.buildSimpleTextTable(),
+                        ReadonlyConfig.fromMap(options),
+                        getClass().getClassLoader());
+        SeaTunnelSink<?, ?, ?, ?> sink =
+                new StarRocksSinkFactory().createSink(context).createSink();
+        Assertions.assertEquals(enabled, sink.createAggregatedCommitter().isPresent());
+        Assertions.assertEquals(enabled, sink.getCommitInfoSerializer().isPresent());
+        Assertions.assertEquals(enabled, sink.getAggregatedCommitInfoSerializer().isPresent());
+        if (enabled) {
+            Assertions.assertDoesNotThrow(() -> sink.createAggregatedCommitter().get().abort(null));
+        }
     }
 }

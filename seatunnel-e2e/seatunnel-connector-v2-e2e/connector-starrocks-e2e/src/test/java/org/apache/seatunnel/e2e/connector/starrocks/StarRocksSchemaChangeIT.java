@@ -18,7 +18,10 @@
 package org.apache.seatunnel.e2e.connector.starrocks;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -30,6 +33,7 @@ import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlContai
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlVersion;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.UniqueDatabase;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.config.SinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.starrocks.sink.StarRocksSink;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.sink.StarRocksSinkWriter;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
@@ -46,6 +50,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.lifecycle.Startables;
@@ -170,9 +176,7 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
                 .untilAsserted(this::initializeJdbcConnection);
     }
 
-    @Test
-    public void flushesRowsBufferedBelowBatchThresholdBeforeSchemaChange() throws Exception {
-        String table = "schema_change_buffered_rows";
+    private CatalogTable createDuplicateKeyTable(String table) throws SQLException {
         String qualifiedTable = DATABASE + "." + table;
         try (Statement statement = starRocksConnection.createStatement()) {
             statement.execute(
@@ -198,6 +202,15 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
                                         null,
                                         null))
                         .build();
+        return CatalogTable.of(
+                TableIdentifier.of("starrocks", tablePath),
+                schema,
+                Collections.emptyMap(),
+                Collections.emptyList(),
+                "");
+    }
+
+    private SinkConfig sinkConfig(String table, String format, boolean enable2pc) {
         SinkConfig config =
                 SinkConfig.of(
                         ReadonlyConfig.fromMap(
@@ -222,11 +235,84 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
                                         "password",
                                         PASSWORD,
                                         "batch_max_rows",
-                                        10,
+                                        enable2pc ? 1 : 10,
                                         "batch_max_bytes",
                                         1048576L,
                                         "starrocks.config.format",
-                                        "JSON")));
+                                        format,
+                                        "sink.enable-2pc",
+                                        enable2pc)));
+        Assertions.assertEquals(format, config.getLoadFormat().name());
+        return config;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"JSON", "CSV"})
+    public void restoresPreparedCheckpointExactlyOnce(String format) throws Exception {
+        String table = "checkpoint_recovery_" + format;
+        String select = String.format(QUERY, DATABASE, table);
+        CatalogTable catalogTable = createDuplicateKeyTable(table);
+        SinkConfig config = sinkConfig(table, format, true);
+        StarRocksSink sink = new StarRocksSink(config, catalogTable, Collections.emptyMap());
+        Serializer<String> labels = sink.getCommitInfoSerializer().get();
+        Serializer<String[]> checkpoints = sink.getAggregatedCommitInfoSerializer().get();
+        byte[] prepared;
+        String secondLabel;
+        StarRocksSinkWriter writer = sink.createWriter(mock(SinkWriter.Context.class));
+        try (AutoCloseable closeWriter = writer::close) {
+            writer.write(new SeaTunnelRow(new Object[] {1, 10}));
+            writer.write(new SeaTunnelRow(new Object[] {2, 20}));
+            Assertions.assertTrue(query(select, starRocksConnection).isEmpty());
+            prepared = labels.serialize(writer.prepareCommit(1L).get());
+            Assertions.assertTrue(query(select, starRocksConnection).isEmpty());
+
+            writer.write(new SeaTunnelRow(new Object[] {3, 30}));
+            secondLabel = writer.prepareCommit(2L).get();
+        }
+
+        // The FE redirects writes to a Docker-internal BE address. Use the mapped BE for writes
+        // and the mapped FE for committing prepared transactions.
+        String fe = starRocksServer.getHost() + ":" + starRocksServer.getMappedPort(HTTP_PORT);
+        config.setNodeUrls(Collections.singletonList(fe));
+        SinkAggregatedCommitter<String, String[]> committer =
+                sink.createAggregatedCommitter().get();
+        byte[] checkpoint;
+        try (AutoCloseable closeCommitter = committer::close) {
+            committer.init();
+            String label = labels.deserialize(prepared);
+            checkpoint = checkpoints.serialize(committer.combine(Collections.singletonList(label)));
+        }
+        Assertions.assertTrue(query(select, starRocksConnection).isEmpty());
+
+        SinkAggregatedCommitter<String, String[]> restored = sink.createAggregatedCommitter().get();
+        try (AutoCloseable closeCommitter = restored::close) {
+            restored.init();
+            List<String[]> pending = Collections.singletonList(checkpoints.deserialize(checkpoint));
+            Assertions.assertTrue(restored.restoreCommit(pending).isEmpty());
+            List<List<Object>> expected = Arrays.asList(Arrays.asList(1, 10), Arrays.asList(2, 20));
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            expected, query(select, starRocksConnection)));
+            Assertions.assertTrue(restored.commit(pending).isEmpty());
+
+            String[] second = restored.combine(Collections.singletonList(secondLabel));
+            List<String[]> aborted = Collections.singletonList(second);
+            restored.abort(aborted);
+            Assertions.assertThrows(IOException.class, () -> restored.commit(aborted));
+            Assertions.assertEquals(expected, query(select, starRocksConnection));
+        }
+    }
+
+    @Test
+    public void flushesRowsBufferedBelowBatchThresholdBeforeSchemaChange() throws Exception {
+        String table = "schema_change_buffered_rows";
+        String qualifiedTable = DATABASE + "." + table;
+        CatalogTable catalogTable = createDuplicateKeyTable(table);
+        TablePath tablePath = catalogTable.getTablePath();
+        TableSchema schema = catalogTable.getTableSchema();
+        SinkConfig config = sinkConfig(table, "JSON", false);
         String select = "SELECT id, quantity, note FROM " + qualifiedTable + " ORDER BY id";
         List<List<Object>> beforeChange =
                 Arrays.asList(Arrays.asList(1, 10, null), Arrays.asList(2, 20, null));

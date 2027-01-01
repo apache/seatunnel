@@ -205,7 +205,7 @@ public class StarRocksStreamLoadVisitor {
         return null;
     }
 
-    private byte[] joinRows(List<byte[]> rows, Long totalBytes) {
+    byte[] joinRows(List<byte[]> rows, Long totalBytes) {
         checkBatchMaxBytes(totalBytes, rows.size());
         if (SinkConfig.StreamLoadFormat.CSV.equals(sinkConfig.getLoadFormat())) {
             Map<String, Object> props = sinkConfig.getStreamLoadProps();
@@ -382,13 +382,13 @@ public class StarRocksStreamLoadVisitor {
                         .contains(String.format("Label [%s] has already been used", label));
     }
 
-    private String getBasicAuthHeader(String username, String password) {
+    static String getBasicAuthHeader(String username, String password) {
         String auth = username + ":" + password;
         byte[] encodedAuth = Base64.encodeBase64(auth.getBytes(StandardCharsets.UTF_8));
         return "Basic " + new String(encodedAuth);
     }
 
-    private Map<String, String> getStreamLoadHttpHeader(String label) {
+    Map<String, String> getStreamLoadHttpHeader(String label) {
         Map<String, String> headerMap = new HashMap<>();
         List<Column> columns = tableSchema.getColumns();
         List<String> fieldNames =

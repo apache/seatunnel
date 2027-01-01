@@ -12,7 +12,7 @@ import ChangeLog from '../changelog/connector-starrocks.md';
 
 ## 主要特性
 
-- [ ] [精确一次](../../introduction/concepts/connector-v2-features.md)
+- [x] [精确一次](../../introduction/concepts/connector-v2-features.md)（Zeta 流式作业开启 `sink.enable-2pc = true`）
 - [x] [CDC](../../introduction/concepts/connector-v2-features.md)
 - [x] [支持多表写入](../../introduction/concepts/connector-v2-features.md)
 - [x] [定时刷新](../../introduction/concepts/connector-v2-features.md)
@@ -45,7 +45,8 @@ StarRocks数据接收器内部实现采用了缓存，通过stream load将数据
 | labelPrefix                 | string  | 否    | -                            | StarRocks Stream Load 作业标签前缀                                                                                        |
 | batch_max_rows              | int     | 否    | 1024                         | 批量写入时，当缓存行数达到 `batch_max_rows`、字节数达到 `batch_max_bytes`，或时间达到 `checkpoint.interval` 时，数据会刷新到 StarRocks        |
 | batch_max_bytes             | long    | 否    | 5 * 1024 * 1024              | 批量写入时，当缓存行数达到 `batch_max_rows`、字节数达到 `batch_max_bytes`，或时间达到 `checkpoint.interval` 时，数据会刷新到 StarRocks        |
-| max_retries                 | int     | 否    | -                            | 数据写入 StarRocks 失败后的重试次数                                                                                           |
+| sink.enable-2pc             | boolean | 否    | false                        | 在 Zeta 流式作业中启用 StarRocks Stream Load 两阶段提交。                                                                         |
+| max_retries                 | int     | 否    | -                            | 未启用两阶段提交时，刷新失败后的重试次数。                                                                                               |
 | retry_backoff_multiplier_ms | int     | 否    | -                            | 用作生成下一次退避延迟的乘数                                                                                                      |
 | max_retry_backoff_ms        | int     | 否    | -                            | 向 StarRocks 发送重试请求前的等待时长                                                                                            |
 | enable_upsert_delete        | boolean | 否    | false                        | 是否开启 upsert/delete 事件同步，仅支持主键模型表                                                                                   |
@@ -167,7 +168,25 @@ sink {
 }
 ```
 
+### Zeta 流式作业的精确一次写入
+
+默认使用普通 Stream Load，提供至少一次语义。要实现精确一次写入，作业需要支持重放的数据源、可恢复的 checkpoint，以及 StarRocks 2.4 及以上版本提供的 [Stream Load 事务接口](https://docs.starrocks.io/zh/docs/loading/Stream_Load_transaction_interface/)。在 `StarRocks` 接收器配置块中加入以下配置。示例使用 JSON，也可将格式改为 `CSV`。
+
+```hocon
+sink.enable-2pc = true
+starrocks.config.format = "JSON"
+```
+
+每个有数据的写入器在一个 checkpoint 周期内使用一个事务。批量刷新和定时刷新只向该事务追加数据。写入器在 checkpoint 时预提交，聚合提交器在 checkpoint 完成后提交，StarRocks 发布事务后数据才可见。原子性仅限单个写入器写入的单张表。
+
+- 事务内的 `load` 请求失败时，Writer 会报错。为避免重复追加，接收器不按 `max_retries` 重发该批数据。作业重启后从上一个已完成的 checkpoint 重放。
+- 恢复时，聚合提交器使用原 label 重新提交事务。已提交或已可见的事务视为成功。事务已回滚或结果无法确认时，恢复失败。
+- 根据每个写入器的累计写入量和耗时调整 checkpoint 间隔，避免超出 StarRocks 事务大小和超时限制。预提交事务和 label 的保留时间需覆盖 checkpoint 完成和故障恢复所需的时间。
+- 变更表结构前需先完成一次 checkpoint。写入器有缓冲数据或尚未预提交的事务时会拒绝执行 DDL。
+
 ### 非终态 Stream Load 结果
+
+以下重试策略适用于 `sink.enable-2pc = false`。
 
 当 Stream Load 返回 `Publish Timeout`、`Label Already Exists`、复用 label 的失败或无法识别的状态时，事务结果尚未确认：发布超时的导入之后仍可能被中止（例如前端重启后）。接收器不会立即释放该批数据，而是持续查询该批次 label 的 `get_load_state`，直到状态变为终态：
 
@@ -185,7 +204,7 @@ sink {
 
 :::tip
 
-StarRocks 定时刷新不提供基于 2PC 的精准一次语义，StarRocks Sink 仍为至少一次语义，任务重启后可能重复提交数据。如果业务场景适用，可以使用具有确定性主键的 Primary Key 表吸收重复写入。
+启用两阶段提交后，定时刷新只向当前事务追加数据，数据暂不可见。默认模式下，每次刷新使用普通 Stream Load，作业重启后可能重复提交数据。
 
 :::
 
@@ -575,9 +594,7 @@ SeaTunnel 会根据上游 schema 自动推断 StarRocks 列类型。
 
 ### StarRocks Sink 中的 `labelPrefix` 是做什么的？
 
-当前 StarRocks Sink 页面并未将精确一次列为已支持的 Connector 能力。
-`labelPrefix` 用于控制 Sink 生成的 Stream Load label 前缀，保持此前缀稳定且全局唯一，
-可以减少重试或任务重启时的 label 冲突：
+`labelPrefix` 设置接收器生成的 Stream Load label 前缀。为每个作业使用不同的前缀，便于在 StarRocks 中识别该作业的事务。
 
 ```hocon
 sink {
@@ -593,7 +610,7 @@ sink {
 }
 ```
 
-正式契约请以本页的**主要特性**矩阵和 `labelPrefix` option 说明为准。
+仅设置 `labelPrefix` 无法启用精确一次写入。请在具备可重放数据源和可恢复 checkpoint 的 Zeta 流式作业中设置 `sink.enable-2pc = true`。
 
 ### StarRocks 列名是否区分大小写？
 

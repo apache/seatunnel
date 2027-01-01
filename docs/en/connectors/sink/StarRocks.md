@@ -12,7 +12,7 @@ import ChangeLog from '../changelog/connector-starrocks.md';
 
 ## Key Features
 
-- [ ] [exactly-once](../../introduction/concepts/connector-v2-features.md)
+- [x] [exactly-once](../../introduction/concepts/connector-v2-features.md) (Zeta streaming with `sink.enable-2pc = true`)
 - [x] [cdc](../../introduction/concepts/connector-v2-features.md)
 - [x] [support multiple table write](../../introduction/concepts/connector-v2-features.md)
 - [x] [timer flush](../../introduction/concepts/connector-v2-features.md)
@@ -45,7 +45,8 @@ The internal implementation of StarRocks sink connector is cached and imported b
 | labelPrefix                 | string  | no       | -                            | The prefix of StarRocks stream load label                                                                                                                                                                         |
 | batch_max_rows              | int     | no       | 1024                         | For batch writing, when the number of buffers reaches the number of `batch_max_rows` or the byte size of `batch_max_bytes` or the time reaches `checkpoint.interval`, the data will be flushed into the StarRocks |
 | batch_max_bytes             | long    | no       | 5 * 1024 * 1024              | For batch writing, when the number of buffers reaches the number of `batch_max_rows` or the byte size of `batch_max_bytes` or the time reaches `checkpoint.interval`, the data will be flushed into the StarRocks |
-| max_retries                 | int     | no       | -                            | The number of retries to flush failed                                                                                                                                                                             |
+| sink.enable-2pc             | boolean | no       | false                        | Enable two-phase commit for StarRocks Stream Load in Zeta streaming jobs.                                                                                                                                         |
+| max_retries                 | int     | no       | -                            | Number of retries for a failed flush when two-phase commit is disabled.                                                                                                                                           |
 | retry_backoff_multiplier_ms | int     | no       | -                            | Using as a multiplier for generating the next delay for backoff                                                                                                                                                   |
 | max_retry_backoff_ms        | int     | no       | -                            | The amount of time to wait before attempting to retry a request to `StarRocks`                                                                                                                                    |
 | enable_upsert_delete        | boolean | no       | false                        | Whether to enable upsert/delete, only supports PrimaryKey model.                                                                                                                                                  |
@@ -173,7 +174,25 @@ sink {
 }
 ```
 
+### Exactly-once delivery in Zeta streaming jobs
+
+By default, the sink uses ordinary Stream Load with at-least-once delivery. For exactly-once delivery, use a replayable source, recoverable checkpoints and the [Stream Load transaction interface](https://docs.starrocks.io/docs/loading/Stream_Load_transaction_interface/) available in StarRocks 2.4 or later. Add these options to the `StarRocks` sink block for JSON, or use `CSV` for the format.
+
+```hocon
+sink.enable-2pc = true
+starrocks.config.format = "JSON"
+```
+
+Each writer with data opens one transaction per checkpoint. Batch and timer flushes append to that transaction. The writer prepares it at the checkpoint, and the aggregated committer commits it once the checkpoint completes. Rows become visible after StarRocks publishes the transaction. Atomicity is limited to one writer and one table.
+
+- A failed transaction `load` fails the writer. The sink skips `max_retries` because resending a batch could duplicate rows. On restart, the job replays from the last completed checkpoint.
+- On recovery, the aggregated committer resubmits the commit with the same label. A committed or visible transaction counts as successful. Recovery fails if the transaction was aborted or its outcome cannot be confirmed.
+- Size the checkpoint interval so that each writer's cumulative writes fit within StarRocks transaction size and timeout limits. Keep prepared transactions and labels long enough to cover checkpoint completion and recovery.
+- Complete a checkpoint before a schema change. The writer rejects DDL while it has buffered rows or an unprepared transaction.
+
 ### Non-final stream load outcomes
+
+The following retry policy applies when `sink.enable-2pc = false`.
 
 A stream load response such as `Publish Timeout`, `Label Already Exists`, a reused-label failure, or an unrecognized status does not confirm the transaction outcome: a publish that timed out may still be aborted later (for example after a front-end restart). Instead of releasing the batch right away, the sink polls `get_load_state` for the batch label until the state is terminal:
 
@@ -191,7 +210,7 @@ This engine-level capability is available only in Zeta. Configure `sink.flush.in
 
 :::tip
 
-StarRocks timer flush does not provide 2PC exactly-once semantics. The StarRocks Sink remains at-least-once, and a task restart may submit rows again. When appropriate for the workload, a Primary Key table with deterministic keys can absorb duplicate writes.
+With two-phase commit enabled, timer flushes send buffered rows to the open transaction without making them visible. By default, each flush uses ordinary Stream Load and a restart can resubmit rows.
 
 :::
 
@@ -583,9 +602,7 @@ Yes. Enable upsert and DELETE propagation by setting `enable_upsert_delete = tru
 
 ### What is `labelPrefix` used for in StarRocks Sink?
 
-`labelPrefix` controls the prefix of the Stream Load labels generated by the sink. StarRocks uses
-these labels to deduplicate ingestion requests, so keeping this prefix stable and unique per job
-helps avoid spurious "label already exists" errors across retries or restarts:
+`labelPrefix` sets the prefix of the Stream Load labels generated by the sink. Use a distinct prefix for each job to identify its transactions in StarRocks.
 
 ```hocon
 sink {
@@ -601,9 +618,7 @@ sink {
 }
 ```
 
-Note that StarRocks Sink does not currently provide exactly-once delivery (see the **Key Features**
-matrix at the top of this page). Using a stable `labelPrefix` reduces label collisions but does not
-by itself give end-to-end exactly-once guarantees.
+Setting `labelPrefix` alone does not enable exactly-once delivery. Use `sink.enable-2pc = true` in a Zeta streaming job with a replayable source and recoverable checkpoints.
 
 ### Are StarRocks column names case-sensitive?
 

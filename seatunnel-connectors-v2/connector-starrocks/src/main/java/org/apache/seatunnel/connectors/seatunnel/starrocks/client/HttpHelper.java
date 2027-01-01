@@ -25,6 +25,7 @@ import org.apache.http.HttpRequestInterceptor;
 import org.apache.http.HttpStatus;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpEntityEnclosingRequestBase;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.client.methods.HttpPut;
@@ -145,8 +146,16 @@ public class HttpHelper {
         }
     }
 
-    @SuppressWarnings("unchecked")
     public Map<String, Object> doHttpPut(String url, byte[] data, Map<String, String> header)
+            throws IOException {
+        HttpPut put = new HttpPut(url);
+        put.setEntity(new ByteArrayEntity(data));
+        return executeStreamLoadRequest(put, header);
+    }
+
+    @SuppressWarnings("unchecked")
+    Map<String, Object> executeStreamLoadRequest(
+            HttpEntityEnclosingRequestBase loadRequest, Map<String, String> header)
             throws IOException {
         final HttpClientBuilder httpClientBuilder =
                 HttpClients.custom()
@@ -165,20 +174,22 @@ public class HttpHelper {
                                         return true;
                                     }
                                 });
+        if (sinkConfig.isEnable2PC()) {
+            // Replaying a transaction/load request would append the same rows twice.
+            httpClientBuilder.disableAutomaticRetries();
+        }
         try (CloseableHttpClient httpclient = httpClientBuilder.build()) {
-            HttpPut httpPut = new HttpPut(url);
             if (null != header) {
                 for (Map.Entry<String, String> entry : header.entrySet()) {
-                    httpPut.setHeader(entry.getKey(), String.valueOf(entry.getValue()));
+                    loadRequest.setHeader(entry.getKey(), String.valueOf(entry.getValue()));
                 }
             }
-            httpPut.setEntity(new ByteArrayEntity(data));
-            httpPut.setConfig(
+            loadRequest.setConfig(
                     RequestConfig.custom()
                             .setSocketTimeout(sinkConfig.getHttpSocketTimeout())
                             .setRedirectsEnabled(true)
                             .build());
-            try (CloseableHttpResponse resp = httpclient.execute(httpPut)) {
+            try (CloseableHttpResponse resp = httpclient.execute(loadRequest)) {
                 int code = resp.getStatusLine().getStatusCode();
                 if (HttpStatus.SC_OK != code) {
                     String errorText;
