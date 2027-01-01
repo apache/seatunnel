@@ -57,7 +57,7 @@ public class DbCommandArgs extends EdgeAgentCommandArgs {
     @Parameter(
             names = {"--limit"},
             description = "List limit (default 20)")
-    private int limit = 20;
+    private Integer limit;
 
     @Parameter(
             names = {"--id"},
@@ -72,7 +72,7 @@ public class DbCommandArgs extends EdgeAgentCommandArgs {
     @Parameter(
             names = {"--older-than-ms"},
             description = "Cutoff age in ms for wal-purge-acked")
-    private long olderThanMs = 0L;
+    private Long olderThanMs;
 
     @Override
     public EdgeAgentCommand<?> buildCommand() {
@@ -108,10 +108,19 @@ public class DbCommandArgs extends EdgeAgentCommandArgs {
                 && !yes
                 && !dryRun
                 && status == null
-                && limit == 20
+                && limit == null
                 && walId == null
                 && sourceId == null
-                && olderThanMs == 0L;
+                && olderThanMs == null;
+    }
+
+    // Apply defaults after parsing so explicit options remain visible to onlyHelpRequested().
+    public int getLimit() {
+        return limit == null ? 20 : limit;
+    }
+
+    public long getOlderThanMs() {
+        return olderThanMs == null ? 0L : olderThanMs;
     }
 
     public String getSubcommand() {

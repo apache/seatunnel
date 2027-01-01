@@ -64,6 +64,16 @@ class EdgeAgentHelpExitCodeTest {
     }
 
     @Test
+    void dbHelpWithExplicitDefaultLimitKeepsUsageExitCode() throws Exception {
+        assertEquals(USAGE_EXIT_CODE, run("db", "help", "--limit", "20"));
+    }
+
+    @Test
+    void dbHelpWithExplicitDefaultAgeKeepsUsageExitCode() throws Exception {
+        assertEquals(USAGE_EXIT_CODE, run("db", "help", "--older-than-ms", "0"));
+    }
+
+    @Test
     void unknownDbSubcommandStaysNonZero() throws Exception {
         // buildCommand throws, and EdgeAgentStarter turns that into exit 1 rather than 234;
         // what matters is that it is not mistaken for a served help request
