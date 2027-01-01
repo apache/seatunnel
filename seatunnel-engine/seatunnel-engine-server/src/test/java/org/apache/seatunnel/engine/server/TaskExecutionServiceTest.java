@@ -40,6 +40,7 @@ import org.apache.seatunnel.engine.server.execution.FixedCallTestTimeTask;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.StopTimeTestTask;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskCallTimer;
 import org.apache.seatunnel.engine.server.execution.TaskDeployState;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
@@ -49,6 +50,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.execution.TestTask;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
@@ -77,6 +79,7 @@ import lombok.NonNull;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.time.Duration;
@@ -96,6 +99,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.SynchronousQueue;
@@ -375,6 +380,118 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         await().atMost(sleepTime + 10000, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () -> assertEquals(CANCELED, completableFuture.get().getExecutionState()));
+    }
+
+    /** Task cancellation must interrupt the current call without consuming the shared worker. */
+    @Test
+    public void testCooperativeWorkerSurvivesRepeatedCancellation() throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        LinkedBlockingDeque<TaskTracker> queue = new LinkedBlockingDeque<>();
+        LinkedBlockingQueue<Future<?>> handoff = new LinkedBlockingQueue<>();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        TaskExecutionService.RunBusWorkSupplier supplier =
+                service.new RunBusWorkSupplier(executor, queue);
+        TaskExecutionService.CooperativeTaskWorker worker =
+                service.new CooperativeTaskWorker(queue, supplier, handoff);
+        // Exercise the real start/stop bookkeeping without racing worker promotion on slow hosts.
+        TaskCallTimer timer =
+                new TaskCallTimer(
+                        TimeUnit.SECONDS.toMillis(LIFECYCLE_TIMEOUT_SECONDS),
+                        worker.keep,
+                        supplier,
+                        worker) {
+                    @Override
+                    public void start() {
+                        // No timeout thread. All three deployments must use this worker.
+                    }
+                };
+        ReflectionUtils.setField(worker, "timer", timer);
+        ClassLoader workerLoader = Thread.currentThread().getContextClassLoader();
+        ClassLoader taskLoader = new ClassLoader(workerLoader) {};
+        List<CooperativeCallProbe> calls =
+                Arrays.asList(
+                        new CooperativeCallProbe(service, newTaskGroupLocation(), CANCELED),
+                        new CooperativeCallProbe(service, newTaskGroupLocation(), CANCELED),
+                        new CooperativeCallProbe(service, newTaskGroupLocation(), FINISHED));
+        // Preload the queue. Taking an available task can succeed with the interrupt flag set.
+        // Returning MADE_PROGRESS keeps the canceled tasks' terminal metrics calls out of the
+        // handoff, so they cannot accidentally consume an interrupt before the next task.
+        for (CooperativeCallProbe task : calls) {
+            task.group = installExecution(service, task.location, task);
+            service.getActiveExecutionContext(task.location)
+                    .getClassLoaders()
+                    .put(task.getTaskID(), taskLoader);
+            queue.add(new TaskTracker(task, task.group));
+        }
+
+        Future<?> workerFuture = executor.submit(worker);
+        handoff.add(workerFuture);
+        try {
+            for (CooperativeCallProbe task : calls) {
+                task.assertOutcome();
+                Assertions.assertSame(taskLoader, task.loaderOnEntry);
+            }
+            assertEquals(1, calls.stream().map(task -> task.worker).distinct().count());
+            Assertions.assertFalse(workerFuture.isDone());
+            Thread idleWorker = calls.get(0).worker;
+            // An idle worker and its watchdog must not keep the previous deployment reachable.
+            Assertions.assertSame(workerLoader, idleWorker.getContextClassLoader());
+            Field watchedTask = TaskCallTimer.class.getDeclaredField("taskTracker");
+            watchedTask.setAccessible(true);
+            Assertions.assertNull(watchedTask.get(timer));
+        } finally {
+            workerFuture.cancel(true);
+            executor.shutdownNow();
+            executor.awaitTermination(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            for (CooperativeCallProbe task : calls) {
+                activeExecutions(service).remove(task.location);
+                service.notifyCleanTaskGroupContext(task.location);
+            }
+        }
+    }
+
+    /**
+     * Cancel from inside the call so the interrupt always arrives while this task owns the worker.
+     */
+    private static final class CooperativeCallProbe extends TestTask {
+        private final TaskExecutionService service;
+        private final TaskGroupLocation location;
+        private final ExecutionState expected;
+        private TaskGroupExecutionTracker group;
+        private Thread worker;
+        private ClassLoader loaderOnEntry;
+        private boolean interruptedOnEntry;
+        private boolean interruptedOnReturn;
+
+        private CooperativeCallProbe(
+                TaskExecutionService service, TaskGroupLocation location, ExecutionState expected) {
+            super(new AtomicBoolean(true), 0, true);
+            this.service = service;
+            this.location = location;
+            this.expected = expected;
+        }
+
+        @Override
+        public ProgressState call() {
+            worker = Thread.currentThread();
+            loaderOnEntry = worker.getContextClassLoader();
+            interruptedOnEntry = worker.isInterrupted();
+            if (expected == FINISHED) {
+                return ProgressState.DONE;
+            }
+            service.cancelTaskGroup(location);
+            // Leave the flag set, just like a connector that restores its interrupt.
+            interruptedOnReturn = worker.isInterrupted();
+            return ProgressState.MADE_PROGRESS;
+        }
+
+        private void assertOutcome() throws Exception {
+            TaskExecutionState result =
+                    group.future.get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(expected, result.getExecutionState());
+            Assertions.assertFalse(interruptedOnEntry);
+            assertEquals(expected == CANCELED, interruptedOnReturn);
+        }
     }
 
     @Test

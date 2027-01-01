@@ -145,6 +145,9 @@ import static org.apache.seatunnel.api.common.metrics.MetricTags.TASK_ID;
  */
 public class TaskExecutionService implements DynamicMetricsProvider {
 
+    private static final long COOPERATIVE_CALL_TIMEOUT_MS = 50L;
+    private static final long TASK_STATUS_RETRY_DELAY_MS = TimeUnit.SECONDS.toMillis(1);
+
     /** The name of the Hazelcast instance this service runs on. */
     private final String hzInstanceName;
 
@@ -557,13 +560,14 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         } catch (Throwable t) {
             releaseClassLoadersAfterFailedDeployment(
                     taskImmutableInfo.getJobId(), acquiredClassLoaderJars, t);
+            String location = "taskGroupLocation is null";
+            if (taskGroup != null && taskGroup.getTaskGroupLocation() != null) {
+                location = taskGroup.getTaskGroupLocation().toString();
+            }
             logger.severe(
                     String.format(
                             "TaskGroupID : %s  deploy error with Exception: %s",
-                            taskGroup != null && taskGroup.getTaskGroupLocation() != null
-                                    ? taskGroup.getTaskGroupLocation().toString()
-                                    : "taskGroupLocation is null",
-                            ExceptionUtils.getMessage(t)));
+                            location, ExceptionUtils.getMessage(t)));
             return TaskDeployState.failed(t);
         }
     }
@@ -723,9 +727,7 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      */
     void notifyTaskStatusToMaster(
             TaskGroupLocation taskGroupLocation, TaskExecutionState taskExecutionState) {
-        long sleepTime = 1000;
-        boolean notifyStateSuccess = false;
-        while (isRunning && !notifyStateSuccess) {
+        while (isRunning) {
             InvocationFuture<Object> invoke =
                     nodeEngine
                             .getOperationService()
@@ -737,42 +739,40 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                             .invoke();
             try {
                 invoke.get();
-                notifyStateSuccess = true;
+                return;
             } catch (InterruptedException e) {
                 logger.severe("send notify task status failed", e);
             } catch (JobNotFoundException e) {
                 logger.warning("send notify task status failed because can't find job", e);
-                notifyStateSuccess = true;
+                return;
             } catch (JobRestoreInProgressException e) {
                 logger.info(ExceptionUtils.getMessage(e));
-                logger.info(
-                        String.format(
-                                "notify the job of the task(%s) status failed, retry in %s millis",
-                                taskGroupLocation, sleepTime));
-                try {
-                    Thread.sleep(sleepTime);
-                } catch (InterruptedException ex) {
-                    Thread.currentThread().interrupt();
-                    logger.severe(e);
-                }
+                logger.info(taskStatusRetryMessage(taskGroupLocation));
+                waitBeforeTaskStatusRetry();
             } catch (ExecutionException e) {
                 if (e.getCause() instanceof JobNotFoundException) {
                     logger.warning("send notify task status failed because can't find job", e);
-                    notifyStateSuccess = true;
-                } else {
-                    logger.warning(ExceptionUtils.getMessage(e));
-                    logger.warning(
-                            String.format(
-                                    "notify the job of the task(%s) status failed, retry in %s millis",
-                                    taskGroupLocation, sleepTime));
-                    try {
-                        Thread.sleep(sleepTime);
-                    } catch (InterruptedException ex) {
-                        Thread.currentThread().interrupt();
-                        logger.severe(e);
-                    }
+                    return;
                 }
+                logger.warning(ExceptionUtils.getMessage(e));
+                logger.warning(taskStatusRetryMessage(taskGroupLocation));
+                waitBeforeTaskStatusRetry();
             }
+        }
+    }
+
+    private String taskStatusRetryMessage(TaskGroupLocation location) {
+        return String.format(
+                "notify the job of the task(%s) status failed, retry in %s millis",
+                location, TASK_STATUS_RETRY_DELAY_MS);
+    }
+
+    private void waitBeforeTaskStatusRetry() {
+        try {
+            Thread.sleep(TASK_STATUS_RETRY_DELAY_MS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            logger.severe(e);
         }
     }
 
@@ -1199,7 +1199,8 @@ public class TaskExecutionService implements DynamicMetricsProvider {
                 BlockingQueue<Future<?>> futureBlockingQueue) {
             logger.info(String.format("Created new BusWork : %s", this.hashCode()));
             this.taskQueue = taskQueue;
-            this.timer = new TaskCallTimer(50, keep, runBusWorkSupplier, this);
+            this.timer =
+                    new TaskCallTimer(COOPERATIVE_CALL_TIMEOUT_MS, keep, runBusWorkSupplier, this);
             this.futureBlockingQueue = futureBlockingQueue;
         }
 
@@ -1225,78 +1226,70 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             futureBlockingQueue = null;
             myThread = currentThread();
             while (keep.get() && isRunning) {
-                TaskTracker taskTracker =
-                        null != exclusiveTaskTracker.get()
-                                ? exclusiveTaskTracker.get()
-                                : taskQueue.takeFirst();
-                TaskGroupExecutionTracker taskGroupExecutionTracker =
-                        taskTracker.taskGroupExecutionTracker;
-                if (taskGroupExecutionTracker.executionCompletedExceptionally()) {
-                    taskGroupExecutionTracker.taskDone(taskTracker.task);
-                    if (null != exclusiveTaskTracker.get()) {
-                        // If it's exclusive need to end the work
-                        break;
-                    } else {
-                        // No action required and don't put back
-                        continue;
+                TaskTracker next = exclusiveTaskTracker.get();
+                if (next == null) {
+                    next = takeSharedTask();
+                }
+                if (next == null) {
+                    return;
+                }
+                boolean done = runTask(next);
+                // Deregistration has completed, so the previous group cannot interrupt us
+                // again. An already populated deque may return its next task without waiting
+                // or clearing the flag. Keep worker cancellation and shutdown interrupts intact.
+                if (myThread.isInterrupted() && isRunning && !thisTaskFuture.isCancelled()) {
+                    Thread.interrupted();
+                }
+                boolean exclusive = exclusiveTaskTracker.get() != null;
+                if (done) {
+                    next.taskGroupExecutionTracker.taskDone(next.task);
+                    if (exclusive) {
+                        return;
                     }
+                } else if (!exclusive) {
+                    taskQueue.offer(next);
                 }
-                taskGroupExecutionTracker.currRunningTaskFuture.put(
-                        taskTracker.task.getTaskID(), thisTaskFuture);
-                // start timer, if it's exclusive, don't need to start
-                if (null == exclusiveTaskTracker.get()) {
-                    timer.timerStart(taskTracker);
-                }
-                ProgressState call = null;
+            }
+        }
+
+        private TaskTracker takeSharedTask() {
+            while (isRunning && keep.get()) {
                 try {
-                    // run task
-                    myThread.setContextClassLoader(
-                            taskGroupExecutionTracker.context.getClassLoader(
-                                    taskTracker.task.getTaskID()));
-                    call = taskTracker.task.call();
-                    synchronized (timer) {
-                        timer.timerStop();
-                    }
+                    return taskQueue.takeFirst();
                 } catch (InterruptedException e) {
-                    if (!taskGroupExecutionTracker.executionCompletedExceptionally()) {
-                        taskGroupExecutionTracker.exception(e);
-                    }
-                    taskGroupExecutionTracker.taskDone(taskTracker.task);
-                    logger.warning("Exception in " + taskTracker.task, e);
-                    if (null != exclusiveTaskTracker.get()) {
+                    // A canceled task may restore the interrupt flag. Only cancellation of the
+                    // worker itself or service shutdown should retire this shared worker.
+                    if (thisTaskFuture.isCancelled()) {
                         break;
                     }
-                } catch (Throwable e) {
-                    // task Failure and complete
-                    taskGroupExecutionTracker.exception(e);
-                    taskGroupExecutionTracker.taskDone(taskTracker.task);
-                    // If it's exclusive need to end the work
-                    logger.warning("Exception in " + taskTracker.task, e);
-                    if (null != exclusiveTaskTracker.get()) {
-                        break;
-                    }
-                } finally {
-                    // stop timer
-                    timer.timerStop();
-                    taskGroupExecutionTracker.currRunningTaskFuture.remove(
-                            taskTracker.task.getTaskID());
                 }
-                // task call finished
-                if (null != call) {
-                    if (call.isDone()) {
-                        // If it's exclusive, you need to end the work
-                        taskGroupExecutionTracker.taskDone(taskTracker.task);
-                        if (null != exclusiveTaskTracker.get()) {
-                            break;
-                        }
-                    } else {
-                        // Task is not completed. Put task to the end of the queue
-                        // If the current work has an exclusive tracker, it will not be put back
-                        if (null == exclusiveTaskTracker.get()) {
-                            taskQueue.offer(taskTracker);
-                        }
-                    }
+            }
+            return null;
+        }
+
+        /** Run a single cooperative call. Deregister before reporting completion or requeuing. */
+        private boolean runTask(TaskTracker tracker) {
+            TaskGroupExecutionTracker group = tracker.taskGroupExecutionTracker;
+            Long taskId = tracker.task.getTaskID();
+            if (!group.enterCooperativeCall(taskId, myThread)) {
+                return true;
+            }
+            ClassLoader workerLoader = myThread.getContextClassLoader();
+            try {
+                if (exclusiveTaskTracker.get() == null) {
+                    timer.timerStart(tracker);
                 }
+                myThread.setContextClassLoader(group.context.getClassLoader(taskId));
+                return tracker.task.call().isDone();
+            } catch (Throwable failure) {
+                group.exception(failure);
+                logger.warning("Exception in " + tracker.task, failure);
+                return true;
+            } finally {
+                timer.timerStop();
+                group.cooperativeThreads.remove(taskId, myThread);
+                // An idle shared worker can outlive every deployment it served.
+                myThread.setContextClassLoader(workerLoader);
             }
         }
     }
@@ -1359,7 +1352,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
         final CompletableFuture<TaskExecutionState> future;
         volatile List<Future<?>> blockingFutures = emptyList();
 
-        private final Map<Long, Future<?>> currRunningTaskFuture = new ConcurrentHashMap<>();
+        // A shared worker's future belongs to its whole loop. Only the current call belongs
+        // to this deployment, so cancellation targets the registered thread for that call.
+        private final ConcurrentMap<Long, Thread> cooperativeThreads = new ConcurrentHashMap<>();
 
         /** The concrete deployment whose tasks and resources are tracked by this instance. */
         private final TaskGroupContext context;
@@ -1573,11 +1568,34 @@ public class TaskExecutionService implements DynamicMetricsProvider {
             }
         }
 
+        /**
+         * Publish the call before reading the state. Either the stopping tracker observes the
+         * thread, or the worker observes the stop and skips the call. The task itself runs outside
+         * both the tracker monitor and the map update.
+         */
+        private boolean enterCooperativeCall(Long taskId, Thread worker) {
+            cooperativeThreads.put(taskId, worker);
+            if (state == ExecutionState.RUNNING) {
+                return true;
+            }
+            cooperativeThreads.remove(taskId, worker);
+            return false;
+        }
+
         // Blocking futures are published only after every worker signals startup. An early
         // cancellation must be replayable at that point without resubmitting connector cleanup.
         private void interruptWorkers() {
             blockingFutures.forEach(f -> f.cancel(true));
-            currRunningTaskFuture.values().forEach(f -> f.cancel(true));
+            for (Long taskId : cooperativeThreads.keySet()) {
+                // Serialize interrupt with deregistration for this task. A delayed cancellation
+                // cannot interrupt a different task after the shared thread has moved on.
+                cooperativeThreads.computeIfPresent(
+                        taskId,
+                        (id, worker) -> {
+                            worker.interrupt();
+                            return null;
+                        });
+            }
         }
 
         /** Finish exactly once, independently of callbacks still using this deployment. */

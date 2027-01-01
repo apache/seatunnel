@@ -409,6 +409,8 @@ public class SinkFlowLifeCycle<T> implements FlowLifeCycle {
 
 A restore can reuse a `TaskGroupLocation`. The worker publishes one `TaskGroupExecutionTracker` for each deployment. It owns the deployment context, worker futures and source flush timers. Both shared and dedicated task threads use the classloader from their own deployment.
 
+A shared worker can serve several deployments. Canceling a group interrupts the thread only while it is registered for that group's task call. The worker can take the next task even if the previous task restored the interrupt flag. Dedicated workers keep their startup latch so a late worker can acknowledge startup and skip initialization after cancellation.
+
 The worker checks an asynchronous operation twice. Submission must name the active deployment. When the executor starts the callback, the tracker checks that the group is still running. Cancellation or failure closes admission immediately. For example, if a restore replaces a group while a source registration is queued, the old registration cannot run against the replacement. A source also closes only the timer it registered.
 
 The last task determines the terminal state and leaves the context available for final checkpoints and metrics until cleanup. A callback that already started can finish after the worker reports that state. The tracker releases the deployment's classloader references once the tasks, admitted callbacks and connector cleanup have all returned. A blocked callback can therefore delay resource release without delaying the terminal report.
