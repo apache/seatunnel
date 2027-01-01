@@ -364,8 +364,8 @@ public abstract class SeaTunnelTask implements Runnable {
 
 **Task Types**:
 - **SourceSeaTunnelTask**: Runs SourceReader, emits data
-- **SinkSeaTunnelTask**: Runs SinkWriter, consumes data
-- **TransformSeaTunnelTask**: Runs Transform chain
+- **TransformSeaTunnelTask**: Runs the Transform chain; the terminal stage of a pipeline drives the SinkWriter through `SinkFlowLifeCycle`
+- **SinkAggregatedCommitterTask**: Runs the aggregated commit for sinks that use two-phase commit
 
 ### 4.3 FlowLifeCycle Management
 

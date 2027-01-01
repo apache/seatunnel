@@ -28,6 +28,8 @@ import ChangeLog from '../changelog/connector-file-sftp.md';
   - [x] json
   - [x] excel
   - [x] xml
+  - [x] parquet
+  - [x] orc
   - [x] binary
   - [x] markdown
   - [x] pdf
@@ -90,7 +92,7 @@ The File does not have a specific type list, and we can indicate which SeaTunnel
 | user                       | String  | Yes      | -                             | The target sftp username is required                                                                                                                                                                                                                                                                                                                                            |
 | password                   | String  | No       | -                             | The target sftp password. Required when `keyfile` is not set.                                                                                                                                                                                                                                                                                                                   |
 | keyfile                    | String  | No       | -                             | The private key file path used for SFTP public key authentication.                                                                                                                                                                                                                                                                                                              |
-| path                       | String  | Yes      | -                             | The source file path.                                                                                                                                                                                                                                                                                                                                                           |
+| path                       | String  | Yes      | -                             | The source file or directory path. Please check #path below.                                                                                                                                                                                                                                                                                                                                                           |
 | file_format_type           | String  | Yes      | -                             | Please check #file_format_type below. Supported file types: `text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf`                                                                                                                                                                                                                                                                                                                                            |
 | file_filter_pattern        | String  | No       | -                             | Filter pattern, which used for filtering files.                                                                                                                                                                                                                                                                                                                                 |
 | filename_extension         | string  | no       | -                             | Filter filename extension, which used for filtering files with specific extension. Example: `csv` `.txt` `json` `.xml`.                                                                                                                                                                                                                                                         |
@@ -107,11 +109,11 @@ The File does not have a specific type list, and we can indicate which SeaTunnel
 | excel_use_header_line | boolean | no | false | Use the first Excel row as column headers for name-based mapping. Only used when file_format_type is excel. |
 | excel_engine               | string  | no       | POI                           | Only used when `file_format` is excel. Supported engines are `POI` and `EasyExcel`.                                                                                                                                                                                                                                                                                            |
 | poi_excel_max_file_size    | long    | no       | 52428800                      | Only used when `file_format` is excel and `excel_engine` is POI. The maximum Excel file size in bytes that the POI engine can read (default 50 MB).                                                                                                                                                                                                                            |
-| xml_row_tag                | string  | no       | -                             | Specifies the tag name of the data rows within the XML file, only used when file_format is xml.                                                                                                                                                                                                                                                                                 |
-| xml_use_attr_format        | boolean | no       | -                             | Specifies whether to process data using the tag attribute format, only used when file_format is xml.                                                                                                                                                                                                                                                                            |
+| xml_row_tag | string | conditional | - | Specifies the tag name of the data rows within the XML file, only used when file_format is xml. Required when reading `xml` files. |
+| xml_use_attr_format | boolean | conditional | - | Specifies whether to process data using the tag attribute format, only used when file_format is xml. Required when reading `xml` files. |
 | csv_use_header_line        | boolean | no       | false                         | Whether to use the header line to parse the file, only used when the file_format is `csv` and the file contains the header line that match RFC 4180                                                                                                                                                                                                                             |
 | schema                     | Config  | No       | -                             | Please check #schema below                                                                                                                                                                                                                                                                                                                                                      |
-| compress_codec             | String  | No       | None                          | The compress codec of files and the details that supported as the following shown: <br/> - txt: `lzo` `None` <br/> - json: `lzo` `None` <br/> - csv: `lzo` `None` <br/> - orc: `lzo` `snappy` `lz4` `zlib` `None` <br/> - parquet: `lzo` `snappy` `lz4` `gzip` `brotli` `zstd` `None` <br/> Tips: excel type does Not support any compression format                            |
+| compress_codec             | String  | No       | None                          | Which compress codec the files used. Supported: `lzo` `none` for `txt` `json` `csv`. Compression of `orc` and `parquet` files is auto-detected on read, no additional setting is required. Tips: excel type does Not support any compression format                            |
 | archive_compress_codec     | string  | no       | none                          | Which archive compress codec the files used. Supported: `none` `zip` `tar` `tar.gz` `gz`. |
 | encoding                   | string  | no       | UTF-8                         | File encoding, only used when `file_format_type` is `json`, `text`, `csv`, or `xml`. |
 | null_format                | string  | no       | -                             | Used when `file_format_type` is `text` or `csv`. Defines which field value represents null. For CSV with a configured `schema.columns[].defaultValue`, a matching `null_format` value or a column absent from the file header uses that default. An empty CSV field still produces null unless it matches `null_format`; columns without a default keep their existing behavior. CSV defaults are converted to the column type when the reader is created. A default that cannot be converted fails the job even if no field needs it. DATE and TIMESTAMP defaults may use a different supported format from the file data. e.g. `\N` |
@@ -140,6 +142,14 @@ The File does not have a specific type list, and we can indicate which SeaTunnel
 | metalake_type              | string  | no       | gravitino                    | The type of metalake service, currently supports `gravitino`.                                                                                                                                                                                                                                                                                                                                                              |
 | recursive_file_scan        | boolean | no       | true                          | Whether to scan subdirectories recursively. If `false`, subdirectories will be ignored.                                                                                                                                                                                                                                                                                         |
 | sort_files_by_modification_time | boolean | no       | false                       | Sort files by modification time in descending order. Enable this when reading evolving schemas to ensure schema inference uses the latest file.                                                                                                               |
+
+### path [string]
+
+The source file or directory path.
+
+- If `path` is a directory, the connector finds the files by listing the directory, so the SFTP account needs read permission on it (to list it) and execute permission (to reach the files in it).
+- If `path` is a file, the connector opens it directly by its exact path. The account needs execute permission on the parent directories and read permission on the file; read permission on the parent directory is not required.
+- If the file is a symbolic link, the connector also looks up the link target by listing the target's parent directory, so the account needs read permission on that directory as well.
 
 ### file_filter_pattern [string]
 
@@ -337,10 +347,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |--------------------|--------------------|---------------------|
-| ZIP                | txt,json,excel,xml | .zip                |
-| TAR                | txt,json,excel,xml | .tar                |
-| TAR_GZ             | txt,json,excel,xml | .tar.gz             |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                | txt,json,csv,excel,xml | .zip                |
+| TAR                | txt,json,csv,excel,xml | .tar                |
+| TAR_GZ             | txt,json,csv,excel,xml | .tar.gz             |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz

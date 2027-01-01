@@ -32,8 +32,12 @@ import org.testcontainers.containers.Container;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -91,6 +95,129 @@ public class DorisErrorIT extends AbstractDorisIT {
                 .await()
                 .atMost(360, TimeUnit.SECONDS)
                 .untilAsserted(this::initializeJdbcConnection);
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "CONTINUE_OTHER_TABLES retry behavior is specific to Zeta")
+    public void testMultiTableStreamLoadRejectionPreservedAcrossRetries(TestContainer container)
+            throws IOException, InterruptedException, SQLException {
+        String okTable = "doris_retry_ok_table";
+        String failTable = "doris_retry_fail_table";
+        try {
+            try (Statement statement = jdbcConnection.createStatement()) {
+                statement.execute(createDatabase(sinkDB));
+                statement.execute(String.format("DROP TABLE IF EXISTS `%s`.`%s`", sinkDB, okTable));
+                statement.execute(
+                        String.format("DROP TABLE IF EXISTS `%s`.`%s`", sinkDB, failTable));
+                statement.execute(
+                        String.format(
+                                "CREATE TABLE `%s`.`%s` (\n"
+                                        + "`F_ID` INT NOT NULL,\n"
+                                        + "`F_VAL` VARCHAR(64) NOT NULL\n"
+                                        + ")\n"
+                                        + "DUPLICATE KEY(`F_ID`)\n"
+                                        + "DISTRIBUTED BY HASH(`F_ID`) BUCKETS 1\n"
+                                        + "PROPERTIES (\n"
+                                        + "\"replication_allocation\" = \"tag.location.default: 1\"\n"
+                                        + ");",
+                                sinkDB, okTable));
+                statement.execute(
+                        String.format(
+                                "CREATE TABLE `%s`.`%s` (\n"
+                                        + "`F_ID` INT NOT NULL,\n"
+                                        + "`F_VAL` INT NOT NULL\n"
+                                        + ")\n"
+                                        + "DUPLICATE KEY(`F_ID`)\n"
+                                        + "DISTRIBUTED BY HASH(`F_ID`) BUCKETS 1\n"
+                                        + "PROPERTIES (\n"
+                                        + "\"replication_allocation\" = \"tag.location.default: 1\"\n"
+                                        + ");",
+                                sinkDB, failTable));
+            }
+
+            Container.ExecResult execResult =
+                    container.executeJob("/fake_multi_table_doris_sink_retry_error.conf");
+            String errorOutput =
+                    String.valueOf(execResult.getStderr())
+                            + System.lineSeparator()
+                            + String.valueOf(execResult.getStdout())
+                            + System.lineSeparator()
+                            + container.getServerLogs();
+            Assertions.assertNotEquals(
+                    0,
+                    execResult.getExitCode(),
+                    "Expected job to fail when a table Stream Load is rejected across retries:\n"
+                            + errorOutput);
+            Assertions.assertTrue(
+                    errorOutput.contains("end with state FAILED"),
+                    "Expected job to end with state FAILED:\n" + errorOutput);
+            Assertions.assertTrue(
+                    errorOutput.contains("[MULTI_TABLE_ISOLATED_FAILURE]"),
+                    "Expected isolated failure summary in output:\n" + errorOutput);
+            String fullFailTable = sinkDB + "." + failTable;
+            String isolatedSummaryLine =
+                    Arrays.stream(errorOutput.split("\\R"))
+                            .filter(
+                                    line ->
+                                            line.contains("table=" + fullFailTable)
+                                                    && line.contains("phase=checkpoint"))
+                            .findFirst()
+                            .orElse(null);
+            Assertions.assertNotNull(
+                    isolatedSummaryLine,
+                    "Expected checkpoint failure summary line for "
+                            + fullFailTable
+                            + ":\n"
+                            + errorOutput);
+            Assertions.assertTrue(
+                    isolatedSummaryLine.contains(
+                            DorisConnectorErrorCode.STREAM_LOAD_FAILED.getCode()),
+                    "Expected Doris STREAM_LOAD_FAILED code in summary line:\n"
+                            + isolatedSummaryLine);
+            Assertions.assertTrue(
+                    isolatedSummaryLine.contains("DATA_QUALITY_ERROR")
+                            || isolatedSummaryLine.contains("too many filtered rows"),
+                    "Expected Doris rejection reason in summary line:\n" + isolatedSummaryLine);
+
+            given().pollInterval(1, TimeUnit.SECONDS)
+                    .await()
+                    .atMost(45, TimeUnit.SECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        Arrays.asList("1:100", "2:200"),
+                                        queryTableRows(sinkDB, okTable));
+                                Assertions.assertTrue(queryTableRows(sinkDB, failTable).isEmpty());
+                            });
+        } finally {
+            dropTableQuietly(sinkDB, okTable);
+            dropTableQuietly(sinkDB, failTable);
+        }
+    }
+
+    private List<String> queryTableRows(String db, String table) throws SQLException {
+        List<String> rows = new ArrayList<>();
+        String sql =
+                String.format("SELECT F_ID, F_VAL FROM `%s`.`%s` ORDER BY F_ID, F_VAL", db, table);
+        try (Statement statement = jdbcConnection.createStatement();
+                ResultSet rs = statement.executeQuery(sql)) {
+            while (rs.next()) {
+                rows.add(rs.getInt(1) + ":" + rs.getString(2));
+            }
+        }
+        return rows;
+    }
+
+    private void dropTableQuietly(String db, String table) {
+        try (Statement statement = jdbcConnection.createStatement()) {
+            statement.execute(String.format("DROP TABLE IF EXISTS `%s`.`%s`", db, table));
+        } catch (Exception e) {
+            log.warn("Failed to drop {}.{} after test", db, table, e);
+        }
     }
 
     private void initializeJdbcTable() {

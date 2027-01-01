@@ -309,13 +309,13 @@ public class StarRocksIT extends TestSuiteBase implements TestResource {
                     sinkResultSet.getMetaData().getColumnCount());
             log.info(container.getServerLogs());
             while (sourceResultSet.next()) {
-                if (sinkResultSet.next()) {
-                    for (String column : columnList) {
-                        Object source = sourceResultSet.getObject(column);
-                        Object sink = sinkResultSet.getObject(column);
-                        if (!Objects.deepEquals(source, sink)) {
-                            Assertions.assertEquals(String.valueOf(source), String.valueOf(sink));
-                        }
+                Assertions.assertTrue(
+                        sinkResultSet.next(), "Missing sink row for StarRocks source row");
+                for (String column : columnList) {
+                    Object source = sourceResultSet.getObject(column);
+                    Object sink = sinkResultSet.getObject(column);
+                    if (!Objects.deepEquals(source, sink)) {
+                        Assertions.assertEquals(String.valueOf(source), String.valueOf(sink));
                     }
                 }
             }

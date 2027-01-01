@@ -67,9 +67,7 @@ public class SinkConfig extends CommonConfig {
         sinkConfig.setKeyTagFields(pluginConfig.get(IoTDBv2SinkOptions.KEY_TAG_FIELDS));
         sinkConfig.setKeyAttributeFields(pluginConfig.get(IoTDBv2SinkOptions.KEY_ATTRIBUTE_FIELDS));
         sinkConfig.setStorageGroup(pluginConfig.get(IoTDBv2SinkOptions.STORAGE_GROUP));
-        if (pluginConfig.getOptional(IoTDBv2SinkOptions.BATCH_SIZE).isPresent()) {
-            sinkConfig.setBatchSize(pluginConfig.get(IoTDBv2SinkOptions.BATCH_SIZE));
-        }
+        sinkConfig.setBatchSize(pluginConfig.get(IoTDBv2SinkOptions.BATCH_SIZE));
         if (pluginConfig.getOptional(IoTDBv2SinkOptions.MAX_RETRIES).isPresent()) {
             sinkConfig.setMaxRetries(pluginConfig.get(IoTDBv2SinkOptions.MAX_RETRIES));
         }

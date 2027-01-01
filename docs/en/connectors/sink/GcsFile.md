@@ -84,7 +84,7 @@ The explicit `service_account_key_file` option takes precedence over the corresp
 | single_file_mode | boolean | no | `false` | Produces one output file per parallel sink task. Not supported with checkpointing or streaming mode. |
 | create_empty_file_when_no_data | boolean | no | `false` | Creates an empty output file when no rows arrive. |
 | row_delimiter | string | conditional | `\n` | Row delimiter for text, CSV, and JSON. |
-| field_delimiter | string | conditional | `\001` | Field delimiter for text. |
+| field_delimiter | string | conditional | `\001` for text and `,` for csv | Field delimiter for text and csv. |
 | encoding | string | conditional | `UTF-8` | Encoding for text, CSV, JSON, and XML. |
 | enable_header_write | boolean | conditional | `false` | Writes a header for text or CSV output. |
 | compress_codec | string | no | `none` | Compression codec supported by the selected format. |

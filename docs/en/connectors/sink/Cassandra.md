@@ -86,7 +86,11 @@ The data fields that need to be written to `Cassandra`. If this option is not co
 connector reads the target table schema and writes all columns from that table.
 
 When this option is configured, the field names must exist in the target Cassandra table and must
-also exist in the upstream SeaTunnel row.
+also exist in the upstream SeaTunnel row. The connector resolves every configured field once, when
+the writer is initialized, so a field that is missing from the upstream row type fails the job at
+startup, before the first row is read. The prepared statement binds its markers in the configured
+field order, which stays authoritative even when the upstream row declares the fields in a
+different order.
 
 Use this option when the upstream row has extra fields that should not be written to Cassandra.
 

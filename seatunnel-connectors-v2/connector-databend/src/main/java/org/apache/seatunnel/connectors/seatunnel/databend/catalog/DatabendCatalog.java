@@ -33,6 +33,7 @@ import org.apache.seatunnel.api.table.catalog.exception.TableNotExistException;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.connectors.seatunnel.databend.config.DatabendOptions;
 import org.apache.seatunnel.connectors.seatunnel.databend.exception.DatabendConnectorErrorCode;
@@ -524,7 +525,9 @@ public class DatabendCatalog implements Catalog {
                 return LocalTimeType.LOCAL_DATE_TIME_TYPE;
             case "VARBINARY":
             case "BINARY":
-                return BasicType.BYTE_TYPE;
+                // Databend reports both as "binary". They hold a byte sequence, not one TINYINT;
+                // DatabendUtil decodes the hex text the driver returns into the bytes.
+                return PrimitiveByteArrayType.INSTANCE;
             default:
                 log.warn("Unsupported Databend type: {}, fallback to STRING type", typeName);
                 return BasicType.STRING_TYPE;

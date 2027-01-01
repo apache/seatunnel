@@ -78,8 +78,8 @@ It only supports hadoop version **2.9.X+**.
 | sheet_name                 | string  | no       | -                           | The sheet name to read; only valid for excel files. |
 | excel_engine               | string  | no       | POI                         | Only used when `file_format` is excel. Supported engines include `POI` and `EasyExcel`. |
 | poi_excel_max_file_size    | long    | no       | 52428800                    | Only used when `file_format` is excel and `excel_engine` is POI. The maximum Excel file size (default 50 MB) that the POI engine allows reading. |
-| xml_row_tag                | string  | no       | -                           | Specifies the tag name of the data rows within the XML file. |
-| xml_use_attr_format        | boolean | no       | -                           | Specifies whether to process data using the tag attribute format. |
+| xml_row_tag                | string  | conditional | -                        | Specifies the tag name of the data rows within the XML file. Required when reading `xml` files. |
+| xml_use_attr_format        | boolean | conditional | -                        | Specifies whether to process data using the tag attribute format. Required when reading `xml` files. |
 | csv_use_header_line        | boolean | no       | false                       | Whether to use the header line to parse the file; only used when `file_format` is csv. |
 | file_filter_pattern        | string  | no       | -                           | File pattern. The connector will filter files based on the pattern. |
 | filename_extension         | string  | no       | -                           | Filter files by the specified filename extension, e.g. `csv`, `.txt`, `json` or `.xml`. |
@@ -96,14 +96,9 @@ It only supports hadoop version **2.9.X+**.
 | escape_char                | string  | no       | -                           | A single character used to escape quotes or other special characters inside a CSV field so they do not end the field. |
 | recursive_file_scan        | boolean | no       | true                        | Whether to recursively scan subdirectories. If set to `false`, subdirectories are ignored and only files under the specified path are scanned. |
 | sort_files_by_modification_time | boolean | no       | false                       | Whether to sort files by modification time in descending order. Enable this when reading evolving schemas to ensure schema inference uses the latest file. Disabled by default to avoid performance overhead for large file directories. |
-| enable_file_split          | boolean | no       | false                       | Turn on the file splitting function. When `file_format_type` does not support splitting or compression is enabled, the connector falls back to non-splitting mode. |
-| file_split_size            | long    | no       | 134217728                   | File split size in bytes when `enable_file_split=true`. Must be greater than 0. For text-like formats, split ends are aligned to the next `row_delimiter`. Default is 128 MB. |
 | excel_use_header_line      | boolean | no       | false                       | Use the first Excel row as column headers for name-based mapping. Only used when `file_format_type` is `excel`. |
 | markdown_rag_metadata_enabled | boolean | no     | false                       | Append RAG-oriented metadata columns when reading markdown files. Only valid when `file_format_type` is `markdown`. |
 | pdf_rag_metadata_enabled   | boolean | no       | false                       | Append RAG-oriented metadata columns when reading PDF files. Only valid when `file_format_type` is `pdf`. |
-| discovery_mode             | string  | no       | once                        | File discovery mode. Supported values: `once` (default), `continuous`. Continuous mode periodically scans the path and currently requires `sync_mode=update` and `file_format_type=binary`. |
-| scan_interval              | string  | no       | 10S                         | Polling interval used when `discovery_mode=continuous`. Shorthand values such as `10S` and ISO-8601 values such as `PT10S` are supported. |
-| start_mode                 | string  | no       | earliest                    | Initial scan behavior for continuous discovery. `earliest` processes existing files; `latest` processes only later additions or changes. |
 | sync_mode                  | string  | no       | full                        | File sync mode. `update` compares source objects with `target_path` and reads only new or changed objects. Update mode currently supports binary format only. |
 | target_path                | string  | no       | -                           | Required when `sync_mode=update`. Target base path used for comparison and normally the same as the sink `path`. |
 | target_hadoop_conf         | map     | no       | -                           | Optional Hadoop configuration for the target filesystem when `sync_mode=update`. |
@@ -111,10 +106,6 @@ It only supports hadoop version **2.9.X+**.
 | compare_mode               | string  | no       | len_mtime                   | Comparison mode used by update mode. Supported values are `len_mtime` and `checksum`; checksum requires `update_strategy=strict`. |
 | update_compare_parallelism | int     | no       | 8                           | Maximum parallelism for target metadata lookups. Valid range is `1-64`. |
 | update_compare_bulk_threshold | int  | no       | 0                           | Positive values switch comparison to a directory listing when that many candidates share a target parent. `0` disables automatic bulk listing. |
-| post_sync_action           | string  | no       | none                        | Optional action after a continuously discovered object is checkpointed. Supported values are `none`, `delete`, and `backup`. |
-| backup_path                | string  | no       | -                           | Required when `post_sync_action=backup`. Backup destination must not overlap with the source `path`. |
-| retention_max_age          | string  | no       | -                           | Optional maximum age for SeaTunnel backup objects under `backup_path`. |
-| retention_check_interval   | string  | no       | 1H                          | Retention scan interval when backup retention is configured. |
 
 ### path [string]
 
@@ -468,10 +459,10 @@ The compress codec of archive files and the details that supported as the follow
 
 | archive_compress_codec | file_format        | archive_compress_suffix |
 |------------------------|--------------------|-------------------------|
-| ZIP                    | txt,json,excel,xml | .zip                    |
-| TAR                    | txt,json,excel,xml | .tar                    |
-| TAR_GZ                 | txt,json,excel,xml | .tar.gz                 |
-| GZ                     | txt,json,excel,xml | .gz                     |
+| ZIP                    | txt,json,csv,excel,xml | .zip                    |
+| TAR                    | txt,json,csv,excel,xml | .tar                    |
+| TAR_GZ                 | txt,json,csv,excel,xml | .tar.gz                 |
+| GZ                     | txt,json,csv,excel,xml | .gz                     |
 | NONE                   | all                | .*                      |
 
 Note: gz compressed excel file needs to compress the original file or specify the file suffix, such as e2e.xls ->e2e_test.xls.gz
@@ -521,48 +512,6 @@ When enabled, files will be sorted by their modification time (newest first). Th
 ### common options
 
 Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details.
-
-## Continuous Discovery
-
-`discovery_mode=continuous` keeps a streaming job running and polls OSS for new or changed objects. This mode uses the existing file comparison path; it does not consume OSS event notifications and does not emit object delete events or changelog rows.
-
-Continuous discovery currently requires `file_format_type="binary"` and `sync_mode="update"`. Set `target_path` to the same base path used by the sink so the source can skip unchanged objects. The default `discovery_mode="once"` preserves the existing bounded-source behavior.
-
-```hocon
-env {
-  parallelism = 1
-  job.mode = "STREAMING"
-}
-
-source {
-  OssJindoFile {
-    path = "/watch/source"
-    bucket = "oss://tyrantlucifer-image-bed"
-    access_key = "xxxxxxxxxxxxxxxxx"
-    access_secret = "xxxxxxxxxxxxxxxxxxxxxx"
-    endpoint = "oss-cn-beijing.aliyuncs.com"
-    file_format_type = "binary"
-
-    discovery_mode = "continuous"
-    scan_interval = "10S"
-    start_mode = "earliest"
-    sync_mode = "update"
-    target_path = "/watch/target"
-  }
-}
-
-sink {
-  OssJindoFile {
-    path = "/watch/target"
-    tmp_path = "/watch/tmp"
-    bucket = "oss://tyrantlucifer-image-bed"
-    access_key = "xxxxxxxxxxxxxxxxx"
-    access_secret = "xxxxxxxxxxxxxxxxxxxxxx"
-    endpoint = "oss-cn-beijing.aliyuncs.com"
-    file_format_type = "binary"
-  }
-}
-```
 
 ## Example
 

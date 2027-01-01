@@ -97,10 +97,15 @@ public class MongodbSinkFactory implements TableSinkFactory, SupportSinkDryRunVa
         builder.withTlsCaFile(
                 readonlyConfig.getOptional(MongodbSinkOptions.TLS_CA_FILE).orElse(null));
         CatalogTable catalogTable = context.getCatalogTable();
+        MongodbWriterOptions options = builder.build();
+        if (options.isUpsertEnable()) {
+            MongoKeyExtractor.validateSchema(
+                    options.getPrimaryKey(), catalogTable.getSeaTunnelRowType());
+        }
         // sourceCatalogTable to sinkCatalogTable
         TableIdentifier tableIdentifier =
                 TableIdentifier.of(MongodbSinkOptions.CONNECTOR_IDENTITY, database, collection);
         CatalogTable sinkCatalogTable = CatalogTable.of(tableIdentifier, catalogTable);
-        return () -> new MongodbSink(builder.build(), sinkCatalogTable);
+        return () -> new MongodbSink(options, sinkCatalogTable);
     }
 }

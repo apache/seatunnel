@@ -1,3 +1,7 @@
+---
+sidebar_position: 5
+---
+
 # 使用 Docker Compose 将 SeaTunnel 与 DolphinScheduler 集成
 
 当 SeaTunnel 通过 Docker Compose 部署时，一个常见的问题是：DolphinScheduler 应该配置哪个 `SEATUNNEL_HOME` 路径才能正确提交作业？本文档说明这个问题背后的原理，并给出一个可直接使用的最小示例。

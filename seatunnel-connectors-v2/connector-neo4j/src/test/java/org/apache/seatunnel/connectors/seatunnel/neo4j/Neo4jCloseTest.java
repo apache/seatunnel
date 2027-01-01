@@ -44,6 +44,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -89,6 +90,30 @@ class Neo4jCloseTest {
         Neo4jConnectorException thrown = assertThrows(Neo4jConnectorException.class, writer::close);
         assertArrayEquals(new Throwable[] {sessionFailure}, thrown.getSuppressed());
         verify(driver).close();
+    }
+
+    @Test
+    void sinkWriterWritesTheBufferedRowsAtACheckpoint() throws Exception {
+        Session session = mock(Session.class);
+        Neo4jSinkWriter writer = sinkWriter(session, mock(Driver.class));
+        writer.write(new SeaTunnelRow(new Object[] {"a"}));
+        verify(session, never()).writeTransaction(any(TransactionWork.class));
+
+        writer.prepareCommit();
+        verify(session, times(1)).writeTransaction(any(TransactionWork.class));
+
+        // The buffer is empty now, so nothing is written twice
+        writer.prepareCommit();
+        writer.close();
+        verify(session, times(1)).writeTransaction(any(TransactionWork.class));
+    }
+
+    @Test
+    void sinkWriterFailsTheCheckpointWhenTheBufferCannotBeWritten() throws Exception {
+        Neo4jSinkWriter writer =
+                sinkWriterWithFailingFlush(mock(Session.class), mock(Driver.class));
+
+        assertThrows(Neo4jConnectorException.class, writer::prepareCommit);
     }
 
     @Test
@@ -140,6 +165,15 @@ class Neo4jCloseTest {
 
     private Neo4jSinkWriter sinkWriterWithFailingFlush(Session session, Driver driver)
             throws IOException {
+        when(session.writeTransaction(any(TransactionWork.class)))
+                .thenThrow(new ServiceUnavailableException("connection refused"));
+
+        Neo4jSinkWriter writer = sinkWriter(session, driver);
+        writer.write(new SeaTunnelRow(new Object[] {"a"}));
+        return writer;
+    }
+
+    private Neo4jSinkWriter sinkWriter(Session session, Driver driver) {
         DriverBuilder driverBuilder = mock(DriverBuilder.class);
         Neo4jSinkQueryInfo queryInfo = mock(Neo4jSinkQueryInfo.class);
 
@@ -152,12 +186,8 @@ class Neo4jCloseTest {
         // Two rows per batch, one row written: the buffer is still full at close() time.
         when(queryInfo.getMaxBatchSize()).thenReturn(2);
         when(queryInfo.getQuery()).thenReturn("UNWIND $batch AS row CREATE (n) SET n = row");
-        when(session.writeTransaction(any(TransactionWork.class)))
-                .thenThrow(new ServiceUnavailableException("connection refused"));
 
-        Neo4jSinkWriter writer = new Neo4jSinkWriter(queryInfo, ROW_TYPE);
-        writer.write(new SeaTunnelRow(new Object[] {"a"}));
-        return writer;
+        return new Neo4jSinkWriter(queryInfo, ROW_TYPE);
     }
 
     private Neo4jSourceReader openedSourceReader(Session session, Driver driver) throws Exception {

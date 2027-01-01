@@ -39,6 +39,7 @@ import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.container.TestContainerId;
 import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 
@@ -47,6 +48,7 @@ import org.apache.commons.io.IOUtils;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
@@ -77,10 +79,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -381,6 +390,36 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
         esRestClient.createIndex(indexName, mapping);
     }
 
+    /**
+     * A filtered Bulk response must keep a failed item's error and omit successful item metadata.
+     *
+     * <p>The real server accepts one action and rejects the other as part of the same response.
+     */
+    @Test
+    public void testFilteredBulkPreservesPartialFailure() {
+        String index = "filtered_bulk_" + UUID.randomUUID();
+        esRestClient.createIndex(
+                index, "{\"mappings\":{\"properties\":{\"number\":{\"type\":\"integer\"}}}}");
+        try {
+            String action = "{\"index\":{\"_index\":\"" + index + "\"}}\n";
+            BulkResponse response =
+                    esRestClient.bulkForSink(
+                            action
+                                    + "{\"number\":7}\n"
+                                    + action
+                                    + "{\"number\":\"not_an_integer\"}\n");
+            Assertions.assertTrue(response.isErrors(), response.getResponse());
+            Assertions.assertTrue(
+                    response.getResponse().contains("\"error\""), response.getResponse());
+            Assertions.assertTrue(
+                    response.getResponse().contains("not_an_integer"), response.getResponse());
+            Assertions.assertFalse(
+                    response.getResponse().contains("\"_shards\""), response.getResponse());
+        } finally {
+            esRestClient.dropIndex(index);
+        }
+    }
+
     @TestTemplate
     public void testElasticsearchWithSchema(TestContainer container)
             throws IOException, InterruptedException {
@@ -505,6 +544,11 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
     @TestTemplate
     public void testElasticsearchWithPITSliceQueued(TestContainer container)
             throws IOException, InterruptedException {
+        // Clear previous results so stale documents cannot hide missing splits.
+        String targetIndex = "st_index_pit_slice_queued";
+        if (esRestClient.checkIndexExist(targetIndex)) {
+            esRestClient.dropIndex(targetIndex);
+        }
         Container.ExecResult execResult =
                 container.executeJob(
                         "/elasticsearch/elasticsearch_source_with_pit_slice_queued.conf");
@@ -518,7 +562,7 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
                         () ->
                                 Assertions.assertIterableEquals(
                                         mapTestDatasetForDSL(),
-                                        readSinkDataWithSchema("st_index_pit_slice_queued")));
+                                        readSinkDataWithSchema(targetIndex)));
     }
 
     @TestTemplate
@@ -537,6 +581,263 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
                                 Assertions.assertIterableEquals(
                                         mapTestDatasetForDSL(),
                                         readSinkDataWithSchema("st_index_scroll_slice")));
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "Checkpoint restore E2E runs on Zeta")
+    public void testElasticsearchCheckpointRestore(TestContainer container) throws Exception {
+        Assumptions.assumeTrue(container.identifier() == TestContainerId.SEATUNNEL);
+
+        int indexCount = 24;
+        int docsPerIndex = 200;
+        int totalDocs = indexCount * docsPerIndex;
+        Set<Integer> expectedIds = new TreeSet<>();
+        for (int idx = 0; idx < indexCount; idx++) {
+            String sourceIndex = "st_es_ckpt_src_" + idx;
+            StringBuilder bulkBody = new StringBuilder();
+            for (int row = 0; row < docsPerIndex; row++) {
+                int cInt = idx * docsPerIndex + row;
+                expectedIds.add(cInt);
+                bulkBody.append("{\"index\":{\"_index\":\"")
+                        .append(sourceIndex)
+                        .append("\"}}\n{\"c_int\":")
+                        .append(cInt)
+                        .append(",\"c_string\":\"doc_")
+                        .append(cInt)
+                        .append("\"}\n");
+            }
+            BulkResponse response = esRestClient.bulk(bulkBody.toString());
+            Assertions.assertFalse(response.isErrors(), "Bulk insert should not have errors");
+        }
+        Awaitility.await()
+                .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () -> {
+                            long docs =
+                                    esRestClient.getIndexDocsCount("st_es_ckpt_src_*").stream()
+                                            .mapToLong(
+                                                    x ->
+                                                            x.getDocsCount() == null
+                                                                    ? 0L
+                                                                    : x.getDocsCount())
+                                            .sum();
+                            Assertions.assertEquals(totalDocs, docs);
+                        });
+
+        String jobId = Long.toString(System.currentTimeMillis());
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<Container.ExecResult> initialRun = null;
+        try {
+            initialRun =
+                    executor.submit(
+                            () ->
+                                    container.executeJob(
+                                            "/elasticsearch/elasticsearch_checkpoint_restore.conf",
+                                            jobId));
+            Set<Integer> preCheckpointCompletedSplits = new TreeSet<>();
+            Awaitility.await()
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .ignoreExceptions()
+                    .until(
+                            () -> {
+                                if (container.getCompletedCheckpointCount(jobId) < 1L) {
+                                    return false;
+                                }
+                                Set<Integer> finished =
+                                        findFullyCommittedIndices(
+                                                "st_es_ckpt_sink", indexCount, docsPerIndex);
+                                if (finished.isEmpty()) {
+                                    return false;
+                                }
+                                preCheckpointCompletedSplits.addAll(finished);
+                                return true;
+                            });
+            Assertions.assertTrue(
+                    preCheckpointCompletedSplits.size() < indexCount,
+                    "Expected remaining unread splits before savepoint");
+            long checkpointsAtCompletion = container.getCompletedCheckpointCount(jobId);
+            Awaitility.await()
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(100, TimeUnit.MILLISECONDS)
+                    .until(
+                            () ->
+                                    container.getCompletedCheckpointCount(jobId)
+                                            >= checkpointsAtCompletion + 1L);
+
+            Container.ExecResult savepoint = container.savepointJob(jobId);
+            Assertions.assertEquals(0, savepoint.getExitCode(), savepoint.getStderr());
+            Container.ExecResult initialResult = initialRun.get(60, TimeUnit.SECONDS);
+            Assertions.assertEquals(0, initialResult.getExitCode(), initialResult.getStderr());
+
+            int sentinelId = 999999;
+            StringBuilder sentinelBulk = new StringBuilder();
+            for (int completedIdx : preCheckpointCompletedSplits) {
+                sentinelBulk
+                        .append("{\"index\":{\"_index\":\"st_es_ckpt_src_")
+                        .append(completedIdx)
+                        .append("\"}}\n{\"c_int\":")
+                        .append(sentinelId)
+                        .append(",\"c_string\":\"sentinel_")
+                        .append(completedIdx)
+                        .append("\"}\n");
+            }
+            BulkResponse sentinelResp = esRestClient.bulk(sentinelBulk.toString());
+            Assertions.assertFalse(sentinelResp.isErrors(), "Sentinel bulk should not fail");
+            long expectedSourceDocsWithSentinels =
+                    (long) totalDocs + preCheckpointCompletedSplits.size();
+            Awaitility.await()
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () -> {
+                                long docs =
+                                        esRestClient.getIndexDocsCount("st_es_ckpt_src_*").stream()
+                                                .mapToLong(
+                                                        x ->
+                                                                x.getDocsCount() == null
+                                                                        ? 0L
+                                                                        : x.getDocsCount())
+                                                .sum();
+                                Assertions.assertEquals(expectedSourceDocsWithSentinels, docs);
+                            });
+
+            String logsBeforeRestore = container.getServerLogs();
+            String restoreJobId = Long.toString(Long.parseLong(jobId) + 1L);
+            Container.ExecResult restored =
+                    container.restoreJobWithCheckpoint(
+                            "/elasticsearch/elasticsearch_checkpoint_restore.conf",
+                            jobId,
+                            restoreJobId);
+            Assertions.assertEquals(0, restored.getExitCode(), restored.getStderr());
+            String restoredLogs = container.getServerLogs().substring(logsBeforeRestore.length());
+            Assertions.assertTrue(restoredLogs.contains("restore with CHECKPOINT"));
+            Set<Integer> restoredSplitIndices =
+                    assertUniqueSplitDeliveriesInRestoredAttempt(
+                            restoredLogs, "st_es_ckpt_src_(\\d+)");
+            Assertions.assertTrue(
+                    Collections.disjoint(preCheckpointCompletedSplits, restoredSplitIndices),
+                    "Completed splits "
+                            + preCheckpointCompletedSplits
+                            + " must not be re-assigned in restored attempt: "
+                            + restoredSplitIndices);
+
+            Awaitility.await()
+                    .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .ignoreExceptions()
+                    .untilAsserted(
+                            () -> {
+                                Map<Integer, Integer> counts =
+                                        readCheckpointSinkIdCounts("st_es_ckpt_sink");
+                                Assertions.assertFalse(
+                                        counts.containsKey(sentinelId),
+                                        "Completed split sentinel leaked into sink on restore");
+                                Assertions.assertEquals(expectedIds, counts.keySet());
+                                for (Map.Entry<Integer, Integer> entry : counts.entrySet()) {
+                                    int splitIdx = entry.getKey() / docsPerIndex;
+                                    int maxAllowed =
+                                            preCheckpointCompletedSplits.contains(splitIdx) ? 1 : 2;
+                                    Assertions.assertTrue(
+                                            entry.getValue() >= 1 && entry.getValue() <= maxAllowed,
+                                            "Unexpected count "
+                                                    + entry.getValue()
+                                                    + " for id="
+                                                    + entry.getKey()
+                                                    + " (splitIdx="
+                                                    + splitIdx
+                                                    + ", preCheckpointCompleted="
+                                                    + preCheckpointCompletedSplits
+                                                    + ")");
+                                }
+                            });
+        } finally {
+            if (initialRun != null && !initialRun.isDone()) {
+                try {
+                    container.cancelJob(jobId);
+                } catch (Exception ignored) {
+                    // Best-effort cleanup when canceling an unfinished initial job.
+                }
+                initialRun.cancel(true);
+            }
+            executor.shutdownNow();
+        }
+    }
+
+    private static Set<Integer> assertUniqueSplitDeliveriesInRestoredAttempt(
+            String restoredLogs, String indexRegex) {
+        Pattern assignLine = Pattern.compile("Assign splits \\[(.*)\\] to reader (\\d+)");
+        Pattern splitIndex = Pattern.compile(indexRegex);
+        Map<Integer, Integer> deliveriesByIndex = new HashMap<>();
+        for (String line : restoredLogs.split("\\R")) {
+            Matcher lineMatcher = assignLine.matcher(line);
+            if (lineMatcher.find()) {
+                Matcher indexMatcher = splitIndex.matcher(lineMatcher.group(1));
+                while (indexMatcher.find()) {
+                    deliveriesByIndex.merge(
+                            Integer.valueOf(indexMatcher.group(1)), 1, Integer::sum);
+                }
+            }
+        }
+        Assertions.assertFalse(
+                deliveriesByIndex.isEmpty(),
+                "Expected restored attempt to deliver remaining unread splits");
+        deliveriesByIndex.forEach(
+                (idx, count) ->
+                        Assertions.assertEquals(
+                                1,
+                                count,
+                                "Expected split " + idx + " to be delivered once on restore"));
+        return deliveriesByIndex.keySet();
+    }
+
+    private Set<Integer> findFullyCommittedIndices(
+            String sinkIndex, int indexCount, int docsPerIndex) {
+        Map<Integer, Integer> sinkCounts = readCheckpointSinkIdCounts(sinkIndex);
+        Set<Integer> finished = new TreeSet<>();
+        for (int idx = 0; idx < indexCount; idx++) {
+            boolean allPresent = true;
+            int start = idx * docsPerIndex;
+            int end = start + docsPerIndex;
+            for (int id = start; id < end; id++) {
+                if (!sinkCounts.containsKey(id)) {
+                    allPresent = false;
+                    break;
+                }
+            }
+            if (allPresent) {
+                finished.add(idx);
+            }
+        }
+        return finished;
+    }
+
+    private Map<Integer, Integer> readCheckpointSinkIdCounts(String indexName) {
+        Map<Integer, Integer> counts = new HashMap<>();
+        ScrollResult result =
+                esRestClient.searchByScroll(
+                        indexName, Arrays.asList("c_int"), queryAll(), "1m", 500);
+        String scrollId = result.getScrollId();
+        try {
+            while (result.getDocs() != null && !result.getDocs().isEmpty()) {
+                for (Map<String, Object> doc : result.getDocs()) {
+                    counts.merge(Integer.valueOf(doc.get("c_int").toString()), 1, Integer::sum);
+                }
+                result = esRestClient.searchWithScrollId(scrollId, "1m");
+                scrollId = result.getScrollId();
+            }
+        } finally {
+            if (scrollId != null && !scrollId.isEmpty()) {
+                esRestClient.clearScroll(scrollId);
+            }
+        }
+        return counts;
     }
 
     @TestTemplate
@@ -767,6 +1068,132 @@ public class ElasticsearchIT extends TestSuiteBase implements TestResource {
                                                 .getIndexDocsCount("st_index_full_type_target")
                                                 .get(0)
                                                 .getDocsCount()));
+    }
+
+    /**
+     * The real transport decides which node type a field value has, and the reader has to convert
+     * that type instead of a synthetic one: a float field comes back as a float node, and a long
+     * above 2^53 must not be routed through a double. The source writes what it read into another
+     * index, so the assertion is on the named values of the round trip.
+     */
+    @TestTemplate
+    public void testElasticsearchSourceKeepsTheTransportNumberTypes(TestContainer container)
+            throws IOException, InterruptedException {
+        String sourceIndex = "st_index_transport_types";
+        String targetIndex = "st_index_transport_types_target";
+        String mapping =
+                "{"
+                        + "  \"mappings\": {"
+                        + "    \"properties\": {"
+                        + "      \"c_int\": { \"type\": \"integer\" },"
+                        + "      \"c_long\": { \"type\": \"long\" },"
+                        + "      \"c_float\": { \"type\": \"float\" },"
+                        + "      \"c_double\": { \"type\": \"double\" },"
+                        + "      \"c_boolean\": { \"type\": \"boolean\" },"
+                        + "      \"c_text\": { \"type\": \"keyword\" }"
+                        + "    }"
+                        + "  }"
+                        + "}";
+        if (esRestClient.checkIndexExist(sourceIndex)) {
+            esRestClient.dropIndex(sourceIndex);
+        }
+        if (esRestClient.checkIndexExist(targetIndex)) {
+            esRestClient.dropIndex(targetIndex);
+        }
+        esRestClient.createIndex(sourceIndex, mapping);
+        String document =
+                "{\"c_int\":7,\"c_long\":9007199254740993,\"c_float\":1.1,"
+                        + "\"c_double\":2.25,\"c_boolean\":true,\"c_text\":\"transport\"}";
+        String bulkRequest = "{\"index\":{\"_index\":\"" + sourceIndex + "\"}}\n" + document + "\n";
+        Assertions.assertFalse(
+                esRestClient.bulk(bulkRequest).isErrors(), "The bulk insert must succeed");
+        Awaitility.await()
+                .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        1,
+                                        esRestClient
+                                                .getIndexDocsCount(sourceIndex)
+                                                .get(0)
+                                                .getDocsCount()));
+
+        Container.ExecResult execResult =
+                container.executeJob(
+                        "/elasticsearch/elasticsearch_source_with_transport_types.conf");
+        Assertions.assertEquals(0, execResult.getExitCode());
+
+        List<String> fields =
+                Arrays.asList("c_int", "c_long", "c_float", "c_double", "c_boolean", "c_text");
+        Map<String, Object> query = new HashMap<>();
+        query.put("match_all", new HashMap<>());
+        // Wait only for the document to become visible. The value assertions run once, outside
+        // the exception-tolerant poll, so a representation failure cannot be reported as a
+        // timeout.
+        Awaitility.await()
+                .atMost(INDEX_REFRESH_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(1, TimeUnit.SECONDS)
+                .ignoreExceptions()
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        1,
+                                        esRestClient
+                                                .getIndexDocsCount(targetIndex)
+                                                .get(0)
+                                                .getDocsCount()));
+
+        ScrollResult result = esRestClient.searchByScroll(targetIndex, fields, query, "1m", 1000);
+        try {
+            Assertions.assertEquals(1, result.getDocs().size());
+            Map<String, Object> doc = result.getDocs().get(0);
+            // EsRestClient keeps non-text values as the transport JSON node, not as Number, so
+            // read them through the typed accessors instead of casting.
+            JsonNode intNode = jsonNode(doc, "c_int");
+            Assertions.assertTrue(
+                    intNode.isIntegralNumber(), "c_int must arrive as an integral JSON node");
+            Assertions.assertEquals(7, intNode.intValue());
+
+            JsonNode longNode = jsonNode(doc, "c_long");
+            Assertions.assertTrue(
+                    longNode.isIntegralNumber(), "c_long must arrive as an integral JSON node");
+            Assertions.assertEquals(
+                    9007199254740993L,
+                    longNode.longValue(),
+                    "a long above 2^53 must not be routed through a double");
+
+            JsonNode floatNode = jsonNode(doc, "c_float");
+            Assertions.assertTrue(floatNode.isNumber(), "c_float must arrive as a JSON number");
+            Assertions.assertEquals(
+                    1.1f,
+                    floatNode.floatValue(),
+                    0.0f,
+                    "a real float response must reach the FLOAT column");
+
+            JsonNode doubleNode = jsonNode(doc, "c_double");
+            Assertions.assertTrue(doubleNode.isNumber(), "c_double must arrive as a JSON number");
+            Assertions.assertEquals(2.25d, doubleNode.doubleValue(), 0.0d);
+
+            JsonNode booleanNode = jsonNode(doc, "c_boolean");
+            Assertions.assertTrue(
+                    booleanNode.isBoolean(), "c_boolean must arrive as a JSON boolean");
+            Assertions.assertTrue(booleanNode.booleanValue());
+            Assertions.assertEquals("transport", doc.get("c_text"));
+        } finally {
+            esRestClient.clearScroll(result.getScrollId());
+        }
+    }
+
+    private static JsonNode jsonNode(Map<String, Object> doc, String field) {
+        Object value = doc.get(field);
+        Assertions.assertTrue(
+                value instanceof JsonNode,
+                field
+                        + " must keep the transport JSON node, but was "
+                        + (value == null ? "null" : value.getClass().getName()));
+        return (JsonNode) value;
     }
 
     @TestTemplate

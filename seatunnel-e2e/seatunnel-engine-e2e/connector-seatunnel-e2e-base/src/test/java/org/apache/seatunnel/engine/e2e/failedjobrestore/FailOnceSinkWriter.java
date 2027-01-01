@@ -43,6 +43,7 @@ public class FailOnceSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void> 
     public static final long WRITE_DELAY_MILLIS = 2L;
 
     private static final AtomicInteger WRITE_COUNT = new AtomicInteger();
+    private static final AtomicInteger INJECTED_FAILURES = new AtomicInteger();
     private static volatile boolean ARMED = false;
     private static volatile int failAtWriteCount = Integer.MAX_VALUE;
 
@@ -67,6 +68,7 @@ public class FailOnceSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void> 
     /** Clears the counters and disarms the failure; called before the first job submission. */
     public static void reset() {
         WRITE_COUNT.set(0);
+        INJECTED_FAILURES.set(0);
         ARMED = false;
         failAtWriteCount = Integer.MAX_VALUE;
         SNAPSHOT_HOLD_RELEASE.set(false);
@@ -86,6 +88,15 @@ public class FailOnceSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void> 
     /** Number of rows written so far, across the failed job and its restored job. */
     public static int writeCount() {
         return WRITE_COUNT.get();
+    }
+
+    /**
+     * Number of intentional failures this writer threw since the last {@link #reset()}. A test that
+     * arms the fixture can use it to prove that the failure it expected is the one that ended the
+     * job, instead of accepting any startup or connector failure as the same outcome.
+     */
+    public static int injectedFailureCount() {
+        return INJECTED_FAILURES.get();
     }
 
     /**
@@ -151,6 +162,7 @@ public class FailOnceSinkWriter implements SinkWriter<SeaTunnelRow, Void, Void> 
         int written = WRITE_COUNT.incrementAndGet();
         if (ARMED && written >= failAtWriteCount) {
             ARMED = false;
+            INJECTED_FAILURES.incrementAndGet();
             throw new IllegalStateException(
                     "fail-once sink: intentional write failure after " + written + " rows");
         }

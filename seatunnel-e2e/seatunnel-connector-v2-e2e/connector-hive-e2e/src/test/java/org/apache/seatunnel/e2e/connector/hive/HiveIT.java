@@ -31,9 +31,16 @@ import org.apache.hadoop.fs.Path;
 import org.apache.orc.CompressionKind;
 import org.apache.orc.OrcFile;
 import org.apache.orc.Reader;
+import org.apache.parquet.example.data.Group;
+import org.apache.parquet.example.data.simple.SimpleGroup;
 import org.apache.parquet.hadoop.ParquetFileReader;
+import org.apache.parquet.hadoop.ParquetFileWriter;
+import org.apache.parquet.hadoop.ParquetWriter;
+import org.apache.parquet.hadoop.example.ExampleParquetWriter;
 import org.apache.parquet.hadoop.metadata.CompressionCodecName;
 import org.apache.parquet.hadoop.util.HadoopInputFile;
+import org.apache.parquet.schema.MessageType;
+import org.apache.parquet.schema.MessageTypeParser;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -41,7 +48,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
+import org.testcontainers.containers.ExecConfig;
 import org.testcontainers.lifecycle.Startables;
+import org.testcontainers.utility.MountableFile;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -269,6 +278,84 @@ public class HiveIT extends TestSuiteBase implements TestResource {
     public void testHiveSourceEmptyOrcTable(TestContainer container) throws Exception {
         Container.ExecResult execResult = container.executeJob("/hive_empty_orc_to_assert.conf");
         Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+    }
+
+    @TestTemplate
+    public void testSingleParquetFileSplit(TestContainer container) throws Exception {
+        String source = "test_hive_parquet_split";
+        String target = "test_hive_parquet_split_result";
+        String location = "/opt/hive/data/warehouse/" + source;
+        java.nio.file.Path file = Files.createTempFile("hive-parquet-split-", ".parquet");
+        try (Statement statement = hiveConnection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS default." + source);
+            statement.execute("DROP TABLE IF EXISTS default." + target);
+            try {
+                MessageType schema =
+                        MessageTypeParser.parseMessageType(
+                                "message fixture { required int64 id; required binary name (UTF8); }");
+                try (ParquetWriter<Group> writer =
+                        ExampleParquetWriter.builder(new Path(file.toUri()))
+                                .withType(schema)
+                                .withRowGroupSize(8192)
+                                .withDictionaryEncoding(false)
+                                .withWriteMode(ParquetFileWriter.Mode.OVERWRITE)
+                                .build()) {
+                    for (int id = 0; id < 20000; id++) {
+                        writer.write(
+                                new SimpleGroup(schema)
+                                        .append("id", (long) id)
+                                        .append("name", "value-" + id));
+                    }
+                }
+                try (ParquetFileReader reader =
+                        ParquetFileReader.open(
+                                HadoopInputFile.fromPath(
+                                        new Path(file.toUri()), new Configuration()))) {
+                    Assertions.assertTrue(reader.getFooter().getBlocks().size() > 4);
+                }
+                statement.execute(
+                        "CREATE TABLE default."
+                                + source
+                                + " (id BIGINT, name STRING) STORED AS PARQUET LOCATION '"
+                                + location
+                                + "'");
+                // The bind-mounted warehouse is not writable by the image's default user.
+                Container.ExecResult mkdir =
+                        hiveServerContainer.execInContainer(
+                                ExecConfig.builder()
+                                        .user("root")
+                                        .command(
+                                                new String[] {
+                                                    "mkdir", "-p", "-m", "0755", location
+                                                })
+                                        .build());
+                Assertions.assertEquals(0, mkdir.getExitCode(), mkdir.getStderr());
+                hiveServerContainer.copyFileToContainer(
+                        MountableFile.forHostPath(file), location + "/single.parquet");
+                statement.execute(
+                        "CREATE TABLE default."
+                                + target
+                                + " (id BIGINT, name STRING) STORED AS ORC");
+                Container.ExecResult result =
+                        container.executeJob("/hive_parquet_split_to_hive.conf");
+                Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+                try (ResultSet rows =
+                        statement.executeQuery(
+                                "SELECT id, name FROM default." + target + " ORDER BY id")) {
+                    for (int id = 0; id < 20000; id++) {
+                        Assertions.assertTrue(rows.next(), "Missing row " + id);
+                        Assertions.assertEquals(id, rows.getLong(1));
+                        Assertions.assertEquals("value-" + id, rows.getString(2));
+                    }
+                    Assertions.assertFalse(rows.next(), "Unexpected duplicate rows");
+                }
+            } finally {
+                statement.execute("DROP TABLE IF EXISTS default." + target);
+                statement.execute("DROP TABLE IF EXISTS default." + source);
+            }
+        } finally {
+            Files.deleteIfExists(file);
+        }
     }
 
     @TestTemplate

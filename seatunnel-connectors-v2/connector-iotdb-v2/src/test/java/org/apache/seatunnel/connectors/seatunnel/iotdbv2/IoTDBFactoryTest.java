@@ -25,6 +25,7 @@ import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.connectors.seatunnel.iotdbv2.config.IoTDBv2CommonOptions;
 import org.apache.seatunnel.connectors.seatunnel.iotdbv2.config.IoTDBv2SinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.iotdbv2.config.IoTDBv2SourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.iotdbv2.config.SinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.iotdbv2.sink.IoTDBv2SinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.iotdbv2.source.IoTDBv2SourceFactory;
 
@@ -51,6 +52,41 @@ class IoTDBFactoryTest {
     void omittedSqlDialectIsAccepted() {
         Assertions.assertDoesNotThrow(() -> validate(validSourceConfig(), sourceRule));
         Assertions.assertDoesNotThrow(() -> validate(validSinkConfig(), sinkRule));
+    }
+
+    @Test
+    void timestampZoneIsOptionalForSourceAndSink() {
+        Assertions.assertFalse(
+                ReadonlyConfig.fromMap(validSourceConfig())
+                        .getOptional(IoTDBv2SourceOptions.ZONE_ID)
+                        .isPresent());
+        Assertions.assertFalse(
+                ReadonlyConfig.fromMap(validSinkConfig())
+                        .getOptional(IoTDBv2SinkOptions.ZONE_ID)
+                        .isPresent());
+        for (String zone : Arrays.asList("UTC", "Asia/Shanghai")) {
+            Map<String, Object> sourceConfig = validSourceConfig();
+            sourceConfig.put(IoTDBv2SourceOptions.ZONE_ID.key(), zone);
+            Assertions.assertDoesNotThrow(() -> validate(sourceConfig, sourceRule));
+
+            Map<String, Object> sinkConfig = validSinkConfig();
+            sinkConfig.put(IoTDBv2SinkOptions.ZONE_ID.key(), zone);
+            Assertions.assertDoesNotThrow(() -> validate(sinkConfig, sinkRule));
+        }
+    }
+
+    @Test
+    void sinkUsesDefaultBatchSizeOnlyWhenOmitted() {
+        Map<String, Object> config = validSinkConfig();
+        Assertions.assertEquals(
+                1024, SinkConfig.loadConfig(ReadonlyConfig.fromMap(config)).getBatchSize());
+
+        for (int batchSize : new int[] {0, 2048}) {
+            config.put(IoTDBv2SinkOptions.BATCH_SIZE.key(), batchSize);
+            Assertions.assertEquals(
+                    batchSize,
+                    SinkConfig.loadConfig(ReadonlyConfig.fromMap(config)).getBatchSize());
+        }
     }
 
     @Test
