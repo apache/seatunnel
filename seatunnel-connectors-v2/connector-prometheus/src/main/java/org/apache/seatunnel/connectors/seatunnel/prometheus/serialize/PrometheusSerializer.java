@@ -99,11 +99,11 @@ public class PrometheusSerializer implements Serializer {
             SeaTunnelDataType<?> valueFieldType = seaTunnelRowType.getFieldType(valueFieldIndex);
             switch (valueFieldType.getSqlType()) {
                 case STRING:
+                    return Double.parseDouble((String) value);
                 case INT:
                 case FLOAT:
-                    return Double.parseDouble((String) value);
                 case DOUBLE:
-                    return (Double) value;
+                    return ((Number) value).doubleValue();
                 default:
                     throw new PrometheusConnectorException(
                             CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE,

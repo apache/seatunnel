@@ -20,23 +20,31 @@ package org.apache.seatunnel.connectors.seatunnel.prometheus.sink;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.utils.function.RunnableWithException;
 import org.apache.seatunnel.connectors.seatunnel.http.client.HttpClientProvider;
 import org.apache.seatunnel.connectors.seatunnel.http.client.HttpResponse;
 import org.apache.seatunnel.connectors.seatunnel.http.config.HttpParameter;
 import org.apache.seatunnel.connectors.seatunnel.prometheus.Exception.PrometheusConnectorException;
+import org.apache.seatunnel.connectors.seatunnel.prometheus.config.PrometheusSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.prometheus.serialize.PrometheusSerializer;
+import org.apache.seatunnel.connectors.seatunnel.prometheus.sink.proto.Remote;
 
 import org.apache.http.HttpStatus;
 import org.apache.http.entity.ByteArrayEntity;
+import org.apache.http.util.EntityUtils;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
+import org.xerial.snappy.Snappy;
 
 import java.io.IOException;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -374,6 +382,158 @@ class PrometheusWriterTest {
             writer.prepareCommit();
             verify(writer.httpClient, times(1))
                     .doPost(anyString(), any(), any(ByteArrayEntity.class));
+        }
+    }
+
+    @Test
+    void shouldSerializeNumericAndStringValueFieldsWithoutClassCastException() {
+        Map<String, String> labels = Collections.singletonMap("__name__", "test_metric");
+        long ts = 1_700_000_000_000L;
+
+        SeaTunnelRowType intRowType =
+                new SeaTunnelRowType(
+                        new String[] {"labels", "value", "ts"},
+                        new SeaTunnelDataType<?>[] {
+                            new MapType<>(BasicType.STRING_TYPE, BasicType.STRING_TYPE),
+                            BasicType.INT_TYPE,
+                            BasicType.LONG_TYPE
+                        });
+        PrometheusSerializer intSerializer =
+                new PrometheusSerializer(intRowType, "ts", "labels", "value");
+        Point intPoint = intSerializer.serialize(new SeaTunnelRow(new Object[] {labels, 42, ts}));
+        Assertions.assertEquals(42.0d, intPoint.getValue());
+        Assertions.assertEquals(ts, intPoint.getTimestamp());
+        Assertions.assertEquals(labels, intPoint.getMetric());
+        Assertions.assertTrue(
+                Double.isNaN(
+                        intSerializer
+                                .serialize(new SeaTunnelRow(new Object[] {labels, null, ts}))
+                                .getValue()));
+
+        SeaTunnelRowType floatRowType =
+                new SeaTunnelRowType(
+                        new String[] {"labels", "value", "ts"},
+                        new SeaTunnelDataType<?>[] {
+                            new MapType<>(BasicType.STRING_TYPE, BasicType.STRING_TYPE),
+                            BasicType.FLOAT_TYPE,
+                            BasicType.LONG_TYPE
+                        });
+        PrometheusSerializer floatSerializer =
+                new PrometheusSerializer(floatRowType, "ts", "labels", "value");
+        Point floatPoint =
+                floatSerializer.serialize(new SeaTunnelRow(new Object[] {labels, 1.5f, ts}));
+        Assertions.assertEquals(1.5d, floatPoint.getValue());
+        Assertions.assertTrue(
+                Double.isNaN(
+                        floatSerializer
+                                .serialize(new SeaTunnelRow(new Object[] {labels, null, ts}))
+                                .getValue()));
+
+        SeaTunnelRowType doubleRowType =
+                new SeaTunnelRowType(
+                        new String[] {"labels", "value", "ts"},
+                        new SeaTunnelDataType<?>[] {
+                            new MapType<>(BasicType.STRING_TYPE, BasicType.STRING_TYPE),
+                            BasicType.DOUBLE_TYPE,
+                            BasicType.LONG_TYPE
+                        });
+        PrometheusSerializer doubleSerializer =
+                new PrometheusSerializer(doubleRowType, "ts", "labels", "value");
+        Assertions.assertEquals(
+                2.25d,
+                doubleSerializer
+                        .serialize(new SeaTunnelRow(new Object[] {labels, 2.25d, ts}))
+                        .getValue());
+
+        SeaTunnelRowType stringRowType =
+                new SeaTunnelRowType(
+                        new String[] {"labels", "value", "ts"},
+                        new SeaTunnelDataType<?>[] {
+                            new MapType<>(BasicType.STRING_TYPE, BasicType.STRING_TYPE),
+                            BasicType.STRING_TYPE,
+                            BasicType.LONG_TYPE
+                        });
+        PrometheusSerializer stringSerializer =
+                new PrometheusSerializer(stringRowType, "ts", "labels", "value");
+        Assertions.assertEquals(
+                3.75d,
+                stringSerializer
+                        .serialize(new SeaTunnelRow(new Object[] {labels, "3.75", ts}))
+                        .getValue());
+
+        SeaTunnelRowType unsupportedRowType =
+                new SeaTunnelRowType(
+                        new String[] {"labels", "value", "ts"},
+                        new SeaTunnelDataType<?>[] {
+                            new MapType<>(BasicType.STRING_TYPE, BasicType.STRING_TYPE),
+                            BasicType.BOOLEAN_TYPE,
+                            BasicType.LONG_TYPE
+                        });
+        PrometheusSerializer unsupportedSerializer =
+                new PrometheusSerializer(unsupportedRowType, "ts", "labels", "value");
+        Assertions.assertThrows(
+                PrometheusConnectorException.class,
+                () ->
+                        unsupportedSerializer.serialize(
+                                new SeaTunnelRow(new Object[] {labels, Boolean.TRUE, ts})));
+    }
+
+    @Test
+    void shouldWriteIntAndFloatRowsThroughWriter() throws Exception {
+        assertWriterEncodesSampleValue(BasicType.INT_TYPE, 42, 42.0d);
+        assertWriterEncodesSampleValue(BasicType.FLOAT_TYPE, 1.5f, 1.5d);
+    }
+
+    private void assertWriterEncodesSampleValue(
+            SeaTunnelDataType<?> valueType, Object rawValue, double expectedSampleValue)
+            throws Exception {
+        SinkWriter.Context context = mock(SinkWriter.Context.class);
+        HttpResponse ok = new HttpResponse(HttpStatus.SC_NO_CONTENT);
+        ArgumentCaptor<ByteArrayEntity> entityCaptor =
+                ArgumentCaptor.forClass(ByteArrayEntity.class);
+
+        try (MockedConstruction<HttpClientProvider> ignored =
+                mockConstruction(
+                        HttpClientProvider.class,
+                        (mockClient, ctx) ->
+                                when(mockClient.doPost(
+                                                anyString(), any(), any(ByteArrayEntity.class)))
+                                        .thenReturn(ok))) {
+
+            HttpParameter httpParameter = new HttpParameter();
+            httpParameter.setUrl("http://localhost:9090/api/v1/write");
+            httpParameter.setHeaders(new HashMap<>());
+            httpParameter.setRetry(0);
+            httpParameter.setRetryBackoffMultiplierMillis(0);
+            httpParameter.setRetryBackoffMaxMillis(0);
+
+            SeaTunnelRowType rowType =
+                    new SeaTunnelRowType(
+                            new String[] {"labels", "value", "ts"},
+                            new SeaTunnelDataType<?>[] {
+                                new MapType<>(BasicType.STRING_TYPE, BasicType.STRING_TYPE),
+                                valueType,
+                                BasicType.LONG_TYPE
+                            });
+            Map<String, Object> configMap = new HashMap<>();
+            configMap.put(PrometheusSinkOptions.KEY_LABEL.key(), "labels");
+            configMap.put(PrometheusSinkOptions.KEY_VALUE.key(), "value");
+            configMap.put(PrometheusSinkOptions.KEY_TIMESTAMP.key(), "ts");
+            ReadonlyConfig pluginConfig = ReadonlyConfig.fromMap(configMap);
+
+            PrometheusWriter writer =
+                    new PrometheusWriter(rowType, httpParameter, pluginConfig, context);
+            Map<String, String> labels = Collections.singletonMap("__name__", "numeric_metric");
+            writer.write(new SeaTunnelRow(new Object[] {labels, rawValue, 1_700_000_000_000L}));
+            writer.prepareCommit();
+
+            verify(writer.httpClient, times(1)).doPost(anyString(), any(), entityCaptor.capture());
+            byte[] compressed = EntityUtils.toByteArray(entityCaptor.getValue());
+            Remote.WriteRequest writeRequest =
+                    Remote.WriteRequest.parseFrom(Snappy.uncompress(compressed));
+            Assertions.assertEquals(1, writeRequest.getTimeseriesCount());
+            Assertions.assertEquals(
+                    expectedSampleValue, writeRequest.getTimeseries(0).getSamples(0).getValue());
         }
     }
 
