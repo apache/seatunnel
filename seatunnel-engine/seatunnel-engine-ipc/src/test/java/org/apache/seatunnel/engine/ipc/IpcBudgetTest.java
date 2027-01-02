@@ -22,10 +22,12 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
+import org.apache.seatunnel.engine.ipc.flow.IpcBudgetPolicy;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
+import org.apache.seatunnel.engine.ipc.transport.DefaultIpcWriteScheduler;
 import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 
 import org.junit.jupiter.api.Test;
@@ -58,6 +60,77 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Timeout(15)
 class IpcBudgetTest {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void separatePoolsCanServeTwoNormalTypesWithoutChangingFraming(boolean transfer)
+            throws Exception {
+        IpcBudget busy = new IpcBudget(1, SEGMENT);
+        IpcBudget independent = new IpcBudget(1, 64);
+        IpcBudgetPolicy policy = type -> type == NORMAL ? busy : independent;
+        CompletableFuture<byte[]> received = new CompletableFuture<>();
+        byte[] body = new byte[SEGMENT + 1];
+        Arrays.fill(body, (byte) 7);
+        OutboundFrame.PayloadWriter payload =
+                transfer ? IpcPayload.takeOwnership(body) : out -> out.write(body);
+        try (PipedInputStream input = new PipedInputStream();
+                IpcChannel channel =
+                        new IpcChannel(
+                                input,
+                                new PipedOutputStream(input),
+                                SETTINGS,
+                                new DefaultIpcWriteScheduler(),
+                                policy,
+                                received::completeExceptionally);
+                IpcBudget.Reservation occupied = busy.acquire()) {
+            channel.start(
+                    pipeline ->
+                            pipeline.addLast(
+                                    (ctx, frame) ->
+                                            received.complete(frame.payload.readAllBytes())));
+            assertBudgetRejected(
+                    Reason.SLOTS_EXHAUSTED,
+                    () -> channel.write(new OutboundFrame<>(1, NORMAL, out -> {})));
+            // A bigger pool cannot make a priority frame span two segments.
+            assertThrows(
+                    IOException.class,
+                    () -> channel.write(new OutboundFrame<>(2, PRIORITY, payload)));
+            channel.write(new OutboundFrame<>(3, 255, payload));
+            assertArrayEquals(body, received.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void customPolicyChargesBackingArraysAndRollsBackPartialEncoding() throws Exception {
+        IpcBudget pool = new IpcBudget(1, SEGMENT);
+        IpcPayload slice = IpcPayload.takeOwnership(new byte[2 * SEGMENT]).slice(0, SEGMENT);
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                IpcChannel channel =
+                        new IpcChannel(
+                                input,
+                                OutputStream.nullOutputStream(),
+                                SETTINGS,
+                                new DefaultIpcWriteScheduler(),
+                                type -> pool,
+                                cause -> {})) {
+            channel.start(pipeline -> {});
+            assertBudgetRejected(
+                    Reason.RESERVATION_TOO_LARGE,
+                    () -> channel.write(new OutboundFrame<>(1, NORMAL, slice)));
+            assertBudgetRejected(
+                    Reason.RESERVATION_TOO_LARGE,
+                    () ->
+                            channel.write(
+                                    new OutboundFrame<>(
+                                            2, NORMAL, out -> out.write(new byte[SEGMENT + 1]))));
+            try (IpcBudget.Reservation restored = pool.acquire(SEGMENT)) {
+                assertBudgetRejected(
+                        Reason.SLOTS_EXHAUSTED,
+                        () -> channel.write(new OutboundFrame<>(3, PRIORITY, out -> {})));
+            }
+        }
+    }
+
     @Test
     void blockedWriterChargesTheBackingArrayAndSendsOnlyTheSlice() throws Exception {
         IpcSettings settings =

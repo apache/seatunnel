@@ -20,7 +20,9 @@ package org.apache.seatunnel.engine.ipc.codec;
 import org.apache.seatunnel.engine.ipc.IpcSettings;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
+import org.apache.seatunnel.engine.ipc.flow.DefaultIpcBudgetPolicy;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
+import org.apache.seatunnel.engine.ipc.flow.IpcBudgetPolicy;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
@@ -29,29 +31,28 @@ import java.io.IOException;
 import java.util.Objects;
 
 /**
- * Encodes on the submitting thread. A full normal queue cannot prevent a small priority frame from
- * being admitted, and a rejected message never writes a partial header to the stream.
+ * Encodes on the submitting thread. The wire class sets the payload limit and the local policy
+ * selects the pool. A rejected message never writes a partial header to the stream.
  */
 public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame<?>> {
     private final IpcSettings settings;
     private final Class<?> keyType;
-    private final IpcBudget normal;
-    private final IpcBudget priority;
+    private final IpcBudgetPolicy budgetPolicy;
 
     /** @param settings per-connection limits shared with the decoder */
     public IpcFrameEncoder(IpcSettings settings) {
-        this(settings, Object.class);
+        this(settings, Object.class, new DefaultIpcBudgetPolicy(settings));
     }
 
     /**
      * @param settings local message limits and wire classification
      * @param keyType expected local key class, checked before reserving space or invoking user code
+     * @param budgetPolicy selects the outbound pool for each concurrent write
      */
-    public IpcFrameEncoder(IpcSettings settings, Class<?> keyType) {
+    public IpcFrameEncoder(IpcSettings settings, Class<?> keyType, IpcBudgetPolicy budgetPolicy) {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.keyType = Objects.requireNonNull(keyType, "keyType");
-        normal = new IpcBudget(settings.maxPending, settings.maxQueuedBytes);
-        priority = new IpcBudget(settings.maxPending, settings.segmentBytes);
+        this.budgetPolicy = Objects.requireNonNull(budgetPolicy, "budgetPolicy");
     }
 
     @Override
@@ -64,15 +65,18 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame<?
     public void write(IpcChannelHandlerContext ctx, OutboundFrame<?> message) throws Exception {
         keyType.cast(message.orderingKey);
         TrafficClass trafficClass = settings.trafficClass(message.type);
-        boolean urgent = trafficClass == TrafficClass.PRIORITY;
-        int limit = urgent ? settings.segmentBytes : settings.maxMessageBytes;
+        int limit =
+                trafficClass == TrafficClass.PRIORITY
+                        ? settings.segmentBytes
+                        : settings.maxMessageBytes;
         IpcPayload transferred =
                 message.payload instanceof IpcPayload ? (IpcPayload) message.payload : null;
         // The peer sees the logical length, but the writer retains the complete arrays.
         if (transferred != null && transferred.length() > limit) {
             throw new IOException("IPC payload too large");
         }
-        IpcBudget budget = urgent ? priority : normal;
+        IpcBudget budget =
+                Objects.requireNonNull(budgetPolicy.outboundBudget(message.type), "outboundBudget");
         IpcBudget.Reservation reservation =
                 transferred == null
                         ? budget.acquire()

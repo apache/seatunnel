@@ -27,15 +27,16 @@ import java.util.function.IntPredicate;
  * must agree on segment size and priority types or the reader closes the channel before delivering
  * a frame. Message limits and outbound budgets can differ between peers.
  *
- * <p>Each traffic class has its own frame slots and byte budget. A reservation lasts from encoding
- * until the writer flushes or discards the frame. These limits bound local outbound buffers, not
- * data retained by an application after delivery.
+ * <p>With the default budget policy each traffic class has its own slots and bytes. Custom pools
+ * replace these local quotas without changing wire limits. A reservation lasts from encoding until
+ * the writer flushes or discards the frame. These limits bound local outbound buffers, not data
+ * retained by an application after delivery.
  */
 public final class IpcSettings {
     /**
      * Payload bytes per segment (default 64 KiB). A normal frame can be interrupted by a priority
      * frame after each non-final segment. Smaller segments provide more opportunities to interrupt
-     * a long transfer. This value also caps each priority payload and the total priority buffer
+     * a long transfer. This value also caps each priority payload and the default priority byte
      * budget. Both peers must use the same positive value.
      */
     public final int segmentBytes;
@@ -136,7 +137,7 @@ public final class IpcSettings {
 
         /**
          * Sets the segment size (default 64 KiB). This controls priority insertion points and the
-         * priority byte budget. Both peers must expect a marker at the same offset.
+         * default priority byte budget. Both peers must expect a marker at the same offset.
          *
          * @param segmentBytes bytes per segment and maximum size of a priority payload
          * @return this builder
@@ -173,7 +174,7 @@ public final class IpcSettings {
         /**
          * Sets the normal outbound buffer budget. If omitted, the budget follows the message limit
          * at build time. A slice may fit the message limit but retain more than the budget allows.
-         * Priority traffic always has a separate one-segment allowance.
+         * The default policy gives priority traffic a separate one-segment allowance.
          *
          * @param maxQueuedBytes capacity for at least one maximum-sized normal payload
          * @return this builder
@@ -184,10 +185,10 @@ public final class IpcSettings {
         }
 
         /**
-         * Selects the single-segment types that can interrupt a normal transfer and use reserved
-         * slots and bytes. By default all types are normal. Each build evaluates the predicate once
-         * for every unsigned type byte. Peers compare the resulting classifications before
-         * delivery, so even a difference for an unused type fails the connection.
+         * Selects the single-segment types that can interrupt a normal transfer and, by default,
+         * use reserved slots and bytes. By default all types are normal. Each build evaluates the
+         * predicate once for every unsigned type byte. Peers compare the resulting classifications
+         * before delivery, so even a difference for an unused type fails the connection.
          *
          * @param priorityTypes predicate over wire types from 0 through 255
          * @return this builder

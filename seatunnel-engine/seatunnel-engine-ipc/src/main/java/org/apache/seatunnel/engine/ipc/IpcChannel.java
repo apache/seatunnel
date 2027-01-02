@@ -21,7 +21,9 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelInitializer;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
+import org.apache.seatunnel.engine.ipc.flow.DefaultIpcBudgetPolicy;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
+import org.apache.seatunnel.engine.ipc.flow.IpcBudgetPolicy;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 import org.apache.seatunnel.engine.ipc.transport.DefaultIpcWriteScheduler;
@@ -71,17 +73,26 @@ public final class IpcChannel implements AutoCloseable {
             OutputStream output,
             IpcSettings settings,
             Consumer<Throwable> disconnected) {
-        this(input, output, settings, new DefaultIpcWriteScheduler(), disconnected);
+        this(
+                input,
+                output,
+                settings,
+                new DefaultIpcWriteScheduler(),
+                new DefaultIpcBudgetPolicy(settings),
+                disconnected);
     }
 
     /**
-     * Create a channel with a connection-local scheduling policy. Both directions use the same wire
-     * profile. A scheduling key is never sent to the peer.
+     * Create a channel with local scheduling and admission policies. Each policy can be customized
+     * independently by passing {@link DefaultIpcWriteScheduler} or {@link DefaultIpcBudgetPolicy}
+     * for the other. Both directions share one wire profile. Scheduling keys and budget selections
+     * stay local to this endpoint.
      *
      * @param input bytes from the peer
      * @param output bytes to the peer
      * @param settings immutable framing and buffer limits
      * @param scheduler fresh scheduler owned exclusively by this channel
+     * @param budgetPolicy thread-safe pool selector replacing the default admission limits
      * @param disconnected called once before stream closure to unblock pending I/O
      * @param <K> type of the optional outbound ordering key
      */
@@ -90,12 +101,13 @@ public final class IpcChannel implements AutoCloseable {
             OutputStream output,
             IpcSettings settings,
             IpcWriteScheduler<K> scheduler,
+            IpcBudgetPolicy budgetPolicy,
             Consumer<Throwable> disconnected) {
         this.disconnected = Objects.requireNonNull(disconnected, "disconnected");
         IpcFramingProfile profile =
                 new IpcFramingProfile(Objects.requireNonNull(settings, "settings"));
         transport = new IpcTransport(input, output, profile, scheduler);
-        encoder = new IpcFrameEncoder(settings, transport.orderingKeyType());
+        encoder = new IpcFrameEncoder(settings, transport.orderingKeyType(), budgetPolicy);
         decoder = new IpcFrameDecoder(profile, settings.maxMessageBytes);
     }
 

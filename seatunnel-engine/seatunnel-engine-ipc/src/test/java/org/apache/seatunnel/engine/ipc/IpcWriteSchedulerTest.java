@@ -22,6 +22,8 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.codec.EncodedFrame;
+import org.apache.seatunnel.engine.ipc.flow.DefaultIpcBudgetPolicy;
+import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
@@ -56,6 +58,7 @@ import static org.apache.seatunnel.engine.ipc.IpcTestSupport.writerPipeline;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -73,6 +76,7 @@ class IpcWriteSchedulerTest {
                                 new PipedOutputStream(input),
                                 SETTINGS,
                                 new KeyScheduler(),
+                                new DefaultIpcBudgetPolicy(SETTINGS),
                                 cause -> {})) {
             byte[] body = new byte[SEGMENT * 3];
             OutboundFrame.PayloadWriter payload =
@@ -107,6 +111,7 @@ class IpcWriteSchedulerTest {
                                 new PipedOutputStream(input),
                                 SETTINGS,
                                 new KeyScheduler(),
+                                new DefaultIpcBudgetPolicy(SETTINGS),
                                 received::completeExceptionally)) {
             channel.start(
                     pipeline ->
@@ -156,6 +161,74 @@ class IpcWriteSchedulerTest {
                 pipeline.write(empty);
             } finally {
                 transport.close(new IOException("test complete"));
+            }
+        }
+    }
+
+    @Test
+    void failedOfferAndFailedPollReturnAllCustomPoolReservations() throws Exception {
+        IpcBudget pool = new IpcBudget(2, 64);
+        IllegalStateException rejected = new IllegalStateException("offer failed");
+        IllegalStateException failed = new IllegalStateException("poll failed");
+        CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
+        KeyScheduler scheduler =
+                new KeyScheduler() {
+                    @Override
+                    public void offer(EncodedFrame<String> frame) {
+                        if (frame.header().id == 1) {
+                            throw rejected;
+                        }
+                        super.offer(frame);
+                    }
+
+                    @Override
+                    public EncodedFrame<String> poll() {
+                        throw failed;
+                    }
+                };
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                IpcChannel channel =
+                        new IpcChannel(
+                                input,
+                                new ByteArrayOutputStream(),
+                                SETTINGS,
+                                scheduler,
+                                type -> pool,
+                                disconnected::complete)) {
+            IpcPayload body = IpcPayload.takeOwnership(new byte[32]);
+            channel.start(
+                    pipeline ->
+                            pipeline.addLast(
+                                    new IpcChannelHandler() {
+                                        @Override
+                                        public void channelActive(IpcChannelHandlerContext ctx) {
+                                            assertSame(
+                                                    rejected,
+                                                    assertThrows(
+                                                            IllegalStateException.class,
+                                                            () ->
+                                                                    ctx.write(
+                                                                            new OutboundFrame<>(
+                                                                                    1, NORMAL,
+                                                                                    body))));
+                                            assertDoesNotThrow(
+                                                    () ->
+                                                            ctx.write(
+                                                                    new OutboundFrame<>(
+                                                                            2, NORMAL, body)));
+                                            assertDoesNotThrow(
+                                                    () ->
+                                                            ctx.write(
+                                                                    new OutboundFrame<>(
+                                                                            3, NORMAL, body)));
+                                        }
+                                    }));
+            assertSame(failed, disconnected.get(5, TimeUnit.SECONDS));
+            // Drain must return both slots and every retained byte before owner notification.
+            try (IpcBudget.Reservation first = pool.acquire(64);
+                    IpcBudget.Reservation second = pool.acquire()) {
+                assertThrows(java.util.concurrent.RejectedExecutionException.class, pool::acquire);
             }
         }
     }
