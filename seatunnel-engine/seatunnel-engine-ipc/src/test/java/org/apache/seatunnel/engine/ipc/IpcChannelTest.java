@@ -110,6 +110,19 @@ class IpcChannelTest extends AbstractIpcChannelTest {
         assertThrows(NullPointerException.class, () -> IpcSettings.builder().priorityTypes(null));
     }
 
+    @Test
+    void defaultChannelBuilderTransfersItsStreamsOnlyOnce() throws Exception {
+        PipedInputStream input = new PipedInputStream();
+        IpcChannel.Builder builder = IpcChannel.builder(input, new PipedOutputStream(input));
+        CompletableFuture<Long> received = new CompletableFuture<>();
+        try (IpcChannel channel = builder.build()) {
+            assertThrows(IllegalStateException.class, builder::build);
+            channel.start(onFrame((ctx, frame) -> received.complete(frame.header.id)));
+            channel.write(emptyFrame(7, NORMAL));
+            assertEquals(7L, await(received));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 15, 16, 17, 32, 63, 64})
     void frameEndsAtItsLastByteEvenOnASegmentBoundary(int size) throws Exception {

@@ -49,7 +49,7 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame<?>> {
      * @param profile framing rules that the writer sends once before the first frame
      */
     public IpcTransport(InputStream input, OutputStream output, IpcFramingProfile profile) {
-        this(input, output, profile, new DefaultIpcWriteScheduler());
+        this(input, output, profile, Object.class, new DefaultIpcWriteScheduler());
     }
 
     /**
@@ -58,6 +58,7 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame<?>> {
      * @param input stream owned by the reader
      * @param output stream owned by the writer
      * @param profile wire rules, independent of the local scheduling policy
+     * @param keyType runtime key type shared with the encoder
      * @param scheduler empty, exclusively owned queue for this connection
      * @param <K> local key type accepted by the scheduler
      */
@@ -65,15 +66,13 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame<?>> {
             InputStream input,
             OutputStream output,
             IpcFramingProfile profile,
+            Class<K> keyType,
             IpcWriteScheduler<K> scheduler) {
         this.input = new DataInputStream(Objects.requireNonNull(input, "input"));
         this.output = Objects.requireNonNull(output, "output");
-        writer = new IpcWriter<>(output, Objects.requireNonNull(profile, "profile"), scheduler);
-    }
-
-    /** @return the local key type to validate before allocating encoder buffers */
-    public Class<?> orderingKeyType() {
-        return writer.orderingKeyType();
+        writer =
+                new IpcWriter<>(
+                        output, Objects.requireNonNull(profile, "profile"), keyType, scheduler);
     }
 
     @Override

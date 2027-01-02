@@ -42,11 +42,6 @@ import java.util.function.Consumer;
 public interface IpcWriteScheduler<K> {
 
     /**
-     * @return the stable runtime type used to check non-null keys before invoking the serializer
-     */
-    Class<K> orderingKeyType();
-
-    /**
      * Enqueue exactly once. A failure rejects the submission and the encoder returns its budget. If
      * throwing, leave the queue unchanged.
      *

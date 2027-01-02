@@ -55,21 +55,15 @@ abstract class AbstractIpcChannelTest extends AbstractIpcTest {
     }
 
     static IpcChannel loopback(Consumer<Throwable> disconnected) throws IOException {
-        PipedInputStream input = new PipedInputStream();
-        return new IpcChannel(input, new PipedOutputStream(input), SETTINGS, disconnected);
+        return loopbackBuilder().disconnected(disconnected).build();
     }
 
-    static IpcChannel loopback(
-            IpcWriteScheduler<?> scheduler,
-            IpcBudgetPolicy policy,
-            Consumer<Throwable> disconnected)
-            throws IOException {
+    static IpcChannel.Builder loopbackBuilder() throws IOException {
         PipedInputStream input = new PipedInputStream();
-        return new IpcChannel(
-                input, new PipedOutputStream(input), SETTINGS, scheduler, policy, disconnected);
+        return IpcChannel.builder(input, new PipedOutputStream(input)).settings(SETTINGS);
     }
 
-    // A connected pipe with no writes keeps the reader blocked until the transport stops it.
+    /** A connected pipe with no writes keeps the reader blocked until the transport stops it. */
     static PipedInputStream idleInput() throws IOException {
         return new PipedInputStream(new PipedOutputStream());
     }
@@ -86,9 +80,12 @@ abstract class AbstractIpcChannelTest extends AbstractIpcTest {
                 new DefaultIpcBudgetPolicy(SETTINGS)
                         .withInbound(type -> Optional.ofNullable(pools.apply(type)));
         OutputStream sink = OutputStream.nullOutputStream();
-        DefaultIpcWriteScheduler scheduler = new DefaultIpcWriteScheduler();
         try (IpcChannel channel =
-                new IpcChannel(input, sink, SETTINGS, scheduler, policy, closed::complete)) {
+                IpcChannel.builder(input, sink)
+                        .settings(SETTINGS)
+                        .budgetPolicy(policy)
+                        .disconnected(closed::complete)
+                        .build()) {
             channel.start(onFrame(handler));
             return await(closed);
         }
@@ -146,14 +143,21 @@ abstract class AbstractIpcChannelTest extends AbstractIpcTest {
         private final IpcTransport transport;
 
         WriterFixture(OutputStream output) throws IOException {
-            this(output, new IpcFramingProfile(SETTINGS), new DefaultIpcWriteScheduler());
+            this(
+                    output,
+                    new IpcFramingProfile(SETTINGS),
+                    Object.class,
+                    new DefaultIpcWriteScheduler());
         }
 
-        WriterFixture(
-                OutputStream output, IpcFramingProfile profile, IpcWriteScheduler<?> scheduler)
+        <K> WriterFixture(
+                OutputStream output,
+                IpcFramingProfile profile,
+                Class<K> keyType,
+                IpcWriteScheduler<K> scheduler)
                 throws IOException {
             this.profile = profile;
-            transport = new IpcTransport(idleInput(), output, profile, scheduler);
+            transport = new IpcTransport(idleInput(), output, profile, keyType, scheduler);
             IpcFrameDecoder decoder = new IpcFrameDecoder(profile, SETTINGS.maxMessageBytes);
             IpcFrameEncoder encoder = new IpcFrameEncoder(SETTINGS);
             pipeline =

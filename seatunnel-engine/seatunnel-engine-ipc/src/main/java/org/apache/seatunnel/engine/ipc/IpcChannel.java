@@ -74,43 +74,132 @@ public final class IpcChannel implements AutoCloseable {
             IpcSettings settings,
             Consumer<Throwable> disconnected) {
         this(
-                input,
-                output,
-                settings,
-                new DefaultIpcWriteScheduler(),
-                new DefaultIpcBudgetPolicy(settings),
-                disconnected);
+                builder(input, output).settings(settings).disconnected(disconnected),
+                Scheduling.defaults());
     }
 
     /**
-     * Create a channel with local scheduling and admission policies. Each policy can be customized
-     * independently by passing {@link DefaultIpcWriteScheduler} or {@link DefaultIpcBudgetPolicy}
-     * for the other. Both directions share one wire profile. Scheduling keys and budget selections
-     * stay local to this endpoint. An optional inbound pool must cover reassembly and any async
-     * ownership transfers. Exhausting it fails the connection before the payload is read.
+     * Configure either or both local policies for one established connection. Keys and budget
+     * selections are local to this endpoint. The two directions share one framing profile.
      *
      * @param input bytes from the peer
      * @param output bytes to the peer
-     * @param settings immutable framing and buffer limits
-     * @param scheduler fresh scheduler owned exclusively by this channel
-     * @param budgetPolicy thread-safe pool selector replacing the default admission limits
-     * @param disconnected called once before stream closure to unblock pending I/O
-     * @param <K> type of the optional outbound ordering key
+     * @return a single-use builder that transfers stream ownership on build
      */
-    public <K> IpcChannel(
-            InputStream input,
-            OutputStream output,
-            IpcSettings settings,
-            IpcWriteScheduler<K> scheduler,
-            IpcBudgetPolicy budgetPolicy,
-            Consumer<Throwable> disconnected) {
-        this.disconnected = Objects.requireNonNull(disconnected, "disconnected");
-        IpcFramingProfile profile =
-                new IpcFramingProfile(Objects.requireNonNull(settings, "settings"));
-        transport = new IpcTransport(input, output, profile, scheduler);
-        encoder = new IpcFrameEncoder(settings, transport.orderingKeyType(), budgetPolicy);
-        decoder =
-                new IpcFrameDecoder(profile, settings.maxMessageBytes, budgetPolicy::inboundBudget);
+    public static Builder builder(InputStream input, OutputStream output) {
+        return new Builder(input, output);
+    }
+
+    private <K> IpcChannel(Builder builder, Scheduling<K> scheduling) {
+        disconnected = builder.disconnected;
+        IpcSettings settings = builder.settings;
+        if (settings == null) {
+            settings = IpcSettings.builder().build();
+        }
+        IpcBudgetPolicy policy = builder.budgetPolicy;
+        if (policy == null) {
+            policy = new DefaultIpcBudgetPolicy(settings);
+        }
+        IpcFramingProfile profile = new IpcFramingProfile(settings);
+        transport =
+                new IpcTransport(
+                        builder.input,
+                        builder.output,
+                        profile,
+                        scheduling.keyType,
+                        scheduling.scheduler);
+        encoder = new IpcFrameEncoder(settings, scheduling.keyType, policy);
+        decoder = new IpcFrameDecoder(profile, settings.maxMessageBytes, policy::inboundBudget);
+    }
+
+    /** Keep the type token paired with its queue through builder configuration and assembly. */
+    private static final class Scheduling<K> {
+        private final Class<K> keyType;
+        private final IpcWriteScheduler<K> scheduler;
+
+        private Scheduling(Class<K> keyType, IpcWriteScheduler<K> scheduler) {
+            this.keyType = Objects.requireNonNull(keyType, "keyType");
+            this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
+        }
+
+        private static Scheduling<Object> defaults() {
+            return new Scheduling<>(Object.class, new DefaultIpcWriteScheduler());
+        }
+    }
+
+    /** Configure a single stream pair on one thread. Each omitted option uses its own default. */
+    public static final class Builder {
+        private final InputStream input;
+        private final OutputStream output;
+        private IpcSettings settings;
+        private Scheduling<?> scheduling;
+        private IpcBudgetPolicy budgetPolicy;
+        private Consumer<Throwable> disconnected = cause -> {};
+        private boolean built;
+
+        private Builder(InputStream input, OutputStream output) {
+            this.input = Objects.requireNonNull(input, "input");
+            this.output = Objects.requireNonNull(output, "output");
+        }
+
+        /**
+         * @param settings immutable limits and classification, otherwise the settings defaults
+         * @return this builder
+         */
+        public Builder settings(IpcSettings settings) {
+            this.settings = Objects.requireNonNull(settings, "settings");
+            return this;
+        }
+
+        /**
+         * Replace the default alternating queues. Non-null keys are checked before admission and
+         * serialization. Frames without a key are accepted by every key type.
+         *
+         * @param keyType runtime type of a local ordering key
+         * @param scheduler fresh, empty scheduler owned exclusively by this channel
+         * @param <K> key type consumed by the scheduler
+         * @return this builder
+         */
+        public <K> Builder scheduler(Class<K> keyType, IpcWriteScheduler<K> scheduler) {
+            scheduling = new Scheduling<>(keyType, scheduler);
+            return this;
+        }
+
+        /**
+         * @param budgetPolicy thread-safe selector replacing the pools derived from the final
+         *     settings. An optional inbound pool must cover reassembly and retained payloads.
+         * @return this builder
+         */
+        public Builder budgetPolicy(IpcBudgetPolicy budgetPolicy) {
+            this.budgetPolicy = Objects.requireNonNull(budgetPolicy, "budgetPolicy");
+            return this;
+        }
+
+        /**
+         * @param disconnected notified once before stream closure. Supply this callback when the
+         *     owner must unblock a stalled peer. The default takes no action.
+         * @return this builder
+         */
+        public Builder disconnected(Consumer<Throwable> disconnected) {
+            this.disconnected = Objects.requireNonNull(disconnected, "disconnected");
+            return this;
+        }
+
+        /**
+         * @return a channel owning these streams, ready for {@link IpcChannel#start}
+         * @throws IllegalStateException if this builder already handed off its streams
+         */
+        public IpcChannel build() {
+            if (built) {
+                throw new IllegalStateException("IPC streams already assigned to a channel");
+            }
+            if (scheduling == null) {
+                scheduling = Scheduling.defaults();
+            }
+            IpcChannel channel = new IpcChannel(this, scheduling);
+            built = true;
+            return channel;
+        }
     }
 
     /**

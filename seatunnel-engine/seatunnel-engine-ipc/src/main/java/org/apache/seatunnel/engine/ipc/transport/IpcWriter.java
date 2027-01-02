@@ -42,19 +42,21 @@ final class IpcWriter<K> implements AutoCloseable {
     private boolean profileWritten;
     private boolean closed;
 
-    IpcWriter(OutputStream output, IpcFramingProfile profile, IpcWriteScheduler<K> scheduler) {
+    IpcWriter(
+            OutputStream output,
+            IpcFramingProfile profile,
+            Class<K> keyType,
+            IpcWriteScheduler<K> scheduler) {
         this.output = new DataOutputStream(output);
         this.profile = profile;
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
-        keyType = Objects.requireNonNull(scheduler.orderingKeyType(), "orderingKeyType");
+        this.keyType = Objects.requireNonNull(keyType, "keyType");
     }
 
-    Class<K> orderingKeyType() {
-        return keyType;
-    }
-
-    // The pipeline dispatches on the erased frame class. Check the only K field before narrowing
-    // this immutable frame, even when a manually assembled pipeline bypassed the encoder.
+    /**
+     * The pipeline matches the erased frame class. Check the sole key field before narrowing this
+     * immutable frame even if a manually assembled pipeline bypassed the encoder.
+     */
     @SuppressWarnings("unchecked")
     synchronized void enqueue(EncodedFrame<?> frame) throws IOException {
         if (closed) {
@@ -65,7 +67,7 @@ final class IpcWriter<K> implements AutoCloseable {
         notifyAll();
     }
 
-    // Only the writer recovers the encoded bytes. Schedulers return the exact instance we offered.
+    /** Schedulers return the original instance. Only the writer accesses its encoded bytes. */
     private static <K> EncodedFrame<K> encoded(SchedulableFrame<K> frame) {
         return (EncodedFrame<K>) frame;
     }

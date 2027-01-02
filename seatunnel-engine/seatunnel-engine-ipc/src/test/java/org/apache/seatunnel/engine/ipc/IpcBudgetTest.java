@@ -28,7 +28,6 @@ import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
-import org.apache.seatunnel.engine.ipc.transport.DefaultIpcWriteScheduler;
 import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 
 import org.junit.jupiter.api.Test;
@@ -102,10 +101,10 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
         OutboundFrame.PayloadWriter payload =
                 transfer ? IpcPayload.takeOwnership(body) : out -> out.write(body);
         try (IpcChannel channel =
-                        loopback(
-                                new DefaultIpcWriteScheduler(),
-                                policy,
-                                received::completeExceptionally);
+                        loopbackBuilder()
+                                .budgetPolicy(policy)
+                                .disconnected(received::completeExceptionally)
+                                .build();
                 IpcBudget.Reservation occupied = busy.acquire()) {
             channel.start(onFrame((ctx, frame) -> received.complete(frame.payload.readAllBytes())));
             assertWriteRejected(channel, Reason.SLOTS_EXHAUSTED, emptyFrame(1, NORMAL));
@@ -120,8 +119,7 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
     void customPolicyChargesBackingArraysAndRollsBackPartialEncoding() throws Exception {
         IpcBudget pool = new IpcBudget(1, SEGMENT);
         IpcPayload slice = IpcPayload.takeOwnership(new byte[2 * SEGMENT]).slice(0, SEGMENT);
-        try (IpcChannel channel =
-                loopback(new DefaultIpcWriteScheduler(), type -> pool, cause -> {})) {
+        try (IpcChannel channel = loopbackBuilder().budgetPolicy(type -> pool).build()) {
             channel.start(pipeline -> {});
             assertWriteRejected(channel, Reason.RESERVATION_TOO_LARGE, normalFrame(1, slice));
             assertWriteRejected(

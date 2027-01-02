@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.ipc.transport;
 
 import org.apache.seatunnel.engine.ipc.codec.SchedulableFrame;
+import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 
 import java.util.ArrayDeque;
 import java.util.function.Consumer;
@@ -30,25 +31,28 @@ import java.util.function.Consumer;
 public final class DefaultIpcWriteScheduler implements IpcWriteScheduler<Object> {
     private final ArrayDeque<SchedulableFrame<Object>> normal = new ArrayDeque<>();
     private final ArrayDeque<SchedulableFrame<Object>> priority = new ArrayDeque<>();
-    private boolean lastWasPriority;
-
-    @Override
-    public Class<Object> orderingKeyType() {
-        return Object.class;
-    }
+    private TrafficClass preferred = TrafficClass.PRIORITY;
 
     @Override
     public void offer(SchedulableFrame<Object> frame) {
-        (frame.isPriority() ? priority : normal).addLast(frame);
+        if (frame.isPriority()) {
+            priority.addLast(frame);
+        } else {
+            normal.addLast(frame);
+        }
     }
 
     @Override
     public SchedulableFrame<Object> poll() {
-        if (normal.isEmpty() && priority.isEmpty()) {
-            return null;
+        if (!priority.isEmpty() && (preferred == TrafficClass.PRIORITY || normal.isEmpty())) {
+            preferred = TrafficClass.NORMAL;
+            return priority.removeFirst();
         }
-        lastWasPriority = !priority.isEmpty() && (!lastWasPriority || normal.isEmpty());
-        return lastWasPriority ? priority.removeFirst() : normal.removeFirst();
+        if (!normal.isEmpty()) {
+            preferred = TrafficClass.PRIORITY;
+            return normal.removeFirst();
+        }
+        return null;
     }
 
     @Override

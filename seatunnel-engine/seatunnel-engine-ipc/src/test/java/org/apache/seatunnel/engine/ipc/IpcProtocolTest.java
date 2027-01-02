@@ -133,7 +133,7 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
                                 .build());
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (WriterFixture writer =
-                new WriterFixture(bytes, profile, new DefaultIpcWriteScheduler())) {
+                new WriterFixture(bytes, profile, Object.class, new DefaultIpcWriteScheduler())) {
             byte[] page = new byte[SEGMENT];
             writer.pipeline.write(
                     priority
