@@ -88,14 +88,14 @@ the same key. Order starts at enqueue, after concurrent encoding.
   With an inbound pool, for async work call `frame.takeOwnership()` during dispatch and close the returned handle
   on completion, rejection or discard. Include outstanding handles when sizing the pool.
 
-## Version 2 framing and upgrades
+## Version 1 framing
 
-Upgrade both endpoints together. There is no negotiation with older peers. A prefix mismatch closes
-the channel before delivery. Message limits and budgets are local.
+The connection prefix and frame headers both use version 1. An unsupported version or a mismatched
+prefix closes the channel before delivery. Message limits and budgets are local.
 
 | Part | Layout in network byte order |
 | --- | --- |
-| 44-byte prefix once per direction, before the first frame | `0x53544602` (4 bytes), segment size (4), insertion limit (4), priority bitmap (32). Type `t` uses bit `t % 8` of byte `t / 8`, low bit first. |
+| 44-byte prefix once per direction, before the first frame | `0x53544601` (4 bytes), segment size (4), insertion limit (4), priority bitmap (32). Type `t` uses bit `t % 8` of byte `t / 8`, low bit first. |
 | 18-byte frame header | `STIP` (4 bytes), version 1 (1), unsigned type (1), positive ID (8), logical payload length (4). |
 | After each non-final segment | Zero to `maxInterleavedFrames` insertions, each a byte `1` and a complete single-segment frame, then exactly one byte `0`. No marker follows the final segment. |
 

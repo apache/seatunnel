@@ -159,7 +159,7 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
     }
 
     @Test
-    void framingProfileHasStableBitOrderAndRejectsOldOrTruncatedStreams() throws IOException {
+    void versionOneProfileHasStableBitOrderAndRejectsInvalidPrefixes() throws IOException {
         IpcFramingProfile profile =
                 new IpcFramingProfile(
                         IpcSettings.builder()
@@ -168,7 +168,7 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         profile.writeTo(new DataOutputStream(bytes));
         byte[] expected =
-                ByteBuffer.allocate(44).putInt(0x53544602).putInt(65536).putInt(1).array();
+                ByteBuffer.allocate(44).putInt(0x53544601).putInt(65536).putInt(1).array();
         expected[12] = 1;
         expected[14] = 2;
         expected[43] = (byte) 128;
@@ -176,12 +176,12 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
         DataInputStream truncated =
                 new DataInputStream(new ByteArrayInputStream(expected, 0, expected.length - 1));
         assertThrows(EOFException.class, () -> profile.verify(truncated));
-        // Reject both the header-only stream and version 1 without waiting for further bytes.
-        for (int marker : new int[] {0x53544950, 0x53544601}) {
+        // Reject a bare STIP header or an unsupported STF version after the first four bytes.
+        for (int marker : new int[] {0x53544950, 0x53544600, 0x53544602}) {
             byte[] prefix = ByteBuffer.allocate(4).putInt(marker).array();
-            DataInputStream old = new DataInputStream(new ByteArrayInputStream(prefix));
-            IOException legacy = assertThrows(IOException.class, () -> profile.verify(old));
-            assertFalse(legacy instanceof EOFException);
+            DataInputStream input = new DataInputStream(new ByteArrayInputStream(prefix));
+            IOException failure = assertThrows(IOException.class, () -> profile.verify(input));
+            assertFalse(failure instanceof EOFException);
         }
     }
 

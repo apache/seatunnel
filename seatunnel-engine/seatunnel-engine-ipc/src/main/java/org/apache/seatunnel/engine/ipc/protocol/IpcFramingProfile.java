@@ -32,16 +32,16 @@ import java.util.Objects;
  * insertion limit are big-endian integers followed by a 32-byte priority bitmap. Type t occupies
  * bit (t % 8) of byte (t / 8), least significant bit first. Queue and message limits remain local.
  *
- * <p>Version 2 ends every non-final segment with zero or more complete single-segment frames, each
+ * <p>Version 1 ends every non-final segment with zero or more complete single-segment frames, each
  * introduced by {@link IpcFrameHeader#INTERLEAVED_FRAME}, then exactly one {@link
  * IpcFrameHeader#CONTINUE_PAYLOAD}. A final segment has no marker.
  *
- * <p>The marker differs from the STIP frame magic so a peer using the old header-only stream fails
- * on the first four bytes. Both endpoints must upgrade together. Neither waits for a reply before
+ * <p>The STF marker includes the same version byte as the STIP frame header. A missing prefix or
+ * unsupported version fails on the first four bytes. Neither endpoint waits for a reply before
  * sending, so a unidirectional channel also works.
  */
 public final class IpcFramingProfile {
-    private static final int MARKER = 0x53544602; // STF, version 2
+    private static final int MARKER = 0x53544600 | IpcFrameHeader.VERSION; // STF + version
     private static final int TYPE_BYTES = 256 / Byte.SIZE;
 
     private final byte[] priorityTypes = new byte[TYPE_BYTES];

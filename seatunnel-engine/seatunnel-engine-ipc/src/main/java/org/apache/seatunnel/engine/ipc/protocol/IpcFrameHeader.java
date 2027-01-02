@@ -28,7 +28,9 @@ import java.nio.ByteBuffer;
  */
 public final class IpcFrameHeader {
     private static final int MAGIC = 0x53544950; // STIP
-    private static final int VERSION = 1;
+    /** Wire version shared by the connection prefix and every frame header. */
+    static final int VERSION = 1;
+
     private static final int TYPE_OFFSET = Integer.BYTES + Byte.BYTES;
     private static final int HEADER_BYTES = TYPE_OFFSET + Byte.BYTES + Long.BYTES + Integer.BYTES;
 
