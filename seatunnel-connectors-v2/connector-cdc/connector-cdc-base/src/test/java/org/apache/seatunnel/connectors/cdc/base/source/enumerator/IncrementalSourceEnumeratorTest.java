@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
+import org.apache.seatunnel.shade.org.apache.commons.lang3.SerializationUtils;
+
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.source.Boundedness;
@@ -56,9 +58,12 @@ import io.debezium.relational.TableId;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -458,6 +463,146 @@ public class IncrementalSourceEnumeratorTest {
             executor.shutdownNow();
             Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void shouldCapIncrementalSplitsByReaderParallelismAndRegroupAcrossConsecutiveRestores()
+            throws Exception {
+        TableId tableA = TableId.parse("db1.table_a");
+        TableId tableB = TableId.parse("db1.table_b");
+        Set<TableId> bothTables = new LinkedHashSet<>(Arrays.asList(tableA, tableB));
+        Offset stopOffset = new TestOffset(Long.MAX_VALUE);
+        SourceConfig sourceConfig = mock(SourceConfig.class);
+        when(sourceConfig.isExactlyOnce()).thenReturn(true);
+        TestOffsetFactory offsetFactory = new TestOffsetFactory();
+
+        // Restore 1: table A was already in incremental phase; table B is newly added and has two
+        // snapshot splits. Reader parallelism is 1 while incremental.parallelism is configured to
+        // 2.
+        SnapshotSplit bSplit0 =
+                new SnapshotSplit(
+                        "table_b:0",
+                        tableB,
+                        null,
+                        null,
+                        null,
+                        new TestOffset(100L),
+                        new TestOffset(120L));
+        SnapshotSplit bSplit1 =
+                new SnapshotSplit(
+                        "table_b:1",
+                        tableB,
+                        null,
+                        null,
+                        null,
+                        new TestOffset(95L),
+                        new TestOffset(108L));
+        HybridPendingSplitsState checkpoint1 =
+                new HybridPendingSplitsState(
+                        new SnapshotPhaseState(
+                                Collections.singletonList(tableA),
+                                new ArrayList<>(Arrays.asList(bSplit0, bSplit1)),
+                                new HashMap<>(),
+                                new HashMap<>(),
+                                false,
+                                Collections.emptyList(),
+                                false,
+                                true),
+                        new IncrementalPhaseState(
+                                new TestOffset(10L),
+                                stopOffset,
+                                true,
+                                Collections.emptyList(),
+                                Collections.singleton(tableA),
+                                1));
+
+        SplitAssigner.Context<SourceConfig> restore1Context =
+                new SplitAssigner.Context<>(
+                        sourceConfig, bothTables, new HashMap<>(), new HashMap<>());
+        HybridSplitAssigner<SourceConfig> restore1Assigner =
+                new HybridSplitAssigner<>(
+                        restore1Context, 1, 2, checkpoint1, testDialect(), offsetFactory);
+        TestingEnumeratorContext enumCtx1 = new TestingEnumeratorContext();
+        IncrementalSourceEnumerator enum1 =
+                new IncrementalSourceEnumerator(enumCtx1, restore1Assigner);
+        enum1.open();
+        enum1.addSplitsBack(
+                Collections.singletonList(
+                        new IncrementalSplit(
+                                "incremental-split-0",
+                                Collections.singletonList(tableA),
+                                new TestOffset(80L),
+                                stopOffset,
+                                Collections.emptyList())),
+                0);
+        enum1.run();
+
+        // Single reader processes B:0 and reports its watermark; checkpoint C2 runs before B:1
+        // completes.
+        enum1.handleSplitRequest(0);
+        Assertions.assertEquals(1, enumCtx1.assignedSplits.size());
+        Assertions.assertEquals(bSplit0.splitId(), enumCtx1.assignedSplits.get(0).splitId());
+        CompletedSnapshotSplitsReportEvent report0 = new CompletedSnapshotSplitsReportEvent();
+        report0.setCompletedSnapshotSplitWatermarks(
+                Collections.singletonList(
+                        new SnapshotSplitWatermark(
+                                bSplit0.splitId(), new TestOffset(100L), new TestOffset(120L))));
+        enum1.handleSourceEvent(0, report0);
+        enum1.handleSplitRequest(0);
+        Assertions.assertEquals(bSplit1.splitId(), enumCtx1.assignedSplits.get(0).splitId());
+
+        HybridPendingSplitsState checkpoint2 =
+                SerializationUtils.roundtrip((HybridPendingSplitsState) enum1.snapshotState(2L));
+        Assertions.assertEquals(
+                1, checkpoint2.getIncrementalPhaseState().getRemainingSplits().size());
+        Assertions.assertEquals(
+                Collections.singleton(tableA),
+                checkpoint2.getIncrementalPhaseState().getAssignedTables());
+        enum1.close();
+
+        // Restore 2 from C2: reader returns unfinished B:1, re-reads it, reports B:1 watermark,
+        // and issues a single split request for the incremental phase.
+        SnapshotPhaseState snapState2 = checkpoint2.getSnapshotPhaseState();
+        SplitAssigner.Context<SourceConfig> restore2Context =
+                new SplitAssigner.Context<>(
+                        sourceConfig,
+                        bothTables,
+                        snapState2.getAssignedSplits(),
+                        snapState2.getSplitCompletedOffsets());
+        HybridSplitAssigner<SourceConfig> restore2Assigner =
+                new HybridSplitAssigner<>(
+                        restore2Context, 1, 2, checkpoint2, testDialect(), offsetFactory);
+        TestingEnumeratorContext enumCtx2 = new TestingEnumeratorContext();
+        IncrementalSourceEnumerator enum2 =
+                new IncrementalSourceEnumerator(enumCtx2, restore2Assigner);
+        enum2.open();
+        SnapshotSplit unfinishedB1 = new SnapshotSplit("table_b:1", tableB, null, null, null);
+        enum2.addSplitsBack(Collections.singletonList(unfinishedB1), 0);
+        enum2.run();
+
+        enum2.handleSplitRequest(0);
+        Assertions.assertEquals(bSplit1.splitId(), enumCtx2.assignedSplits.get(0).splitId());
+        CompletedSnapshotSplitsReportEvent report1 = new CompletedSnapshotSplitsReportEvent();
+        report1.setCompletedSnapshotSplitWatermarks(
+                Collections.singletonList(
+                        new SnapshotSplitWatermark(
+                                bSplit1.splitId(), new TestOffset(95L), new TestOffset(108L))));
+        enum2.handleSourceEvent(0, report1);
+
+        // Single unbounded reader sends one split request and must receive BOTH tables in one
+        // split.
+        enum2.handleSplitRequest(0);
+        Assertions.assertEquals(1, enumCtx2.assignedSplits.size());
+        Assertions.assertTrue(enumCtx2.assignedSplits.get(0).isIncrementalSplit());
+        IncrementalSplit assignedIncremental = enumCtx2.assignedSplits.get(0).asIncrementalSplit();
+        Assertions.assertEquals(bothTables, new HashSet<>(assignedIncremental.getTableIds()));
+        Assertions.assertEquals(new TestOffset(80L), assignedIncremental.getStartupOffset());
+        Assertions.assertEquals(2, assignedIncremental.getCompletedSnapshotSplitInfos().size());
+
+        HybridPendingSplitsState checkpoint3 = (HybridPendingSplitsState) enum2.snapshotState(3L);
+        Assertions.assertTrue(
+                checkpoint3.getIncrementalPhaseState().getRemainingSplits().isEmpty());
+        enum2.close();
     }
 
     private static final class TestingSplitAssigner implements SplitAssigner {

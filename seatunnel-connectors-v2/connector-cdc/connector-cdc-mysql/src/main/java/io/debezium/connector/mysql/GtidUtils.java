@@ -41,19 +41,27 @@ public class GtidUtils {
         for (GtidSet.UUIDSet uuidSet : restoredGtidSet.getUUIDSets()) {
             GtidSet.UUIDSet serverUuidSet = newSet.get(uuidSet.getUUID());
             if (serverUuidSet != null) {
-                long restoredIntervalEnd = getIntervalEnd(uuidSet);
+                // Only the part before the first restored transaction is filled from the server.
+                // Later gaps are transactions that have not been read yet and must stay missing.
+                long firstRestored = getIntervalStart(uuidSet);
                 List<com.github.shyiko.mysql.binlog.GtidSet.Interval> newIntervals =
                         new ArrayList<>();
                 for (GtidSet.Interval serverInterval : serverUuidSet.getIntervals()) {
-                    if (serverInterval.getEnd() <= restoredIntervalEnd) {
+                    if (serverInterval.getStart() < firstRestored) {
                         newIntervals.add(
                                 new com.github.shyiko.mysql.binlog.GtidSet.Interval(
-                                        serverInterval.getStart(), serverInterval.getEnd()));
-                    } else if (serverInterval.getStart() <= restoredIntervalEnd
-                            && serverInterval.getEnd() > restoredIntervalEnd) {
-                        newIntervals.add(
-                                new com.github.shyiko.mysql.binlog.GtidSet.Interval(
-                                        serverInterval.getStart(), restoredIntervalEnd));
+                                        serverInterval.getStart(),
+                                        Math.min(serverInterval.getEnd(), firstRestored - 1)));
+                    }
+                    for (GtidSet.Interval restoredInterval : uuidSet.getIntervals()) {
+                        long start =
+                                Math.max(serverInterval.getStart(), restoredInterval.getStart());
+                        long end = Math.min(serverInterval.getEnd(), restoredInterval.getEnd());
+                        if (start <= end) {
+                            newIntervals.add(
+                                    new com.github.shyiko.mysql.binlog.GtidSet.Interval(
+                                            start, end));
+                        }
                     }
                 }
                 newSet.put(
@@ -83,10 +91,10 @@ public class GtidUtils {
         return new GtidSet(newSet);
     }
 
-    private static long getIntervalEnd(GtidSet.UUIDSet uuidSet) {
+    private static long getIntervalStart(GtidSet.UUIDSet uuidSet) {
         return uuidSet.getIntervals().stream()
-                .mapToLong(GtidSet.Interval::getEnd)
-                .max()
+                .mapToLong(GtidSet.Interval::getStart)
+                .min()
                 .getAsLong();
     }
 }

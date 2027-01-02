@@ -32,11 +32,14 @@ import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
 import org.apache.seatunnel.connectors.cdc.base.option.SourceOptions;
 import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.option.StopMode;
+import org.apache.seatunnel.connectors.cdc.base.source.enumerator.splitter.ChunkSplitter;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.IncrementalPhaseState;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.PendingSplitsState;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.SnapshotPhaseState;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
+import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
+import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SnapshotSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 import org.apache.seatunnel.connectors.cdc.debezium.DebeziumDeserializationSchema;
@@ -47,9 +50,12 @@ import org.mockito.Mockito;
 
 import io.debezium.relational.TableId;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -317,6 +323,125 @@ class IncrementalSourceTest {
                 "initial restore must reject a snapshot-only checkpoint");
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void testEnumeratorCapsIncrementalSplitsByReaderParallelismOnCreateAndRestore()
+            throws Exception {
+        TableId tableA = TableId.parse("db.a");
+        TableId tableB = TableId.parse("db.b");
+        List<TableId> tables = Arrays.asList(tableA, tableB);
+        Offset startOffset = Mockito.mock(Offset.class);
+        Offset stopOffset = Mockito.mock(Offset.class);
+
+        // 1. IncrementalSource.createEnumerator (non-initial) with currentParallelism=1,
+        //    incremental.parallelism=2 must pack both tables into 1 incremental split.
+        Map<String, Object> latestOpts = new HashMap<>();
+        latestOpts.put(STARTUP_MODE.key(), "latest");
+        latestOpts.put(SourceOptions.INCREMENTAL_PARALLELISM.key(), 2);
+        TestIncrementalSource latestSource =
+                new TestIncrementalSource(
+                        ReadonlyConfig.fromMap(latestOpts), Collections.emptyList());
+        Mockito.when(latestSource.getDialect().discoverDataCollections(Mockito.any()))
+                .thenReturn(tables);
+        Mockito.when(latestSource.getOffsetFactory().latest()).thenReturn(startOffset);
+        Mockito.when(latestSource.getOffsetFactory().neverStop()).thenReturn(stopOffset);
+        List<SourceSplitBase> latestCreated = new ArrayList<>();
+        SourceSplitEnumerator.Context<SourceSplitBase> latestCtx =
+                capturingSingleReaderContext(latestCreated);
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> latestEnum =
+                latestSource.createEnumerator(latestCtx);
+        latestEnum.open();
+        latestEnum.run();
+        latestEnum.handleSplitRequest(0);
+        Assertions.assertEquals(1, latestCreated.size());
+        Assertions.assertEquals(
+                new HashSet<>(tables),
+                new HashSet<>(latestCreated.get(0).asIncrementalSplit().getTableIds()));
+
+        // 2. IncrementalSource.restoreEnumerator (IncrementalPhaseState) with currentParallelism=1,
+        //    incremental.parallelism=2 must regroup 2 queued splits into 1 split.
+        IncrementalPhaseState twoQueued =
+                new IncrementalPhaseState(
+                        startOffset,
+                        stopOffset,
+                        true,
+                        Arrays.asList(
+                                new IncrementalSplit(
+                                        "incremental-split-0",
+                                        Collections.singletonList(tableA),
+                                        startOffset,
+                                        stopOffset,
+                                        Collections.emptyList()),
+                                new IncrementalSplit(
+                                        "incremental-split-1",
+                                        Collections.singletonList(tableB),
+                                        startOffset,
+                                        stopOffset,
+                                        Collections.emptyList())),
+                        new LinkedHashSet<>(tables),
+                        2);
+        List<SourceSplitBase> latestRestored = new ArrayList<>();
+        SourceSplitEnumerator.Context<SourceSplitBase> restoreCtx =
+                capturingSingleReaderContext(latestRestored);
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> restoredEnum =
+                latestSource.restoreEnumerator(restoreCtx, twoQueued);
+        restoredEnum.open();
+        restoredEnum.run();
+        restoredEnum.handleSplitRequest(0);
+        Assertions.assertEquals(1, latestRestored.size());
+        Assertions.assertEquals(
+                new HashSet<>(tables),
+                new HashSet<>(latestRestored.get(0).asIncrementalSplit().getTableIds()));
+
+        // 3. HybridSplitAssigner fresh constructor (startup.mode=initial) with
+        //    currentParallelism=1, incremental.parallelism=2 must cap incremental splits to 1.
+        Map<String, Object> initialOpts = new HashMap<>();
+        initialOpts.put(STARTUP_MODE.key(), "initial");
+        initialOpts.put(SourceOptions.INCREMENTAL_PARALLELISM.key(), 2);
+        TestIncrementalSource initialSource =
+                new TestIncrementalSource(
+                        ReadonlyConfig.fromMap(initialOpts), Collections.emptyList());
+        ChunkSplitter emptySplitter = Mockito.mock(ChunkSplitter.class);
+        Mockito.when(emptySplitter.generateSplits(Mockito.any()))
+                .thenReturn(Collections.emptyList());
+        Mockito.when(initialSource.getDialect().discoverDataCollections(Mockito.any()))
+                .thenReturn(tables);
+        Mockito.when(initialSource.getDialect().createChunkSplitter(Mockito.any()))
+                .thenReturn(emptySplitter);
+        Mockito.when(initialSource.getOffsetFactory().neverStop()).thenReturn(stopOffset);
+        List<SourceSplitBase> hybridCreated = new ArrayList<>();
+        SourceSplitEnumerator.Context<SourceSplitBase> hybridCtx =
+                capturingSingleReaderContext(hybridCreated);
+        SourceSplitEnumerator<SourceSplitBase, PendingSplitsState> hybridEnum =
+                initialSource.createEnumerator(hybridCtx);
+        hybridEnum.open();
+        hybridEnum.run();
+        hybridEnum.handleSplitRequest(0);
+        hybridEnum.snapshotState(1L);
+        hybridEnum.notifyCheckpointComplete(1L);
+        Assertions.assertEquals(1, hybridCreated.size());
+        Assertions.assertEquals(
+                new HashSet<>(tables),
+                new HashSet<>(hybridCreated.get(0).asIncrementalSplit().getTableIds()));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static SourceSplitEnumerator.Context<SourceSplitBase> capturingSingleReaderContext(
+            List<SourceSplitBase> assigned) {
+        SourceSplitEnumerator.Context<SourceSplitBase> ctx =
+                Mockito.mock(SourceSplitEnumerator.Context.class);
+        Mockito.when(ctx.currentParallelism()).thenReturn(1);
+        Mockito.when(ctx.registeredReaders()).thenReturn(Collections.singleton(0));
+        Mockito.doAnswer(
+                        invocation -> {
+                            assigned.add(invocation.getArgument(1));
+                            return null;
+                        })
+                .when(ctx)
+                .assignSplit(Mockito.anyInt(), Mockito.any(SourceSplitBase.class));
+        return ctx;
+    }
+
     private static CatalogTable catalogTable(TablePath tablePath) {
         return CatalogTable.of(
                 TableIdentifier.of("test", tablePath),
@@ -329,6 +454,7 @@ class IncrementalSourceTest {
     private static class TestIncrementalSource extends IncrementalSource<Object, SourceConfig> {
         private SourceConfig sourceConfig;
         private DataSourceDialect<SourceConfig> dialect;
+        private OffsetFactory offsetFactory;
 
         private TestIncrementalSource(ReadonlyConfig options, List<CatalogTable> catalogTables) {
             super(options, catalogTables);
@@ -373,7 +499,8 @@ class IncrementalSourceTest {
 
         @Override
         public OffsetFactory createOffsetFactory(ReadonlyConfig config) {
-            return Mockito.mock(OffsetFactory.class);
+            offsetFactory = Mockito.mock(OffsetFactory.class);
+            return offsetFactory;
         }
 
         @Override
@@ -392,6 +519,10 @@ class IncrementalSourceTest {
 
         private DataSourceDialect<SourceConfig> getDialect() {
             return dialect;
+        }
+
+        private OffsetFactory getOffsetFactory() {
+            return offsetFactory;
         }
     }
 }

@@ -31,6 +31,7 @@ import com.github.shyiko.mysql.binlog.event.EventHeader;
 import com.github.shyiko.mysql.binlog.event.EventHeaderV4;
 import com.github.shyiko.mysql.binlog.event.EventType;
 import com.github.shyiko.mysql.binlog.event.GtidEventData;
+import com.github.shyiko.mysql.binlog.event.PreviousGtidSetEventData;
 import com.github.shyiko.mysql.binlog.event.QueryEventData;
 import com.github.shyiko.mysql.binlog.event.RotateEventData;
 import com.github.shyiko.mysql.binlog.event.RowsQueryEventData;
@@ -423,7 +424,9 @@ public class MySqlStreamingChangeEventSource
                     .accept(event);
 
             // Generate heartbeat message if the time is right
-            eventDispatcher.dispatchHeartbeatEvent(partition, offsetContext);
+            if (shouldDispatchHeartbeat(event)) {
+                eventDispatcher.dispatchHeartbeatEvent(partition, offsetContext);
+            }
 
             // Capture that we've completed another event ...
             offsetContext.completeEvent();
@@ -555,6 +558,38 @@ public class MySqlStreamingChangeEventSource
     }
 
     /**
+     * Whether a heartbeat may be emitted after the given event. Sources that skip events before a
+     * startup timestamp must hold heartbeats back until that timestamp is reached, otherwise the
+     * heartbeat offset replaces the timestamp placeholder in the split state.
+     */
+    protected boolean shouldDispatchHeartbeat(Event event) {
+        return true;
+    }
+
+    /**
+     * Seed the streaming GTID set from the {@link PreviousGtidSetEventData} header at the start of
+     * a binlog file when streaming opened from a file position (e.g. timestamp, earliest, or
+     * specific file start) without a prior GTID set. This preserves the full GTID history
+     * (including retired/purged server UUIDs) before the first transaction event arrives.
+     */
+    protected void handlePreviousGtidsEvent(MySqlOffsetContext offsetContext, Event event) {
+        LOGGER.debug("Previous GTIDs event: {}", event);
+        if (gtidSet == null || !gtidSet.getUUIDSets().isEmpty()) {
+            return;
+        }
+        PreviousGtidSetEventData previousGtidsEvent = unwrapData(event);
+        if (previousGtidsEvent == null) {
+            return;
+        }
+        String previousGtidStr = previousGtidsEvent.getGtidSet();
+        if (Strings.isNullOrEmpty(previousGtidStr)) {
+            return;
+        }
+        gtidSet = new com.github.shyiko.mysql.binlog.GtidSet(previousGtidStr);
+        offsetContext.setCompletedGtidSet(gtidSet.toString());
+    }
+
+    /**
      * Handle the supplied event with a {@link GtidEventData} that signals the beginning of a GTID
      * transaction. We don't yet know whether this transaction contains any events we're interested
      * in, but we have to record it so that we know the position of this event and know we've
@@ -674,11 +709,23 @@ public class MySqlStreamingChangeEventSource
                 if (taskContext.getSchema().skipSchemaChangeEvent(schemaChangeEvent)) {
                     continue;
                 }
-
                 final TableId tableId =
                         schemaChangeEvent.getTables().isEmpty()
                                 ? null
                                 : schemaChangeEvent.getTables().iterator().next().id();
+                if (shouldSkipSchemaChangeEvent(
+                        schemaChangeEvent, event.getHeader(), offsetContext)) {
+                    if (tableId == null
+                            || connectorConfig
+                                    .getTableFilters()
+                                    .dataCollectionFilter()
+                                    .isIncluded(tableId)
+                            || !taskContext.getSchema().storeOnlyCapturedTables()) {
+                        taskContext.getSchema().applySchemaChange(schemaChangeEvent);
+                    }
+                    continue;
+                }
+
                 eventDispatcher.dispatchSchemaChangeEvent(
                         partition,
                         tableId,
@@ -952,16 +999,26 @@ public class MySqlStreamingChangeEventSource
         String changeType = operation.name();
 
         if (tableId != null && taskContext.getSchema().schemaFor(tableId) != null) {
+            boolean skipRows = shouldSkipRowEvent(tableId, event.getHeader().getTimestamp());
             int count = 0;
             int numRows = rows.size();
             if (startingRowNumber < numRows) {
                 for (int row = startingRowNumber; row != numRows; ++row) {
                     offsetContext.setRowNumber(row, numRows);
                     offsetContext.event(tableId, eventTimestamp);
-                    changeEmitter.emit(tableId, rows.get(row));
-                    count++;
+                    if (!skipRows) {
+                        changeEmitter.emit(tableId, rows.get(row));
+                        count++;
+                    }
                 }
-                if (LOGGER.isDebugEnabled()) {
+                if (skipRows) {
+                    LOGGER.debug(
+                            "Skipped {} {} record(s) for table {} at timestamp {}",
+                            numRows - startingRowNumber,
+                            changeType,
+                            tableId,
+                            event.getHeader().getTimestamp());
+                } else if (LOGGER.isDebugEnabled()) {
                     if (startingRowNumber != 0) {
                         LOGGER.debug(
                                 "Emitted {} {} record(s) for last {} row(s) in event: {}",
@@ -983,6 +1040,17 @@ public class MySqlStreamingChangeEventSource
             informAboutUnknownTableIfRequired(partition, offsetContext, event, tableId, operation);
         }
         startingRowNumber = 0;
+    }
+
+    protected boolean shouldSkipRowEvent(TableId tableId, long eventTimestampMillis) {
+        return false;
+    }
+
+    protected boolean shouldSkipSchemaChangeEvent(
+            SchemaChangeEvent schemaChangeEvent,
+            EventHeader eventHeader,
+            MySqlOffsetContext offsetContext) {
+        return false;
     }
 
     /**
@@ -1134,6 +1202,9 @@ public class MySqlStreamingChangeEventSource
             // The server is using GTIDs, so enable the handler ...
             eventHandlers.put(
                     EventType.GTID, (event) -> handleGtidEvent(effectiveOffsetContext, event));
+            eventHandlers.put(
+                    EventType.PREVIOUS_GTIDS,
+                    (event) -> handlePreviousGtidsEvent(effectiveOffsetContext, event));
 
             // Now look at the GTID set from the server and what we've previously seen ...
             GtidSet availableServerGtidSet = new GtidSet(availableServerGtidStr);

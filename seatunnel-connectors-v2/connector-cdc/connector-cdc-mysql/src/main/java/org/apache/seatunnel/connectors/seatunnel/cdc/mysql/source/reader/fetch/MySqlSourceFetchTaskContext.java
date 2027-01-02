@@ -21,11 +21,13 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.connectors.cdc.base.config.JdbcSourceConfig;
+import org.apache.seatunnel.connectors.cdc.base.config.StartupConfig;
 import org.apache.seatunnel.connectors.cdc.base.dialect.JdbcDataSourceDialect;
 import org.apache.seatunnel.connectors.cdc.base.option.StartupMode;
 import org.apache.seatunnel.connectors.cdc.base.relational.JdbcSourceEventDispatcher;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.reader.external.JdbcSourceFetchTaskContext;
+import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
@@ -39,6 +41,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.github.shyiko.mysql.binlog.BinaryLogClient;
+import com.github.shyiko.mysql.binlog.event.EventHeader;
 import io.debezium.connector.AbstractSourceInfo;
 import io.debezium.connector.base.ChangeEventQueue;
 import io.debezium.connector.mysql.GtidSet;
@@ -67,7 +70,9 @@ import io.debezium.relational.RelationalDatabaseConnectorConfig;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 import io.debezium.relational.Tables;
+import io.debezium.relational.history.TableChanges;
 import io.debezium.schema.DataCollectionId;
+import io.debezium.schema.SchemaChangeEvent;
 import io.debezium.schema.TopicSelector;
 import io.debezium.util.Collect;
 import lombok.extern.slf4j.Slf4j;
@@ -76,9 +81,15 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -109,6 +120,7 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
     private ChangeEventQueue<DataChangeEvent> queue;
     private MySqlErrorHandler errorHandler;
     private RelationalDatabaseConnectorConfig dbzConnectorConfig;
+    private TimestampStartupPlan timestampStartupPlan = TimestampStartupPlan.none();
 
     public MySqlSourceFetchTaskContext(
             JdbcSourceConfig sourceConfig, JdbcDataSourceDialect dataSourceDialect) {
@@ -131,6 +143,13 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
         this.databaseSchema =
                 MySqlConnectionUtils.createMySqlDatabaseSchema(
                         connectorConfig, tableIdCaseInsensitive);
+        this.timestampStartupPlan =
+                sourceSplitBase.isSnapshotSplit()
+                        ? TimestampStartupPlan.none()
+                        : buildTimestampStartupPlan(
+                                getSourceConfig().getStartupConfig(),
+                                sourceSplitBase.asIncrementalSplit(),
+                                tableIdCaseInsensitive);
         this.offsetContext =
                 loadStartingOffsetState(
                         new MySqlOffsetContext.Loader(connectorConfig), sourceSplitBase);
@@ -221,6 +240,10 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
         return taskContext;
     }
 
+    public TimestampStartupPlan getTimestampStartupPlan() {
+        return timestampStartupPlan;
+    }
+
     @Override
     public MySqlConnectorConfig getDbzConnectorConfig() {
         return (MySqlConnectorConfig) super.getDbzConnectorConfig();
@@ -296,30 +319,518 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
                             + ", but this is no longer "
                             + "available on the server. Reconfigure the connector to use a snapshot when needed.");
         }
+        if (!mySqlSplit.isSnapshotSplit()
+                && timestampStartupPlan != null
+                && timestampStartupPlan.isRequiresTimestampSeek()) {
+            Set<Offset> checkedOffsets = new HashSet<>(Collections.singleton(offset));
+            for (Map.Entry<TableId, Offset> entry :
+                    timestampStartupPlan.getConcreteTableBoundaries().entrySet()) {
+                Offset concreteBoundary = entry.getValue();
+                if (concreteBoundary == null
+                        || concreteBoundary.isTimestampOffset()
+                        || concreteBoundary.isNeverStop()
+                        || BinlogOffset.INITIAL_OFFSET.equals(concreteBoundary)
+                        || !checkedOffsets.add(concreteBoundary)) {
+                    continue;
+                }
+                MySqlOffsetContext boundaryContext = loader.load(concreteBoundary.getOffset());
+                if (!isBinlogAvailable(boundaryContext)) {
+                    throw new IllegalStateException(
+                            "The connector is trying to restore table "
+                                    + entry.getKey()
+                                    + " starting at "
+                                    + boundaryContext.getSourceInfo()
+                                    + ", but this is no longer available on the server. "
+                                    + "Reconfigure the connector to use a snapshot when needed.");
+                }
+            }
+        }
         return mySqlOffsetContext;
     }
 
     private Offset getInitOffset(SourceSplitBase mySqlSplit) {
-        StartupMode startupMode = getSourceConfig().getStartupConfig().getStartupMode();
-        Offset splitStartupOffset = mySqlSplit.asIncrementalSplit().getStartupOffset();
-        if (shouldResolveTimestampStartupOffset(startupMode, splitStartupOffset)) {
-            long timestamp = getSourceConfig().getStartupConfig().getTimestamp();
+        IncrementalSplit incrementalSplit = mySqlSplit.asIncrementalSplit();
+        Offset splitStartupOffset = incrementalSplit.getStartupOffset();
+        TimestampStartupPlan plan =
+                timestampStartupPlan != null
+                        ? timestampStartupPlan
+                        : buildTimestampStartupPlan(
+                                getSourceConfig().getStartupConfig(), incrementalSplit);
+        if (plan.isRequiresTimestampSeek()) {
+            long timestamp = plan.getSeekTimestamp();
             try (JdbcConnection jdbcConnection =
                     getDataSourceDialect().openJdbcConnection(getSourceConfig())) {
-                return findBinlogOffsetBytimestamp(jdbcConnection, binaryLogClient, timestamp);
+                BinlogOffset seekOffset =
+                        findBinlogOffsetBytimestamp(jdbcConnection, binaryLogClient, timestamp);
+                if (!plan.getConcreteTableBoundaries().isEmpty()) {
+                    seekOffset =
+                            resolvePhysicalTimestampSeekOffset(
+                                    seekOffset,
+                                    plan.getConcreteTableBoundaries().values(),
+                                    connection.availableBinlogFiles());
+                }
+                return seekOffset;
             } catch (Exception e) {
                 throw new SeaTunnelException(e);
             }
+        } else if (plan.getOverrideInitialOffset() != null) {
+            return plan.getOverrideInitialOffset();
         } else {
             return splitStartupOffset;
         }
     }
 
+    /**
+     * Clamps a timestamp-resolved binlog file seek so a mixed split never opens a binlog file
+     * strictly later than an existing concrete table boundary on the same server (for example after
+     * consecutive timestamp-mode restores where {@code startup.timestamp} was lowered and later
+     * raised again).
+     */
+    public static BinlogOffset resolvePhysicalTimestampSeekOffset(
+            BinlogOffset timestampSeekOffset,
+            Collection<Offset> concreteBoundaries,
+            List<String> availableBinlogFiles) {
+        if (timestampSeekOffset == null
+                || BinlogOffset.INITIAL_OFFSET.equals(timestampSeekOffset)
+                || concreteBoundaries == null
+                || concreteBoundaries.isEmpty()
+                || availableBinlogFiles == null
+                || availableBinlogFiles.isEmpty()) {
+            return timestampSeekOffset;
+        }
+        String seekFilename = timestampSeekOffset.getFilename();
+        if (seekFilename == null || seekFilename.isEmpty()) {
+            return timestampSeekOffset;
+        }
+        int earliestIndex = availableBinlogFiles.indexOf(seekFilename);
+        if (earliestIndex <= 0) {
+            return timestampSeekOffset;
+        }
+        for (Offset boundary : concreteBoundaries) {
+            if (!(boundary instanceof BinlogOffset)) {
+                continue;
+            }
+            String boundaryFilename = ((BinlogOffset) boundary).getFilename();
+            if (boundaryFilename == null || boundaryFilename.isEmpty()) {
+                continue;
+            }
+            int boundaryIndex = availableBinlogFiles.indexOf(boundaryFilename);
+            if (boundaryIndex >= 0 && boundaryIndex < earliestIndex) {
+                earliestIndex = boundaryIndex;
+            }
+        }
+        String earliestFilename = availableBinlogFiles.get(earliestIndex);
+        if (earliestFilename.equals(seekFilename)) {
+            return timestampSeekOffset;
+        }
+        return new BinlogOffset(earliestFilename, 0);
+    }
+
     static boolean shouldResolveTimestampStartupOffset(
             StartupMode startupMode, Offset startupOffset) {
-        return startupMode.equals(StartupMode.TIMESTAMP)
+        return startupMode == StartupMode.TIMESTAMP
                 && startupOffset instanceof BinlogOffset
                 && ((BinlogOffset) startupOffset).isTimestampOffset();
+    }
+
+    public static TimestampStartupPlan buildTimestampStartupPlan(
+            StartupConfig startupConfig, IncrementalSplit split) {
+        return buildTimestampStartupPlan(startupConfig, split, false);
+    }
+
+    public static TimestampStartupPlan buildTimestampStartupPlan(
+            StartupConfig startupConfig, IncrementalSplit split, boolean tableIdCaseInsensitive) {
+        if (split == null) {
+            return TimestampStartupPlan.none();
+        }
+        StartupMode startupMode = startupConfig == null ? null : startupConfig.getStartupMode();
+        Long configuredTimestamp = startupConfig == null ? null : startupConfig.getTimestamp();
+        Offset splitStartupOffset = split.getStartupOffset();
+        boolean requiresTimestampSeek =
+                shouldResolveTimestampStartupOffset(startupMode, splitStartupOffset);
+        Map<TableId, Offset> tableStartupOffsets = split.getTableStartupOffsets();
+        Map<TableId, String> emittedBoundaryTxIds = split.getEmittedBoundaryTransactionIds();
+        Map<TableId, Long> savedPendingTimestamps = split.getPendingTableStartupTimestamps();
+        List<TableId> capturedTables = split.getTableIds();
+
+        if (capturedTables == null || capturedTables.isEmpty()) {
+            if (requiresTimestampSeek && tableStartupOffsets.isEmpty()) {
+                return new TimestampStartupPlan(
+                        true,
+                        configuredTimestamp,
+                        true,
+                        configuredTimestamp,
+                        null,
+                        Collections.emptyMap(),
+                        Collections.emptyMap(),
+                        Collections.emptyMap(),
+                        tableIdCaseInsensitive);
+            }
+            return TimestampStartupPlan.none();
+        }
+
+        Map<TableId, Long> perTableStartupTimestamps = new HashMap<>();
+        Map<TableId, Offset> concreteTableBoundaries = new HashMap<>();
+        Map<TableId, String> concreteBoundaryTxIds = new HashMap<>();
+
+        for (TableId tableId : capturedTables) {
+            Long savedTs = savedPendingTimestamps.get(tableId);
+            if (savedTs != null && savedTs >= 0L) {
+                perTableStartupTimestamps.put(tableId, savedTs);
+                continue;
+            }
+            Offset tableOffset = tableStartupOffsets.get(tableId);
+            if (requiresTimestampSeek) {
+                if (tableOffset == null || tableOffset.isTimestampOffset()) {
+                    if (configuredTimestamp != null && configuredTimestamp >= 0L) {
+                        perTableStartupTimestamps.put(tableId, configuredTimestamp);
+                    }
+                } else {
+                    concreteTableBoundaries.put(tableId, tableOffset);
+                    if (emittedBoundaryTxIds.containsKey(tableId)) {
+                        concreteBoundaryTxIds.put(tableId, emittedBoundaryTxIds.get(tableId));
+                    }
+                }
+            } else {
+                Offset effectiveConcrete = tableOffset != null ? tableOffset : splitStartupOffset;
+                if (effectiveConcrete != null && !effectiveConcrete.isTimestampOffset()) {
+                    concreteTableBoundaries.put(tableId, effectiveConcrete);
+                    if (emittedBoundaryTxIds.containsKey(tableId)) {
+                        concreteBoundaryTxIds.put(tableId, emittedBoundaryTxIds.get(tableId));
+                    }
+                }
+            }
+        }
+
+        if (perTableStartupTimestamps.isEmpty()) {
+            Offset overrideInitialOffset = null;
+            if (requiresTimestampSeek && concreteTableBoundaries.size() == capturedTables.size()) {
+                for (Offset boundary : concreteTableBoundaries.values()) {
+                    if (overrideInitialOffset == null
+                            || (!boundary.equals(overrideInitialOffset)
+                                    && boundary.isBefore(overrideInitialOffset))) {
+                        overrideInitialOffset = boundary;
+                    }
+                }
+                return new TimestampStartupPlan(
+                        false,
+                        null,
+                        false,
+                        null,
+                        overrideInitialOffset,
+                        Collections.emptyMap(),
+                        concreteTableBoundaries,
+                        concreteBoundaryTxIds,
+                        tableIdCaseInsensitive);
+            }
+            boolean globalFallback =
+                    requiresTimestampSeek
+                            && concreteTableBoundaries.isEmpty()
+                            && tableStartupOffsets.isEmpty();
+            return new TimestampStartupPlan(
+                    globalFallback,
+                    globalFallback ? configuredTimestamp : null,
+                    globalFallback,
+                    globalFallback ? configuredTimestamp : null,
+                    null,
+                    Collections.emptyMap(),
+                    concreteTableBoundaries,
+                    concreteBoundaryTxIds,
+                    tableIdCaseInsensitive);
+        }
+
+        boolean allTablesUseSameConfiguredTimestamp =
+                requiresTimestampSeek
+                        && concreteTableBoundaries.isEmpty()
+                        && perTableStartupTimestamps.size() == capturedTables.size()
+                        && configuredTimestamp != null
+                        && perTableStartupTimestamps.values().stream()
+                                .allMatch(configuredTimestamp::equals);
+        if (allTablesUseSameConfiguredTimestamp) {
+            return new TimestampStartupPlan(
+                    true,
+                    configuredTimestamp,
+                    true,
+                    configuredTimestamp,
+                    null,
+                    perTableStartupTimestamps,
+                    Collections.emptyMap(),
+                    Collections.emptyMap(),
+                    tableIdCaseInsensitive);
+        }
+
+        Long seekTimestamp = configuredTimestamp;
+        if (requiresTimestampSeek) {
+            if (!perTableStartupTimestamps.isEmpty()) {
+                long minPending =
+                        perTableStartupTimestamps.values().stream()
+                                .mapToLong(Long::longValue)
+                                .min()
+                                .orElse(0L);
+                if (seekTimestamp == null || minPending < seekTimestamp) {
+                    seekTimestamp = minPending;
+                }
+            }
+            // Also clamp against the saved timestamp placeholder (second precision) so raising
+            // startup.timestamp on restore does not seek past an earlier binlog file needed by
+            // existing tables.
+            if (splitStartupOffset instanceof BinlogOffset
+                    && splitStartupOffset.getOffset().containsKey(BinlogOffset.TIMESTAMP_KEY)) {
+                long savedPlaceholderSec = ((BinlogOffset) splitStartupOffset).getTimestamp();
+                if (savedPlaceholderSec >= 0L) {
+                    long savedPlaceholderMs = savedPlaceholderSec * 1000L;
+                    if (seekTimestamp == null || savedPlaceholderMs < seekTimestamp) {
+                        seekTimestamp = savedPlaceholderMs;
+                    }
+                }
+            }
+            if (seekTimestamp == null) {
+                seekTimestamp = 0L;
+            }
+        }
+        return new TimestampStartupPlan(
+                requiresTimestampSeek,
+                requiresTimestampSeek ? seekTimestamp : null,
+                false,
+                null,
+                null,
+                perTableStartupTimestamps,
+                concreteTableBoundaries,
+                concreteBoundaryTxIds,
+                tableIdCaseInsensitive);
+    }
+
+    /** Immutable per-split timestamp startup plan shared by physical seek and binlog filtering. */
+    public static final class TimestampStartupPlan {
+        private static final TimestampStartupPlan NONE =
+                new TimestampStartupPlan(
+                        false,
+                        null,
+                        false,
+                        null,
+                        null,
+                        Collections.emptyMap(),
+                        Collections.emptyMap(),
+                        Collections.emptyMap(),
+                        false);
+
+        private final boolean requiresTimestampSeek;
+        private final Long seekTimestamp;
+        private final boolean useGlobalRawTimestampFilter;
+        private final Long globalRawTimestamp;
+        private final Offset overrideInitialOffset;
+        private final boolean tableIdCaseInsensitive;
+        private final Map<TableId, Long> perTableStartupTimestamps;
+        private final Map<TableId, Long> normalizedPerTableStartupTimestamps;
+        private final Map<TableId, Offset> concreteTableBoundaries;
+        private final Map<TableId, Offset> normalizedConcreteTableBoundaries;
+        private final Map<TableId, String> normalizedConcreteBoundaryTxIds;
+
+        private TimestampStartupPlan(
+                boolean requiresTimestampSeek,
+                Long seekTimestamp,
+                boolean useGlobalRawTimestampFilter,
+                Long globalRawTimestamp,
+                Offset overrideInitialOffset,
+                Map<TableId, Long> perTableStartupTimestamps,
+                Map<TableId, Offset> concreteTableBoundaries,
+                Map<TableId, String> concreteBoundaryTxIds,
+                boolean tableIdCaseInsensitive) {
+            this.requiresTimestampSeek = requiresTimestampSeek;
+            this.seekTimestamp = seekTimestamp;
+            this.useGlobalRawTimestampFilter = useGlobalRawTimestampFilter;
+            this.globalRawTimestamp = globalRawTimestamp;
+            this.overrideInitialOffset = overrideInitialOffset;
+            this.tableIdCaseInsensitive = tableIdCaseInsensitive;
+            this.perTableStartupTimestamps =
+                    Collections.unmodifiableMap(new HashMap<>(perTableStartupTimestamps));
+            this.concreteTableBoundaries =
+                    Collections.unmodifiableMap(new HashMap<>(concreteTableBoundaries));
+
+            Map<TableId, Long> normalizedPending = new HashMap<>();
+            perTableStartupTimestamps.forEach(
+                    (id, ts) -> normalizedPending.put(normalize(id, tableIdCaseInsensitive), ts));
+            this.normalizedPerTableStartupTimestamps =
+                    Collections.unmodifiableMap(normalizedPending);
+
+            Map<TableId, Offset> normalizedBoundaries = new HashMap<>();
+            concreteTableBoundaries.forEach(
+                    (id, offset) ->
+                            normalizedBoundaries.put(
+                                    normalize(id, tableIdCaseInsensitive), offset));
+            this.normalizedConcreteTableBoundaries =
+                    Collections.unmodifiableMap(normalizedBoundaries);
+
+            Map<TableId, String> normalizedTxIds = new HashMap<>();
+            concreteBoundaryTxIds.forEach(
+                    (id, txId) -> normalizedTxIds.put(normalize(id, tableIdCaseInsensitive), txId));
+            this.normalizedConcreteBoundaryTxIds = Collections.unmodifiableMap(normalizedTxIds);
+        }
+
+        public static TimestampStartupPlan none() {
+            return NONE;
+        }
+
+        public boolean isRequiresTimestampSeek() {
+            return requiresTimestampSeek;
+        }
+
+        public Long getSeekTimestamp() {
+            return seekTimestamp;
+        }
+
+        public boolean isUseGlobalRawTimestampFilter() {
+            return useGlobalRawTimestampFilter;
+        }
+
+        public Long getGlobalRawTimestamp() {
+            return globalRawTimestamp;
+        }
+
+        public boolean isUsePerTableTimestampFilter() {
+            return !useGlobalRawTimestampFilter && !perTableStartupTimestamps.isEmpty();
+        }
+
+        public Offset getOverrideInitialOffset() {
+            return overrideInitialOffset;
+        }
+
+        public Map<TableId, Long> getPerTableStartupTimestamps() {
+            return perTableStartupTimestamps;
+        }
+
+        public Map<TableId, Offset> getConcreteTableBoundaries() {
+            return concreteTableBoundaries;
+        }
+
+        public boolean shouldSkipRowEvent(TableId tableId, long eventTimestampMillis) {
+            if (tableId == null || eventTimestampMillis == 0L) {
+                return false;
+            }
+            Long targetTimestamp =
+                    normalizedPerTableStartupTimestamps.get(
+                            normalize(tableId, tableIdCaseInsensitive));
+            return targetTimestamp != null
+                    && targetTimestamp > 0L
+                    && eventTimestampMillis < targetTimestamp;
+        }
+
+        public boolean shouldSkipSchemaChangeEvent(
+                SchemaChangeEvent schemaChangeEvent,
+                EventHeader eventHeader,
+                BinlogOffset currentOffset,
+                String currentRecordTxId) {
+            if (!isUsePerTableTimestampFilter() || schemaChangeEvent == null) {
+                return false;
+            }
+            Set<TableId> affectedTables = extractAffectedTables(schemaChangeEvent);
+            if (affectedTables.isEmpty()) {
+                return false;
+            }
+            String effectiveTxId =
+                    currentRecordTxId != null
+                            ? currentRecordTxId
+                            : extractGtidFromSource(schemaChangeEvent.getSource());
+            long eventTs = eventHeader == null ? 0L : eventHeader.getTimestamp();
+            boolean sawSkippedTrackedTable = false;
+            boolean sawKeptTrackedTable = false;
+            for (TableId tableId : affectedTables) {
+                TableId normalizedId = normalize(tableId, tableIdCaseInsensitive);
+                Long pendingTs = normalizedPerTableStartupTimestamps.get(normalizedId);
+                if (pendingTs != null) {
+                    if (pendingTs > 0L && eventTs != 0L && eventTs < pendingTs) {
+                        sawSkippedTrackedTable = true;
+                    } else {
+                        sawKeptTrackedTable = true;
+                    }
+                    continue;
+                }
+                Offset concreteBoundary = normalizedConcreteTableBoundaries.get(normalizedId);
+                if (concreteBoundary != null) {
+                    if (isProvablyAtOrBeforeConcreteBoundary(
+                            currentOffset,
+                            effectiveTxId,
+                            concreteBoundary,
+                            normalizedConcreteBoundaryTxIds.get(normalizedId))) {
+                        sawSkippedTrackedTable = true;
+                    } else {
+                        sawKeptTrackedTable = true;
+                    }
+                }
+            }
+            if (sawSkippedTrackedTable && sawKeptTrackedTable) {
+                LOG.warn(
+                        "Schema change '{}' affects tables with conflicting recovery boundaries ({}); dispatching without skipping.",
+                        schemaChangeEvent.getDdl(),
+                        affectedTables);
+                return false;
+            }
+            return sawSkippedTrackedTable;
+        }
+
+        private static Set<TableId> extractAffectedTables(SchemaChangeEvent schemaChangeEvent) {
+            Set<TableId> affectedTables = new HashSet<>();
+            if (schemaChangeEvent.getTables() != null) {
+                for (Table table : schemaChangeEvent.getTables()) {
+                    if (table != null && table.id() != null) {
+                        affectedTables.add(table.id());
+                    }
+                }
+            }
+            if (schemaChangeEvent.getTableChanges() != null) {
+                for (TableChanges.TableChange change : schemaChangeEvent.getTableChanges()) {
+                    if (change.getId() != null) {
+                        affectedTables.add(change.getId());
+                    }
+                    if (change.getPreviousId() != null) {
+                        affectedTables.add(change.getPreviousId());
+                    }
+                }
+            }
+            return affectedTables;
+        }
+
+        private static String extractGtidFromSource(Struct source) {
+            if (source == null
+                    || source.schema() == null
+                    || source.schema().field("gtid") == null) {
+                return null;
+            }
+            String gtid = source.getString("gtid");
+            return gtid == null || gtid.isEmpty() ? null : gtid;
+        }
+
+        private static boolean isProvablyAtOrBeforeConcreteBoundary(
+                BinlogOffset currentOffset,
+                String currentRecordTxId,
+                Offset concreteBoundary,
+                String boundaryTxId) {
+            if (currentOffset == null || concreteBoundary == null) {
+                return false;
+            }
+            if (boundaryTxId != null) {
+                Optional<Boolean> atOrBefore =
+                        currentOffset.isAtOrBeforeEmittedRecord(
+                                currentRecordTxId, concreteBoundary, boundaryTxId);
+                return atOrBefore.isPresent() && atOrBefore.get();
+            }
+            Optional<Boolean> afterBoundary =
+                    currentOffset.isAfterWatermark(currentRecordTxId, concreteBoundary);
+            if (afterBoundary.isPresent()) {
+                return !afterBoundary.get();
+            }
+            return currentOffset.isAtOrBefore(concreteBoundary);
+        }
+
+        private static TableId normalize(TableId tableId, boolean caseInsensitive) {
+            if (tableId == null || !caseInsensitive) {
+                return tableId;
+            }
+            return new TableId(
+                    tableId.catalog() == null ? null : tableId.catalog().toLowerCase(Locale.ROOT),
+                    tableId.schema() == null ? null : tableId.schema().toLowerCase(Locale.ROOT),
+                    tableId.table() == null ? null : tableId.table().toLowerCase(Locale.ROOT));
+        }
     }
 
     private boolean isBinlogAvailable(MySqlOffsetContext offset) {
