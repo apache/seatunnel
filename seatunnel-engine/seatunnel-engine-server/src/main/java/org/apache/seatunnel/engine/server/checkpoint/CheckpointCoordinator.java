@@ -502,13 +502,17 @@ public class CheckpointCoordinator {
                         completedCheckpoint.getJobId(),
                         completedCheckpoint.getPipelineId(),
                         completedCheckpoint.getCheckpointId());
+                // The end phase must target the same deployments even if a reset occurs during
+                // the first round trip. A deliberate replay after restore starts a new round.
+                Map<TaskGroupLocation, Long> executions =
+                        checkpointManager.snapshotExecutions(plan);
                 InvocationFuture<?>[] invocationFutures =
-                        notifyCheckpointCompleted(completedCheckpoint);
+                        notifyCheckpointCompleted(completedCheckpoint, executions);
                 CompletableFuture.allOf(invocationFutures).join();
                 // Execution to this point means that all notifyCheckpointCompleted have been
                 // completed
                 InvocationFuture<?>[] invocationFuturesForEnd =
-                        notifyCheckpointEnd(completedCheckpoint);
+                        notifyCheckpointEnd(completedCheckpoint, executions);
                 CompletableFuture.allOf(invocationFuturesForEnd).join();
             } catch (Throwable e) {
                 handleCoordinatorError(
@@ -1502,7 +1506,18 @@ public class CheckpointCoordinator {
         }
     }
 
+    /**
+     * Starts a standalone completion notification for the current deployments.
+     *
+     * @param checkpoint decision to deliver
+     * @return one response future per subtask
+     */
     public InvocationFuture<?>[] notifyCheckpointCompleted(CompletedCheckpoint checkpoint) {
+        return notifyCheckpointCompleted(checkpoint, checkpointManager.snapshotExecutions(plan));
+    }
+
+    InvocationFuture<?>[] notifyCheckpointCompleted(
+            CompletedCheckpoint checkpoint, Map<TaskGroupLocation, Long> executions) {
         if (checkpoint.getCheckpointType().isSchemaChangeAfterCheckpoint()) {
             completeSchemaChangeAfterCheckpoint(checkpoint);
         }
@@ -1510,18 +1525,38 @@ public class CheckpointCoordinator {
                 .map(
                         taskLocation ->
                                 new CheckpointFinishedOperation(
-                                        taskLocation, checkpoint.getCheckpointId(), true))
+                                        taskLocation,
+                                        checkpoint.getCheckpointId(),
+                                        true,
+                                        executions.get(taskLocation.getTaskGroupLocation())))
                 .map(checkpointManager::sendOperationToMemberNode)
                 .toArray(InvocationFuture[]::new);
     }
 
+    /**
+     * Starts a standalone end notification for a schema change checkpoint.
+     *
+     * @param checkpoint decision to deliver
+     * @return one response future per subtask, or an empty array for other checkpoints
+     */
     public InvocationFuture<?>[] notifyCheckpointEnd(CompletedCheckpoint checkpoint) {
+        if (!checkpoint.getCheckpointType().isSchemaChangeCheckpoint()) {
+            return new InvocationFuture[0];
+        }
+        return notifyCheckpointEnd(checkpoint, checkpointManager.snapshotExecutions(plan));
+    }
+
+    InvocationFuture<?>[] notifyCheckpointEnd(
+            CompletedCheckpoint checkpoint, Map<TaskGroupLocation, Long> executions) {
         if (checkpoint.getCheckpointType().isSchemaChangeCheckpoint()) {
             return plan.getPipelineSubtasks().stream()
                     .map(
                             taskLocation ->
                                     new CheckpointEndOperation(
-                                            taskLocation, checkpoint.getCheckpointId(), true))
+                                            taskLocation,
+                                            checkpoint.getCheckpointId(),
+                                            true,
+                                            executions.get(taskLocation.getTaskGroupLocation())))
                     .map(checkpointManager::sendOperationToMemberNode)
                     .toArray(InvocationFuture[]::new);
         }

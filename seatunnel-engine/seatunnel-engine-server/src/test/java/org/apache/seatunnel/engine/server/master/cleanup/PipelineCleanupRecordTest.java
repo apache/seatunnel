@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.master.cleanup;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord.Target;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -33,6 +34,66 @@ import java.util.Map;
 import java.util.Set;
 
 class PipelineCleanupRecordTest {
+
+    @Test
+    void testCopyAndMergePreserveAcknowledgementsByExecution() throws Exception {
+        TaskGroupLocation location = new TaskGroupLocation(1L, 1, 1L);
+        Address worker = new Address("127.0.0.1", 5801);
+        Target first = new Target(location, 100L, worker);
+        Target second = new Target(location, 200L, worker);
+        PipelineCleanupRecord firstRecord = new PipelineCleanupRecord();
+        firstRecord.setFinalStatus(PipelineStatus.FAILED);
+        firstRecord.setMetricsImapCleaned(true);
+        firstRecord.addExecution(first);
+        PipelineCleanupRecord secondRecord = new PipelineCleanupRecord();
+        secondRecord.setFinalStatus(PipelineStatus.FINISHED);
+        secondRecord.addExecution(second);
+
+        PipelineCleanupRecord merged = firstRecord.mergeFrom(secondRecord);
+        Assertions.assertEquals(2, merged.pendingTargets().size());
+        Assertions.assertFalse(merged.isMetricsImapCleaned());
+        PipelineCleanupRecord progress = merged.copy();
+        progress.setMetricsImapCleaned(true);
+        progress.acknowledge(first);
+        progress.acknowledge(first);
+        Assertions.assertEquals(2, merged.pendingTargets().size());
+        Assertions.assertEquals(Collections.singleton(second), progress.pendingTargets());
+        Assertions.assertFalse(progress.isCleaned());
+
+        PipelineCleanupRecord replayed = progress.mergeFrom(firstRecord);
+        Assertions.assertEquals(Collections.singleton(second), replayed.pendingTargets());
+        replayed.acknowledge(second);
+        Assertions.assertTrue(replayed.isCleaned());
+    }
+
+    @Test
+    void testRestoreDoesNotInheritLocationOnlyCleanupOrSuppressLaterMetricRemoval()
+            throws Exception {
+        TaskGroupLocation group = new TaskGroupLocation(1L, 1, 1L);
+        PipelineLocation pipeline = group.getPipelineLocation();
+        Address worker = new Address("127.0.0.1", 5801);
+        Target old = new Target(group, 101L, worker);
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        PipelineCleanupRecord.forRestore(
+                                pipeline, Collections.singleton(new Target(group, null, worker))));
+        PipelineCleanupRecord legacy = new PipelineCleanupRecord();
+        legacy.setFinalStatus(PipelineStatus.FAILED);
+        legacy.getTaskGroups().put(group, worker);
+        PipelineCleanupRecord retry =
+                legacy.mergeFrom(
+                        PipelineCleanupRecord.forRestore(pipeline, Collections.singleton(old)));
+        Assertions.assertTrue(retry.isContextCleanupOnly());
+        Assertions.assertEquals(Collections.singleton(old), retry.pendingTargets());
+
+        PipelineCleanupRecord finished = new PipelineCleanupRecord();
+        finished.setFinalStatus(PipelineStatus.FINISHED);
+        PipelineCleanupRecord merged = retry.mergeFrom(finished);
+        Assertions.assertFalse(merged.isContextCleanupOnly());
+        Assertions.assertFalse(merged.isMetricsImapCleaned());
+        Assertions.assertEquals(Collections.singleton(old), merged.pendingTargets());
+    }
 
     @Test
     void testIsCleanedWithEmptyTaskGroups() {

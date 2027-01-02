@@ -77,9 +77,10 @@ public class TaskCallTimer extends Thread {
     }
 
     public void timerStart(TaskTracker taskTracker) {
-        wait0.set(false);
         this.taskTracker = taskTracker;
         nextExecutionTime = System.currentTimeMillis() + delay;
+        // Publish the new task and its deadline together before the watchdog can time it out.
+        wait0.set(false);
         if (started) {
             synchronized (lock) {
                 lock.notifyAll();
@@ -90,9 +91,10 @@ public class TaskCallTimer extends Thread {
         }
     }
 
-    public void timerStop() {
-        // Wait until the next time the timer is enabled to wake up
+    /** Serialize with the timeout decision so an idle watchdog cannot retain a deployment. */
+    public synchronized void timerStop() {
         wait0.set(true);
+        taskTracker = null;
     }
 
     @Override

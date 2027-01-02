@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
@@ -67,6 +68,47 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
     @AfterEach
     void clearPendingCleanupRecords() {
         nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP).clear();
+    }
+
+    @Test
+    void testDelayedCleanupOnlyRemovesTheRecordedDeploymentIds() {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        String original = PhysicalVertex.executionIdKey(new TaskGroupLocation(jobId, 1, 1L));
+        TaskGroupLocation location = new TaskGroupLocation(jobId, 1, 2L);
+        String replaced = PhysicalVertex.executionIdKey(location);
+        IMap<Object, Object> state =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Object, Long[]> timestamps =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+        IMap<Long, JobCleanupRecord> pending =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_JOB_CLEANUP);
+        JobCleanupRecord record =
+                new JobCleanupRecord(
+                        100L,
+                        JobStatus.FINISHED,
+                        Collections.singleton(location),
+                        Collections.singleton(location),
+                        1L);
+        record.getExecutionIds().put(original, 101L);
+        record.getExecutionIds().put(replaced, 102L);
+        state.put(original, 101L);
+        state.put(replaced, 202L);
+        state.put(location, "replacement");
+        timestamps.put(location, new Long[] {200L});
+        try {
+            pending.put(jobId, record);
+            server.getCoordinatorService().runPendingJobCleanupOnce();
+            Assertions.assertFalse(state.containsKey(original));
+            Assertions.assertEquals(202L, state.get(replaced));
+            Assertions.assertEquals("replacement", state.get(location));
+            Assertions.assertArrayEquals(new Long[] {200L}, timestamps.get(location));
+            Assertions.assertFalse(pending.containsKey(jobId));
+        } finally {
+            state.remove(original);
+            state.remove(replaced);
+            state.remove(location);
+            timestamps.remove(location);
+        }
     }
 
     @Test
@@ -423,6 +465,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         PipelineLocation pipelineLocation = new PipelineLocation(jobId, 1);
         TaskGroupLocation taskGroupLocation = new TaskGroupLocation(jobId, 1, 1L);
         String checkpointStateKey = "checkpoint_state_" + jobId + "_1";
+        String orphan = PhysicalVertex.executionIdKey(new TaskGroupLocation(jobId, 1, 2L));
 
         IMap<Long, JobInfo> runningJobInfoIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
@@ -437,6 +480,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         runningJobStateIMap.put(pipelineLocation, "pipeline");
         runningJobStateIMap.put(taskGroupLocation, "task");
         runningJobStateIMap.put(checkpointStateKey, "checkpoint");
+        runningJobStateIMap.put(orphan, 101L);
 
         Long[] jobStateTimestamps = new Long[JobStatus.values().length];
         jobStateTimestamps[JobStatus.SCHEDULED.ordinal()] = 10L;
@@ -472,6 +516,7 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         Assertions.assertFalse(runningJobStateIMap.containsKey(pipelineLocation));
         Assertions.assertFalse(runningJobStateIMap.containsKey(taskGroupLocation));
         Assertions.assertFalse(runningJobStateIMap.containsKey(checkpointStateKey));
+        Assertions.assertFalse(runningJobStateIMap.containsKey(orphan));
         Assertions.assertFalse(runningJobStateTimestampsIMap.containsKey(jobId));
         Assertions.assertFalse(runningJobStateTimestampsIMap.containsKey(pipelineLocation));
         Assertions.assertFalse(runningJobStateTimestampsIMap.containsKey(taskGroupLocation));

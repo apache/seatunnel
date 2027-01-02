@@ -17,13 +17,12 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
-import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
@@ -82,54 +81,28 @@ public class NotifyTaskRestoreOperation extends TaskOperation {
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    log.debug("NotifyTaskRestoreOperation " + taskLocation);
-                    TaskGroupContext groupContext =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(taskLocation.getTaskGroupLocation());
-                    Task task = groupContext.getTaskGroup().getTask(taskLocation.getTaskID());
-                    try {
-                        ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
-                        task.getExecutionContext()
-                                .getTaskExecutionService()
-                                .asyncExecuteFunction(
-                                        taskLocation.getTaskGroupLocation(),
-                                        () -> {
-                                            Thread.currentThread()
-                                                    .setContextClassLoader(
-                                                            groupContext.getClassLoader(
-                                                                    task.getTaskID()));
-                                            try {
-                                                log.debug(
-                                                        "NotifyTaskRestoreOperation.restoreState "
-                                                                + restoredState);
-                                                task.restoreState(restoredState);
-                                                log.debug(
-                                                        "NotifyTaskRestoreOperation.finished "
-                                                                + restoredState);
-                                            } catch (Throwable e) {
-                                                task.getExecutionContext()
-                                                        .sendToMaster(
-                                                                new CheckpointErrorReportOperation(
-                                                                        taskLocation, e));
-                                            } finally {
-                                                Thread.currentThread()
-                                                        .setContextClassLoader(classLoader);
-                                            }
-                                        });
+        TaskGroupContext groupContext =
+                resolveActiveGroup(server, taskLocation.getTaskGroupLocation());
+        Task task = groupContext.getTaskGroup().getTask(taskLocation.getTaskID());
+        TaskExecutionContext executionContext = task.getExecutionContext();
+        try {
+            server.getTaskExecutionService()
+                    .asyncExecuteFunction(
+                            groupContext, () -> restoreState(groupContext, task, executionContext));
+        } catch (Exception e) {
+            throw new SeaTunnelException(e);
+        }
+    }
 
-                    } catch (Exception e) {
-                        throw new SeaTunnelException(e);
-                    }
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+    private void restoreState(TaskGroupContext group, Task task, TaskExecutionContext context) {
+        // The executor thread may have a different context loader from the submitting thread.
+        ClassLoader loader = group.getClassLoader(task.getTaskID());
+        try (TemporaryClassLoaderContext ignored = TemporaryClassLoaderContext.of(loader)) {
+            log.debug("NotifyTaskRestoreOperation.restoreState {}", restoredState);
+            task.restoreState(restoredState);
+            log.debug("NotifyTaskRestoreOperation.finished {}", restoredState);
+        } catch (Throwable e) {
+            context.sendToMaster(new CheckpointErrorReportOperation(taskLocation, e));
+        }
     }
 }

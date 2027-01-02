@@ -56,7 +56,6 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -462,7 +461,18 @@ public class JobExecutionIT {
 
             taskExecutionService.cancelTaskGroup(committerLocation);
             await().atMost(60, TimeUnit.SECONDS)
-                    .until(() -> hasEnded(taskExecutionService, committerLocation));
+                    .until(() -> taskExecutionService.isTaskGroupEnded(committerLocation));
+
+            // The finished context remains available for checkpoint notifications, but a callback
+            // prepared before cancellation must not be admitted after the committer has ended.
+            Assertions.assertSame(
+                    committerContext, taskExecutionService.getExecutionContext(committerLocation));
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> taskExecutionService.getActiveExecutionContext(committerLocation));
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> taskExecutionService.asyncExecuteFunction(committerContext, () -> {}));
             Assertions.assertEquals(JobStatus.RUNNING, clientJobProxy.getJobStatus());
             return new HeldRegistration(clientJobProxy, endedCommitterDeployment);
         } finally {
@@ -470,39 +480,17 @@ public class JobExecutionIT {
         }
     }
 
-    /** Whether the task group's deployment has finished on this node and none is active. */
-    private static boolean hasEnded(
-            TaskExecutionService taskExecutionService, TaskGroupLocation taskGroupLocation) {
-        try {
-            taskExecutionService.getActiveExecutionContext(taskGroupLocation);
-            return false;
-        } catch (TaskGroupContextNotFoundException notActive) {
-            try {
-                taskExecutionService.getExecutionContext(taskGroupLocation);
-                return true;
-            } catch (TaskGroupContextNotFoundException notFinished) {
-                return false;
-            }
-        }
-    }
-
     private static TaskGroupContext findCommitterContext(TaskExecutionService taskExecutionService)
-            throws Exception {
-        Field executionContextsField =
-                TaskExecutionService.class.getDeclaredField("executionContexts");
-        executionContextsField.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        ConcurrentMap<TaskGroupLocation, TaskGroupContext> contexts =
-                (ConcurrentMap<TaskGroupLocation, TaskGroupContext>)
-                        executionContextsField.get(taskExecutionService);
-        for (TaskGroupContext context : contexts.values()) {
+            throws ReflectiveOperationException {
+        for (TaskGroupContext context :
+                TestUtils.getActiveExecutionContexts(taskExecutionService)) {
             for (Task task : context.getTaskGroup().getTasks()) {
                 if (task instanceof SinkAggregatedCommitterTask) {
                     return context;
                 }
             }
         }
-        throw new AssertionError("No active SinkAggregatedCommitterTask: " + contexts.keySet());
+        throw new AssertionError("No active SinkAggregatedCommitterTask");
     }
 
     private static int committerDeployment(TaskGroupContext committerContext) throws Exception {

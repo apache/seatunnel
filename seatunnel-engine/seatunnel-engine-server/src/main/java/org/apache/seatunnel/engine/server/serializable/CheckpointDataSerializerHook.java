@@ -49,6 +49,8 @@ public final class CheckpointDataSerializerHook implements DataSerializerHook {
     public static final int TRIGGER_SCHEMA_CHANGE_AFTER_CHECKPOINT_OPERATOR = 9;
 
     public static final int CHECKPOINT_END_OPERATOR = 10;
+    public static final int CHECKPOINT_FINISHED_EXECUTION = 11;
+    public static final int CHECKPOINT_END_EXECUTION = 12;
 
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
@@ -90,6 +92,10 @@ public final class CheckpointDataSerializerHook implements DataSerializerHook {
                     return new TriggerSchemaChangeAfterCheckpointOperation();
                 case CHECKPOINT_END_OPERATOR:
                     return new CheckpointEndOperation();
+                case CHECKPOINT_FINISHED_EXECUTION:
+                    return new CheckpointFinishedOperation(true);
+                case CHECKPOINT_END_EXECUTION:
+                    return new CheckpointEndOperation(true);
                 default:
                     throw new IllegalArgumentException("Unknown type id " + typeId);
             }

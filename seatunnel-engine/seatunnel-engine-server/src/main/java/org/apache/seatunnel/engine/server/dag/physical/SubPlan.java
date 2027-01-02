@@ -51,6 +51,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 @Data
 @Slf4j
@@ -239,7 +240,11 @@ public class SubPlan {
                                 task.getTaskFullName(),
                                 executionState.getExecutionState());
                         // We need not handle t, Because we will not return t from PhysicalVertex
-                        if (ExecutionState.CANCELED.equals(executionState.getExecutionState())) {
+                        if (ExecutionState.FINISHED.equals(executionState.getExecutionState())) {
+                            // A short task can finish before the master confirms a pending deploy.
+                            confirmDeployment();
+                        } else if (ExecutionState.CANCELED.equals(
+                                executionState.getExecutionState())) {
                             canceledTaskNum.incrementAndGet();
                         } else if (ExecutionState.FAILED.equals(
                                 executionState.getExecutionState())) {
@@ -685,22 +690,16 @@ public class SubPlan {
                                         task.getTaskGroupLocation(), ExecutionState.FINISHED)));
     }
 
-    /** restore the pipeline state after new Master Node active */
+    /** Resumes the pipeline and its original executions after a master switch. */
     public synchronized void restorePipelineState() {
-        // if PipelineStatus is less than RUNNING, we need cancel it and reschedule.
-        getPhysicalVertexList()
-                .forEach(
-                        task -> {
-                            task.restoreExecutionState();
-                        });
+        physicalVertexList.forEach(PhysicalVertex::restoreExecutionState);
+        coordinatorVertexList.forEach(PhysicalVertex::restoreExecutionState);
 
-        getCoordinatorVertexList()
-                .forEach(
-                        task -> {
-                            task.restoreExecutionState();
-                        });
-
-        if (getPipelineState().ordinal() < PipelineStatus.RUNNING.ordinal()) {
+        if (getPipelineState() == PipelineStatus.DEPLOYING
+                && !cancelRequested
+                && hasDeploymentFailure()) {
+            updatePipelineState(PipelineStatus.FAILING);
+        } else if (getPipelineState().ordinal() < PipelineStatus.RUNNING.ordinal()) {
             updatePipelineState(PipelineStatus.CANCELING);
         } else if (PipelineStatus.RUNNING.equals(getPipelineState())) {
             jobMaster
@@ -710,6 +709,16 @@ public class SubPlan {
                             isCheckpointCoordinatorAlreadyStarted());
         }
         startSubPlanStateProcess();
+    }
+
+    /**
+     * The worker can acknowledge a timed-out execution before or after the new master resumes it.
+     */
+    private boolean hasDeploymentFailure() {
+        return Stream.concat(physicalVertexList.stream(), coordinatorVertexList.stream())
+                .map(PhysicalVertex::getExecutionState)
+                .anyMatch(
+                        state -> state == ExecutionState.FAILING || state == ExecutionState.FAILED);
     }
 
     /**
@@ -855,9 +864,7 @@ public class SubPlan {
                                 task.makeTaskGroupDeploy();
                             }
                         });
-                if (areAllVerticesRunningOrFinished(coordinatorVertexList, physicalVertexList)) {
-                    updatePipelineState(PipelineStatus.RUNNING);
-                }
+                confirmDeployment();
                 break;
             case RUNNING:
                 break;
@@ -903,6 +910,21 @@ public class SubPlan {
     public void makePipelineFailing(Throwable e) {
         errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(e));
         updatePipelineState(PipelineStatus.FAILING);
+    }
+
+    /**
+     * Promotes the pipeline once all its vertices have started or finished. A delayed worker
+     * confirmation may repeat this check after cancellation or restore. Serialize it with the
+     * pipeline state machine and ignore a pipeline that has already left deployment.
+     */
+    synchronized void confirmDeployment() {
+        if (isRunning
+                && !cancelRequested
+                && getPipelineState() == PipelineStatus.DEPLOYING
+                && areAllVerticesRunningOrFinished(coordinatorVertexList, physicalVertexList)
+                && runningJobStateIMap.get(pipelineLocation) == PipelineStatus.DEPLOYING) {
+            updatePipelineState(PipelineStatus.RUNNING);
+        }
     }
 
     static boolean areAllVerticesRunningOrFinished(

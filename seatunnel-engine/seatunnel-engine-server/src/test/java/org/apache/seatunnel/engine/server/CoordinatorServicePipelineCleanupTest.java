@@ -17,14 +17,19 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.WorkerJobTable;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord.Target;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
 import org.junit.jupiter.api.Assertions;
@@ -37,6 +42,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -332,6 +338,85 @@ class CoordinatorServicePipelineCleanupTest extends AbstractSeaTunnelServerTest 
         Assertions.assertFalse(updated.isCleaned());
         Assertions.assertFalse(updated.getCleanedTaskGroups().contains(taskGroupLocation));
         Assertions.assertFalse(hasMetricsForPipeline(pipelineLocation));
+    }
+
+    @Test
+    void testRestoreRetryReleasesRetainedLoaderAndPreservesRunningPipelineMetrics() {
+        CoordinatorService coordinator = awaitActiveCoordinatorService();
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PipelineLocation pipeline = new PipelineLocation(jobId, 1);
+        TaskGroupLocation group = new TaskGroupLocation(jobId, 1, 1L);
+        TaskExecutionService worker = server.getTaskExecutionService();
+        WorkerJobTable jobs = worker.getJobTable();
+        WorkerJobTable.Deployment deployment = jobs.beginDeployment(jobId);
+        TaskGroupContext retained =
+                new TaskGroupContext(
+                        101L,
+                        new TaskGroupDefaultImpl(group, "old-sink", Collections.emptyList()),
+                        new ConcurrentHashMap<>(),
+                        new ConcurrentHashMap<>(),
+                        deployment);
+        retained.getClassLoaders()
+                .put(1L, deployment.getOrResolveClassLoader(Collections.emptySet()));
+        retained.retainForCheckpoint();
+        retained.releaseResources();
+        @SuppressWarnings("unchecked")
+        Map<TaskGroupLocation, TaskGroupContext> finished =
+                (Map<TaskGroupLocation, TaskGroupContext>)
+                        ReflectionUtils.getField(worker, "finishedExecutionContexts").get();
+        IMap<Object, Object> state = instance.getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<PipelineLocation, PipelineCleanupRecord> pending =
+                instance.getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
+        try {
+            // The replacement runs elsewhere. No local publication will retire the old sink.
+            finished.put(group, retained);
+            Assertions.assertTrue(jobs.containsJob(jobId));
+            state.put(pipeline, PipelineStatus.RUNNING);
+            upsertMetricsForPipeline(pipeline);
+            Target old = new Target(group, 101L, nodeEngine.getThisAddress());
+            pending.put(
+                    pipeline,
+                    PipelineCleanupRecord.forRestore(pipeline, Collections.singleton(old)));
+            coordinator.runPendingPipelineCleanupOnce();
+            Assertions.assertFalse(pending.containsKey(pipeline));
+            Assertions.assertFalse(finished.containsKey(group));
+            Assertions.assertFalse(jobs.containsJob(jobId));
+            Assertions.assertNull(retained.getClassLoader(1L));
+            Assertions.assertTrue(hasMetricsForPipeline(pipeline));
+        } finally {
+            finished.remove(group, retained);
+            retained.closeCheckpointAccess();
+            pending.remove(pipeline);
+            state.remove(pipeline);
+            server.removeMetrics(pipeline);
+        }
+    }
+
+    @Test
+    void testReplayOnlyAcknowledgesReachableExecutionAtReusedLocation() throws Exception {
+        CoordinatorService coordinatorService = awaitActiveCoordinatorService();
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PipelineLocation pipeline = new PipelineLocation(jobId, 1);
+        TaskGroupLocation location = new TaskGroupLocation(jobId, 1, 1L);
+        Target original = new Target(location, 101L, new Address("127.0.0.1", 1));
+        Target replacement =
+                new Target(location, 102L, instance.getCluster().getLocalMember().getAddress());
+        PipelineCleanupRecord record =
+                newPipelineCleanupRecord(pipeline, PipelineStatus.CANCELED, false);
+        record.addExecution(original);
+        record.addExecution(replacement);
+        IMap<PipelineLocation, PipelineCleanupRecord> pending =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
+        pending.put(pipeline, record);
+        try {
+            coordinatorService.runPendingPipelineCleanupOnce();
+            PipelineCleanupRecord retry = pending.get(pipeline);
+            Assertions.assertEquals(Collections.singleton(original), retry.pendingTargets());
+            Assertions.assertFalse(retry.isCleaned());
+            Assertions.assertTrue(retry.isMetricsImapCleaned());
+        } finally {
+            pending.remove(pipeline);
+        }
     }
 
     @Test

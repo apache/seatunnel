@@ -409,7 +409,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                         .getExecutionContext()
                         .getTaskExecutionService()
                         .registerTimerFlushTask(
-                                currentTaskLocation, this::onTimerTick, flushIntervalMs);
+                                currentTaskLocation,
+                                runningTask,
+                                this::onTimerTick,
+                                flushIntervalMs);
         log.info(
                 "Registered flush timer for source task {}, intervalMs={}",
                 currentTaskLocation,
@@ -417,18 +420,20 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     }
 
     private void closeFlushTimer() {
-        if (flushFuture == null) {
+        // A restored task may already own a different timer at the same location.
+        ScheduledFuture<?> timer = flushFuture;
+        if (timer == null) {
             return;
         }
+        flushFuture = null;
         try {
             runningTask
                     .getExecutionContext()
                     .getTaskExecutionService()
-                    .closeTimerFlushTask(currentTaskLocation);
+                    .closeTimerFlushTask(currentTaskLocation, timer);
         } catch (Exception e) {
             log.warn("Failed to close flush timer for task {}", currentTaskLocation, e);
         }
-        flushFuture = null;
     }
 
     /**

@@ -21,50 +21,53 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
-import com.hazelcast.nio.ObjectDataInput;
-import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+/** Release the retained context of a finished task group. */
+public class CleanTaskGroupContextOperation extends TaskGroupExecutionOperation {
+    /** Creates a reader for the legacy location-only message. */
+    public CleanTaskGroupContextOperation() {
+        this(false);
+    }
 
-import java.io.IOException;
+    /**
+     * Creates a reader for the layout selected by the serializer factory.
+     *
+     * @param includesExecutionId whether the type carries a long after the location
+     */
+    public CleanTaskGroupContextOperation(boolean includesExecutionId) {
+        super(includesExecutionId);
+    }
 
-public class CleanTaskGroupContextOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
-
-    private TaskGroupLocation taskGroupLocation;
-
-    public CleanTaskGroupContextOperation() {}
-
+    /** @param taskGroupLocation location to target using the legacy wire format */
     public CleanTaskGroupContextOperation(TaskGroupLocation taskGroupLocation) {
-        this.taskGroupLocation = taskGroupLocation;
+        this(taskGroupLocation, null);
     }
 
-    @Override
-    public void runInternal() {
-
-        // remove TaskGroupContext for TaskExecutionService
-        SeaTunnelServer service = getService();
-        service.getTaskExecutionService().notifyCleanTaskGroupContext(taskGroupLocation);
-    }
-
-    @Override
-    public int getFactoryId() {
-        return TaskDataSerializerHook.FACTORY_ID;
+    /**
+     * Target the original execution even if cleanup is retried after a restore.
+     *
+     * @param taskGroupLocation logical group location
+     * @param executionId target execution, or null to preserve the legacy location-only command
+     */
+    public CleanTaskGroupContextOperation(TaskGroupLocation taskGroupLocation, Long executionId) {
+        super(taskGroupLocation, executionId);
     }
 
     @Override
     public int getClassId() {
-        return TaskDataSerializerHook.CLEAN_TASKGROUP_CONTEXT_OPERATION;
+        return operationType(
+                TaskDataSerializerHook.CLEAN_TASKGROUP_CONTEXT_OPERATION,
+                TaskDataSerializerHook.CLEAN_TASKGROUP_EXECUTION_CONTEXT);
     }
 
+    /**
+     * Propagate a pending cleanup to the caller so it can retry with the same execution ID.
+     *
+     * @throws IllegalStateException if the worker cannot yet confirm that the target has finished
+     */
     @Override
-    protected void writeInternal(ObjectDataOutput out) throws IOException {
-        super.writeInternal(out);
-        out.writeObject(taskGroupLocation);
-    }
-
-    @Override
-    protected void readInternal(ObjectDataInput in) throws IOException {
-        super.readInternal(in);
-        taskGroupLocation = in.readObject();
+    public void runInternal() {
+        SeaTunnelServer server = getService();
+        server.getTaskExecutionService()
+                .notifyCleanTaskGroupContext(taskGroupLocation, executionId);
     }
 }

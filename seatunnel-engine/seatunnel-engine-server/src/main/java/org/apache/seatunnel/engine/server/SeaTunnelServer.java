@@ -36,6 +36,7 @@ import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.WorkerJobTable;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.observability.cluster.ClusterObservabilityService;
@@ -99,6 +100,7 @@ public class SeaTunnelServer
     @Getter private final LiveOperationRegistry liveOperationRegistry;
 
     private volatile SlotService slotService;
+    private WorkerJobTable workerJobs;
     @Getter private TaskExecutionService taskExecutionService;
     @Getter private ClassLoaderService classLoaderService;
     private CoordinatorService coordinatorService;
@@ -151,7 +153,8 @@ public class SeaTunnelServer
                             new DefaultSlotService(
                                     nodeEngine,
                                     taskExecutionService,
-                                    seaTunnelConfig.getEngineConfig().getSlotServiceConfig());
+                                    seaTunnelConfig.getEngineConfig().getSlotServiceConfig(),
+                                    workerJobs);
                     service.init();
                     slotService = service;
                 }
@@ -257,9 +260,10 @@ public class SeaTunnelServer
     }
 
     private void startWorker() {
+        workerJobs = new WorkerJobTable(classLoaderService);
         taskExecutionService =
                 new TaskExecutionService(
-                        classLoaderService, nodeEngine, engineContext, eventService);
+                        classLoaderService, nodeEngine, engineContext, eventService, workerJobs);
         nodeEngine.getMetricsRegistry().registerDynamicMetricsProvider(taskExecutionService);
         taskExecutionService.start();
         getSlotService();
@@ -279,9 +283,6 @@ public class SeaTunnelServer
         if (taskExecutionService != null) {
             taskExecutionService.shutdown();
         }
-        if (classLoaderService != null) {
-            classLoaderService.close();
-        }
         if (monitorService != null) {
             monitorService.shutdownNow();
         }
@@ -290,6 +291,9 @@ public class SeaTunnelServer
         }
         if (coordinatorService != null) {
             coordinatorService.shutdown();
+        }
+        if (classLoaderService != null) {
+            classLoaderService.close();
         }
         stopRealtimeMetricsService();
 

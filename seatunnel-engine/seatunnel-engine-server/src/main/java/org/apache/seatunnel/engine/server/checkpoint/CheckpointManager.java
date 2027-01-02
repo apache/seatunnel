@@ -42,7 +42,9 @@ import org.apache.seatunnel.engine.server.common.statestore.counter.CounterState
 import org.apache.seatunnel.engine.server.dag.execution.Pipeline;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
@@ -51,6 +53,7 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.apache.seatunnel.engine.server.utils.CheckpointRestoreUtils;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
+import com.hazelcast.cluster.Address;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
@@ -58,11 +61,13 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Used to manage all checkpoints for a job.
@@ -432,20 +437,49 @@ public class CheckpointManager {
         return coordinatorMap.get(pipelineLocation.getPipelineId()).isEndOfSavePoint();
     }
 
+    /**
+     * Captures local vertex identities once for a checkpoint notification round. A restored
+     * coordinator takes a fresh snapshot after the pipeline has resumed, including finished readers
+     * that can still receive the final checkpoint.
+     *
+     * @param plan pipeline and subtasks receiving the notification
+     * @return deployment IDs for the pipeline's task groups and coordinators
+     * @throws TaskGroupContextNotFoundException if the pipeline or an execution is absent
+     */
+    Map<TaskGroupLocation, Long> snapshotExecutions(CheckpointPlan plan) {
+        for (SubPlan pipeline : jobMaster.getPhysicalPlan().getPipelineList()) {
+            if (pipeline.getPipelineId() != plan.getPipelineId()) {
+                continue;
+            }
+            Map<TaskGroupLocation, Long> executions = new HashMap<>();
+            Stream.concat(
+                            pipeline.getCoordinatorVertexList().stream(),
+                            pipeline.getPhysicalVertexList().stream())
+                    .forEach(
+                            vertex ->
+                                    executions.put(
+                                            vertex.getTaskGroupLocation(),
+                                            vertex.currentDeploymentId()));
+            for (TaskLocation task : plan.getPipelineSubtasks()) {
+                if (executions.get(task.getTaskGroupLocation()) == null) {
+                    throw new TaskGroupContextNotFoundException(
+                            "Missing execution for " + task.getTaskGroupLocation());
+                }
+            }
+            return executions;
+        }
+        throw new TaskGroupContextNotFoundException("Missing pipeline " + plan.getPipelineId());
+    }
+
     protected InvocationFuture<?> sendOperationToMemberNode(TaskOperation operation) {
+        TaskGroupLocation location = operation.getTaskLocation().getTaskGroupLocation();
+        Address worker = jobMaster.queryTaskGroupAddress(location);
         log.debug(
-                "Send Operation : "
-                        + operation.getClass().getSimpleName()
-                        + " to "
-                        + jobMaster.queryTaskGroupAddress(
-                                operation.getTaskLocation().getTaskGroupLocation())
-                        + " for task group:"
-                        + operation.getTaskLocation().getTaskGroupLocation());
-        return NodeEngineUtil.sendOperationToMemberNode(
-                nodeEngine,
-                operation,
-                jobMaster.queryTaskGroupAddress(
-                        operation.getTaskLocation().getTaskGroupLocation()));
+                "Send operation {} to {} for task group {}",
+                operation.getClass().getSimpleName(),
+                worker,
+                location);
+        return NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, worker);
     }
 
     /**

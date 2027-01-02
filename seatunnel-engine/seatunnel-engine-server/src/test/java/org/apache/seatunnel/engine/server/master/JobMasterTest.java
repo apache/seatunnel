@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.JobInfo;
@@ -37,14 +38,19 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointException;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.dag.physical.UnknownPhysicalPlanException;
+import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord.Target;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.task.CoordinatorTask;
@@ -56,6 +62,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.mockito.Mockito;
 
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.map.IMap;
@@ -281,6 +288,62 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    void testTerminalReportReleasesOnlyTheAcceptedAssignment() {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        TaskGroupLocation location = new TaskGroupLocation(jobId, 1, 1L);
+        PipelineLocation pipeline = location.getPipelineLocation();
+        SlotProfile first = new SlotProfile(nodeEngine.getThisAddress(), 1, null, "first");
+        SlotProfile second = new SlotProfile(nodeEngine.getThisAddress(), 1, null, "second");
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> slots =
+                instance.getMap("report-slots");
+        ResourceManager resources = Mockito.mock(ResourceManager.class);
+        Mockito.when(resources.releaseResources(jobId, Collections.singletonList(first)))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        JobMaster master =
+                new JobMaster(
+                        jobId,
+                        nodeEngine.getSerializationService().toData("unused"),
+                        nodeEngine,
+                        jobMasterTestExecutor,
+                        resources,
+                        server.getCoordinatorService().getJobHistoryService(),
+                        instance.getMap(Constant.IMAP_RUNNING_JOB_STATE),
+                        instance.getMap(Constant.IMAP_STATE_TIMESTAMPS),
+                        slots,
+                        instance.getMap(Constant.IMAP_RUNNING_JOB_INFO),
+                        new EngineConfig(),
+                        server);
+        PhysicalPlan plan = Mockito.mock(PhysicalPlan.class);
+        SubPlan subPlan = Mockito.mock(SubPlan.class);
+        PhysicalVertex task = Mockito.mock(PhysicalVertex.class);
+        Mockito.when(plan.getPipelineList()).thenReturn(Collections.singletonList(subPlan));
+        Mockito.when(subPlan.getPipelineLocation()).thenReturn(pipeline);
+        Mockito.when(subPlan.getPhysicalVertexList()).thenReturn(Collections.singletonList(task));
+        Mockito.when(task.getTaskGroupLocation()).thenReturn(location);
+        ReflectionUtils.setField(master, "physicalPlan", plan);
+        TaskExecutionState report =
+                new TaskExecutionState(location, ExecutionState.FINISHED).withExecutionId(101L);
+        Mockito.when(task.tryUpdateStateByExecutionService(report))
+                .thenAnswer(
+                        ignored -> {
+                            slots.put(
+                                    pipeline,
+                                    new HashMap<>(Collections.singletonMap(location, second)));
+                            return true;
+                        })
+                .thenReturn(false);
+        slots.put(pipeline, new HashMap<>(Collections.singletonMap(location, first)));
+        try {
+            master.updateTaskExecutionState(report);
+            master.updateTaskExecutionState(report);
+            Mockito.verify(resources).releaseResources(jobId, Collections.singletonList(first));
+            Mockito.verifyNoMoreInteractions(resources);
+        } finally {
+            slots.remove(pipeline);
+        }
+    }
+
+    @Test
     void testFailedPipelineCleanupEnqueuesRecordAndRemovesMetrics() throws Exception {
         long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
         JobMaster jobMaster = newJobInstanceWithRunningState(jobId);
@@ -299,6 +362,19 @@ public class JobMasterTest extends AbstractSeaTunnelServerTest {
             Assertions.assertNotNull(cleanupRecord);
             Assertions.assertEquals(PipelineStatus.FAILED, cleanupRecord.getFinalStatus());
             Assertions.assertFalse(cleanupRecord.isSavepointEnd());
+            SubPlan pipeline = jobMaster.getPhysicalPlan().getPipelineList().get(0);
+            PhysicalVertex task = pipeline.getPhysicalVertexList().get(0);
+            TaskGroupLocation location = task.getTaskGroupLocation();
+            Long executionId = task.currentDeploymentId();
+            Assertions.assertNotNull(executionId);
+            Assertions.assertTrue(
+                    cleanupRecord
+                            .pendingTargets()
+                            .contains(
+                                    new Target(
+                                            location,
+                                            executionId,
+                                            jobMaster.getOwnedSlotProfiles(location).getWorker())));
 
             jobMaster.removeMetricsContext(pipelineLocation, PipelineStatus.FAILED);
 

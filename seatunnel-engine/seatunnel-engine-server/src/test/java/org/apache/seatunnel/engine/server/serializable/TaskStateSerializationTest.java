@@ -114,13 +114,35 @@ class TaskStateSerializationTest {
     @Test
     void testTaskDeployStateReadsPreviousWireForm() throws Exception {
         TaskDeployState success = (TaskDeployState) deserialize(TASK_DEPLOY_STATE_SUCCESS);
+        Assertions.assertEquals(TaskDeployState.Status.SUCCESS, success.getStatus());
+        Assertions.assertFalse(success.isPending());
         Assertions.assertTrue(success.isSuccess());
         Assertions.assertNull(success.getThrowableMsg());
 
         TaskDeployState failed = (TaskDeployState) deserialize(TASK_DEPLOY_STATE_FAILED);
+        Assertions.assertEquals(TaskDeployState.Status.FAILED, failed.getStatus());
+        Assertions.assertFalse(failed.isPending());
         Assertions.assertFalse(failed.isSuccess());
         Assertions.assertEquals(
                 "java.lang.IllegalStateException: deploy failed", failed.getThrowableMsg());
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void testLegacyDeploymentConstructorPreservesBothOutcomes() {
+        Assertions.assertEquals(TaskDeployState.success(), new TaskDeployState(true, null));
+        TaskDeployState failed = new TaskDeployState(false, null);
+        Assertions.assertEquals(TaskDeployState.Status.FAILED, failed.getStatus());
+        Assertions.assertFalse(failed.isPending());
+        Assertions.assertNotEquals(TaskDeployState.pending(), failed);
+    }
+
+    @Test
+    void testDeploymentReplyStillWritesTheFieldsReadByOlderMasters() {
+        ObjectStreamClass descriptor = ObjectStreamClass.lookup(TaskDeployState.class);
+        Assertions.assertEquals(boolean.class, descriptor.getField("success").getType());
+        Assertions.assertEquals(String.class, descriptor.getField("throwableMsg").getType());
+        Assertions.assertNull(descriptor.getField("status"));
     }
 
     @Test
@@ -145,15 +167,25 @@ class TaskStateSerializationTest {
             Assertions.assertNull(finished.getThrowableMsg());
 
             TaskDeployState success = roundTrip(service, TaskDeployState.success());
+            Assertions.assertEquals(TaskDeployState.Status.SUCCESS, success.getStatus());
+            Assertions.assertFalse(success.isPending());
             Assertions.assertTrue(success.isSuccess());
             Assertions.assertNull(success.getThrowableMsg());
 
             TaskDeployState originalDeployFailed =
                     TaskDeployState.failed(new IllegalStateException("deploy failed"));
             TaskDeployState deployFailed = roundTrip(service, originalDeployFailed);
+            Assertions.assertEquals(TaskDeployState.Status.FAILED, deployFailed.getStatus());
+            Assertions.assertFalse(deployFailed.isPending());
             Assertions.assertFalse(deployFailed.isSuccess());
             Assertions.assertEquals(
                     originalDeployFailed.getThrowableMsg(), deployFailed.getThrowableMsg());
+
+            TaskDeployState pending = roundTrip(service, TaskDeployState.pending());
+            Assertions.assertEquals(TaskDeployState.Status.PENDING, pending.getStatus());
+            Assertions.assertTrue(pending.isPending());
+            Assertions.assertFalse(pending.isSuccess());
+            Assertions.assertNull(pending.getThrowableMsg());
         } finally {
             service.dispose();
         }

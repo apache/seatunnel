@@ -75,6 +75,7 @@ import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord.Target;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -104,7 +105,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
@@ -156,15 +156,10 @@ public class CoordinatorService {
     private IMap<Long, JobInfo> runningJobInfoIMap;
 
     /**
-     * IMap key is one of jobId {@link
-     * org.apache.seatunnel.engine.server.dag.physical.PipelineLocation} and {@link
-     * org.apache.seatunnel.engine.server.execution.TaskGroupLocation}
-     *
-     * <p>The value of IMap is one of {@link JobStatus} {@link PipelineStatus} {@link
-     * org.apache.seatunnel.engine.server.execution.ExecutionState}
-     *
-     * <p>This IMap is used to recovery runningJobStateIMap in JobMaster when a new master node
-     * active
+     * Shared state used to restore a job after a master switch. Job, pipeline and task group keys
+     * hold their respective statuses. Each {@link PhysicalVertex#executionIdKey(TaskGroupLocation)}
+     * stores the deployment ID separately so existing task state readers keep seeing an execution
+     * state at the task group location.
      */
     private IMap<Object, Object> runningJobStateIMap;
 
@@ -716,6 +711,13 @@ public class CoordinatorService {
         }
     }
 
+    /**
+     * Retries only destinations recorded by the terminating pipeline. A stale snapshot is ignored
+     * after restore or concurrent replacement. An unacknowledged target survives the next retry.
+     *
+     * @param pipelineLocation key of the pending cleanup record
+     * @param record snapshot read by the cleanup scheduler
+     */
     @VisibleForTesting
     void processPendingPipelineCleanup(
             PipelineLocation pipelineLocation, PipelineCleanupRecord record) {
@@ -739,18 +741,19 @@ public class CoordinatorService {
             if (!record.equals(currentRecord)) {
                 return;
             }
-            if (!shouldCleanup(record)) {
-                removePendingCleanupRecord(pipelineLocation, record);
-                return;
-            }
-
-            PipelineStatus currentStatus = getPipelineStatusFromIMap(pipelineLocation);
-            if (currentStatus != null && !currentStatus.isEndState()) {
-                return;
+            if (!record.isContextCleanupOnly()) {
+                if (!shouldCleanup(record)) {
+                    removePendingCleanupRecord(pipelineLocation, record);
+                    return;
+                }
+                PipelineStatus currentStatus = getPipelineStatusFromIMap(pipelineLocation);
+                if (currentStatus != null && !currentStatus.isEndState()) {
+                    return;
+                }
             }
 
             long now = System.currentTimeMillis();
-            PipelineCleanupRecord updated = copy(record);
+            PipelineCleanupRecord updated = record.copy();
             updated.setLastAttemptTimeMillis(now);
             updated.setAttemptCount(record.getAttemptCount() + 1);
 
@@ -758,38 +761,30 @@ public class CoordinatorService {
                 updated.setMetricsImapCleaned(true);
             }
 
-            Map<TaskGroupLocation, Address> taskGroups = updated.getTaskGroups();
-            if (taskGroups != null && !taskGroups.isEmpty()) {
-                for (Map.Entry<TaskGroupLocation, Address> taskGroup : taskGroups.entrySet()) {
-                    TaskGroupLocation taskGroupLocation = taskGroup.getKey();
-                    if (updated.getCleanedTaskGroups() != null
-                            && updated.getCleanedTaskGroups().contains(taskGroupLocation)) {
-                        continue;
-                    }
-                    Address workerAddress = taskGroup.getValue();
-                    if (workerAddress == null
-                            || nodeEngine.getClusterService().getMember(workerAddress) == null) {
-                        continue;
-                    }
-                    try {
-                        NodeEngineUtil.sendOperationToMemberNode(
-                                        nodeEngine,
-                                        new CleanTaskGroupContextOperation(taskGroupLocation),
-                                        workerAddress)
-                                .get();
-                        updated.getCleanedTaskGroups().add(taskGroupLocation);
-                    } catch (HazelcastInstanceNotActiveException e) {
-                        logger.warning(
-                                String.format(
-                                        "%s clean TaskGroupContext failed: %s",
-                                        taskGroupLocation, ExceptionUtils.getMessage(e)));
-                    } catch (Exception e) {
-                        logger.warning(
-                                String.format(
-                                        "%s clean TaskGroupContext failed: %s",
-                                        taskGroupLocation, ExceptionUtils.getMessage(e)),
-                                e);
-                    }
+            for (Target target : updated.pendingTargets()) {
+                Address worker = target.getWorker();
+                if (worker == null || nodeEngine.getClusterService().getMember(worker) == null) {
+                    continue;
+                }
+                try {
+                    NodeEngineUtil.sendOperationToMemberNode(
+                                    nodeEngine,
+                                    new CleanTaskGroupContextOperation(
+                                            target.getLocation(), target.getExecutionId()),
+                                    worker)
+                            .get();
+                    updated.acknowledge(target);
+                } catch (HazelcastInstanceNotActiveException e) {
+                    logger.warning(
+                            String.format(
+                                    "%s clean TaskGroupContext failed: %s",
+                                    target, ExceptionUtils.getMessage(e)));
+                } catch (Exception e) {
+                    logger.warning(
+                            String.format(
+                                    "%s clean TaskGroupContext failed: %s",
+                                    target, ExceptionUtils.getMessage(e)),
+                            e);
                 }
             }
 
@@ -836,27 +831,6 @@ public class CoordinatorService {
         Object state =
                 runningJobStateIMap != null ? runningJobStateIMap.get(pipelineLocation) : null;
         return state instanceof PipelineStatus ? (PipelineStatus) state : null;
-    }
-
-    private PipelineCleanupRecord copy(PipelineCleanupRecord record) {
-        Map<TaskGroupLocation, Address> taskGroups =
-                record.getTaskGroups() == null
-                        ? Collections.emptyMap()
-                        : new HashMap<>(record.getTaskGroups());
-        Set<TaskGroupLocation> cleanedTaskGroups =
-                record.getCleanedTaskGroups() == null
-                        ? new HashSet<>()
-                        : new HashSet<>(record.getCleanedTaskGroups());
-        return new PipelineCleanupRecord(
-                record.getPipelineLocation(),
-                record.getFinalStatus(),
-                record.isSavepointEnd(),
-                taskGroups,
-                cleanedTaskGroups,
-                record.isMetricsImapCleaned(),
-                record.getCreateTimeMillis(),
-                record.getLastAttemptTimeMillis(),
-                record.getAttemptCount());
     }
 
     public void schedulePendingJobCleanup(long jobId, JobCleanupRecord record) {
@@ -972,7 +946,28 @@ public class CoordinatorService {
         return jobState instanceof JobStatus && ((JobStatus) jobState).isEndState();
     }
 
+    /**
+     * Replays the terminal snapshot after the ownership check. Compare each deployment ID before
+     * removing it so retrying this cleanup cannot erase a newer assignment at the same location.
+     *
+     * @param record job state recorded at termination, possibly by a previous master
+     */
     private void cleanupPendingJobStateMaps(JobCleanupRecord record) {
+        if (runningJobStateIMap != null) {
+            boolean replaced = false;
+            for (Map.Entry<String, Long> execution : record.getExecutionIds().entrySet()) {
+                String key = execution.getKey();
+                if (!runningJobStateIMap.remove(key, execution.getValue())
+                        && runningJobStateIMap.containsKey(key)) {
+                    replaced = true;
+                }
+            }
+            // A missing ID is an idempotent replay. A different ID means the shared state and
+            // timestamps may now belong to the replacement job, even if its JobInfo was absent.
+            if (replaced) {
+                return;
+            }
+        }
         removeKeys(runningJobStateIMap, record.getStateKeys());
         removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
     }
@@ -1197,19 +1192,19 @@ public class CoordinatorService {
     }
 
     private void cleanupPendingJobStateForRestore(long jobId, JobCleanupRecord record) {
-        removeKeys(runningJobStateIMap, record.getStateKeys());
-        removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
+        cleanupPendingJobStateMaps(record);
         removePendingJobCleanupRecord(jobId, record);
         runningJobInfoIMap.remove(jobId);
     }
 
     /**
-     * Removes pending pipeline cleanup records from an older execution round of the same job.
+     * Removes terminal cleanup intents from an older execution round of the same job.
      *
      * <p>A savepoint-start submission reuses the same job id and pipeline ids, while pipeline
      * cleanup records are keyed only by {@link PipelineLocation}. If a previous FAILED record
      * survives into the restored round, it can delete metrics that the later savepoint-end round
-     * must retain.
+     * must retain. A context-only retry is safe to keep because it cannot remove metrics or release
+     * a deployment by location alone.
      *
      * @param jobId job id that is entering a new savepoint-start execution round
      */
@@ -1236,7 +1231,7 @@ public class CoordinatorService {
                                 || (currentRecord != null
                                         && currentRecord.getPipelineLocation() != null
                                         && currentRecord.getPipelineLocation().getJobId() == jobId);
-                if (sameJob) {
+                if (sameJob && currentRecord != null && !currentRecord.isContextCleanupOnly()) {
                     pendingCleanupIMap.remove(pipelineLocation);
                 }
             } finally {
@@ -2062,12 +2057,27 @@ public class CoordinatorService {
 
     private JobCleanupRecord createTerminalZombieCleanupRecord(
             long jobId, JobInfo jobInfo, JobStatus finalStatus) {
-        return new JobCleanupRecord(
-                jobInfo.getInitializationTimestamp(),
-                finalStatus,
-                collectTerminalZombieKeys(runningJobStateIMap, jobId),
-                collectTerminalZombieKeys(runningJobStateTimestampsIMap, jobId),
-                System.currentTimeMillis());
+        JobCleanupRecord record =
+                new JobCleanupRecord(
+                        jobInfo.getInitializationTimestamp(),
+                        finalStatus,
+                        new LinkedHashSet<>(),
+                        collectTerminalZombieKeys(runningJobStateTimestampsIMap, jobId),
+                        System.currentTimeMillis());
+        // A master can fail after persisting an execution ID but before persisting its task state.
+        // Include such orphaned keys without treating them as unconditional deletions.
+        String executionPrefix = PhysicalVertex.executionIdPrefix(jobId);
+        for (Object key : runningJobStateIMap.keySet()) {
+            if (key instanceof String && ((String) key).startsWith(executionPrefix)) {
+                Object id = runningJobStateIMap.get(key);
+                if (id instanceof Long) {
+                    record.getExecutionIds().put((String) key, (Long) id);
+                }
+            } else if (belongsToJob(key, jobId)) {
+                record.getStateKeys().add(key);
+            }
+        }
+        return record;
     }
 
     private Set<Object> collectTerminalZombieKeys(IMap<Object, ?> sourceMap, long jobId) {

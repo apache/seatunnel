@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord.Target;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -97,6 +98,25 @@ class PipelineCleanupRecordHazelcastSerializationTest {
             Assertions.assertEquals(workerAddress, read.getTaskGroups().get(taskGroupLocation));
             Assertions.assertTrue(read.getCleanedTaskGroups().contains(taskGroupLocation));
             Assertions.assertTrue(read.isCleaned());
+
+            // Upgrade the legacy record in place. The old acknowledgement cannot cover either
+            // new execution, even though both deployments use the same location and worker.
+            Target first = new Target(taskGroupLocation, 100L, workerAddress);
+            Target second = new Target(taskGroupLocation, 200L, workerAddress);
+            PipelineCleanupRecord extended = read.copy();
+            extended.addExecution(first);
+            extended.addExecution(second);
+            extended.acknowledge(second);
+            Assertions.assertTrue(map2.replace(pipelineLocation, read, extended));
+
+            PipelineCleanupRecord restored = map1.get(pipelineLocation);
+            Assertions.assertEquals(Collections.singleton(first), restored.pendingTargets());
+            Assertions.assertFalse(restored.isCleaned());
+            PipelineCleanupRecord done = restored.copy();
+            done.acknowledge(first);
+            Assertions.assertTrue(done.isCleaned());
+            Assertions.assertTrue(map1.replace(pipelineLocation, restored, done));
+            Assertions.assertTrue(map2.remove(pipelineLocation, map2.get(pipelineLocation)));
         } finally {
             instance1.shutdown();
             instance2.shutdown();

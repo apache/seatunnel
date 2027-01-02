@@ -39,6 +39,24 @@ public interface ClassLoaderService {
      */
     void releaseClassLoader(long jobId, Collection<URL> jars);
 
+    /**
+     * Register a job without resolving any task classpaths. The default implementation pairs each
+     * successful {@link #getClassLoader} with a matching {@link #releaseClassLoader} when the
+     * deployment ends.
+     *
+     * @param jobId job whose deployments may acquire loaders
+     * @return the job lease owned by the caller
+     */
+    default ClassLoaderLease registerClassLoaderLease(long jobId) {
+        return new ClassLoaderLease(
+                jobId,
+                (id, jars, releases) -> {
+                    ClassLoader loader = getClassLoader(id, jars);
+                    releases.register(() -> releaseClassLoader(id, jars));
+                    return loader;
+                });
+    }
+
     /** Close the classloader service. */
     void close();
 }

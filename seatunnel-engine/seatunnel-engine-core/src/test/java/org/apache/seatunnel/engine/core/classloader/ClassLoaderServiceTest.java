@@ -39,6 +39,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
+import java.util.List;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 
@@ -142,6 +143,47 @@ public class ClassLoaderServiceTest extends AbstractClassLoaderServiceTest {
         Assertions.assertNull(thread.getContextClassLoader());
         Thread.sleep(2000);
         Assertions.assertFalse(thread.isAlive());
+    }
+
+    @Test
+    void testLeaseRollsBackSuccessfulAcquisitionsWhenAnotherFails() throws MalformedURLException {
+        ClassLoaderService custom =
+                Mockito.mock(ClassLoaderService.class, Mockito.CALLS_REAL_METHODS);
+        List<URL> first = List.of(new URL("file:/first.jar"));
+        List<URL> second = List.of(new URL("file:/second.jar"));
+        List<URL> missing = List.of(new URL("file:/missing.jar"));
+        List<URL> mutable = Lists.newArrayList(first);
+        ClassLoader loader = getClass().getClassLoader();
+        IllegalStateException acquisition = new IllegalStateException("acquisition failed");
+        IllegalStateException release = new IllegalStateException("release failed");
+        Mockito.when(custom.getClassLoader(3L, first)).thenReturn(loader);
+        Mockito.when(custom.getClassLoader(3L, second)).thenReturn(loader);
+        Mockito.when(custom.getClassLoader(3L, missing)).thenThrow(acquisition);
+        Mockito.doThrow(release).when(custom).releaseClassLoader(3L, second);
+
+        try (ClassLoaderLease lease = ClassLoaderLease.open(custom, 3L)) {
+            ClassLoaderLease.Usage usage = lease.beginUsage();
+            IllegalStateException failure =
+                    Assertions.assertThrows(
+                            IllegalStateException.class,
+                            () -> {
+                                try (usage) {
+                                    Assertions.assertSame(
+                                            loader, usage.getOrResolveClassLoader(mutable));
+                                    mutable.clear();
+                                    usage.getOrResolveClassLoader(second);
+                                    usage.getOrResolveClassLoader(missing);
+                                }
+                            });
+            Assertions.assertSame(acquisition, failure);
+            Assertions.assertArrayEquals(new Throwable[] {release}, failure.getSuppressed());
+            usage.close();
+        }
+        Mockito.verify(custom).registerClassLoaderLease(3L);
+        Mockito.verify(custom).releaseClassLoader(3L, second);
+        Mockito.verify(custom).releaseClassLoader(3L, first);
+        Mockito.verify(custom, Mockito.never()).releaseClassLoader(3L, missing);
+        Mockito.verify(custom, Mockito.never()).close();
     }
 
     @Test

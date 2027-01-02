@@ -69,6 +69,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 import org.apache.seatunnel.engine.server.dag.physical.ResourceUtils;
@@ -78,6 +79,7 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord.Target;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -116,6 +118,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
 import static org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode.HANDLE_SAVE_MODE_FAILED;
@@ -889,48 +892,56 @@ public class JobMaster {
                         });
     }
 
+    /**
+     * Captures the owner's deployment IDs before releasing the terminal job. A later master may
+     * replay this record after a new attempt has already reused a task group location.
+     *
+     * @return the state keys and deployment values owned by this job attempt
+     */
     private JobCleanupRecord createJobCleanupRecord() {
         Long jobId = getJobImmutableInformation().getJobId();
         Set<Object> stateKeys = new LinkedHashSet<>();
         Set<Object> timestampKeys = new LinkedHashSet<>();
+        JobCleanupRecord record =
+                new JobCleanupRecord(
+                        initializationTimestamp,
+                        physicalPlan.getJobStatus(),
+                        stateKeys,
+                        timestampKeys,
+                        System.currentTimeMillis());
         stateKeys.add(jobId);
         timestampKeys.add(jobId);
+        for (SubPlan pipeline : getPhysicalPlan().getPipelineList()) {
+            stateKeys.add(pipeline.getPipelineLocation());
+            timestampKeys.add(pipeline.getPipelineLocation());
+            vertices(pipeline)
+                    .forEach(
+                            vertex -> {
+                                TaskGroupLocation location = vertex.getTaskGroupLocation();
+                                stateKeys.add(location);
+                                timestampKeys.add(location);
+                                Long executionId = vertex.currentDeploymentId();
+                                if (executionId != null) {
+                                    record.getExecutionIds()
+                                            .put(
+                                                    PhysicalVertex.executionIdKey(location),
+                                                    executionId);
+                                }
+                            });
+            if (checkpointManager != null) {
+                CheckpointCoordinator checkpointCoordinator =
+                        checkpointManager.getCheckpointCoordinator(pipeline.getPipelineId());
+                stateKeys.add(checkpointCoordinator.getCheckpointStateImapKey());
+                stateKeys.add(checkpointCoordinator.getReadyToCloseImapKey());
+            }
+        }
+        return record;
+    }
 
-        getPhysicalPlan()
-                .getPipelineList()
-                .forEach(
-                        pipeline -> {
-                            stateKeys.add(pipeline.getPipelineLocation());
-                            timestampKeys.add(pipeline.getPipelineLocation());
-                            pipeline.getCoordinatorVertexList()
-                                    .forEach(
-                                            coordinator -> {
-                                                stateKeys.add(coordinator.getTaskGroupLocation());
-                                                timestampKeys.add(
-                                                        coordinator.getTaskGroupLocation());
-                                            });
-
-                            pipeline.getPhysicalVertexList()
-                                    .forEach(
-                                            task -> {
-                                                stateKeys.add(task.getTaskGroupLocation());
-                                                timestampKeys.add(task.getTaskGroupLocation());
-                                            });
-
-                            if (checkpointManager != null) {
-                                CheckpointCoordinator checkpointCoordinator =
-                                        checkpointManager.getCheckpointCoordinator(
-                                                pipeline.getPipelineId());
-                                stateKeys.add(checkpointCoordinator.getCheckpointStateImapKey());
-                                stateKeys.add(checkpointCoordinator.getReadyToCloseImapKey());
-                            }
-                        });
-        return new JobCleanupRecord(
-                initializationTimestamp,
-                physicalPlan.getJobStatus(),
-                stateKeys,
-                timestampKeys,
-                System.currentTimeMillis());
+    private static Stream<PhysicalVertex> vertices(SubPlan pipeline) {
+        return Stream.concat(
+                pipeline.getCoordinatorVertexList().stream(),
+                pipeline.getPhysicalVertexList().stream());
     }
 
     private void scheduleRemoveJobStateMaps() {
@@ -987,14 +998,32 @@ public class JobMaster {
         return local;
     }
 
+    /**
+     * Releases the current slot for a location. Worker notifications must capture the allocation
+     * before completing the task and use {@link #releaseAssignment} instead.
+     *
+     * @param pipelineLocation pipeline owning the slot
+     * @param taskGroupLocation task group whose current assignment is released
+     */
     public void releaseTaskGroupResource(
             PipelineLocation pipelineLocation, TaskGroupLocation taskGroupLocation) {
         Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
                 ownedSlotProfilesIMap.get(pipelineLocation);
-        if (taskGroupLocationSlotProfileMap == null) {
-            return;
+        if (taskGroupLocationSlotProfileMap != null) {
+            releaseAssignment(
+                    taskGroupLocation, taskGroupLocationSlotProfileMap.get(taskGroupLocation));
         }
-        SlotProfile taskGroupSlotProfile = taskGroupLocationSlotProfileMap.get(taskGroupLocation);
+    }
+
+    /**
+     * Releases an allocation captured before completing the task future. Retrying the release must
+     * never look up the slot again because completion may already have started a new attempt.
+     *
+     * @param taskGroupLocation location of the reporting task group
+     * @param taskGroupSlotProfile original assignment, or null if it has already been removed
+     */
+    private void releaseAssignment(
+            TaskGroupLocation taskGroupLocation, SlotProfile taskGroupSlotProfile) {
         if (taskGroupSlotProfile == null) {
             return;
         }
@@ -1008,12 +1037,11 @@ public class JobMaster {
 
                         resourceManager
                                 .releaseResources(
-                                        jobImmutableInformation.getJobId(),
-                                        Collections.singletonList(taskGroupSlotProfile))
+                                        jobId, Collections.singletonList(taskGroupSlotProfile))
                                 .join();
                         releasedSlotWhenTaskGroupFinished
                                 .computeIfAbsent(
-                                        pipelineLocation.getPipelineId(),
+                                        taskGroupLocation.getPipelineId(),
                                         k -> new CopyOnWriteArrayList<>())
                                 .add(taskGroupSlotProfile);
                         return null;
@@ -1220,6 +1248,7 @@ public class JobMaster {
     }
 
     public void savePipelineMetricsToHistory(PipelineLocation pipelineLocation) {
+        Set<Target> targets = cleanupTargets(pipelineLocation);
         List<RawJobMetrics> currJobMetrics =
                 this.getCurrJobMetrics(Collections.singletonList(pipelineLocation));
         JobMetrics jobMetrics = JobMetricsUtil.toJobMetrics(currJobMetrics);
@@ -1227,10 +1256,17 @@ public class JobMaster {
         synchronized (metricsLock) {
             jobHistoryService.storeFinishedPipelineMetrics(jobId, jobMetrics);
         }
-        // Clean TaskGroupContext for TaskExecutionServer
-        this.cleanTaskGroupContext(pipelineLocation);
+        cleanTaskGroupContext(targets);
     }
 
+    /**
+     * Persists the terminal cleanup before releasing the pipeline. Retrying a registration keeps
+     * previously acknowledged executions, even if another attempt reused their location.
+     *
+     * @param pipelineLocation pipeline whose contexts and metrics may need cleanup
+     * @param pipelineStatus terminal status used to decide whether to retain savepoint metrics
+     * @throws RuntimeException if interrupted while retrying a concurrent record update
+     */
     public void enqueuePipelineCleanupIfNeeded(
             PipelineLocation pipelineLocation, PipelineStatus pipelineStatus) {
         if (pipelineLocation == null || pipelineStatus == null) {
@@ -1250,30 +1286,27 @@ public class JobMaster {
             return;
         }
 
-        Map<TaskGroupLocation, SlotProfile> slotProfileMap =
-                ownedSlotProfilesIMap.get(pipelineLocation);
-        Map<TaskGroupLocation, Address> taskGroups = new HashMap<>();
-        if (slotProfileMap != null) {
-            slotProfileMap.forEach(
-                    (taskGroupLocation, slotProfile) ->
-                            taskGroups.put(taskGroupLocation, slotProfile.getWorker()));
-        }
-
-        IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
-                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
         long now = System.currentTimeMillis();
         PipelineCleanupRecord newRecord =
                 new PipelineCleanupRecord(
                         pipelineLocation,
                         pipelineStatus,
                         savepointEnd,
-                        taskGroups,
+                        Collections.emptyMap(),
                         Collections.emptySet(),
                         false,
                         now,
                         0,
                         0);
 
+        cleanupTargets(pipelineLocation).forEach(newRecord::addExecution);
+        enqueuePipelineCleanup(newRecord);
+    }
+
+    private void enqueuePipelineCleanup(PipelineCleanupRecord newRecord) {
+        PipelineLocation pipelineLocation = newRecord.getPipelineLocation();
+        IMap<PipelineLocation, PipelineCleanupRecord> pendingCleanupIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
         while (true) {
             PipelineCleanupRecord existing = pendingCleanupIMap.get(pipelineLocation);
             if (existing == null) {
@@ -1294,6 +1327,7 @@ public class JobMaster {
             try {
                 Thread.sleep(10);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 throw new RuntimeException(e);
             }
         }
@@ -1316,16 +1350,18 @@ public class JobMaster {
      * <p>Task locations are stable across retries, so keeping the old snapshots would make the
      * replacement attempt continue counting from the failed attempt's values.
      *
-     * <p>The failed attempt's task-group contexts are cleaned first: a context that survives the
-     * wipe can re-populate the metrics store afterwards, defeating the reset. The reset is best
-     * effort: a worker report that was collected before its context was cleaned can still land
-     * right after the wipe, so at most such a millisecond-scale window can carry stale values.
+     * <p>Clean contexts before clearing metrics. A failed release can leave a finished sink holding
+     * its checkpoint classloader on a worker the next attempt never visits. Persist just those
+     * destinations before resetting the vertices. Retries never repeat the metrics wipe.
      *
      * @param pipelineLocation pipeline that is about to be restored
      */
     public void clearPipelineMetricsForRestore(PipelineLocation pipelineLocation) {
         try {
-            cleanTaskGroupContext(pipelineLocation);
+            Set<Target> failed = cleanTaskGroupContext(cleanupTargets(pipelineLocation));
+            if (!failed.isEmpty()) {
+                enqueuePipelineCleanup(PipelineCleanupRecord.forRestore(pipelineLocation, failed));
+            }
         } catch (Exception e) {
             LOGGER.warning(
                     "Failed to clean task-group contexts before restoring " + pipelineLocation, e);
@@ -1346,87 +1382,114 @@ public class JobMaster {
         }
     }
 
-    private void cleanTaskGroupContext(PipelineLocation pipelineLocation) {
-        Map<TaskGroupLocation, SlotProfile> slotProfileMap =
-                ownedSlotProfilesIMap.get(pipelineLocation);
-        if (slotProfileMap == null) {
-            return;
+    /**
+     * Snapshots the pipeline's attempts before resolving their workers. A task group without a
+     * deployment cannot be safely cleaned by location alone. Only historical records use that form.
+     *
+     * @param pipelineLocation pipeline that has finished or is about to be restored
+     * @return cleanup destinations for deployed coordinators and tasks
+     */
+    private Set<Target> cleanupTargets(PipelineLocation pipelineLocation) {
+        Map<TaskGroupLocation, Long> executions = new HashMap<>();
+        if (physicalPlan != null) {
+            for (SubPlan pipeline : physicalPlan.getPipelineList()) {
+                if (pipelineLocation.equals(pipeline.getPipelineLocation())) {
+                    vertices(pipeline)
+                            .forEach(
+                                    vertex ->
+                                            executions.put(
+                                                    vertex.getTaskGroupLocation(),
+                                                    vertex.currentDeploymentId()));
+                    break;
+                }
+            }
         }
-        slotProfileMap.forEach(
-                (taskGroupLocation, slotProfile) -> {
-                    try {
-                        if (nodeEngine.getClusterService().getMember(slotProfile.getWorker())
-                                != null) {
-                            NodeEngineUtil.sendOperationToMemberNode(
-                                            nodeEngine,
-                                            new CleanTaskGroupContextOperation(taskGroupLocation),
-                                            slotProfile.getWorker())
-                                    .get();
-                        }
-                    } catch (Exception e) {
-                        // Best effort per task group: one unreachable worker must not stop the
-                        // remaining contexts from being cleaned, or those contexts would
-                        // re-publish the failed attempt's metrics after the store was cleared.
-                        if (e instanceof InterruptedException) {
-                            Thread.currentThread().interrupt();
-                        }
-                        LOGGER.warning(
-                                String.format(
-                                        "%s clean TaskGroupContext with exception: %s.",
-                                        taskGroupLocation, ExceptionUtils.getMessage(e)));
+        Map<TaskGroupLocation, SlotProfile> slots = ownedSlotProfilesIMap.get(pipelineLocation);
+        if (slots == null) {
+            return Collections.emptySet();
+        }
+        Set<Target> targets = new LinkedHashSet<>();
+        slots.forEach(
+                (location, slot) -> {
+                    Long id = executions.get(location);
+                    if (id != null) {
+                        targets.add(new Target(location, id, slot.getWorker()));
                     }
                 });
+        return targets;
+    }
+
+    /**
+     * Cleans contexts independently. An unreachable worker must not prevent cleanup on other
+     * workers before the pipeline's metrics are cleared.
+     *
+     * @param targets snapshot of the attempts whose metrics were collected
+     * @return original destinations that did not acknowledge the release
+     */
+    private Set<Target> cleanTaskGroupContext(Set<Target> targets) {
+        Set<Target> failed = new LinkedHashSet<>();
+        for (Target target : targets) {
+            try {
+                if (nodeEngine.getClusterService().getMember(target.getWorker()) != null) {
+                    NodeEngineUtil.sendOperationToMemberNode(
+                                    nodeEngine,
+                                    new CleanTaskGroupContextOperation(
+                                            target.getLocation(), target.getExecutionId()),
+                                    target.getWorker())
+                            .get();
+                    continue;
+                }
+            } catch (Exception e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+                LOGGER.warning(
+                        String.format(
+                                "%s clean TaskGroupContext with exception: %s.",
+                                target, ExceptionUtils.getMessage(e)));
+            }
+            failed.add(target);
+        }
+        return failed;
     }
 
     public PhysicalPlan getPhysicalPlan() {
         return physicalPlan;
     }
 
-    public void updateTaskExecutionState(TaskExecutionState taskExecutionState) {
-        this.physicalPlan
-                .getPipelineList()
-                .forEach(
-                        pipeline -> {
-                            if (pipeline.getPipelineLocation().getPipelineId()
-                                    != taskExecutionState.getTaskGroupLocation().getPipelineId()) {
-                                return;
-                            }
-
-                            pipeline.getCoordinatorVertexList()
-                                    .forEach(
-                                            task -> {
-                                                if (!task.getTaskGroupLocation()
-                                                        .equals(
-                                                                taskExecutionState
-                                                                        .getTaskGroupLocation())) {
-                                                    return;
-                                                }
-
-                                                task.updateStateByExecutionService(
-                                                        taskExecutionState);
-                                            });
-
-                            pipeline.getPhysicalVertexList()
-                                    .forEach(
-                                            task -> {
-                                                if (!task.getTaskGroupLocation()
-                                                        .equals(
-                                                                taskExecutionState
-                                                                        .getTaskGroupLocation())) {
-                                                    return;
-                                                }
-
-                                                task.updateStateByExecutionService(
-                                                        taskExecutionState);
-                                                if (taskExecutionState
-                                                        .getExecutionState()
-                                                        .isEndState()) {
-                                                    releaseTaskGroupResource(
-                                                            pipeline.getPipelineLocation(),
-                                                            task.getTaskGroupLocation());
-                                                }
-                                            });
-                        });
+    /**
+     * Applies a worker report to its original deployment. Late and duplicate terminal reports
+     * cannot release a replacement task's slot. Coordinator slots remain owned by the pipeline.
+     *
+     * @param report execution state received from the worker
+     * @throws SeaTunnelEngineException if the current deployment reports a nonterminal state
+     */
+    public void updateTaskExecutionState(TaskExecutionState report) {
+        TaskGroupLocation location = report.getTaskGroupLocation();
+        for (SubPlan pipeline : physicalPlan.getPipelineList()) {
+            if (!pipeline.getPipelineLocation().equals(location.getPipelineLocation())) {
+                continue;
+            }
+            for (PhysicalVertex coordinator : pipeline.getCoordinatorVertexList()) {
+                if (location.equals(coordinator.getTaskGroupLocation())) {
+                    coordinator.tryUpdateStateByExecutionService(report);
+                    return;
+                }
+            }
+            for (PhysicalVertex task : pipeline.getPhysicalVertexList()) {
+                if (location.equals(task.getTaskGroupLocation())) {
+                    // Completing the vertex can synchronously replace the allocation.
+                    SlotProfile assignment = null;
+                    if (report.getExecutionState().isEndState()) {
+                        assignment = getOwnedSlotProfiles(location);
+                    }
+                    if (task.tryUpdateStateByExecutionService(report) && assignment != null) {
+                        releaseAssignment(location, assignment);
+                    }
+                    return;
+                }
+            }
+        }
     }
 
     /** Execute savePoint, which will cause the job to end. */

@@ -59,7 +59,7 @@ public class SeaTunnelTaskStateTest {
         task = mock(SeaTunnelTask.class, Mockito.CALLS_REAL_METHODS);
 
         mockTaskExecutionService = mock(TaskExecutionService.class);
-        when(mockTaskExecutionService.registerTimerFlushTask(any(), any(), anyLong()))
+        when(mockTaskExecutionService.registerTimerFlushTask(any(), any(), any(), anyLong()))
                 .thenReturn(mock(ScheduledFuture.class));
 
         TaskExecutionContext mockContext = mock(TaskExecutionContext.class);
@@ -284,32 +284,38 @@ public class SeaTunnelTaskStateTest {
     void testTimerRegistrationOnlyAtStartingToRunning() throws Exception {
         // INIT → WAITING_RESTORE
         task.stateProcess();
-        verify(mockTaskExecutionService, never()).registerTimerFlushTask(any(), any(), anyLong());
+        verify(mockTaskExecutionService, never())
+                .registerTimerFlushTask(any(), any(), any(), anyLong());
 
         // WAITING_RESTORE → READY_START
         task.stateProcess();
-        verify(mockTaskExecutionService, never()).registerTimerFlushTask(any(), any(), anyLong());
+        verify(mockTaskExecutionService, never())
+                .registerTimerFlushTask(any(), any(), any(), anyLong());
 
         // READY_START stays (startCalled = false)
         task.stateProcess();
-        verify(mockTaskExecutionService, never()).registerTimerFlushTask(any(), any(), anyLong());
+        verify(mockTaskExecutionService, never())
+                .registerTimerFlushTask(any(), any(), any(), anyLong());
 
         task.startCall();
         // READY_START → STARTING
         task.stateProcess();
         Assertions.assertEquals(SeaTunnelTaskState.STARTING, getState());
-        verify(mockTaskExecutionService, never()).registerTimerFlushTask(any(), any(), anyLong());
+        verify(mockTaskExecutionService, never())
+                .registerTimerFlushTask(any(), any(), any(), anyLong());
 
         // STARTING → RUNNING (hook → startFlushTimer → registerTimerFlushTask)
         task.stateProcess();
         Assertions.assertEquals(SeaTunnelTaskState.RUNNING, getState());
-        verify(mockTaskExecutionService, times(1)).registerTimerFlushTask(any(), any(), anyLong());
+        verify(mockTaskExecutionService, times(1))
+                .registerTimerFlushTask(any(), any(), any(), anyLong());
 
         // Multiple RUNNING iterations — registerTimerFlushTask stays at 1
         task.stateProcess();
         task.stateProcess();
         task.stateProcess();
-        verify(mockTaskExecutionService, times(1)).registerTimerFlushTask(any(), any(), anyLong());
+        verify(mockTaskExecutionService, times(1))
+                .registerTimerFlushTask(any(), any(), any(), anyLong());
     }
 
     @Test
@@ -320,7 +326,8 @@ public class SeaTunnelTaskStateTest {
         task.stateProcess();
 
         Assertions.assertEquals(SeaTunnelTaskState.READY_START, getState());
-        verify(mockTaskExecutionService, never()).registerTimerFlushTask(any(), any(), anyLong());
+        verify(mockTaskExecutionService, never())
+                .registerTimerFlushTask(any(), any(), any(), anyLong());
     }
 
     @Test
@@ -330,7 +337,8 @@ public class SeaTunnelTaskStateTest {
         advanceTo(SeaTunnelTaskState.STARTING);
         task.stateProcess();
         Assertions.assertEquals(SeaTunnelTaskState.RUNNING, getState());
-        verify(mockTaskExecutionService, never()).registerTimerFlushTask(any(), any(), anyLong());
+        verify(mockTaskExecutionService, never())
+                .registerTimerFlushTask(any(), any(), any(), anyLong());
     }
 
     @Test
@@ -340,7 +348,8 @@ public class SeaTunnelTaskStateTest {
         advanceTo(SeaTunnelTaskState.STARTING);
         task.stateProcess();
         Assertions.assertEquals(SeaTunnelTaskState.RUNNING, getState());
-        verify(mockTaskExecutionService, never()).registerTimerFlushTask(any(), any(), anyLong());
+        verify(mockTaskExecutionService, never())
+                .registerTimerFlushTask(any(), any(), any(), anyLong());
     }
 
     @Test
@@ -353,7 +362,10 @@ public class SeaTunnelTaskStateTest {
 
         verify(mockTaskExecutionService, times(1))
                 .registerTimerFlushTask(
-                        any(TaskLocation.class), any(Runnable.class), Mockito.eq(expectedInterval));
+                        any(TaskLocation.class),
+                        Mockito.same(task),
+                        any(Runnable.class),
+                        Mockito.eq(expectedInterval));
     }
 
     // ==================== reportTaskStatus Order Tests ====================

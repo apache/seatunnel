@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupAddressOper
 import org.apache.seatunnel.engine.server.task.operation.GetTaskGroupMetricsOperation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
+import org.apache.seatunnel.engine.server.task.operation.ResolveTaskGroupExecutionOperation;
 import org.apache.seatunnel.engine.server.task.operation.SendConnectorJarToMemberNodeOperation;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.CloseRequestOperation;
@@ -113,6 +114,15 @@ public class TaskDataSerializerHook implements DataSerializerHook {
 
     public static final int SOURCE_ENUMERATOR_EVENT_TYPE = 29;
 
+    // Separate type IDs prevent older workers from silently dropping the execution ID.
+    public static final int CANCEL_TASK_EXECUTION = 30;
+
+    public static final int CLEAN_TASKGROUP_EXECUTION_CONTEXT = 31;
+
+    public static final int CHECK_TASKGROUP_EXECUTION = 32;
+
+    public static final int RESOLVE_TASKGROUP_EXECUTION = 33;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_TASK_DATA_SERIALIZER_FACTORY,
@@ -157,6 +167,8 @@ public class TaskDataSerializerHook implements DataSerializerHook {
                     return new DeployTaskOperation();
                 case CANCEL_TASK_OPERATOR:
                     return new CancelTaskOperation();
+                case CANCEL_TASK_EXECUTION:
+                    return new CancelTaskOperation(true);
                 case GET_TASKGROUP_ADDRESS_TYPE:
                     return new GetTaskGroupAddressOperation();
                 case RESTORED_SPLIT_OPERATOR:
@@ -171,12 +183,18 @@ public class TaskDataSerializerHook implements DataSerializerHook {
                     return new GetTaskGroupMetricsOperation();
                 case CLEAN_TASKGROUP_CONTEXT_OPERATION:
                     return new CleanTaskGroupContextOperation();
+                case CLEAN_TASKGROUP_EXECUTION_CONTEXT:
+                    return new CleanTaskGroupContextOperation(true);
                 case SOURCE_READER_EVENT_OPERATOR:
                     return new SourceReaderEventOperation();
                 case SOURCE_ENUMERATOR_EVENT_TYPE:
                     return new SourceEnumeratorEventOperation();
                 case CHECK_TASKGROUP_IS_EXECUTING:
                     return new CheckTaskGroupIsExecutingOperation();
+                case CHECK_TASKGROUP_EXECUTION:
+                    return new CheckTaskGroupIsExecutingOperation(true);
+                case RESOLVE_TASKGROUP_EXECUTION:
+                    return new ResolveTaskGroupExecutionOperation();
                 case GET_METRICS_OPERATION:
                     return new GetMetricsOperation();
                 case SEND_CONNECTOR_JAR_TO_MEMBER_NODE_OPERATION:

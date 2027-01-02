@@ -19,12 +19,17 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.common.utils.VariablesSubstitute;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.file.Paths;
@@ -106,6 +111,23 @@ public class TestUtils {
         String targetConfContent = VariablesSubstitute.substitute(confContent, valueMap);
         FileUtils.createNewFile(targetFilePath);
         FileUtils.writeStringToFile(targetFilePath, targetConfContent);
+    }
+
+    /** Discover worker-assigned locations, then resolve each through the active context API. */
+    static List<TaskGroupContext> getActiveExecutionContexts(TaskExecutionService service)
+            throws ReflectiveOperationException {
+        Field field = TaskExecutionService.class.getDeclaredField("activeExecutions");
+        field.setAccessible(true);
+        Map<?, ?> executions = (Map<?, ?>) field.get(service);
+        List<TaskGroupContext> contexts = new ArrayList<>();
+        for (Object location : executions.keySet()) {
+            try {
+                contexts.add(service.getActiveExecutionContext((TaskGroupLocation) location));
+            } catch (TaskGroupContextNotFoundException ended) {
+                // The group finished between enumeration and lookup.
+            }
+        }
+        return contexts;
     }
 
     public static String getClusterName(String testClassName) {

@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.common.constants.JobMode;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -42,6 +43,8 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord.Target;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
@@ -288,6 +291,48 @@ class StateTransitionCleanupTest extends AbstractSeaTunnelServerTest {
         Assertions.assertTrue(
                 hasMetricsForPipeline(otherPipelineLocation),
                 "The clear must not touch other pipelines of the same job");
+    }
+
+    @Test
+    void testRestoreRetriesOnlyFailedIdentifiedDeployments() throws Exception {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        PipelineLocation pipeline = new PipelineLocation(jobId, 1);
+        Address missing = new Address("127.0.0.1", 1);
+        TaskGroupLocation failed = new TaskGroupLocation(jobId, 1, 2L);
+        Map<TaskGroupLocation, SlotProfile> assigned = newOwnedSlotProfiles(jobId);
+        assigned.put(failed, new SlotProfile(missing, 1, null, "failed"));
+        assigned.put(
+                new TaskGroupLocation(jobId, 1, 3L), new SlotProfile(missing, 2, null, "unused"));
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> slots =
+                instance.getMap("restore-cleanup-slots");
+        IMap<PipelineLocation, PipelineCleanupRecord> pending =
+                instance.getMap(Constant.IMAP_PENDING_PIPELINE_CLEANUP);
+        PhysicalVertex reachable = mock(PhysicalVertex.class);
+        when(reachable.getTaskGroupLocation()).thenReturn(new TaskGroupLocation(jobId, 1, 1L));
+        when(reachable.currentDeploymentId()).thenReturn(101L);
+        PhysicalVertex unreachable = mock(PhysicalVertex.class);
+        when(unreachable.getTaskGroupLocation()).thenReturn(failed);
+        when(unreachable.currentDeploymentId()).thenReturn(102L);
+        SubPlan subPlan = mock(SubPlan.class);
+        when(subPlan.getPipelineLocation()).thenReturn(pipeline);
+        when(subPlan.getCoordinatorVertexList()).thenReturn(Collections.singletonList(reachable));
+        when(subPlan.getPhysicalVertexList()).thenReturn(Collections.singletonList(unreachable));
+        PhysicalPlan plan = mock(PhysicalPlan.class);
+        when(plan.getPipelineList()).thenReturn(Collections.singletonList(subPlan));
+        JobMaster master = newJobMaster(jobId, slots, server);
+        ReflectionUtils.setField(master, "physicalPlan", plan);
+        try {
+            slots.put(pipeline, assigned);
+            master.clearPipelineMetricsForRestore(pipeline);
+            PipelineCleanupRecord retry = pending.get(pipeline);
+            Assertions.assertTrue(retry.isContextCleanupOnly());
+            Assertions.assertEquals(
+                    Collections.singleton(new Target(failed, 102L, missing)),
+                    retry.pendingTargets());
+        } finally {
+            slots.remove(pipeline);
+            pending.remove(pipeline);
+        }
     }
 
     @Test
