@@ -135,10 +135,7 @@ public class CheckpointStorageRetentionPruneTest extends AbstractSeaTunnelServer
                 maxRetained,
                 "the max-retained override in loadSeaTunnelConfig did not reach the server config");
 
-        // The storage plugin consumes (and removes) the namespace key from the plugin config map
-        // while initializing, so the running storage instance is the only reliable source of the
-        // directory it writes to. With fs.defaultFS=file:/// the Hadoop path maps one-to-one to
-        // the local path <namespace>/<jobId>.
+        // With fs.defaultFS=file:/// the Hadoop path maps directly to <namespace>/<jobId>.
         Path jobCheckpointDir =
                 Paths.get(
                         ((AbstractCheckpointStorage) checkpointStorage).getStorageParentDirectory(),

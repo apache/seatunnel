@@ -39,7 +39,12 @@ seatunnel:
                   K2: V2 # 插件其它配置  
 ```
 
-注意: namespace必须以"/"结尾。
+`hdfs` 插件会自动在 `namespace` 末尾补上 `/`。例如，`/jobs/a` 和 `/jobs/a/` 指向同一个检查点目录。
+省略 `namespace` 或将其设为空白时，默认使用 `/seatunnel/checkpoint/`。
+
+在同一个 JVM 中，`plugin-config` 配置等价的检查点服务会复用同一个存储实例。
+如果 `namespace`、`storage.type`、`fs.defaultFS` 或 `seatunnel.hadoop.dfs.nameservices` 等
+Hadoop 属性不同，插件会创建独立的存储实例。要在同一文件系统中隔离检查点文件，请使用互不重叠的命名空间。
 
 #### 使用环境变量提供凭据
 
@@ -340,6 +345,22 @@ seatunnel:
           hdfs_site_path: /path/to/your/hdfs_site_path
 ```
 
+同时设置 `kerberosPrincipal` 和 `kerberosKeytabFilePath` 时，插件会以指定身份创建 HDFS 客户端。
+每个客户端独立续签凭据。无论客户端初始化成功还是失败，Hadoop 都会保留原有的默认登录用户。
+
+同一 JVM 中的 Hadoop 客户端共享认证模式、主体到短用户名的映射规则和用户组查询配置。
+如果 Hadoop 当前使用 SIMPLE 认证，首次尝试用 keytab 登录时会启用 Kerberos 模式。
+如果 Hadoop 的 `UserGroupInformation` 已启用安全模式，插件会沿用现有策略。
+请将使用 SIMPLE 和 Kerberos 认证的客户端分开部署在不同的 JVM 中。映射规则互不兼容的客户端也需要分开部署。
+
+如果需要自定义映射，请在启动各个 Zeta JVM 前，将同一份 `core-site.xml` 放在各自的类路径中。
+使用 `seatunnel-cluster.sh` 启动时，可以将 `core-site.xml` 打包到 JAR 的根目录，再将该 JAR 放到每个节点的
+`${SEATUNNEL_HOME}/lib` 目录中。在 `core-site.xml` 中配置
+`hadoop.security.auth_to_local`、`hadoop.security.group.mapping` 以及用户组查询和缓存相关参数。
+如果原来在 `plugin-config` 或 `hdfs_site_path` 指定的文件中设置了这些属性，请将其迁入 `core-site.xml`，
+并去掉插件配置键的 `seatunnel.hadoop.` 前缀。例如，将 `seatunnel.hadoop.hadoop.security.auth_to_local`
+改为 `hadoop.security.auth_to_local`。如果插件配置与共享设置冲突，插件会在 keytab 登录前报错。
+
 如果HDFS是HA模式，您可以这样配置:
 
 ```yaml
@@ -361,7 +382,7 @@ seatunnel:
 
 ```
 
-如果HDFS在`hdfs-site.xml`或`core-site.xml`中有其他配置，只需使用`seatunnel.hadoop.`前缀设置HDFS配置即可。
+其他客户端专用的 HDFS 属性可以使用 `seatunnel.hadoop.` 前缀配置。
 
 #### 本地文件
 
@@ -383,7 +404,8 @@ seatunnel:
 
 ### 开启高速缓存
 
-当storage:type为hdfs时，默认关闭cache。如果您想启用它，请设置为`disable.cache: false`。
+使用 HDFS 时，`disable.cache` 默认为 `true`。设置 `disable.cache: false` 可启用 Hadoop 文件系统缓存。
+即使多个配置使用相同的文件系统 URI，`hdfs` 插件也会为不同配置分别创建客户端。
 
 ```yaml
 seatunnel:

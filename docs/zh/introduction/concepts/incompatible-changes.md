@@ -13,6 +13,14 @@
 升级前请先完成批作业。如果旧版检查点遗漏了正在读取的分片，请重新启动全量读取并与目标端数据核对。
 仅靠全量读取无法还原已更新或删除的行的历史变更。详见 [Tablestore 故障恢复](../../connectors/source/Tablestore.md#故障恢复)。
 
+### Zeta HDFS 检查点客户端共享 Hadoop 用户和用户组映射
+
+使用 keytab 的 HDFS 检查点客户端会拒绝与 JVM 共享映射规则冲突的插件配置。升级前，请将 `plugin-config`
+或 `hdfs_site_path` 指定文件中的 `hadoop.security.auth_to_local`、`hadoop.security.group.mapping`
+及用户组相关设置迁入各个 Zeta JVM 类路径下的 `core-site.xml`，并去掉插件配置键的 `seatunnel.hadoop.` 前缀。
+重启引擎后，请核对每个 Kerberos 主体映射到的短用户名和所属用户组，并验证其能否读写对应的检查点目录。
+需要不同认证模式或映射规则互不兼容的客户端应部署在不同的 JVM 中。详见 [HDFS 检查点存储](../../engines/zeta/checkpoint-storage.md#hdfs)。
+
 ### 脏数据收集器配置与扩展 SPI
 
 以下变化针对 #10502 引入的开发版脏数据 API。

@@ -16,6 +16,17 @@ Finish batch jobs before upgrading. If an older checkpoint omitted active splits
 full read and reconcile the results with the sink. A full read alone cannot recover historical
 changes to rows that have since been updated or deleted. See [Tablestore recovery](../../connectors/source/Tablestore.md#recovery).
 
+### Zeta HDFS checkpoint clients share Hadoop user and group mappings
+
+HDFS checkpoint clients that use keytabs now reject plugin settings that conflict with the
+JVM-wide Hadoop mappings. Before upgrading, move `hadoop.security.auth_to_local`,
+`hadoop.security.group.mapping` and related group settings from `plugin-config` or the file
+specified by `hdfs_site_path` to `core-site.xml` on each Zeta JVM's classpath. Strip the
+`seatunnel.hadoop.` prefix from plugin keys. Restart the engine and verify that each principal
+resolves to the expected short name and groups and can read and write its checkpoint directory.
+Run clients that require different authentication modes or incompatible mappings in separate JVMs.
+See [HDFS checkpoint storage](../../engines/zeta/checkpoint-storage.md#hdfs).
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.

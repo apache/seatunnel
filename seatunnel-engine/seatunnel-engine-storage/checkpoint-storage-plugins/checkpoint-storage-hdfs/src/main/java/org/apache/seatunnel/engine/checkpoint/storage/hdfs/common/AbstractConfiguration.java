@@ -23,6 +23,7 @@ package org.apache.seatunnel.engine.checkpoint.storage.hdfs.common;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.security.UserGroupInformation;
 
 import java.util.Map;
 
@@ -51,6 +52,12 @@ public abstract class AbstractConfiguration {
 
     public abstract Configuration buildConfiguration(Map<String, String> config)
             throws CheckpointStorageException;
+
+    /** Return a login owned by the new client, or null to use the caller's identity. */
+    public UserGroupInformation login(Map<String, String> config)
+            throws CheckpointStorageException {
+        return null;
+    }
 
     /**
      * set extra options for configuration

@@ -41,7 +41,14 @@ seatunnel:
                   K2: V2 # plugin other configuration   
 ```
 
-Notice: namespace must end with "/".
+The `hdfs` plugin adds a trailing `/` to `namespace` if needed. For example, `/jobs/a` and
+`/jobs/a/` refer to the same checkpoint directory. An omitted or blank `namespace` defaults to
+`/seatunnel/checkpoint/`.
+
+Within one JVM, checkpoint services with equivalent `plugin-config` settings reuse the same
+storage instance. Changing `namespace`, `storage.type`, `fs.defaultFS` or a Hadoop property
+such as `seatunnel.hadoop.dfs.nameservices` creates a separate instance. To keep checkpoint
+files separate on the same filesystem, use distinct, non-overlapping namespaces.
 
 #### Credentials from environment variables
 
@@ -348,6 +355,24 @@ seatunnel:
           hdfs_site_path: /path/to/your/hdfs_site_path
 ```
 
+When you set both `kerberosPrincipal` and `kerberosKeytabFilePath`, the plugin creates the HDFS
+client under that principal. Each client renews its own credentials. Creating a client or failing
+to initialize one preserves Hadoop's default login user.
+
+Hadoop clients in one JVM share the authentication mode, principal-to-short-name rules and group
+lookup settings. The first keytab login attempt enables Kerberos if Hadoop is in SIMPLE mode.
+If Hadoop's `UserGroupInformation` already has security enabled, its existing policy applies.
+Use separate JVMs for SIMPLE and Kerberos clients, or for clients with incompatible mapping rules.
+
+For custom mappings, put the same `core-site.xml` on each Zeta JVM's classpath before startup.
+With `seatunnel-cluster.sh`, you can place a JAR containing `core-site.xml` at its root in
+`${SEATUNNEL_HOME}/lib` on every node.
+Set `hadoop.security.auth_to_local`, `hadoop.security.group.mapping` and any group provider or
+cache settings there. Move these properties from `plugin-config` or the file specified by
+`hdfs_site_path` and remove the `seatunnel.hadoop.` prefix from plugin keys. For example,
+`seatunnel.hadoop.hadoop.security.auth_to_local` becomes `hadoop.security.auth_to_local`.
+The plugin rejects conflicting settings before keytab login.
+
 if HDFS is in HA mode , you can config like this:
 
 ```yaml
@@ -369,7 +394,7 @@ seatunnel:
 
 ```
 
-if HDFS has  some other configs in `hdfs-site.xml` or `core-site.xml` , just set HDFS config by using  `seatunnel.hadoop.`  prefix.
+Use the `seatunnel.hadoop.` prefix for other client-specific HDFS properties.
 
 #### LocalFile
 
@@ -391,7 +416,9 @@ seatunnel:
 
 ### Enable cache
 
-When storage:type is hdfs, cache is disabled by default. If you want to enable it, set `disable.cache: false`
+For HDFS, `disable.cache` defaults to `true`. Set `disable.cache: false` to enable Hadoop
+filesystem caching. The `hdfs` plugin still isolates clients with different configurations,
+even when they use the same filesystem URI.
 
 ```yaml
 seatunnel:

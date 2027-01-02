@@ -19,6 +19,9 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
@@ -26,15 +29,20 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
+import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog;
 import org.apache.seatunnel.engine.e2e.jobisolation.CheckpointIsolationProbeLog.Event;
+import org.apache.seatunnel.engine.server.CheckpointService;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -45,6 +53,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -52,7 +61,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * E2E regression guard for the checkpoint/lifecycle isolation between two jobs of the same Zeta
+ * Verifies checkpoint isolation across storage namespaces and between jobs on the same Zeta
  * cluster.
  *
  * <p>Two streaming jobs (each one source, one sink, one pipeline, one task group) share a single
@@ -109,6 +118,74 @@ public class JobCheckpointIsolationIT {
 
     /** Matches the {@code writer=<id>} token the probe records in every event detail. */
     private static final Pattern WRITER_ID_PATTERN = Pattern.compile("writer=(\\d+)");
+
+    /** Independent services may use the same job, pipeline and checkpoint IDs in one JVM. */
+    @ParameterizedTest
+    @ValueSource(strings = {"local", "hdfs"})
+    public void testCheckpointServicesIsolateNamespaces(String storageType, @TempDir Path root)
+            throws Exception {
+        Path firstNamespace = root.resolve("first");
+        Path secondNamespace = root.resolve("second");
+        CheckpointStorage first = createCheckpointStorage(storageType, firstNamespace);
+        CheckpointStorage second = createCheckpointStorage(storageType, secondNamespace);
+        String jobId = "42";
+        PipelineState.PipelineStateBuilder checkpoint =
+                PipelineState.builder().jobId(jobId).pipelineId(1).checkpointId(1L);
+        PipelineState firstState = checkpoint.states(new byte[] {1}).build();
+        PipelineState secondState = checkpoint.states(new byte[] {2}).build();
+
+        String firstFile = first.storeCheckPoint(firstState);
+        Assertions.assertTrue(
+                Files.isRegularFile(firstNamespace.resolve(jobId).resolve(firstFile)));
+        Assertions.assertTrue(second.getAllCheckpoints(jobId).isEmpty());
+
+        String secondFile = second.storeCheckPoint(secondState);
+        Assertions.assertTrue(
+                Files.isRegularFile(secondNamespace.resolve(jobId).resolve(secondFile)));
+        Assertions.assertEquals(
+                Collections.singletonList(firstState), first.getAllCheckpoints(jobId));
+        Assertions.assertEquals(
+                Collections.singletonList(secondState), second.getAllCheckpoints(jobId));
+
+        first.deleteCheckpoint(jobId);
+        Assertions.assertFalse(Files.exists(firstNamespace.resolve(jobId)));
+        Assertions.assertEquals(
+                Collections.singletonList(secondState), second.getAllCheckpoints(jobId));
+    }
+
+    @Test
+    public void testHdfsServiceRejectsClientSpecificNameRules(@TempDir Path root) throws Exception {
+        Path site = root.resolve("hdfs-site.xml");
+        Files.writeString(
+                site,
+                "<configuration><property><name>hadoop.security.auth_to_local</name>"
+                        + "<value>RULE:[1:$1]s/^/custom_/ DEFAULT</value></property></configuration>");
+        CheckpointStorageConfig storage = new CheckpointStorageConfig();
+        storage.setStorage("hdfs");
+        storage.getStoragePluginConfig().put("storage.type", "hdfs");
+        storage.getStoragePluginConfig().put("fs.defaultFS", "hdfs://localhost:8020");
+        storage.getStoragePluginConfig().put("hdfs_site_path", site.toUri().toString());
+        storage.getStoragePluginConfig().put("kerberosPrincipal", "alice@EXAMPLE.COM");
+        storage.getStoragePluginConfig().put("kerberosKeytabFilePath", "missing.keytab");
+        CheckpointConfig config = new CheckpointConfig();
+        config.setStorage(storage);
+        CheckpointStorageException failure =
+                Assertions.assertThrows(
+                        CheckpointStorageException.class, () -> new CheckpointService(config));
+        Assertions.assertTrue(failure.getMessage().contains("hadoop.security.auth_to_local"));
+        Assertions.assertTrue(failure.getMessage().contains("core-site.xml"));
+    }
+
+    private static CheckpointStorage createCheckpointStorage(String storageType, Path namespace) {
+        CheckpointStorageConfig storage = new CheckpointStorageConfig();
+        storage.setStorage("hdfs");
+        storage.getStoragePluginConfig().put("storage.type", storageType);
+        storage.getStoragePluginConfig().put("fs.defaultFS", "file:///");
+        storage.getStoragePluginConfig().put("namespace", namespace.toString());
+        CheckpointConfig config = new CheckpointConfig();
+        config.setStorage(storage);
+        return new CheckpointService(config).getCheckpointStorage();
+    }
 
     @Test
     public void testCheckpointErrorInOneJobDoesNotPerturbAnotherJob() throws Exception {
