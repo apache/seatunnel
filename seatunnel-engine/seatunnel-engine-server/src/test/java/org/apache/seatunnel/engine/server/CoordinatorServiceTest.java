@@ -1888,6 +1888,10 @@ public class CoordinatorServiceTest {
                                             coordinatorService.getPendingJobQueue().contains(jobId)
                                                     || getRunningJobMasterMap(coordinatorService)
                                                             .containsKey(jobId)));
+            JobInfo identified = runningJobInfoIMap.get(jobId);
+            Assertions.assertNotNull(identified.getJobRunId());
+            Assertions.assertEquals(
+                    initializationTimestamp, identified.getInitializationTimestamp());
             Long[] jobStateTimestamps = runningJobStateTimestampsIMap.get(jobId);
             Assertions.assertNotNull(jobStateTimestamps);
             Assertions.assertEquals(
@@ -1931,6 +1935,8 @@ public class CoordinatorServiceTest {
             IMap<Object, Object> runningJobStateIMap =
                     instance.getMap(Constant.IMAP_RUNNING_JOB_STATE);
             runningJobStateIMap.put(jobId, JobStatus.RUNNING);
+            // A takeover can claim a legacy run only while this exact JobInfo still owns the job.
+            instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).put(jobId, jobInfo);
             ReflectionUtils.setField(
                     coordinatorService, "pendingJobQueue", new AlwaysInterruptedPendingJobQueue());
 

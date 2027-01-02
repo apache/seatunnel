@@ -165,6 +165,8 @@ public class RestoreMetricsResetIT {
                 // The engine may still answer with the failed attempt's counters for a short while
                 // after the best-effort cleanup. Keep the writer parked and wait until the job
                 // reports an actual low measurement of the new attempt.
+                // A late terminal backup must not immediately replace the low restored sample.
+                int consecutiveLowSamples = 0;
                 long settleDeadline = System.currentTimeMillis() + GATE_SETTLE_TIMEOUT_MS;
                 while (System.currentTimeMillis() < settleDeadline) {
                     long writtenRows = readSinkWriteCount();
@@ -172,7 +174,9 @@ public class RestoreMetricsResetIT {
                         samples.add(writtenRows);
                         minWrittenAfterRestore = Math.min(minWrittenAfterRestore, writtenRows);
                         maxWrittenAfterRestore = Math.max(maxWrittenAfterRestore, writtenRows);
-                        if (writtenRows <= FAIL_AFTER_ROWS / 2) {
+                        consecutiveLowSamples =
+                                writtenRows <= FAIL_AFTER_ROWS / 2 ? consecutiveLowSamples + 1 : 0;
+                        if (consecutiveLowSamples >= 2) {
                             lowMeasurementObserved = true;
                             break;
                         }
@@ -197,8 +201,8 @@ public class RestoreMetricsResetIT {
                 lowMeasurementObserved,
                 String.format(
                         "The metrics of the restored pipeline must report a low written-row count "
-                                + "while the replacement writer is held at %s rows, but no value "
-                                + "at or below %s was observed within %s ms of the gate "
+                                + "while the replacement writer is held at %s rows, but two samples "
+                                + "at or below %s were not observed within %s ms of the gate "
                                 + "acknowledgment. The lowest value seen was %s (the failed "
                                 + "attempt wrote %s rows before failing). Samples: %s",
                         probe.restoredWriterHeldRows(),

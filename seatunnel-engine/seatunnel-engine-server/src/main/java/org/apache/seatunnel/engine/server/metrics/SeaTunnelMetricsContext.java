@@ -28,11 +28,35 @@ import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.internal.metrics.ProbeLevel;
 import com.hazelcast.internal.metrics.ProbeUnit;
+import lombok.Getter;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+
+import java.util.HashMap;
+import java.util.Map;
 
 @Slf4j
 public class SeaTunnelMetricsContext extends AbstractMetricsContext
         implements DynamicMetricsProvider {
+
+    // Keep the UID of the deployed, implicitly serialized metrics bucket.
+    // Legacy buckets have no owner. Only Work with matching execution acknowledgements may
+    // clear a run-scoped bucket after a same-id resubmission.
+    @Getter @Setter private String ownerRunId;
+
+    private static final long serialVersionUID = -480930666083249041L;
+
+    /** Copy values before task initialization. The live bucket still exposes absolute counters. */
+    public Map<String, Long> snapshotCounters() {
+        Map<String, Long> values = new HashMap<>();
+        metrics.forEach(
+                (name, metric) -> {
+                    if (metric instanceof Counter) {
+                        values.put(name, ((Counter) metric).getCount());
+                    }
+                });
+        return values;
+    }
 
     @Override
     public void provideDynamicMetrics(MetricDescriptor tagger, MetricsCollectionContext context) {

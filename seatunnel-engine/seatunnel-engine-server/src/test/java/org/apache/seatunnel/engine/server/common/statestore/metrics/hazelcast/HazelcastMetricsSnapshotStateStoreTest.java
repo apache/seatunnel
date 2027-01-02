@@ -106,6 +106,35 @@ class HazelcastMetricsSnapshotStateStoreTest {
     }
 
     @Test
+    void staleCleanupCannotEraseResubmittedRunOrSiblingPipeline() {
+        HazelcastMetricsSnapshotStateStore store =
+                new HazelcastMetricsSnapshotStateStore(
+                        hazelcastInstance.getMap("metrics-snapshot-owner"), 1);
+        TaskLocation old = taskLocation(1L, 10, 100L, 0L, 0);
+        TaskLocation current = taskLocation(1L, 10, 101L, 0L, 0);
+        TaskLocation sibling = taskLocation(1L, 11, 102L, 0L, 0);
+        TaskLocation legacy = taskLocation(1L, 10, 103L, 0L, 0);
+        SeaTunnelMetricsContext previous = metricsContextWithCounterValue(2);
+        previous.setOwnerRunId("old");
+        SeaTunnelMetricsContext fresh = metricsContextWithCounterValue(630);
+        fresh.setOwnerRunId("new");
+        store.put(old, previous);
+        store.put(current, fresh);
+        store.put(sibling, previous);
+        store.put(legacy, metricsContextWithCounterValue(5));
+        store.removePipeline(old.getTaskGroupLocation().getPipelineLocation(), "old");
+        assertNull(store.get(old));
+        assertCounterValue(5, store.get(legacy));
+        store.removePipeline(old.getTaskGroupLocation().getPipelineLocation(), null);
+        assertNull(store.get(legacy));
+        assertCounterValue(630, store.get(current));
+        assertCounterValue(2, store.get(sibling));
+        store.removePipeline(old.getTaskGroupLocation().getPipelineLocation());
+        assertNull(store.get(current));
+        assertCounterValue(2, store.get(sibling));
+    }
+
+    @Test
     void removeShouldDeleteSingleTaskSnapshot() {
         IMap<Long, Map<TaskLocation, SeaTunnelMetricsContext>> iMap =
                 hazelcastInstance.getMap("metrics-snapshot-remove");

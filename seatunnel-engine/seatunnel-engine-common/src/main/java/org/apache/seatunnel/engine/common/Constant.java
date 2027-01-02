@@ -68,4 +68,24 @@ public class Constant {
     @Deprecated public static final String IMAP_CHECKPOINT_ID = "engine_checkpoint-id-map";
 
     public static final String PROP_FILE = "zeta.version.properties";
+
+    /** Namespace for run-level archive manifests keyed by {@code jobRunId}. */
+    public static final String IMAP_METRICS_RUN_ARCHIVE = "engine_metricsRunArchive";
+
+    /**
+     * Shared namespace for typed {@code Group(jobRunId, TaskGroupLocation)} and {@code
+     * Receipt(jobRunId, TaskGroupLocation, attemptSeq)} records.
+     */
+    public static final String IMAP_METRICS_GROUP_STATE = "engine_metricsGroupState";
+
+    /**
+     * Shared namespace for typed {@code Work(jobRunId, pipelineId)} and {@code History(jobRunId,
+     * pipelineId)} records.
+     */
+    public static final String IMAP_METRICS_PIPELINE_ARCHIVE = "engine_metricsPipelineArchive";
+
+    /**
+     * Dedicated namespace for Savepoint-bound metrics baselines independent of normal history TTL.
+     */
+    public static final String IMAP_METRICS_SAVEPOINT_BASELINE = "engine_metricsSavepointBaseline";
 }

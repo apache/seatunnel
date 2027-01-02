@@ -345,6 +345,12 @@ public class CheckpointManager {
      * Listen to the {@link JobStatus} of the {@link Job}.
      */
     public void clearCheckpointIfNeed(JobStatus jobStatus) {
+        clearCheckpointOrRecordDisposal(jobStatus);
+    }
+
+    /** True when checkpoint retention is satisfied or a durable retry has been recorded. */
+    public boolean clearCheckpointOrRecordDisposal(JobStatus jobStatus) {
+        boolean recorded = true;
         if (checkpointConfig.isCheckpointEnable()
                 && (jobStatus == JobStatus.FINISHED || jobStatus == JobStatus.CANCELED)
                 && !isSavePointEnd()) {
@@ -353,13 +359,32 @@ public class CheckpointManager {
                         "Job {} has retain-after-job-cancelled enabled, retaining checkpoint data",
                         jobId);
             } else {
-                checkpointStorage.deleteCheckpoint(jobId + "");
+                if (jobMaster != null
+                        && jobMaster.getSeaTunnelServer() != null
+                        && jobMaster.getSeaTunnelServer().getCoordinatorService() != null) {
+                    recorded =
+                            jobMaster
+                                    .getSeaTunnelServer()
+                                    .getCoordinatorService()
+                                    .disposeTerminalJobCheckpoints(
+                                            jobId, jobMaster.getJobRunId(), checkpointStorage);
+                } else {
+                    checkpointStorage.deleteCheckpoint(jobId + "");
+                }
             }
         }
         if (checkpointMonitorService != null
                 && (jobStatus == JobStatus.FINISHED || jobStatus == JobStatus.CANCELED)) {
             checkpointMonitorService.cleanupJob(jobId);
         }
+        return recorded;
+    }
+
+    /** A local savepoint can only be verified by the member that wrote it. */
+    public String getCheckpointMetadataAuthority() {
+        return checkpointStorage.hasSharedCheckpointMetadata()
+                ? "shared"
+                : nodeEngine.getThisAddress().toString();
     }
 
     /**
@@ -430,6 +455,16 @@ public class CheckpointManager {
 
     public boolean isPipelineSavePointEnd(PipelineLocation pipelineLocation) {
         return coordinatorMap.get(pipelineLocation.getPipelineId()).isEndOfSavePoint();
+    }
+
+    public String getPipelineSavepointId(int pipelineId) {
+        CheckpointCoordinator coordinator = coordinatorMap.get(pipelineId);
+        return coordinator != null ? coordinator.getLatestSavepointId() : null;
+    }
+
+    public String getRestoredPipelineSavepointId(int pipelineId) {
+        CheckpointCoordinator coordinator = coordinatorMap.get(pipelineId);
+        return coordinator != null ? coordinator.getRestoredSavepointId() : null;
     }
 
     protected InvocationFuture<?> sendOperationToMemberNode(TaskOperation operation) {

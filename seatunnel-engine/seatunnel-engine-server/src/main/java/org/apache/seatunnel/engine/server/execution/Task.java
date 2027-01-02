@@ -50,6 +50,16 @@ public interface Task
 
     default void close() throws IOException {}
 
+    /** Returns {@code true} once this task has entered {@link #close()} at least once. */
+    default boolean hasEnteredClose() {
+        return false;
+    }
+
+    /** Returns a non-null close failure detail if any internal close step failed. */
+    default String getCloseFailureDetail() {
+        return null;
+    }
+
     default void setTaskExecutionContext(TaskExecutionContext taskExecutionContext) {}
 
     default TaskExecutionContext getExecutionContext() {

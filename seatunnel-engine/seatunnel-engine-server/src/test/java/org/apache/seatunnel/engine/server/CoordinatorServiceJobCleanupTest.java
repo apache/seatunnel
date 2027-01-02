@@ -32,8 +32,10 @@ import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
+import org.apache.seatunnel.engine.server.metrics.archive.MetricsArchiveCoordinator;
 import org.apache.seatunnel.engine.server.operation.SubmitJobOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -205,6 +207,61 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
         Assertions.assertNull(runningJobStateTimestampsIMap.get(pipelineLocation));
         Assertions.assertNull(runningJobStateTimestampsIMap.get(taskGroupLocation));
         Assertions.assertFalse(pendingJobCleanupIMap.containsKey(jobId));
+    }
+
+    @Test
+    void ordinaryResubmissionUsesDispatchDecisionAcrossProjection() {
+        CoordinatorService coordinator = server.getCoordinatorService();
+        JobHistoryService history = coordinator.getJobHistoryService();
+        MetricsArchiveCoordinator archive = coordinator.getMetricsArchiveCoordinator();
+        for (boolean dispatched : new boolean[] {true, false}) {
+            long id = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+            String run = "canceled-" + id;
+            long now = System.currentTimeMillis();
+            Data job = createJobData(id, false);
+            IMap<Long, JobInfo> jobs = instance.getMap(Constant.IMAP_RUNNING_JOB_INFO);
+            Assertions.assertFalse(history.hasPriorSubmission(id));
+            jobs.put(id, new JobInfo(now, job, run));
+            history.registerActiveRunOwner(id, run, now);
+            archive.registerRun(run, id, Collections.singletonList(1), 1L, null);
+            if (dispatched) {
+                TaskGroupLocation location = new TaskGroupLocation(id, 1, 1L);
+                archive.authorizePipelineDispatch(
+                        run, id, 1, 1L, Collections.singleton(location), false);
+                // Hold publication open until the simulated late-report deadline.
+                Assertions.assertTrue(
+                        archive.authorizeAndPrepareAttempt(
+                                run, 1, location, 1L, 1, 101L, "worker", now + 60000L, now, true));
+            }
+            history.storeFinishedJobState(
+                    new JobHistoryService.JobState(
+                            id, "previous", JobStatus.FINISHED, now, now, now, null, null));
+            Assertions.assertTrue(history.hasPriorSubmission(id));
+            Assertions.assertFalse(history.getJobDetailStateAsString(id).contains("metricsReady"));
+            archive.markJobTerminal(run, "CANCELED", now, 60000L, 600000L, 86400000L, null);
+            history.storeFinishedJobState(
+                    new JobHistoryService.JobState(
+                            id, "canceled", JobStatus.CANCELED, now, now, now, null, null));
+            jobs.delete(id);
+            String detail = history.getJobDetailStateAsString(id);
+            Assertions.assertTrue(detail.contains("\"jobRunId\":\"" + run + "\""), detail);
+            Assertions.assertEquals(dispatched, history.hasPriorSubmission(id));
+            if (dispatched) {
+                Assertions.assertTrue(detail.contains("\"metricsReady\":false"), detail);
+                CompletionException rejected =
+                        Assertions.assertThrows(
+                                CompletionException.class,
+                                () -> coordinator.submitJob(id, job, false).join());
+                Assertions.assertTrue(
+                        rejected.getCause().getMessage().contains("already been submitted"));
+            }
+            archive.archivePipeline(run, 1, "CANCELED", now + 61000L);
+            coordinator.syncCommittedRunToJobHistory(
+                    archive.tryPublishJobCommit(run, now + 61000L));
+            String published = history.getJobDetailStateAsString(id);
+            Assertions.assertTrue(published.contains("\"metricsReady\":true"), published);
+            Assertions.assertEquals(dispatched, history.hasPriorSubmission(id));
+        }
     }
 
     @Test

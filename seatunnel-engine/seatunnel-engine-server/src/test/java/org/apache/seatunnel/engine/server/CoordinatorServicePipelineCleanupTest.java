@@ -332,6 +332,15 @@ class CoordinatorServicePipelineCleanupTest extends AbstractSeaTunnelServerTest 
         Assertions.assertFalse(updated.isCleaned());
         Assertions.assertFalse(updated.getCleanedTaskGroups().contains(taskGroupLocation));
         Assertions.assertFalse(hasMetricsForPipeline(pipelineLocation));
+
+        // The unreachable worker published once more before it acknowledged cleanup.
+        upsertMetricsForPipeline(pipelineLocation);
+        updated.getTaskGroups()
+                .put(taskGroupLocation, instance.getCluster().getLocalMember().getAddress());
+        pendingCleanupIMap.put(pipelineLocation, updated);
+        coordinatorService.runPendingPipelineCleanupOnce();
+        Assertions.assertFalse(hasMetricsForPipeline(pipelineLocation));
+        Assertions.assertFalse(pendingCleanupIMap.containsKey(pipelineLocation));
     }
 
     @Test

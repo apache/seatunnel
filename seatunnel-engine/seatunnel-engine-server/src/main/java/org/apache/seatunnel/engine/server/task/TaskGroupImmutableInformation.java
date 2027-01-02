@@ -64,7 +64,55 @@ public class TaskGroupImmutableInformation implements IdentifiedDataSerializable
     // including the storage path of the Jar package on the server.
     private List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers;
 
+    /** Owning job run identifier isolating runs that reuse the same jobId. */
+    private String jobRunId;
+
+    /** Monotonic 1-based attempt sequence for this task group within {@code jobRunId}. */
+    private int attemptSeq;
+
+    /** Expected target worker member UUID so restarted workers reject stale dispatches. */
+    private String targetMemberUuid;
+
+    /** Non-renewable deadline (epoch millis, D) after which receipt creation is rejected. */
+    private long initDeadlineMs;
+
     public TaskGroupImmutableInformation() {}
+
+    /**
+     * Backward-compatible constructor without explicit run-isolation identity fields.
+     *
+     * @param jobId job identifier
+     * @param executionId unique execution identifier for this attempt
+     * @param taskGroupType task group type
+     * @param taskGroupLocation task group location
+     * @param taskGroupName task group name
+     * @param tasksData serialized tasks
+     * @param jars connector jar URLs per task
+     * @param connectorJarIdentifiers connector jar identifiers per task
+     */
+    public TaskGroupImmutableInformation(
+            long jobId,
+            long executionId,
+            TaskGroupType taskGroupType,
+            TaskGroupLocation taskGroupLocation,
+            String taskGroupName,
+            List<Data> tasksData,
+            List<Set<URL>> jars,
+            List<Set<ConnectorJarIdentifier>> connectorJarIdentifiers) {
+        this(
+                jobId,
+                executionId,
+                taskGroupType,
+                taskGroupLocation,
+                taskGroupName,
+                tasksData,
+                jars,
+                connectorJarIdentifiers,
+                null,
+                0,
+                null,
+                0L);
+    }
 
     @Override
     public int getFactoryId() {
@@ -89,6 +137,10 @@ public class TaskGroupImmutableInformation implements IdentifiedDataSerializable
         }
         out.writeObject(taskGroupLocation);
         out.writeString(taskGroupName);
+        out.writeString(jobRunId);
+        out.writeInt(attemptSeq);
+        out.writeString(targetMemberUuid);
+        out.writeLong(initDeadlineMs);
     }
 
     @Override
@@ -105,5 +157,9 @@ public class TaskGroupImmutableInformation implements IdentifiedDataSerializable
         }
         taskGroupLocation = in.readObject();
         taskGroupName = in.readString();
+        jobRunId = in.readString();
+        attemptSeq = in.readInt();
+        targetMemberUuid = in.readString();
+        initDeadlineMs = in.readLong();
     }
 }

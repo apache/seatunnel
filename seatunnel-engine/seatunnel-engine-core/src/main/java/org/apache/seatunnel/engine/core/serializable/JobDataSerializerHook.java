@@ -63,6 +63,9 @@ public final class JobDataSerializerHook implements DataSerializerHook {
 
     public static final int CONNECTOR_JAR_REF_COUNT = 7;
 
+    /** Run-scoped JobInfo adds a run identifier without changing the original type 4 layout. */
+    public static final int RUN_SCOPED_JOB_INFO = 8;
+
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
                     SeaTunnelFactoryIdConstant.SEATUNNEL_JOB_DATA_SERIALIZER_FACTORY,
@@ -93,6 +96,8 @@ public final class JobDataSerializerHook implements DataSerializerHook {
                     return new JobImmutableInformation();
                 case JOB_INFO:
                     return new JobInfo();
+                case RUN_SCOPED_JOB_INFO:
+                    return new JobInfo(true);
                 case COMMON_PLUGIN_JAR:
                     return new CommonPluginJar();
                 case CONNECTOR_PLUGIN_JAR:

@@ -92,16 +92,13 @@ import static java.util.Collections.emptySet;
  *       the last task in a group so that it cannot be deserialized.
  *   <li><b>Site B</b>: every task deserializes correctly and the {@code TaskGroup} is built, but
  *       {@code deployLocalTask} then fails before {@code executionContexts.put(...)} publishes the
- *       context. {@code deployLocalTask} never throws: it completes its result future
- *       exceptionally, so {@code deployTask} still returns {@code TaskDeployState.success()} to the
- *       caller synchronously, and the failure only surfaces asynchronously when the future's
- *       completion callback reports {@link ExecutionState#FAILED} to the master through {@code
+ *       context. After admission, initialization failure completes the result future exceptionally,
+ *       so {@code deployTask} still returns {@code TaskDeployState.success()} to the caller
+ *       synchronously, and the failure only surfaces asynchronously when the future's completion
+ *       callback reports {@link ExecutionState#FAILED} to the master through {@code
  *       notifyTaskStatusToMaster}. #11812 releases the references from the {@code
  *       onFailureBeforeContextPublished} callback that {@code deployTask} wires into {@code
- *       deployLocalTask}. Until now this site was only exercised by {@code
- *       TaskExecutionServiceTest#testDeployTaskHandlesFailureBeforeContextPublication}, a unit test
- *       that stubs {@code notifyTaskStatusToMaster} out with Mockito and therefore never runs the
- *       asynchronous report against a master.
+ *       deployLocalTask}.
  * </ul>
  *
  * <p>This test targets Site B through the real worker-side path on a clustered master + worker pair
@@ -109,10 +106,8 @@ import static java.util.Collections.emptySet;
  * TaskExecutionService#deployTask} exactly as the master's deploy operation invokes it on the
  * worker, the failure is raised by a real {@link Task} lifecycle hook, and the resulting {@code
  * FAILED} state travels through the real {@code NotifyTaskStatusOperation} RPC to the real master.
- * The master's {@code CoordinatorService} answers with {@code JobNotFoundException} because no job
- * is registered for the synthetic job id, which is the production path a worker takes for a task
- * group whose job the master no longer tracks, and the branch that makes {@code
- * notifyTaskStatusToMaster} stop retrying instead of looping forever.
+ * The master acknowledges the synthetic job as expired because it was never submitted. The worker
+ * must then drain the notification without retrying indefinitely.
  *
  * <p>Which hook fails matters. {@link Task#init()} is invoked by the worker threads ({@code
  * BlockingWorker#run} and {@code CooperativeTaskWorker}) only after the context has been published,
@@ -141,8 +136,8 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
     /**
      * Upper bound for the asynchronous part of a deployment: the completion callback on the
      * worker's executor, the {@code NotifyTaskStatusOperation} round trip to the master and, on a
-     * freshly started master, the 1s retry the worker performs while the master is still finishing
-     * its job restore. Generous on purpose so the test fails on a real defect, not on CI load.
+     * freshly started master, the worker's retries while the master is still finishing its job
+     * restore. Generous on purpose so the test fails on a real defect, not on CI load.
      */
     private static final long ASYNC_REPORT_TIMEOUT_SECONDS = 60;
 
@@ -228,8 +223,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
      * follows the reference through the successful lifecycle: while the group runs, the published
      * {@link TaskGroupContext} owns the one acquired reference; once the gate opens and the task
      * finishes, {@code taskDone} releases it, the context moves to the finished contexts, and the
-     * worker reports {@code FINISHED} to the master, which rejects it with {@code
-     * JobNotFoundException} because the synthetic job was never submitted.
+     * worker reports {@code FINISHED} to the master, which acknowledges the job as expired.
      *
      * <p>This is the baseline the Site B assertions are compared against: the same counters and the
      * same log lines, observed on the same worker and master, moving the way a healthy deployment
@@ -322,7 +316,8 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             Assertions.assertNotNull(
                     taskExecutionService.getExecutionContext(location),
                     "A finished group must still be resolvable through its finished context");
-            awaitReportedToMaster(engineLog, location, ExecutionState.FINISHED, controlJobId);
+            awaitReportedToMaster(
+                    engineLog, location, ExecutionState.FINISHED, taskExecutionService);
         } finally {
             completionGate.countDown();
             GatedTask.unregisterGate(controlJobId);
@@ -338,7 +333,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
      * synchronous success from {@code deployTask}, no published or finished context, both
      * references released before {@code deployTask} returned, no residue in the service's live
      * classloader count, and an asynchronous {@code FAILED} report that reaches the master and
-     * terminates on the master's {@code JobNotFoundException}.
+     * terminates on the master's acknowledgement.
      *
      * <p>The classloader assertions need no polling: the release runs inside {@code
      * deployLocalTask}'s catch block, on the deploying thread, before {@code deployTask} returns.
@@ -421,7 +416,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                             + attempt
                             + "; growth here means a previous attempt's classloaders leaked");
 
-            awaitReportedToMaster(engineLog, location, ExecutionState.FAILED, attemptJobId);
+            awaitReportedToMaster(engineLog, location, ExecutionState.FAILED, taskExecutionService);
             Assertions.assertTrue(
                     engineLog.contains(
                             TaskExecutionService.class.getName(),
@@ -447,7 +442,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             EngineLogCapture engineLog,
             TaskGroupLocation location,
             ExecutionState expectedState,
-            long jobId) {
+            TaskExecutionService worker) {
         Awaitility.await()
                 .atMost(ASYNC_REPORT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .untilAsserted(
@@ -466,23 +461,20 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                             Assertions.assertTrue(
                                     engineLog.contains(
                                             CoordinatorService.class.getName(),
-                                            "Received task end from execution "
-                                                    + location
-                                                    + ", state "
-                                                    + expectedState),
+                                            "Received terminal notification for " + location,
+                                            "state=" + expectedState + ","),
                                     "The master must receive "
                                             + expectedState
                                             + " for "
                                             + location
                                             + " through NotifyTaskStatusOperation");
-                            Assertions.assertTrue(
-                                    engineLog.contains(
-                                            TaskExecutionService.class.getName(),
-                                            "can't find job",
-                                            "Job " + jobId + " not running"),
-                                    "The worker must stop retrying the report for job "
-                                            + jobId
-                                            + " once the master answers JobNotFoundException");
+                            // Deployments are sequential on this dedicated worker. After the
+                            // master receives this state, both queues must drain before the next
+                            // one.
+                            Assertions.assertEquals(
+                                    0, worker.getTerminalStatusReporter().getPendingCount());
+                            Assertions.assertEquals(
+                                    0, worker.getTerminalStatusReporter().getOverflowCount());
                         });
     }
 

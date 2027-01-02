@@ -93,6 +93,9 @@ public interface MetricsSnapshotStateStore
      */
     void removePipeline(PipelineLocation pipelineLocation);
 
+    /** Remove only snapshots of the specified run. A null owner selects legacy snapshots. */
+    void removePipeline(PipelineLocation pipelineLocation, String ownerRunId);
+
     /**
      * Checks whether any task snapshot exists for a specific pipeline.
      *

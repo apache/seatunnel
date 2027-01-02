@@ -31,7 +31,15 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
+import java.util.Collections;
+import java.util.Map;
+
 public class TaskExecutionContext {
+    /** Published before the recovered counters become visible to the periodic sampler. */
+    private volatile Map<String, Long> initialCounters = Collections.emptyMap();
+
+    /** Only the first deployment restored from pre-archive JobInfo owns the legacy bucket. */
+    public static final String LEGACY_RECOVERY_PREFIX = "legacy-restore-";
 
     private final Task task;
     private final NodeEngineImpl nodeEngine;
@@ -62,10 +70,18 @@ public class TaskExecutionContext {
     }
 
     public SeaTunnelMetricsContext getOrCreateMetricsContext(TaskLocation taskLocation) {
-        return engineContext
-                .getStateStores()
-                .metricsSnapshotStore()
-                .getOrDefault(taskLocation, new SeaTunnelMetricsContext());
+        SeaTunnelMetricsContext recovered =
+                engineContext
+                        .getStateStores()
+                        .metricsSnapshotStore()
+                        .getOrDefault(taskLocation, new SeaTunnelMetricsContext());
+        initialCounters = recovered.snapshotCounters();
+        return recovered;
+    }
+
+    /** Returns the inherited value for this task only, never a mutable counter reference. */
+    public long getInitialCounter(String name) {
+        return initialCounters.getOrDefault(name, 0L);
     }
 
     public EngineStateStores getStateStores() {

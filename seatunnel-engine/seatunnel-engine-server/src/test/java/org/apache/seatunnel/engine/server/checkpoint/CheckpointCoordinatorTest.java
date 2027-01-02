@@ -1009,6 +1009,18 @@ public class CheckpointCoordinatorTest
         CheckpointConfig checkpointConfig = new CheckpointConfig();
         checkpointConfig.setStorage(new CheckpointStorageConfig());
 
+        return buildMinimalCoordinator(
+                executorService,
+                Mockito.mock(CheckpointManager.class),
+                Mockito.mock(CheckpointStorage.class),
+                checkpointConfig);
+    }
+
+    private CheckpointCoordinator buildMinimalCoordinator(
+            ExecutorService executorService,
+            CheckpointManager mockManager,
+            CheckpointStorage mockStorage,
+            CheckpointConfig checkpointConfig) {
         TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
         CheckpointPlan plan =
                 CheckpointPlan.builder()
@@ -1017,8 +1029,6 @@ public class CheckpointCoordinatorTest
                         .startingSubtasks(Collections.singleton(taskLocation))
                         .build();
 
-        CheckpointManager mockManager = Mockito.mock(CheckpointManager.class);
-        CheckpointStorage mockStorage = Mockito.mock(CheckpointStorage.class);
         CheckpointIDCounter mockIdCounter = Mockito.mock(CheckpointIDCounter.class);
         @SuppressWarnings("unchecked")
         IMap<Object, Object> mockIMap = Mockito.mock(IMap.class);
@@ -1035,6 +1045,43 @@ public class CheckpointCoordinatorTest
                 mockIMap,
                 false,
                 null);
+    }
+
+    @Test
+    void ordinaryRetentionDoesNotDependOnMetricsAvailability() throws Exception {
+        long jobId = 1L;
+        CheckpointManager manager = Mockito.mock(CheckpointManager.class);
+        CheckpointStorage storage = Mockito.mock(CheckpointStorage.class);
+        CheckpointConfig config = new CheckpointConfig();
+        config.setStorage(new CheckpointStorageConfig());
+        config.getStorage().setMaxRetainedCheckpoints(2);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            CheckpointCoordinator coordinator =
+                    buildMinimalCoordinator(executor, manager, storage, config);
+            Mockito.clearInvocations(manager, storage);
+            for (long id = 1; id <= 6; id++) {
+                coordinator.retainCompletedCheckpoints(
+                        new CompletedCheckpoint(
+                                jobId,
+                                1,
+                                id,
+                                1L,
+                                CheckpointType.CHECKPOINT_TYPE,
+                                2L,
+                                Collections.emptyMap(),
+                                Collections.emptyMap()));
+                if (id == 3) {
+                    Mockito.verifyNoInteractions(storage);
+                }
+            }
+            Mockito.verify(storage).deleteCheckpoint("1", "1", Arrays.asList("1", "2"));
+            Mockito.verify(storage).deleteCheckpoint("1", "1", Arrays.asList("3", "4"));
+            Mockito.verifyNoMoreInteractions(storage);
+            Mockito.verifyNoInteractions(manager);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @Test

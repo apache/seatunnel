@@ -120,6 +120,16 @@ public class HazelcastMetricsSnapshotStateStore
 
     @Override
     public void removePipeline(final PipelineLocation pipelineLocation) {
+        removePipeline(pipelineLocation, null, false);
+    }
+
+    @Override
+    public void removePipeline(PipelineLocation pipelineLocation, String ownerRunId) {
+        removePipeline(pipelineLocation, ownerRunId, true);
+    }
+
+    private void removePipeline(
+            PipelineLocation pipelineLocation, String ownerRunId, boolean scoped) {
         for (long partition = 0; partition < partitionCount; partition++) {
             updatePartition(
                     partition,
@@ -131,10 +141,15 @@ public class HazelcastMetricsSnapshotStateStore
                         updated.entrySet()
                                 .removeIf(
                                         entry ->
-                                                pipelineLocation.equals(
-                                                        entry.getKey()
-                                                                .getTaskGroupLocation()
-                                                                .getPipelineLocation()));
+                                                (!scoped
+                                                                || java.util.Objects.equals(
+                                                                        ownerRunId,
+                                                                        entry.getValue()
+                                                                                .getOwnerRunId()))
+                                                        && pipelineLocation.equals(
+                                                                entry.getKey()
+                                                                        .getTaskGroupLocation()
+                                                                        .getPipelineLocation()));
                         return updated.isEmpty() ? null : updated;
                     });
         }

@@ -25,6 +25,7 @@ import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
@@ -162,6 +163,8 @@ public class CheckpointCoordinator {
 
     private volatile CompletedCheckpoint latestCompletedCheckpoint = null;
 
+    private final String restoredSavepointId;
+
     private final CheckpointConfig coordinatorConfig;
 
     private transient ScheduledExecutorService scheduler;
@@ -253,10 +256,14 @@ public class CheckpointCoordinator {
                 jobId,
                 pipelineId,
                 plan);
+        String restoredSpId = null;
         if (pipelineState != null) {
             this.latestCompletedCheckpoint =
                     serializer.deserialize(pipelineState.getStates(), CompletedCheckpoint.class);
             this.latestCompletedCheckpoint.setRestored(true);
+            if (this.latestCompletedCheckpoint.getCheckpointType().isSavepoint()) {
+                restoredSpId = String.valueOf(this.latestCompletedCheckpoint.getCheckpointId());
+            }
             LOG.info(
                     "Restore checkpoint, job id: {}, pipeline id: {}, checkpoint id: {}, data: {} ",
                     jobId,
@@ -264,6 +271,7 @@ public class CheckpointCoordinator {
                     latestCompletedCheckpoint.getCheckpointId(),
                     latestCompletedCheckpoint);
         }
+        this.restoredSavepointId = restoredSpId;
         this.checkpointCoordinatorFuture = new CompletableFuture();
 
         // For job restore from master node active switch
@@ -1436,7 +1444,6 @@ public class CheckpointCoordinator {
                 completedCheckpoint.getCheckpointTimestamp(),
                 completedCheckpoint.getCompletedTimestamp());
         final long checkpointId = completedCheckpoint.getCheckpointId();
-        completedCheckpointIds.addLast(String.valueOf(completedCheckpoint.getCheckpointId()));
         try {
             if (completedCheckpoint.getCheckpointType().notCompletedCheckpoint()) {
                 byte[] states = serializer.serialize(completedCheckpoint);
@@ -1448,23 +1455,7 @@ public class CheckpointCoordinator {
                                 .states(states)
                                 .build());
             }
-            if (completedCheckpointIds.size()
-                                    % coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
-                            == 0
-                    && completedCheckpointIds.size()
-                                    / coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
-                            > 1) {
-                List<String> needDeleteCheckpointId = new ArrayList<>();
-                for (int i = 0;
-                        i < coordinatorConfig.getStorage().getMaxRetainedCheckpoints();
-                        i++) {
-                    needDeleteCheckpointId.add(completedCheckpointIds.removeFirst());
-                }
-                checkpointStorage.deleteCheckpoint(
-                        String.valueOf(completedCheckpoint.getJobId()),
-                        String.valueOf(completedCheckpoint.getPipelineId()),
-                        needDeleteCheckpointId);
-            }
+            retainCompletedCheckpoints(completedCheckpoint);
         } catch (Throwable e) {
             LOG.error("store checkpoint states failed.", e);
             sneakyThrow(e);
@@ -1498,6 +1489,26 @@ public class CheckpointCoordinator {
                 updateStatus(CheckpointCoordinatorStatus.FINISHED);
                 checkpointCoordinatorFuture.complete(
                         new CheckpointCoordinatorState(CheckpointCoordinatorStatus.FINISHED, null));
+            }
+        }
+    }
+
+    /**
+     * Retention runs under the completion lock. Remove queue entries only after storage succeeds.
+     */
+    void retainCompletedCheckpoints(CompletedCheckpoint completedCheckpoint)
+            throws CheckpointStorageException {
+        completedCheckpointIds.addLast(String.valueOf(completedCheckpoint.getCheckpointId()));
+        int retain = coordinatorConfig.getStorage().getMaxRetainedCheckpoints();
+        if (completedCheckpointIds.size() >= 2L * retain) {
+            List<String> needDeleteCheckpointId =
+                    completedCheckpointIds.stream().limit(retain).collect(Collectors.toList());
+            checkpointStorage.deleteCheckpoint(
+                    String.valueOf(completedCheckpoint.getJobId()),
+                    String.valueOf(completedCheckpoint.getPipelineId()),
+                    needDeleteCheckpointId);
+            for (int i = 0; i < needDeleteCheckpointId.size(); i++) {
+                completedCheckpointIds.removeFirst();
             }
         }
     }
@@ -1695,6 +1706,18 @@ public class CheckpointCoordinator {
 
     public String getReadyToCloseImapKey() {
         return readyToCloseImapKey;
+    }
+
+    public String getLatestSavepointId() {
+        CompletedCheckpoint latest = this.latestCompletedCheckpoint;
+        if (latest != null && latest.getCheckpointType().isSavepoint()) {
+            return String.valueOf(latest.getCheckpointId());
+        }
+        return null;
+    }
+
+    public String getRestoredSavepointId() {
+        return restoredSavepointId;
     }
 
     /** Only for test */
