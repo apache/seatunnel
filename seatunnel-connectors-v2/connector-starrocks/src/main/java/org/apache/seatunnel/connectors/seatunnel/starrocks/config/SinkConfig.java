@@ -35,6 +35,8 @@ import java.util.Map;
 @ToString
 public class SinkConfig implements Serializable {
 
+    private static final long serialVersionUID = 2051612627665371686L;
+
     public enum StreamLoadFormat {
         CSV,
         JSON;
@@ -56,6 +58,7 @@ public class SinkConfig implements Serializable {
     private int retryBackoffMultiplierMs;
     private int maxRetryBackoffMs;
     private boolean enableUpsertDelete;
+    private boolean enable2PC;
 
     private String saveModeCreateTemplate;
 
@@ -87,6 +90,7 @@ public class SinkConfig implements Serializable {
                 .ifPresent(sinkConfig::setMaxRetryBackoffMs);
         config.getOptional(StarRocksSinkOptions.ENABLE_UPSERT_DELETE)
                 .ifPresent(sinkConfig::setEnableUpsertDelete);
+        sinkConfig.setEnable2PC(config.get(StarRocksSinkOptions.SINK_ENABLE_2PC));
         sinkConfig.setSaveModeCreateTemplate(
                 config.get(StarRocksSinkOptions.SAVE_MODE_CREATE_TEMPLATE));
         config.getOptional(StarRocksSinkOptions.SAVE_MODE_CREATE_TEMPLATE)

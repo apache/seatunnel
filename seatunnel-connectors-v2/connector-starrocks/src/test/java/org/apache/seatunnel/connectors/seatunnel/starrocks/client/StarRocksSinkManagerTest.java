@@ -22,8 +22,11 @@ import org.apache.seatunnel.connectors.seatunnel.starrocks.exception.StarRocksCo
 import org.apache.seatunnel.connectors.seatunnel.starrocks.exception.StarRocksConnectorException;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -35,7 +38,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -68,6 +73,65 @@ public class StarRocksSinkManagerTest {
                         return "test-label-" + labelSequence.incrementAndGet();
                     }
                 };
+    }
+
+    @Nested
+    class Transactions {
+        private final StarRocksTransactionClient client = mock(StarRocksTransactionClient.class);
+        private StarRocksSinkManager manager;
+
+        @BeforeEach
+        void setUpTransaction() {
+            manager = new StarRocksSinkManager(mockSinkConfig, client, mockStreamLoadVisitor);
+        }
+
+        @Test
+        void timerFlushAndBatchFlushShareOneTransactionUntilPrepare() throws Exception {
+            assertTrue(manager.prepareCommit().isEmpty());
+            verify(client, never()).begin(any());
+
+            manager.write("first");
+            manager.flush();
+            when(mockSinkConfig.getBatchMaxSize()).thenReturn(1);
+            manager.write("second");
+            verify(client, never()).prepare(any());
+
+            String label = manager.prepareCommit().orElseThrow();
+            verify(client).begin(label);
+            verify(client, times(2)).load(eq(label), any(), any());
+            verify(client).prepare(label);
+
+            manager.abortPrepare();
+            manager.close();
+            verify(client).rollback(label);
+        }
+
+        @Test
+        void lostBeginResponseRollsBackTheOriginalLabel() throws Exception {
+            doThrow(new IOException("lost response")).when(client).begin(any());
+            manager.write("record");
+
+            assertThrows(IOException.class, manager::prepareCommit);
+            ArgumentCaptor<String> label = ArgumentCaptor.forClass(String.class);
+            verify(client).begin(label.capture());
+            verify(client).rollback(label.getValue());
+            verify(client, never()).load(any(), any(), any());
+        }
+
+        @Test
+        void failedTransactionLoadCannotBeReplayedOrPrepared() throws Exception {
+            doThrow(new IOException("response lost")).when(client).load(any(), any(), any());
+            manager.write("record");
+
+            assertThrows(IOException.class, manager::flush);
+            assertThrows(StarRocksConnectorException.class, manager::prepareCommit);
+            assertThrows(StarRocksConnectorException.class, () -> manager.write("next"));
+            manager.close();
+
+            verify(client).load(any(), any(), any());
+            verify(client).rollback(any());
+            verify(client, never()).prepare(any());
+        }
     }
 
     /**

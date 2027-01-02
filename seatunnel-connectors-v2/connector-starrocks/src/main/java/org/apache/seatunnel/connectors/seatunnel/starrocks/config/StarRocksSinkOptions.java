@@ -111,6 +111,13 @@ public class StarRocksSinkOptions extends StarRocksBaseOptions {
                     .withDescription(
                             "Whether to enable upsert/delete, only supports PrimaryKey model.");
 
+    public static final Option<Boolean> SINK_ENABLE_2PC =
+            Options.key("sink.enable-2pc")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Enable two-phase commit for StarRocks Stream Load at checkpoint completion.");
+
     public static final Option<Map<String, String>> STARROCKS_CONFIG =
             Options.key("starrocks.config")
                     .mapType()

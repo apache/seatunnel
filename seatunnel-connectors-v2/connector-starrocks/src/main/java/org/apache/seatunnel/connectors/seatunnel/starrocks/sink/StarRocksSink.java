@@ -17,10 +17,14 @@
 
 package org.apache.seatunnel.connectors.seatunnel.starrocks.sink;
 
+import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.DataSaveMode;
 import org.apache.seatunnel.api.sink.DefaultSaveModeHandler;
 import org.apache.seatunnel.api.sink.SaveModeHandler;
 import org.apache.seatunnel.api.sink.SchemaSaveMode;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.sink.SupportMultiTableSink;
 import org.apache.seatunnel.api.sink.SupportSaveMode;
@@ -31,7 +35,6 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.schema.SchemaChangeType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
-import org.apache.seatunnel.connectors.seatunnel.common.sink.AbstractSimpleSink;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.catalog.StarRocksCatalog;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.catalog.StarRocksCatalogFactory;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.config.SinkConfig;
@@ -45,8 +48,13 @@ import java.util.Map;
 import java.util.Optional;
 
 @Slf4j
-public class StarRocksSink extends AbstractSimpleSink<SeaTunnelRow, Void>
-        implements SupportSaveMode, SupportSchemaEvolutionSink, SupportMultiTableSink {
+public class StarRocksSink
+        implements SeaTunnelSink<SeaTunnelRow, Void, String, String[]>,
+                SupportSaveMode,
+                SupportSchemaEvolutionSink,
+                SupportMultiTableSink {
+
+    private static final long serialVersionUID = 9194185762361910504L;
 
     private final TableSchema tableSchema;
     private final SinkConfig sinkConfig;
@@ -86,6 +94,23 @@ public class StarRocksSink extends AbstractSimpleSink<SeaTunnelRow, Void>
         }
         TablePath sinkTablePath = catalogTable.getTablePath();
         return new StarRocksSinkWriter(context, sinkConfig, tableSchema, sinkTablePath);
+    }
+
+    @Override
+    public Optional<SinkAggregatedCommitter<String, String[]>> createAggregatedCommitter() {
+        return sinkConfig.isEnable2PC()
+                ? Optional.of(new StarRocksCommitter(sinkConfig))
+                : Optional.empty();
+    }
+
+    @Override
+    public Optional<Serializer<String>> getCommitInfoSerializer() {
+        return sinkConfig.isEnable2PC() ? Optional.of(new DefaultSerializer<>()) : Optional.empty();
+    }
+
+    @Override
+    public Optional<Serializer<String[]>> getAggregatedCommitInfoSerializer() {
+        return sinkConfig.isEnable2PC() ? Optional.of(new DefaultSerializer<>()) : Optional.empty();
     }
 
     @Override

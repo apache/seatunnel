@@ -18,7 +18,10 @@
 package org.apache.seatunnel.e2e.connector.starrocks;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
@@ -30,6 +33,7 @@ import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlContai
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.MySqlVersion;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.testutils.UniqueDatabase;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.config.SinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.starrocks.sink.StarRocksSink;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.sink.StarRocksSinkWriter;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
@@ -41,19 +45,44 @@ import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
 import org.apache.seatunnel.e2e.common.util.DependencyJar;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
+import org.apache.http.Header;
+import org.apache.http.HttpEntity;
+import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.methods.HttpPost;
+import org.apache.http.client.methods.HttpPut;
+import org.apache.http.client.methods.HttpRequestBase;
+import org.apache.http.entity.ByteArrayEntity;
+import org.apache.http.impl.client.CloseableHttpClient;
+import org.apache.http.impl.client.HttpClients;
+import org.apache.http.util.EntityUtils;
+
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.testcontainers.Testcontainers;
+import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.lifecycle.Startables;
 import org.testcontainers.utility.DockerLoggerFactory;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -66,10 +95,21 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
@@ -104,6 +144,7 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
     private Connection starRocksConnection;
     private Connection mysqlConnection;
     private GenericContainer<?> starRocksServer;
+    private StarRocksTransactionFaultProxy transactionProxy;
 
     public static final DateTimeFormatter DATE_TIME_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
@@ -170,9 +211,7 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
                 .untilAsserted(this::initializeJdbcConnection);
     }
 
-    @Test
-    public void flushesRowsBufferedBelowBatchThresholdBeforeSchemaChange() throws Exception {
-        String table = "schema_change_buffered_rows";
+    private CatalogTable createDuplicateKeyTable(String table) throws SQLException {
         String qualifiedTable = DATABASE + "." + table;
         try (Statement statement = starRocksConnection.createStatement()) {
             statement.execute(
@@ -198,6 +237,15 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
                                         null,
                                         null))
                         .build();
+        return CatalogTable.of(
+                TableIdentifier.of("starrocks", tablePath),
+                schema,
+                Collections.emptyMap(),
+                Collections.emptyList(),
+                "");
+    }
+
+    private SinkConfig sinkConfig(String table, String format, boolean enable2pc) {
         SinkConfig config =
                 SinkConfig.of(
                         ReadonlyConfig.fromMap(
@@ -222,11 +270,429 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
                                         "password",
                                         PASSWORD,
                                         "batch_max_rows",
-                                        10,
+                                        enable2pc ? 1 : 10,
                                         "batch_max_bytes",
                                         1048576L,
                                         "starrocks.config.format",
-                                        "JSON")));
+                                        format,
+                                        "sink.enable-2pc",
+                                        enable2pc)));
+        Assertions.assertEquals(format, config.getLoadFormat().name());
+        return config;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"JSON", "CSV"})
+    public void restoresPreparedCheckpointExactlyOnce(String format) throws Exception {
+        String table = "checkpoint_recovery_" + format;
+        String select = String.format(QUERY, DATABASE, table);
+        CatalogTable catalogTable = createDuplicateKeyTable(table);
+        SinkConfig config = sinkConfig(table, format, true);
+        StarRocksSink sink = new StarRocksSink(config, catalogTable, Collections.emptyMap());
+        Serializer<String> labels = sink.getCommitInfoSerializer().get();
+        Serializer<String[]> checkpoints = sink.getAggregatedCommitInfoSerializer().get();
+        byte[] prepared;
+        String secondLabel;
+        StarRocksSinkWriter writer = sink.createWriter(mock(SinkWriter.Context.class));
+        try (AutoCloseable closeWriter = writer::close) {
+            writer.write(new SeaTunnelRow(new Object[] {1, 10}));
+            writer.write(new SeaTunnelRow(new Object[] {2, 20}));
+            Assertions.assertTrue(query(select, starRocksConnection).isEmpty());
+            prepared = labels.serialize(writer.prepareCommit(1L).get());
+            Assertions.assertTrue(query(select, starRocksConnection).isEmpty());
+
+            writer.write(new SeaTunnelRow(new Object[] {3, 30}));
+            secondLabel = writer.prepareCommit(2L).get();
+        }
+
+        // The FE redirects writes to a Docker-internal BE address. Use the mapped BE for writes
+        // and the mapped FE for committing prepared transactions.
+        String fe = starRocksServer.getHost() + ":" + starRocksServer.getMappedPort(HTTP_PORT);
+        config.setNodeUrls(Collections.singletonList(fe));
+        SinkAggregatedCommitter<String, String[]> committer =
+                sink.createAggregatedCommitter().get();
+        byte[] checkpoint;
+        try (AutoCloseable closeCommitter = committer::close) {
+            committer.init();
+            String label = labels.deserialize(prepared);
+            checkpoint = checkpoints.serialize(committer.combine(Collections.singletonList(label)));
+        }
+        Assertions.assertTrue(query(select, starRocksConnection).isEmpty());
+
+        SinkAggregatedCommitter<String, String[]> restored = sink.createAggregatedCommitter().get();
+        try (AutoCloseable closeCommitter = restored::close) {
+            restored.init();
+            List<String[]> pending = Collections.singletonList(checkpoints.deserialize(checkpoint));
+            Assertions.assertTrue(restored.restoreCommit(pending).isEmpty());
+            List<List<Object>> expected = Arrays.asList(Arrays.asList(1, 10), Arrays.asList(2, 20));
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            expected, query(select, starRocksConnection)));
+            Assertions.assertTrue(restored.commit(pending).isEmpty());
+
+            String[] second = restored.combine(Collections.singletonList(secondLabel));
+            List<String[]> aborted = Collections.singletonList(second);
+            restored.abort(aborted);
+            Assertions.assertThrows(IOException.class, () -> restored.commit(aborted));
+            Assertions.assertEquals(expected, query(select, starRocksConnection));
+        }
+    }
+
+    @Test
+    public void enforcesCheckpointBeforeSchemaChangeIn2pcMode() throws Exception {
+        String table = "schema_change_2pc_guard";
+        String qualifiedTable = DATABASE + "." + table;
+        CatalogTable catalogTable = createDuplicateKeyTable(table);
+        TablePath tablePath = catalogTable.getTablePath();
+        TableSchema schema = catalogTable.getTableSchema();
+        SinkConfig config = sinkConfig(table, "JSON", true);
+        config.setBatchMaxSize(10);
+        AlterTableAddColumnEvent addNote =
+                AlterTableAddColumnEvent.add(
+                        TableIdentifier.of("starrocks", tablePath),
+                        PhysicalColumn.of("note", BasicType.STRING_TYPE, 64L, true, null, null));
+
+        String preparedBeforeDdl;
+        String preparedAfterDdl;
+        StarRocksSinkWriter writer =
+                new StarRocksSinkWriter(mock(SinkWriter.Context.class), config, schema, tablePath);
+        try (AutoCloseable closeWriter = writer::close) {
+            // 1. Buffered rows below batch threshold must reject DDL.
+            writer.write(new SeaTunnelRow(new Object[] {1, 10}));
+            Assertions.assertThrows(
+                    IllegalStateException.class, () -> writer.applySchemaChange(addNote));
+            Assertions.assertTrue(
+                    query("SELECT id FROM " + qualifiedTable, starRocksConnection).isEmpty());
+
+            // 2. Rows flushed into an unprepared active transaction must also reject DDL.
+            writer.write(new SeaTunnelRow(new Object[] {2, 20}));
+            config.setBatchMaxSize(2);
+            writer.write(new SeaTunnelRow(new Object[] {3, 30}));
+            Assertions.assertThrows(
+                    IllegalStateException.class, () -> writer.applySchemaChange(addNote));
+            Assertions.assertTrue(
+                    query("SELECT id FROM " + qualifiedTable, starRocksConnection).isEmpty());
+
+            // 3. Complete checkpoint: prepare and commit before applying DDL.
+            preparedBeforeDdl = writer.prepareCommit(1L).orElseThrow();
+            String fe = starRocksServer.getHost() + ":" + starRocksServer.getMappedPort(HTTP_PORT);
+            SinkConfig commitConfig = sinkConfig(table, "JSON", true);
+            commitConfig.setNodeUrls(Collections.singletonList(fe));
+            SinkAggregatedCommitter<String, String[]> committer =
+                    new StarRocksSink(commitConfig, catalogTable, Collections.emptyMap())
+                            .createAggregatedCommitter()
+                            .orElseThrow();
+            try (AutoCloseable closeCommitter = committer::close) {
+                committer.init();
+                Assertions.assertTrue(
+                        committer
+                                .commit(
+                                        Collections.singletonList(
+                                                committer.combine(
+                                                        Collections.singletonList(
+                                                                preparedBeforeDdl))))
+                                .isEmpty());
+            }
+
+            // 4. After checkpoint completion, DDL succeeds and new-schema rows commit via 2PC.
+            writer.applySchemaChange(addNote);
+            writer.write(new SeaTunnelRow(new Object[] {4, 40, "after_ddl"}));
+            preparedAfterDdl = writer.prepareCommit(2L).orElseThrow();
+
+            try (AutoCloseable closeCommitter = committer::close) {
+                committer.init();
+                Assertions.assertTrue(
+                        committer
+                                .commit(
+                                        Collections.singletonList(
+                                                committer.combine(
+                                                        Collections.singletonList(
+                                                                preparedAfterDdl))))
+                                .isEmpty());
+            }
+        }
+
+        String select = "SELECT id, quantity, note FROM " + qualifiedTable + " ORDER BY id";
+        List<List<Object>> expected =
+                Arrays.asList(
+                        Arrays.asList(1, 10, null),
+                        Arrays.asList(2, 20, null),
+                        Arrays.asList(3, 30, null),
+                        Arrays.asList(4, 40, "after_ddl"));
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        expected, query(select, starRocksConnection)));
+    }
+
+    @TestTemplate
+    public void recovers2pcJobAcrossCommitBoundaryFaultExactlyOnce(TestContainer container)
+            throws Exception {
+        for (String format : Arrays.asList("JSON", "CSV")) {
+            verifyLive2pcJobFaultRecovery(container, format);
+        }
+    }
+
+    private void verifyLive2pcJobFaultRecovery(TestContainer container, String format)
+            throws Exception {
+        String suffix = format.toLowerCase(Locale.ROOT);
+        String sourceTable = "eo_2pc_src_" + suffix;
+        String sinkTable = "eo_2pc_sink_" + suffix;
+        String selectSink =
+                "SELECT id, quantity FROM " + DATABASE + "." + sinkTable + " ORDER BY id";
+
+        try (Statement mysqlStmt = mysqlConnection.createStatement()) {
+            mysqlStmt.execute("DROP TABLE IF EXISTS " + DATABASE + "." + sourceTable);
+            mysqlStmt.execute(
+                    "CREATE TABLE "
+                            + DATABASE
+                            + "."
+                            + sourceTable
+                            + " (id INT PRIMARY KEY, quantity INT NOT NULL)");
+            // Batch A
+            mysqlStmt.execute(
+                    "INSERT INTO " + DATABASE + "." + sourceTable + " VALUES (1, 10), (2, 20)");
+        }
+        try (Statement srStmt = starRocksConnection.createStatement()) {
+            srStmt.execute("DROP TABLE IF EXISTS " + DATABASE + "." + sinkTable);
+        }
+        createDuplicateKeyTable(sinkTable);
+
+        transactionProxy.reset();
+
+        String confFile = "/mysqlcdc_to_starrocks_2pc.conf";
+        String[] variables =
+                new String[] {
+                    "source_table=" + sourceTable,
+                    "sink_table=" + sinkTable,
+                    "load_format=" + format,
+                    "starrocks_proxy_port=" + transactionProxy.port()
+                };
+
+        String jobId1 = String.valueOf(JobIdGenerator.newJobId());
+        CompletableFuture<Container.ExecResult> job1Future =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(confFile, jobId1, variables);
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
+
+        Map<Integer, Integer> expectedAfterBatchA = new LinkedHashMap<>();
+        expectedAfterBatchA.put(1, 10);
+        expectedAfterBatchA.put(2, 20);
+
+        String jobId2 = String.valueOf(JobIdGenerator.newJobId());
+        CompletableFuture<Container.ExecResult> job2Future = null;
+        try {
+            // 1. Wait for Batch A to commit on a completed Zeta checkpoint.
+            await().atMost(2, TimeUnit.MINUTES)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertFalse(
+                                        job1Future.isDone(),
+                                        "Job 1 exited unexpectedly before Batch A checkpoint: "
+                                                + container.getServerLogs());
+                                Assertions.assertTrue(
+                                        container.getCompletedCheckpointCount(jobId1) > 0,
+                                        "Expected at least one completed checkpoint for Batch A");
+                                assertExactReconciliation(
+                                        expectedAfterBatchA,
+                                        query(selectSink, starRocksConnection));
+                            });
+            long completedBeforeBatchB = container.getCompletedCheckpointCount(jobId1);
+
+            // 2. Arm commit-boundary fault and insert Batch B.
+            transactionProxy.armFailCommits();
+            try (Statement mysqlStmt = mysqlConnection.createStatement()) {
+                mysqlStmt.execute(
+                        "INSERT INTO " + DATABASE + "." + sourceTable + " VALUES (3, 30), (4, 40)");
+            }
+
+            // Wait until Batch B is prepared and Zeta attempts to commit its checkpoint.
+            String interceptedLabelB = transactionProxy.awaitInterceptedCommitLabel(90);
+            Assertions.assertNotNull(
+                    interceptedLabelB,
+                    "Expected Zeta to attempt committing Batch B's prepared label");
+            Assertions.assertTrue(
+                    transactionProxy.preparedLabels().contains(interceptedLabelB),
+                    "Intercepted commit label must have been prepared first: " + interceptedLabelB);
+
+            // 3. Wait for job 1 to terminate cleanly on the commit-boundary failure.
+            await().atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            "FAILED", container.getJobStatus(jobId1)));
+            job1Future.get(60, TimeUnit.SECONDS);
+
+            // Still only Batch A visible after job 1 failed at the commit boundary.
+            assertExactReconciliation(expectedAfterBatchA, query(selectSink, starRocksConnection));
+
+            // 4. Clear fault and restore job 2 from job 1's checkpoint.
+            String logsBeforeRestore = container.getServerLogs();
+            transactionProxy.clearFault();
+            List<String> restoreVars = Arrays.asList(variables);
+            job2Future =
+                    CompletableFuture.supplyAsync(
+                            () -> {
+                                try {
+                                    return container.restoreJobWithCheckpoint(
+                                            confFile, jobId1, jobId2, restoreVars);
+                                } catch (Exception e) {
+                                    throw new RuntimeException(e);
+                                }
+                            });
+
+            Map<Integer, Integer> expectedAfterBatchB = new LinkedHashMap<>(expectedAfterBatchA);
+            expectedAfterBatchB.put(3, 30);
+            expectedAfterBatchB.put(4, 40);
+
+            // Verify Zeta restored the expected checkpoint and committed Batch B's prepared label.
+            await().atMost(2, TimeUnit.MINUTES)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(
+                                        transactionProxy
+                                                .committedLabels()
+                                                .contains(interceptedLabelB),
+                                        "Restored job must commit the checkpointed label "
+                                                + interceptedLabelB);
+                                assertExactReconciliation(
+                                        expectedAfterBatchB,
+                                        query(selectSink, starRocksConnection));
+                            });
+            String restoreLogDelta =
+                    container.getServerLogs().substring(logsBeforeRestore.length());
+            Matcher restoreMatcher =
+                    Pattern.compile("restore with CHECKPOINT on checkpointId\\((\\d+)\\)")
+                            .matcher(restoreLogDelta);
+            Assertions.assertTrue(
+                    restoreMatcher.find(),
+                    "Expected Zeta server log to record checkpoint restore selection");
+            long restoredCheckpointId = Long.parseLong(restoreMatcher.group(1));
+            Assertions.assertTrue(
+                    restoredCheckpointId > completedBeforeBatchB,
+                    "Expected restored checkpointId > "
+                            + completedBeforeBatchB
+                            + ", actual="
+                            + restoredCheckpointId);
+
+            // 5. Commit Batch C after recovery to prove continued exactly-once progress.
+            long checkpointsAfterRestore = container.getCompletedCheckpointCount(jobId2);
+            try (Statement mysqlStmt = mysqlConnection.createStatement()) {
+                mysqlStmt.execute(
+                        "INSERT INTO " + DATABASE + "." + sourceTable + " VALUES (5, 50), (6, 60)");
+            }
+            Map<Integer, Integer> expectedAllBatches = new LinkedHashMap<>(expectedAfterBatchB);
+            expectedAllBatches.put(5, 50);
+            expectedAllBatches.put(6, 60);
+
+            await().atMost(2, TimeUnit.MINUTES)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(
+                                        container.getCompletedCheckpointCount(jobId2)
+                                                > checkpointsAfterRestore,
+                                        "Expected restored job to complete a checkpoint for Batch C");
+                                assertExactReconciliation(
+                                        expectedAllBatches, query(selectSink, starRocksConnection));
+                            });
+
+            container.stopJob(jobId2);
+            await().atMost(2, TimeUnit.MINUTES)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            "CANCELED", container.getJobStatus(jobId2)));
+            job2Future.get(60, TimeUnit.SECONDS);
+
+            // Final exact reconciliation on the duplicate-key table.
+            assertExactReconciliation(expectedAllBatches, query(selectSink, starRocksConnection));
+        } finally {
+            transactionProxy.clearFault();
+            stopJobQuietly(container, jobId1, job1Future);
+            if (job2Future != null) {
+                stopJobQuietly(container, jobId2, job2Future);
+            }
+        }
+    }
+
+    private void stopJobQuietly(
+            TestContainer container, String jobId, CompletableFuture<Container.ExecResult> future) {
+        if (future != null && !future.isDone()) {
+            try {
+                container.stopJob(jobId);
+                future.get(30, TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+                future.cancel(true);
+            }
+        }
+    }
+
+    private static void assertExactReconciliation(
+            Map<Integer, Integer> expected, List<List<Object>> actualRows) {
+        Map<Integer, List<Integer>> observedById = new LinkedHashMap<>();
+        for (List<Object> row : actualRows) {
+            int id = ((Number) row.get(0)).intValue();
+            int quantity = ((Number) row.get(1)).intValue();
+            observedById.computeIfAbsent(id, k -> new ArrayList<>()).add(quantity);
+        }
+
+        List<Integer> missing = new ArrayList<>();
+        List<String> duplicates = new ArrayList<>();
+        List<String> unexpected = new ArrayList<>();
+        List<String> mismatched = new ArrayList<>();
+
+        for (Map.Entry<Integer, Integer> entry : expected.entrySet()) {
+            List<Integer> values = observedById.get(entry.getKey());
+            if (values == null || values.isEmpty()) {
+                missing.add(entry.getKey());
+            } else {
+                if (values.size() > 1) {
+                    duplicates.add(entry.getKey() + "x" + values.size());
+                }
+                for (Integer value : values) {
+                    if (!entry.getValue().equals(value)) {
+                        mismatched.add(
+                                entry.getKey() + ":expected=" + entry.getValue() + ",got=" + value);
+                    }
+                }
+            }
+        }
+        Set<Integer> expectedIds = expected.keySet();
+        for (Map.Entry<Integer, List<Integer>> entry : observedById.entrySet()) {
+            if (!expectedIds.contains(entry.getKey())) {
+                unexpected.add(entry.getKey() + "=" + entry.getValue());
+            }
+        }
+
+        Assertions.assertTrue(
+                missing.isEmpty()
+                        && duplicates.isEmpty()
+                        && unexpected.isEmpty()
+                        && mismatched.isEmpty(),
+                String.format(
+                        "Reconciliation failed: missing=%s, duplicate=%s, unexpected=%s, mismatched=%s, actual=%s",
+                        missing, duplicates, unexpected, mismatched, actualRows));
+    }
+
+    @Test
+    public void flushesRowsBufferedBelowBatchThresholdBeforeSchemaChange() throws Exception {
+        String table = "schema_change_buffered_rows";
+        String qualifiedTable = DATABASE + "." + table;
+        CatalogTable catalogTable = createDuplicateKeyTable(table);
+        TablePath tablePath = catalogTable.getTablePath();
+        TableSchema schema = catalogTable.getTableSchema();
+        SinkConfig config = sinkConfig(table, "JSON", false);
         String select = "SELECT id, quantity, note FROM " + qualifiedTable + " ORDER BY id";
         List<List<Object>> beforeChange =
                 Arrays.asList(Arrays.asList(1, 10, null), Arrays.asList(2, 20, null));
@@ -496,6 +962,16 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
     @Override
     public void startUp() throws SQLException {
         initializeStarRocksServer();
+        try {
+            transactionProxy =
+                    new StarRocksTransactionFaultProxy(
+                            starRocksServer.getHost(),
+                            starRocksServer.getMappedPort(HTTP_PORT),
+                            starRocksServer.getMappedPort(BE_HTTP_PORT));
+            Testcontainers.exposeHostPorts(transactionProxy.port());
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to start StarRocks transaction fault proxy", e);
+        }
         log.info("The second stage: Starting Mysql containers...");
         Startables.deepStart(Stream.of(MYSQL_CONTAINER)).join();
         log.info("Mysql Containers are started");
@@ -508,6 +984,9 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
     @AfterAll
     @Override
     public void tearDown() throws SQLException {
+        if (transactionProxy != null) {
+            transactionProxy.close();
+        }
         if (MYSQL_CONTAINER != null) {
             MYSQL_CONTAINER.close();
         }
@@ -519,6 +998,220 @@ public class StarRocksSchemaChangeIT extends TestSuiteBase implements TestResour
         }
         if (mysqlConnection != null) {
             mysqlConnection.close();
+        }
+    }
+
+    /**
+     * Lightweight HTTP reverse proxy in front of the StarRocks container that forwards transaction
+     * traffic and lets E2E tests pause/drop a specific commit request at the checkpoint boundary.
+     */
+    private static final class StarRocksTransactionFaultProxy implements AutoCloseable {
+        private final String targetHost;
+        private final int fePort;
+        private final int bePort;
+        private final HttpServer server;
+        private final ExecutorService executor;
+        private final List<String> preparedLabels = new CopyOnWriteArrayList<>();
+        private final List<String> committedLabels = new CopyOnWriteArrayList<>();
+        private final AtomicBoolean failCommits = new AtomicBoolean(false);
+        private final AtomicReference<String> interceptedCommitLabel = new AtomicReference<>();
+        private volatile CountDownLatch commitInterceptedLatch = new CountDownLatch(1);
+
+        StarRocksTransactionFaultProxy(String targetHost, int fePort, int bePort)
+                throws IOException {
+            this.targetHost = targetHost;
+            this.fePort = fePort;
+            this.bePort = bePort;
+            this.server = HttpServer.create(new InetSocketAddress(0), 0);
+            this.executor = Executors.newCachedThreadPool();
+            this.server.setExecutor(executor);
+            this.server.createContext("/", this::handle);
+            this.server.start();
+        }
+
+        int port() {
+            return server.getAddress().getPort();
+        }
+
+        void reset() {
+            preparedLabels.clear();
+            committedLabels.clear();
+            clearFault();
+        }
+
+        void armFailCommits() {
+            interceptedCommitLabel.set(null);
+            commitInterceptedLatch = new CountDownLatch(1);
+            failCommits.set(true);
+        }
+
+        String awaitInterceptedCommitLabel(long timeoutSeconds) throws InterruptedException {
+            if (!commitInterceptedLatch.await(timeoutSeconds, TimeUnit.SECONDS)) {
+                return null;
+            }
+            return interceptedCommitLabel.get();
+        }
+
+        void clearFault() {
+            failCommits.set(false);
+        }
+
+        List<String> preparedLabels() {
+            return preparedLabels;
+        }
+
+        List<String> committedLabels() {
+            return committedLabels;
+        }
+
+        private void handle(HttpExchange exchange) throws IOException {
+            String method = exchange.getRequestMethod();
+            String path = exchange.getRequestURI().getPath();
+            String rawQuery = exchange.getRequestURI().getRawQuery();
+            String pathWithQuery = rawQuery == null ? path : path + "?" + rawQuery;
+
+            if ("GET".equalsIgnoreCase(method) && "/".equals(path)) {
+                exchange.sendResponseHeaders(200, -1);
+                exchange.close();
+                return;
+            }
+
+            byte[] requestBody = readAllBytes(exchange.getRequestBody());
+            String label = exchange.getRequestHeaders().getFirst("label");
+
+            if ("POST".equalsIgnoreCase(method)
+                    && "/api/transaction/commit".equals(path)
+                    && failCommits.get()) {
+                if (label != null) {
+                    interceptedCommitLabel.compareAndSet(null, label);
+                }
+                commitInterceptedLatch.countDown();
+                byte[] failBody =
+                        "{\"Status\":\"Fail\",\"Message\":\"Injected commit boundary fault\"}"
+                                .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(503, failBody.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(failBody);
+                }
+                return;
+            }
+
+            int upstreamPort = "/api/transaction/load".equals(path) ? bePort : fePort;
+            String targetUrl = "http://" + targetHost + ":" + upstreamPort + pathWithQuery;
+            ProxyResponse response = forward(method, targetUrl, exchange, requestBody);
+
+            // Follow StarRocks FE 307 redirects targeting container-internal BE/FE addresses.
+            if ((response.statusCode == 307 || response.statusCode == 302)
+                    && response.location != null) {
+                URI redirectUri = URI.create(response.location);
+                int redirectPort = redirectUri.getPort() == BE_HTTP_PORT ? bePort : fePort;
+                String redirectPath = redirectUri.getRawPath();
+                if (redirectUri.getRawQuery() != null) {
+                    redirectPath += "?" + redirectUri.getRawQuery();
+                }
+                String rewrittenUrl = "http://" + targetHost + ":" + redirectPort + redirectPath;
+                response = forward(method, rewrittenUrl, exchange, requestBody);
+            }
+
+            String responseText = new String(response.body, StandardCharsets.UTF_8);
+            if (response.statusCode == 200
+                    && label != null
+                    && responseText.contains("\"Status\"")
+                    && responseText.contains("\"OK\"")) {
+                if ("/api/transaction/prepare".equals(path)) {
+                    preparedLabels.add(label);
+                } else if ("/api/transaction/commit".equals(path)) {
+                    committedLabels.add(label);
+                }
+            }
+
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(response.statusCode, response.body.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(response.body);
+            }
+        }
+
+        private ProxyResponse forward(String method, String url, HttpExchange incoming, byte[] body)
+                throws IOException {
+            HttpRequestBase request;
+            if ("PUT".equalsIgnoreCase(method)) {
+                HttpPut put = new HttpPut(url);
+                put.setEntity(new ByteArrayEntity(body));
+                request = put;
+            } else if ("POST".equalsIgnoreCase(method)) {
+                HttpPost post = new HttpPost(url);
+                if (body.length > 0) {
+                    post.setEntity(new ByteArrayEntity(body));
+                }
+                request = post;
+            } else {
+                request = new HttpGet(url);
+            }
+            for (Map.Entry<String, List<String>> entry : incoming.getRequestHeaders().entrySet()) {
+                String name = entry.getKey();
+                if (name == null
+                        || "Host".equalsIgnoreCase(name)
+                        || "Content-Length".equalsIgnoreCase(name)
+                        || "Connection".equalsIgnoreCase(name)
+                        || "Transfer-Encoding".equalsIgnoreCase(name)
+                        || "Expect".equalsIgnoreCase(name)) {
+                    continue;
+                }
+                for (String value : entry.getValue()) {
+                    request.addHeader(name, value);
+                }
+            }
+            RequestConfig requestConfig =
+                    RequestConfig.custom()
+                            .setRedirectsEnabled(false)
+                            .setConnectTimeout(10_000)
+                            .setSocketTimeout(60_000)
+                            .build();
+            request.setConfig(requestConfig);
+            try (CloseableHttpClient client =
+                            HttpClients.custom()
+                                    .disableRedirectHandling()
+                                    .disableAutomaticRetries()
+                                    .build();
+                    CloseableHttpResponse resp = client.execute(request)) {
+                int code = resp.getStatusLine().getStatusCode();
+                Header locationHeader = resp.getFirstHeader("Location");
+                HttpEntity entity = resp.getEntity();
+                byte[] respBytes = entity == null ? new byte[0] : EntityUtils.toByteArray(entity);
+                return new ProxyResponse(
+                        code, locationHeader == null ? null : locationHeader.getValue(), respBytes);
+            }
+        }
+
+        private static byte[] readAllBytes(InputStream input) throws IOException {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = input.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
+
+        @Override
+        public void close() {
+            clearFault();
+            server.stop(0);
+            executor.shutdownNow();
+        }
+
+        private static final class ProxyResponse {
+            final int statusCode;
+            final String location;
+            final byte[] body;
+
+            ProxyResponse(int statusCode, String location, byte[] body) {
+                this.statusCode = statusCode;
+                this.location = location;
+                this.body = body;
+            }
         }
     }
 

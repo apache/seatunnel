@@ -66,6 +66,7 @@ public class StarRocksSinkFactory implements TableSinkFactory {
                         StarRocksSinkOptions.RETRY_BACKOFF_MULTIPLIER_MS,
                         StarRocksSinkOptions.STARROCKS_CONFIG,
                         StarRocksSinkOptions.ENABLE_UPSERT_DELETE,
+                        StarRocksSinkOptions.SINK_ENABLE_2PC,
                         StarRocksSinkOptions.SCHEMA_SAVE_MODE,
                         DATA_SAVE_MODE,
                         MULTI_TABLE_SINK_REPLICA,

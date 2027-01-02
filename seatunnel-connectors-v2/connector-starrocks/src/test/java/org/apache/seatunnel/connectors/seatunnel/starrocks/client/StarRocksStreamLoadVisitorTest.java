@@ -21,17 +21,34 @@ import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.config.SinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.exception.StarRocksConnectorException;
 
+import org.apache.http.client.methods.HttpEntityEnclosingRequestBase;
+
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import com.sun.net.httpserver.HttpServer;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
@@ -40,6 +57,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -47,6 +65,320 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class StarRocksStreamLoadVisitorTest {
+
+    private static Stream<Arguments> commitResponseFailures() {
+        return Stream.of("VISIBLE", "COMMITTED", "ABORTED", "UNKNOWN", "PREPARED")
+                .flatMap(
+                        state ->
+                                Stream.of(
+                                        Arguments.of(state, new IOException("lost response")),
+                                        Arguments.of(
+                                                state, new RuntimeException("truncated JSON"))));
+    }
+
+    @ParameterizedTest
+    @MethodSource("commitResponseFailures")
+    void failedCommitResponseRequiresAConfirmedTransaction(String state, Exception failure)
+            throws IOException {
+        HttpHelper http = mock(HttpHelper.class);
+        StarRocksTransactionClient client =
+                new StarRocksTransactionClient(createSinkConfig(), http);
+        when(http.tryHttpConnection(anyString(), anyInt())).thenReturn(true);
+        when(http.executeStreamLoadRequest(any(), any(), anyInt(), anyInt())).thenThrow(failure);
+        when(http.doHttpGet(
+                        eq("http://localhost:8030/api/test_db/get_load_state?label=test-label"),
+                        any(),
+                        anyInt(),
+                        anyInt()))
+                .thenReturn(Map.of("state", state));
+
+        if ("VISIBLE".equals(state) || "COMMITTED".equals(state)) {
+            assertDoesNotThrow(() -> client.commit("test-label"));
+        } else {
+            assertThrows(failure.getClass(), () -> client.commit("test-label"));
+        }
+    }
+
+    @Test
+    void transactionCommitFailsOverToHealthyFrontendWithinConfiguredDeadline() throws Exception {
+        List<String> committedLabels = new CopyOnWriteArrayList<>();
+        HttpServer healthyFe = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        healthyFe.createContext(
+                "/api/transaction/commit",
+                exchange -> {
+                    String label = exchange.getRequestHeaders().getFirst("label");
+                    committedLabels.add(label);
+                    byte[] body =
+                            ("{\"Status\":\"OK\",\"Label\":\"" + label + "\"}")
+                                    .getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    try (OutputStream out = exchange.getResponseBody()) {
+                        out.write(body);
+                    }
+                });
+        healthyFe.createContext(
+                "/",
+                exchange -> {
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                });
+        healthyFe.start();
+
+        try (ServerSocket silentFe = new ServerSocket(0)) {
+            int budgetMs = 1500;
+            String deadFeAddr = "127.0.0.1:" + silentFe.getLocalPort();
+            String healthyFeAddr = "127.0.0.1:" + healthyFe.getAddress().getPort();
+            SinkConfig config =
+                    createReal2pcSinkConfig(budgetMs, Arrays.asList(deadFeAddr, healthyFeAddr));
+
+            List<Integer> observedProbeTimeouts = new ArrayList<>();
+            HttpHelper boundedHttp =
+                    new HttpHelper(config) {
+                        @Override
+                        boolean tryHttpConnection(String host, int connectTimeoutMs) {
+                            observedProbeTimeouts.add(connectTimeoutMs);
+                            if (host.equals("http://" + deadFeAddr)) {
+                                // Simulate a blackhole FE that drops SYN packets until the
+                                // caller-provided connect timeout expires.
+                                try {
+                                    Thread.sleep(connectTimeoutMs);
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                }
+                                return false;
+                            }
+                            return super.tryHttpConnection(host, connectTimeoutMs);
+                        }
+                    };
+
+            StarRocksTransactionClient client = new StarRocksTransactionClient(config, boundedHttp);
+            assertTimeoutPreemptively(
+                    Duration.ofMillis(budgetMs * 2L),
+                    () -> client.commit("prepared-label-failover"));
+
+            assertEquals(Collections.singletonList("prepared-label-failover"), committedLabels);
+            assertEquals(2, observedProbeTimeouts.size());
+            for (int probeTimeout : observedProbeTimeouts) {
+                assertTrue(
+                        probeTimeout > 0 && probeTimeout <= budgetMs,
+                        "Probe timeout must be bounded by the transaction budget, got "
+                                + probeTimeout);
+            }
+        } finally {
+            healthyFe.stop(0);
+        }
+    }
+
+    @Test
+    void transactionCommitFailsOverWhenFirstFrontendDropsResponseDuringCommit() throws Exception {
+        List<String> committedLabels = new CopyOnWriteArrayList<>();
+        HttpServer healthyFe = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        healthyFe.createContext(
+                "/api/transaction/commit",
+                exchange -> {
+                    String label = exchange.getRequestHeaders().getFirst("label");
+                    committedLabels.add(label);
+                    byte[] body =
+                            ("{\"Status\":\"OK\",\"Label\":\"" + label + "\"}")
+                                    .getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    try (OutputStream out = exchange.getResponseBody()) {
+                        out.write(body);
+                    }
+                });
+        healthyFe.createContext(
+                "/api/test_db/get_load_state",
+                exchange -> {
+                    byte[] body = "{\"state\":\"PREPARED\"}".getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    try (OutputStream out = exchange.getResponseBody()) {
+                        out.write(body);
+                    }
+                });
+        healthyFe.createContext(
+                "/",
+                exchange -> {
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                });
+        healthyFe.start();
+
+        // First FE accepts TCP and immediately closes without a response (ambiguous failure).
+        HttpServer droppingFe = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        droppingFe.createContext(
+                "/api/transaction/commit",
+                exchange -> {
+                    exchange.close();
+                });
+        droppingFe.createContext(
+                "/api/test_db/get_load_state",
+                exchange -> {
+                    exchange.close();
+                });
+        droppingFe.createContext(
+                "/",
+                exchange -> {
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                });
+        droppingFe.start();
+
+        try {
+            SinkConfig config =
+                    createReal2pcSinkConfig(
+                            3000,
+                            Arrays.asList(
+                                    "127.0.0.1:" + droppingFe.getAddress().getPort(),
+                                    "127.0.0.1:" + healthyFe.getAddress().getPort()));
+
+            StarRocksTransactionClient client = new StarRocksTransactionClient(config);
+            assertTimeoutPreemptively(
+                    Duration.ofSeconds(5), () -> client.commit("prepared-label-retry"));
+            assertEquals(Collections.singletonList("prepared-label-retry"), committedLabels);
+        } finally {
+            droppingFe.stop(0);
+            healthyFe.stop(0);
+        }
+    }
+
+    @Test
+    void transactionCommitFailsOverWhenFirstFrontendStallsOnRead() throws Exception {
+        List<String> committedLabels = new CopyOnWriteArrayList<>();
+        HttpServer healthyFe = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        healthyFe.createContext(
+                "/api/transaction/commit",
+                exchange -> {
+                    String label = exchange.getRequestHeaders().getFirst("label");
+                    committedLabels.add(label);
+                    byte[] body =
+                            ("{\"Status\":\"OK\",\"Label\":\"" + label + "\"}")
+                                    .getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    try (OutputStream out = exchange.getResponseBody()) {
+                        out.write(body);
+                    }
+                });
+        healthyFe.createContext(
+                "/api/test_db/get_load_state",
+                exchange -> {
+                    byte[] body = "{\"state\":\"PREPARED\"}".getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    try (OutputStream out = exchange.getResponseBody()) {
+                        out.write(body);
+                    }
+                });
+        healthyFe.createContext(
+                "/",
+                exchange -> {
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                });
+        healthyFe.start();
+
+        // First FE accepts TCP immediately but stalls longer than the full budget on commit reads.
+        CountDownLatch releaseStalledFe = new CountDownLatch(1);
+        HttpServer stalledFe = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        stalledFe.createContext(
+                "/api/transaction/commit",
+                exchange -> {
+                    try {
+                        releaseStalledFe.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        exchange.close();
+                    }
+                });
+        stalledFe.createContext(
+                "/",
+                exchange -> {
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                });
+        stalledFe.start();
+
+        try {
+            int budgetMs = 1500;
+            SinkConfig config =
+                    createReal2pcSinkConfig(
+                            budgetMs,
+                            Arrays.asList(
+                                    "127.0.0.1:" + stalledFe.getAddress().getPort(),
+                                    "127.0.0.1:" + healthyFe.getAddress().getPort()));
+
+            StarRocksTransactionClient client = new StarRocksTransactionClient(config);
+            assertTimeoutPreemptively(
+                    Duration.ofMillis(budgetMs * 2L),
+                    () -> client.commit("prepared-label-read-stall"));
+            assertEquals(Collections.singletonList("prepared-label-read-stall"), committedLabels);
+        } finally {
+            releaseStalledFe.countDown();
+            stalledFe.stop(0);
+            healthyFe.stop(0);
+        }
+    }
+
+    @Test
+    void transactionLoadNeverRetriesAmbiguousAppendOnSecondFrontend() throws Exception {
+        HttpHelper http = mock(HttpHelper.class);
+        SinkConfig config = createReal2pcSinkConfig(2000, Arrays.asList("fe1:8030", "fe2:8030"));
+
+        when(http.tryHttpConnection(eq("http://fe1:8030"), anyInt())).thenReturn(true);
+        when(http.doHttpPut(
+                        eq("http://fe1:8030/api/transaction/load"),
+                        any(),
+                        any(),
+                        anyInt(),
+                        anyInt()))
+                .thenThrow(new IOException("response lost after send"));
+
+        StarRocksTransactionClient client = new StarRocksTransactionClient(config, http);
+        assertThrows(
+                IOException.class,
+                () ->
+                        client.load(
+                                "append-label",
+                                "{}".getBytes(StandardCharsets.UTF_8),
+                                new HashMap<>()));
+        verify(http, times(1))
+                .doHttpPut(
+                        eq("http://fe1:8030/api/transaction/load"),
+                        any(),
+                        any(),
+                        anyInt(),
+                        anyInt());
+        verify(http, never())
+                .doHttpPut(
+                        eq("http://fe2:8030/api/transaction/load"),
+                        any(),
+                        any(),
+                        anyInt(),
+                        anyInt());
+    }
+
+    @Test
+    void transactionRollbackFailsOverToHealthyFrontendWithinBudget() throws Exception {
+        HttpHelper http = mock(HttpHelper.class);
+        SinkConfig config =
+                createReal2pcSinkConfig(1200, Arrays.asList("dead-fe:8030", "healthy-fe:8030"));
+
+        when(http.tryHttpConnection(eq("http://dead-fe:8030"), anyInt())).thenReturn(false);
+        when(http.tryHttpConnection(eq("http://healthy-fe:8030"), anyInt())).thenReturn(true);
+        when(http.executeStreamLoadRequest(
+                        any(HttpEntityEnclosingRequestBase.class), any(), anyInt(), anyInt()))
+                .thenReturn(Map.of("Status", "OK", "Label", "rollback-label"));
+
+        StarRocksTransactionClient client = new StarRocksTransactionClient(config, http);
+        assertDoesNotThrow(() -> client.rollback("rollback-label"));
+        verify(http, times(1))
+                .executeStreamLoadRequest(
+                        any(HttpEntityEnclosingRequestBase.class), any(), anyInt(), anyInt());
+    }
 
     @Test
     void throwsExceptionWhenBatchMaxBytesExceedsLimitForCSVFormat() {
@@ -515,6 +847,21 @@ public class StarRocksStreamLoadVisitorTest {
 
         assertTrue(visitor.doStreamLoad(createFlushTuple()));
         verify(httpHelper, times(2)).doHttpGet(anyString(), any(), anyInt());
+    }
+
+    private SinkConfig createReal2pcSinkConfig(int socketTimeoutMs, List<String> nodeUrls) {
+        SinkConfig sinkConfig = new SinkConfig();
+        sinkConfig.setLoadFormat(SinkConfig.StreamLoadFormat.JSON);
+        sinkConfig.setBatchMaxBytes(1024L);
+        sinkConfig.setBatchMaxSize(10);
+        sinkConfig.setNodeUrls(nodeUrls);
+        sinkConfig.setDatabase("test_db");
+        sinkConfig.setTable("test_table");
+        sinkConfig.setUsername("test_user");
+        sinkConfig.setPassword("test_password");
+        sinkConfig.setEnable2PC(true);
+        sinkConfig.setHttpSocketTimeout(socketTimeoutMs);
+        return sinkConfig;
     }
 
     /**

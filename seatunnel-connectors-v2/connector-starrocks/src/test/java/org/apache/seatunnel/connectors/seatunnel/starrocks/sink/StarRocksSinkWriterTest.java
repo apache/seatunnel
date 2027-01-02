@@ -92,6 +92,22 @@ public class StarRocksSinkWriterTest {
     }
 
     @Test
+    void schemaChangeCannotDiscardRowsBeforeATransactionalCheckpoint() throws Exception {
+        SinkConfig config = new SinkConfig();
+        config.setLoadFormat(SinkConfig.StreamLoadFormat.JSON);
+        config.setEnable2PC(true);
+        config.setBatchMaxSize(10);
+        config.setBatchMaxBytes(1024);
+        List<String> events = new ArrayList<>();
+        RecordingWriter writer =
+                new RecordingWriter(mock(SinkWriter.Context.class), config, schema("id"), events);
+        writer.write(row(1));
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> writer.applySchemaChange(addColumn("name")));
+        Assertions.assertTrue(events.isEmpty());
+    }
+
+    @Test
     void schemaChangeFlushesTheOldManagerBeforeTheDdlAndWritesNewRowsWithTheNewSchema()
             throws Exception {
         List<String> events = new ArrayList<>();

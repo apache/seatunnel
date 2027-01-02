@@ -25,6 +25,7 @@ import org.apache.http.HttpRequestInterceptor;
 import org.apache.http.HttpStatus;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpEntityEnclosingRequestBase;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.client.methods.HttpPut;
@@ -118,16 +119,27 @@ public class HttpHelper {
      */
     Map<String, Object> doHttpGet(String getUrl, Map<String, String> header, int timeoutMs)
             throws IOException {
+        return doHttpGet(getUrl, header, timeoutMs, timeoutMs);
+    }
+
+    @SuppressWarnings("unchecked")
+    Map<String, Object> doHttpGet(
+            String getUrl, Map<String, String> header, int connectTimeoutMs, int socketTimeoutMs)
+            throws IOException {
         log.info("Executing GET from {}.", getUrl);
         try (CloseableHttpClient httpclient = HttpClients.createDefault()) {
             HttpGet httpGet = new HttpGet(getUrl);
-            if (timeoutMs > 0) {
-                httpGet.setConfig(
-                        RequestConfig.custom()
-                                .setConnectTimeout(timeoutMs)
-                                .setConnectionRequestTimeout(timeoutMs)
-                                .setSocketTimeout(timeoutMs)
-                                .build());
+            if (connectTimeoutMs > 0 || socketTimeoutMs > 0) {
+                RequestConfig.Builder configBuilder = RequestConfig.custom();
+                if (connectTimeoutMs > 0) {
+                    configBuilder
+                            .setConnectTimeout(connectTimeoutMs)
+                            .setConnectionRequestTimeout(connectTimeoutMs);
+                }
+                if (socketTimeoutMs > 0) {
+                    configBuilder.setSocketTimeout(socketTimeoutMs);
+                }
+                httpGet.setConfig(configBuilder.build());
             }
             if (null != header) {
                 for (Map.Entry<String, String> entry : header.entrySet()) {
@@ -145,8 +157,37 @@ public class HttpHelper {
         }
     }
 
-    @SuppressWarnings("unchecked")
     public Map<String, Object> doHttpPut(String url, byte[] data, Map<String, String> header)
+            throws IOException {
+        HttpPut put = new HttpPut(url);
+        put.setEntity(new ByteArrayEntity(data));
+        return executeStreamLoadRequest(put, header);
+    }
+
+    Map<String, Object> doHttpPut(
+            String url,
+            byte[] data,
+            Map<String, String> header,
+            int connectTimeoutMs,
+            int socketTimeoutMs)
+            throws IOException {
+        HttpPut put = new HttpPut(url);
+        put.setEntity(new ByteArrayEntity(data));
+        return executeStreamLoadRequest(put, header, connectTimeoutMs, socketTimeoutMs);
+    }
+
+    Map<String, Object> executeStreamLoadRequest(
+            HttpEntityEnclosingRequestBase loadRequest, Map<String, String> header)
+            throws IOException {
+        return executeStreamLoadRequest(loadRequest, header, -1, sinkConfig.getHttpSocketTimeout());
+    }
+
+    @SuppressWarnings("unchecked")
+    Map<String, Object> executeStreamLoadRequest(
+            HttpEntityEnclosingRequestBase loadRequest,
+            Map<String, String> header,
+            int connectTimeoutMs,
+            int socketTimeoutMs)
             throws IOException {
         final HttpClientBuilder httpClientBuilder =
                 HttpClients.custom()
@@ -165,20 +206,27 @@ public class HttpHelper {
                                         return true;
                                     }
                                 });
+        if (sinkConfig.isEnable2PC()) {
+            // Replaying a transaction/load request would append the same rows twice.
+            httpClientBuilder.disableAutomaticRetries();
+        }
         try (CloseableHttpClient httpclient = httpClientBuilder.build()) {
-            HttpPut httpPut = new HttpPut(url);
             if (null != header) {
                 for (Map.Entry<String, String> entry : header.entrySet()) {
-                    httpPut.setHeader(entry.getKey(), String.valueOf(entry.getValue()));
+                    loadRequest.setHeader(entry.getKey(), String.valueOf(entry.getValue()));
                 }
             }
-            httpPut.setEntity(new ByteArrayEntity(data));
-            httpPut.setConfig(
+            RequestConfig.Builder requestConfigBuilder =
                     RequestConfig.custom()
-                            .setSocketTimeout(sinkConfig.getHttpSocketTimeout())
-                            .setRedirectsEnabled(true)
-                            .build());
-            try (CloseableHttpResponse resp = httpclient.execute(httpPut)) {
+                            .setSocketTimeout(socketTimeoutMs)
+                            .setRedirectsEnabled(true);
+            if (connectTimeoutMs > 0) {
+                requestConfigBuilder
+                        .setConnectTimeout(connectTimeoutMs)
+                        .setConnectionRequestTimeout(connectTimeoutMs);
+            }
+            loadRequest.setConfig(requestConfigBuilder.build());
+            try (CloseableHttpResponse resp = httpclient.execute(loadRequest)) {
                 int code = resp.getStatusLine().getStatusCode();
                 if (HttpStatus.SC_OK != code) {
                     String errorText;
@@ -218,10 +266,15 @@ public class HttpHelper {
     }
 
     public boolean tryHttpConnection(String host) {
+        return tryHttpConnection(host, DEFAULT_CONNECT_TIMEOUT);
+    }
+
+    boolean tryHttpConnection(String host, int connectTimeoutMs) {
         try {
             URL url = new URL(host);
             HttpURLConnection co = (HttpURLConnection) url.openConnection();
-            co.setConnectTimeout(DEFAULT_CONNECT_TIMEOUT);
+            co.setConnectTimeout(connectTimeoutMs);
+            co.setReadTimeout(connectTimeoutMs);
             co.connect();
             co.disconnect();
             return true;
