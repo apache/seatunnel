@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.ipc;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.ipc.base.AbstractIpcChannelTest;
+import org.apache.seatunnel.engine.ipc.channel.CallbackAdmission;
+import org.apache.seatunnel.engine.ipc.channel.DefaultCallbackLifecycle;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelInitializer;
@@ -58,6 +60,63 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
     private interface OnInactive extends IpcChannelHandler {
         @Override
         void channelInactive(IpcChannelHandlerContext ctx, Throwable cause);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void injectedLifecycleSharesTheStopSignalAndDefersCleanup(boolean failOnStop) throws Exception {
+        List<String> events = new ArrayList<>();
+        AtomicReference<IpcChannel> owner = new AtomicReference<>();
+        AtomicInteger transportEntries = new AtomicInteger();
+        IOException cause = new IOException("closed during activation");
+        RuntimeException failure = new IllegalStateException("stop failed");
+        DefaultCallbackLifecycle lifecycle =
+                new DefaultCallbackLifecycle() {
+                    @Override
+                    public CallbackAdmission transportAdmission() {
+                        events.add("bind");
+                        return () -> {
+                            transportEntries.incrementAndGet();
+                            return isActive();
+                        };
+                    }
+
+                    @Override
+                    public void stopAdmission() {
+                        assertFalse(Thread.holdsLock(owner.get()));
+                        super.stopAdmission();
+                        events.add("stop");
+                        if (failOnStop) {
+                            throw failure;
+                        }
+                    }
+                };
+        try (IpcChannel channel =
+                loopbackBuilder()
+                        .callbackLifecycle(lifecycle)
+                        .disconnected(
+                                error -> {
+                                    assertSame(cause, error);
+                                    assertFalse(lifecycle.isActive());
+                                    events.add("owner");
+                                })
+                        .build()) {
+            owner.set(channel);
+            OnActive active =
+                    ctx -> {
+                        assertTrue(transportEntries.get() > 0);
+                        ctx.close(cause);
+                        events.add("return");
+                    };
+            OnInactive inactive = (ctx, error) -> events.add("inactive");
+            channel.start(p -> p.addLast(active).addLast(inactive));
+        }
+        assertEquals(List.of("bind", "stop", "owner", "return", "inactive"), events);
+        if (failOnStop) {
+            assertSame(failure, cause.getSuppressed()[0]);
+        } else {
+            assertEquals(0, cause.getSuppressed().length);
+        }
     }
 
     @ParameterizedTest

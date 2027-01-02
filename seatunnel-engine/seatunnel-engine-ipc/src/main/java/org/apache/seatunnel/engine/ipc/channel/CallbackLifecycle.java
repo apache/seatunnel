@@ -18,64 +18,34 @@
 package org.apache.seatunnel.engine.ipc.channel;
 
 /**
- * Tracks the endpoint callbacks using one channel's resources. Stopping admission prevents new
- * entries. Already admitted callbacks may finish before handlers receive the terminal event.
+ * Coordinates callback admission and shutdown on one connection. The lifecycle itself guards
+ * endpoint callbacks. The pipeline binds {@link #transportAdmission()} once for the transport and
+ * codecs, which must allow stream closure even while a read is blocked.
  *
- * <p>One monitor orders admission, stop and the last callback's return. Transport and codec
- * handlers only observe the volatile flag through {@link #isActive()}. No user code or stream
- * operation runs under this monitor.
+ * <p>Use a fresh instance per channel. Implementations must be thread-safe, nonblocking and must
+ * not throw. Extend {@link DefaultCallbackLifecycle} to customize admission while retaining its
+ * shutdown ordering.
  */
-final class CallbackLifecycle implements CallbackAdmission {
-    private volatile boolean inactive;
-    private int inFlight;
-    private Runnable deferredClose;
-
-    boolean isActive() {
-        return !inactive;
-    }
-
-    @Override
-    public synchronized boolean tryEnter() {
-        if (inactive) {
-            return false;
-        }
-        inFlight++;
-        return true;
-    }
-
-    synchronized void stopAdmission() {
-        inactive = true;
-    }
-
-    @Override
-    public void leave() {
-        Runnable finish;
-        synchronized (this) {
-            if (--inFlight != 0 || deferredClose == null) {
-                return;
-            }
-            finish = deferredClose;
-            deferredClose = null;
-        }
-        finish.run();
-    }
+public interface CallbackLifecycle extends CallbackAdmission {
+    /** @return whether the connection is still accepting callbacks */
+    boolean isActive();
 
     /**
-     * Run cleanup after owner notification and the last endpoint callback, in either order. If a
-     * handler closes its own channel, its return can complete cleanup without waiting.
-     *
-     * @param finish delivers the terminal event and closes the streams outside the monitor
+     * @return the gate for blocking stream operations. It must observe the same stop signal without
+     *     counting these operations as outstanding endpoint callbacks.
      */
-    void closeWhenIdle(Runnable finish) {
-        synchronized (this) {
-            inactive = true;
-            if (inFlight != 0) {
-                if (deferredClose == null) {
-                    deferredClose = finish;
-                }
-                return;
-            }
-        }
-        finish.run();
+    default CallbackAdmission transportAdmission() {
+        return this::isActive;
     }
+
+    /** Reject subsequent entries immediately. Already admitted endpoint callbacks may finish. */
+    void stopAdmission();
+
+    /**
+     * Stop admission and arrange cleanup once all admitted endpoint callbacks have returned. Run
+     * cleanup outside lifecycle locks, immediately when idle or on the last callback's exit.
+     *
+     * @param finish terminal notification and physical stream closure to run exactly once
+     */
+    void closeWhenIdle(Runnable finish);
 }

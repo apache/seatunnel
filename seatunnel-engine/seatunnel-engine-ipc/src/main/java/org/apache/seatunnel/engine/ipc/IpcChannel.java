@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.ipc;
 
+import org.apache.seatunnel.engine.ipc.channel.CallbackLifecycle;
+import org.apache.seatunnel.engine.ipc.channel.DefaultCallbackLifecycle;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelInitializer;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
@@ -52,6 +54,7 @@ public final class IpcChannel implements AutoCloseable {
     private final IpcFrameEncoder encoder;
     private final IpcFrameDecoder decoder;
     private final IpcTransport transport;
+    private final CallbackLifecycle callbackLifecycle;
     private final Consumer<Throwable> disconnected;
     private volatile IpcChannelPipeline pipeline;
     private volatile boolean closed;
@@ -79,8 +82,8 @@ public final class IpcChannel implements AutoCloseable {
     }
 
     /**
-     * Configure either or both local policies for one established connection. Keys and budget
-     * selections are local to this endpoint. The two directions share one framing profile.
+     * Configure scheduling, budgets and callback admission independently for one connection. These
+     * policies are local to this endpoint. Both directions share one framing profile.
      *
      * @param input bytes from the peer
      * @param output bytes to the peer
@@ -92,6 +95,9 @@ public final class IpcChannel implements AutoCloseable {
 
     private <K> IpcChannel(Builder builder, Scheduling<K> scheduling) {
         disconnected = builder.disconnected;
+        callbackLifecycle =
+                Objects.requireNonNullElseGet(
+                        builder.callbackLifecycle, DefaultCallbackLifecycle::new);
         IpcSettings settings = builder.settings;
         if (settings == null) {
             settings = IpcSettings.builder().build();
@@ -134,6 +140,7 @@ public final class IpcChannel implements AutoCloseable {
         private IpcSettings settings;
         private Scheduling<?> scheduling;
         private IpcBudgetPolicy budgetPolicy;
+        private CallbackLifecycle callbackLifecycle;
         private Consumer<Throwable> disconnected = cause -> {};
         private boolean built;
 
@@ -172,6 +179,16 @@ public final class IpcChannel implements AutoCloseable {
          */
         public Builder budgetPolicy(IpcBudgetPolicy budgetPolicy) {
             this.budgetPolicy = Objects.requireNonNull(budgetPolicy, "budgetPolicy");
+            return this;
+        }
+
+        /**
+         * @param lifecycle fresh lifecycle for endpoint and transport callbacks on this connection.
+         *     If omitted, the channel creates a {@link DefaultCallbackLifecycle}.
+         * @return this builder
+         */
+        public Builder callbackLifecycle(CallbackLifecycle lifecycle) {
+            callbackLifecycle = Objects.requireNonNull(lifecycle, "lifecycle");
             return this;
         }
 
@@ -220,6 +237,7 @@ public final class IpcChannel implements AutoCloseable {
             IpcChannelPipeline installed =
                     IpcChannelPipeline.initialize(
                             this::disconnect,
+                            callbackLifecycle,
                             handlers ->
                                     handlers.addLast(transport).addLast(decoder).addLast(encoder),
                             endpoint);
@@ -270,18 +288,12 @@ public final class IpcChannel implements AutoCloseable {
             }
             closed = true;
             current = pipeline;
-            if (current != null) {
-                current.stopAdmission();
-            }
         }
-        try {
-            transport.stop();
-        } catch (RuntimeException failure) {
-            // A faulty scheduler must not suppress owner notification or physical cleanup.
-            if (failure != cause) {
-                cause.addSuppressed(failure);
-            }
+        // Invoke both policies outside the channel monitor, before notifying the owner.
+        if (current != null) {
+            stopSafely(current::stopAdmission, cause);
         }
+        stopSafely(transport::stop, cause);
         // Closing a process pipe can wait for a writer that only the owner can unblock.
         try {
             disconnected.accept(cause);
@@ -292,6 +304,17 @@ public final class IpcChannel implements AutoCloseable {
                 transport.close(cause);
             } else {
                 current.fireChannelInactive(cause, () -> transport.close(cause));
+            }
+        }
+    }
+
+    /** Preserve the first failure while allowing the remaining shutdown steps to run. */
+    private static void stopSafely(Runnable stop, Throwable cause) {
+        try {
+            stop.run();
+        } catch (RuntimeException failure) {
+            if (failure != cause) {
+                cause.addSuppressed(failure);
             }
         }
     }

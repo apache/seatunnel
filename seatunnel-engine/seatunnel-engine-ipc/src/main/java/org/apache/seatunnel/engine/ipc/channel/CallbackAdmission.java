@@ -22,14 +22,15 @@ package org.apache.seatunnel.engine.ipc.channel;
  * pipeline binds one admission policy to each {@link IpcChannelHandlerContext} at registration.
  *
  * <p>Endpoint handlers use {@link CallbackLifecycle} to keep their resources alive until the last
- * callback returns. Transport and codec handlers only check that the channel is active. A decoder
+ * callback returns. The default transport gate only checks whether the channel is active. A decoder
  * blocked on input may need the stream to close before it can return.
  */
 @FunctionalInterface
-interface CallbackAdmission {
+public interface CallbackAdmission {
     /**
-     * @return true if dispatch may start. The caller must then invoke {@link #leave()} once in a
-     *     finally block, including when type matching skips this handler or the callback fails.
+     * @return true if dispatch may start, false only when stopping the channel. A successful entry
+     *     requires one {@link #leave()} in a finally block, even on a type mismatch or callback
+     *     failure.
      */
     boolean tryEnter();
 

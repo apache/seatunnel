@@ -35,16 +35,19 @@ public final class IpcChannelPipeline {
     }
 
     private final Consumer<Throwable> closeChannel;
-    private final CallbackLifecycle lifecycle = new CallbackLifecycle();
-    /** Blocking stream operations must allow shutdown to close the streams that unblock them. */
-    private final CallbackAdmission transportAdmission = lifecycle::isActive;
+    private final CallbackLifecycle lifecycle;
+    private final CallbackAdmission transportAdmission;
 
     private final IpcChannelHandlerContext head;
     private IpcChannelHandlerContext tail;
-    private RegistrationPhase phase = RegistrationPhase.TRANSPORT;
+    private RegistrationPhase phase;
 
-    private IpcChannelPipeline(Consumer<Throwable> close) {
-        closeChannel = close;
+    private IpcChannelPipeline(Consumer<Throwable> close, CallbackLifecycle lifecycle) {
+        closeChannel = Objects.requireNonNull(close, "close");
+        this.lifecycle = Objects.requireNonNull(lifecycle, "lifecycle");
+        transportAdmission =
+                Objects.requireNonNull(lifecycle.transportAdmission(), "transportAdmission");
+        phase = RegistrationPhase.TRANSPORT;
         head = new IpcChannelHandlerContext(this, transportAdmission);
         tail = head;
     }
@@ -83,8 +86,24 @@ public final class IpcChannelPipeline {
             Consumer<Throwable> close,
             IpcChannelInitializer transport,
             IpcChannelInitializer endpoint) {
-        IpcChannelPipeline pipeline =
-                new IpcChannelPipeline(Objects.requireNonNull(close, "close"));
+        return initialize(close, new DefaultCallbackLifecycle(), transport, endpoint);
+    }
+
+    /**
+     * Binds one lifecycle to both handler groups before registration starts.
+     *
+     * @param close requests shutdown of the owning connection
+     * @param lifecycle fresh callback lifecycle for this connection
+     * @param transport installs the transport and codecs using the transport gate
+     * @param endpoint installs handlers protected until each callback returns
+     * @return the frozen pipeline for this connection
+     */
+    public static IpcChannelPipeline initialize(
+            Consumer<Throwable> close,
+            CallbackLifecycle lifecycle,
+            IpcChannelInitializer transport,
+            IpcChannelInitializer endpoint) {
+        IpcChannelPipeline pipeline = new IpcChannelPipeline(close, lifecycle);
         try {
             transport.initChannel(pipeline);
             pipeline.phase = RegistrationPhase.ENDPOINT;

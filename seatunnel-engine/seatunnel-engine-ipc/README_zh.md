@@ -39,7 +39,7 @@ channel.write(new OutboundFrame<>(1L, 9, out -> out.write(bytes)));
 
 ## 自定义调度和预算
 
-调度器和预算策略可分别配置。每个通道使用独立的 `IpcWriteScheduler<String>` 实例。
+调度器、预算策略和回调生命周期可分别配置。每个通道使用独立的 `IpcWriteScheduler<String>` 实例。
 示例中类型 7 的出站预算为 4 个帧槽位和 128 KiB 的底层数组容量。
 每个分段边界最多插入两帧，每个优先帧的载荷仍不能超过 16 KiB。
 
@@ -56,6 +56,11 @@ IpcChannel channel = IpcChannel.builder(input, output)
         .disconnected(callback)
         .build();
 ```
+
+每条通道默认创建独立的 `DefaultCallbackLifecycle`，也可以通过 `.callbackLifecycle(lifecycle)`
+传入专属实例。只需定制传输侧准入时，可继承默认实现并重写 `transportAdmission()`。
+需要同时定制两类回调时，可实现 `CallbackLifecycle`。两者必须共享停止信号。
+业务回调返回后才能清理其资源，阻塞中的传输读取则必须允许通道关闭底层流来解除阻塞。
 
 入站处理器通过 `inboundType()` 声明类型，按注册顺序执行。出站处理器按相反顺序执行。
 `matchOutbound` 返回原消息表示匹配，返回 `null` 表示跳过。
