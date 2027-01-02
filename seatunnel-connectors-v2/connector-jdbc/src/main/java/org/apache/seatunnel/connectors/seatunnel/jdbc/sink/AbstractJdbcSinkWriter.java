@@ -76,8 +76,32 @@ public abstract class AbstractJdbcSinkWriter<ResourceT>
                     SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
                     dialect.dialectName() + " JDBC dialect does not support schema changes");
         }
-        this.tableSchema = tableSchemaChanger.reset(tableSchema).apply(event);
+        TableSchema changedSchema = tableSchemaChanger.reset(tableSchema).apply(event);
+        validateUpdateCondition(changedSchema, event);
+        this.tableSchema = changedSchema;
         reOpenOutputFormat(event);
+    }
+
+    /**
+     * Checks {@code update_condition_sql} against the schema after a change, before pending work is
+     * committed and the change is applied to the sink table, so a change that the condition cannot
+     * follow, such as dropping a column it uses, fails without altering the table.
+     */
+    private void validateUpdateCondition(TableSchema changedSchema, SchemaChangeEvent event) {
+        if (jdbcSinkConfig.getUpdateConditionSql() == null) {
+            return;
+        }
+        try {
+            JdbcOutputFormatBuilder.resolveUpdateCondition(dialect, jdbcSinkConfig, changedSchema);
+        } catch (JdbcConnectorException e) {
+            throw new JdbcConnectorException(
+                    SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
+                    String.format(
+                            "Schema change %s on table %s is not compatible with"
+                                    + " update_condition_sql, the sink table was not changed: %s",
+                            event.getEventType(), sinkTablePath, e.getMessage()),
+                    e);
+        }
     }
 
     /**

@@ -23,12 +23,14 @@ import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
+import org.apache.seatunnel.api.table.schema.event.AlterTableDropColumnEvent;
 import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcConnectionConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcSinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.cockroachdb.CockroachDBDialect;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresDialect;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -85,6 +87,67 @@ class JdbcSinkWriterSchemaChangeSafetyTest {
         Assertions.assertArrayEquals(
                 restoredSchema.getFieldNames(), writer.tableSchema.getFieldNames());
         verify(writer).reOpenOutputFormat(event);
+    }
+
+    @Test
+    void updateConditionRejectsDroppingItsColumnBeforeMutatingOrCommitting() throws Exception {
+        TableSchema schema = schema("id", "update_time");
+        JdbcSinkWriter writer = spy(updateConditionWriter(schema));
+        Object originalOutputFormat = writer.outputFormat;
+        AlterTableDropColumnEvent event =
+                new AlterTableDropColumnEvent(
+                        TableIdentifier.of("jdbc", TABLE_PATH), "update_time");
+
+        JdbcConnectorException exception =
+                Assertions.assertThrows(
+                        JdbcConnectorException.class, () -> writer.applySchemaChange(event));
+        Assertions.assertTrue(
+                exception.getMessage().contains("SCHEMA_CHANGE_DROP_COLUMN")
+                        && exception.getMessage().contains("the sink table was not changed")
+                        && exception.getMessage().contains("unknown column 'update_time'"),
+                exception.getMessage());
+        Assertions.assertSame(schema, writer.tableSchema);
+        Assertions.assertSame(originalOutputFormat, writer.outputFormat);
+        verify(writer, never()).prepareCommit();
+        verify(writer, never()).reOpenOutputFormat(any());
+    }
+
+    @Test
+    void updateConditionAcceptsAnUnrelatedSchemaChange() throws Exception {
+        JdbcSinkWriter writer = spy(updateConditionWriter(schema("id", "update_time")));
+        AlterTableAddColumnEvent event =
+                AlterTableAddColumnEvent.add(
+                        TableIdentifier.of("jdbc", TABLE_PATH),
+                        PhysicalColumn.builder()
+                                .name("note")
+                                .dataType(BasicType.STRING_TYPE)
+                                .build());
+        doNothing().when(writer).reOpenOutputFormat(event);
+
+        writer.applySchemaChange(event);
+
+        Assertions.assertArrayEquals(
+                new String[] {"id", "update_time", "note"}, writer.tableSchema.getFieldNames());
+        verify(writer).reOpenOutputFormat(event);
+    }
+
+    private static JdbcSinkWriter updateConditionWriter(TableSchema schema) {
+        JdbcSinkConfig sinkConfig =
+                JdbcSinkConfig.builder()
+                        .jdbcConnectionConfig(
+                                JdbcConnectionConfig.builder()
+                                        .url("jdbc:postgresql://localhost:5432/test")
+                                        .driverName("org.postgresql.Driver")
+                                        .properties(Collections.emptyMap())
+                                        .build())
+                        .database("test")
+                        .table("public.target")
+                        .primaryKeys(Collections.singletonList("id"))
+                        .enableUpsert(true)
+                        .updateConditionSql(":update_time > target.update_time")
+                        .build();
+        return new JdbcSinkWriter(
+                TABLE_PATH, new PostgresDialect(), sinkConfig, schema, null, null);
     }
 
     private static JdbcSinkWriter writer(TableSchema schema) {
