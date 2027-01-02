@@ -76,6 +76,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -93,6 +94,8 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
     private static final String SOURCE_TABLE = "mysql_cdc_e2e_source_table_no_primary_key";
     private static final String SINK_TABLE = "mysql_cdc_e2e_sink_table_checkpoint_restore";
     private static final String CONF_FILE = "/mysqlcdc_to_mysql_with_checkpoint_restore.conf";
+    private static final String TRANSACTION_METADATA_CONF_FILE =
+            "/mysqlcdc_to_mysql_with_transaction_metadata_restore.conf";
 
     private static final String SOURCE_SQL_TEMPLATE =
             "select id, cast(f_binary as char) as f_binary, cast(f_blob as char) as f_blob, cast(f_long_varbinary as char) as f_long_varbinary,"
@@ -233,6 +236,25 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
     @TestTemplate
     public void testMysqlCdcSavepointRestoreDuringIncrementalStreaming(TestContainer container)
             throws Exception {
+        verifySavepointRestoreDuringIncrementalStreaming(container, CONF_FILE);
+    }
+
+    /**
+     * Verifies that a savepoint taken after a committed multi-row transaction, while another
+     * transaction is still open, can be restored when Debezium stores transaction metadata in the
+     * offset.
+     *
+     * @param container engine test container used to run and restore the job
+     * @throws Exception when savepoint or restore fails
+     */
+    @TestTemplate
+    public void testMysqlCdcSavepointRestoreWithTransactionMetadata(TestContainer container)
+            throws Exception {
+        verifySavepointRestoreDuringIncrementalStreaming(container, TRANSACTION_METADATA_CONF_FILE);
+    }
+
+    private void verifySavepointRestoreDuringIncrementalStreaming(
+            TestContainer container, String confFile) throws Exception {
         clearTable(MYSQL_DATABASE, SOURCE_TABLE);
         insertCheckpointRestoreRows(MYSQL_DATABASE, SOURCE_TABLE, 1, 2, 3);
         createAppendOnlySinkTable(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
@@ -242,7 +264,7 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
                 CompletableFuture.supplyAsync(
                         () -> {
                             try {
-                                return container.executeJob(CONF_FILE, String.valueOf(jobId));
+                                return container.executeJob(confFile, String.valueOf(jobId));
                             } catch (Exception e) {
                                 throw new RuntimeException(e);
                             }
@@ -251,34 +273,43 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
         awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
         awaitCompletedCheckpointCountAtLeast(container, jobId, 1);
 
-        insertCheckpointRestoreRows(MYSQL_DATABASE, SOURCE_TABLE, 11, 12);
+        // A committed transaction with two rows is streamed before the savepoint.
+        try (Connection connection = getJdbcConnection()) {
+            connection.setAutoCommit(false);
+            insertCheckpointRestoreRows(connection, MYSQL_DATABASE, SOURCE_TABLE, 11, 12);
+            connection.commit();
+        }
         awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
 
-        Assertions.assertEquals(0, container.savepointJob(String.valueOf(jobId)).getExitCode());
-        awaitJobStatus(container, jobId, "SAVEPOINT_DONE");
-        Assertions.assertEquals(0, sourceJobFuture.get().getExitCode());
+        CompletableFuture<Container.ExecResult> restoreFuture;
+        // A transaction still open at the savepoint is committed after the restore.
+        try (Connection openTransaction = getJdbcConnection()) {
+            openTransaction.setAutoCommit(false);
+            insertCheckpointRestoreRows(openTransaction, MYSQL_DATABASE, SOURCE_TABLE, 13, 14);
 
-        CompletableFuture<Container.ExecResult> restoreFuture =
-                CompletableFuture.supplyAsync(
-                        () -> {
-                            try {
-                                return container.restoreJob(CONF_FILE, String.valueOf(jobId));
-                            } catch (Exception e) {
-                                throw new RuntimeException(e);
-                            }
-                        });
+            Assertions.assertEquals(0, container.savepointJob(String.valueOf(jobId)).getExitCode());
+            awaitJobStatus(container, jobId, "SAVEPOINT_DONE");
+            Assertions.assertEquals(0, sourceJobFuture.get().getExitCode());
 
-        awaitJobStatus(container, jobId, "RUNNING");
+            restoreFuture =
+                    CompletableFuture.supplyAsync(
+                            () -> {
+                                try {
+                                    return container.restoreJob(confFile, String.valueOf(jobId));
+                                } catch (Exception e) {
+                                    throw new RuntimeException(e);
+                                }
+                            });
+
+            awaitJobStatus(container, jobId, "RUNNING");
+            openTransaction.commit();
+        }
         insertCheckpointRestoreRows(MYSQL_DATABASE, SOURCE_TABLE, 21, 22);
         awaitSourceAndSinkConsistent(MYSQL_DATABASE, SOURCE_TABLE, SINK_TABLE);
 
-        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 1));
-        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 2));
-        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 3));
-        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 11));
-        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 12));
-        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 21));
-        Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, 22));
+        for (int id : new int[] {1, 2, 3, 11, 12, 13, 14, 21, 22}) {
+            Assertions.assertEquals(1L, getRowCountById(MYSQL_DATABASE, SINK_TABLE, id));
+        }
 
         container.stopJob(String.valueOf(jobId));
         awaitJobStatus(container, jobId, "CANCELED");
@@ -679,8 +710,30 @@ public class MysqlCDCCheckpointRestoreIT extends TestSuiteBase implements TestRe
         }
     }
 
+    private void insertCheckpointRestoreRows(
+            Connection connection, String database, String tableName, int... ids) {
+        for (int id : ids) {
+            insertCheckpointRestoreRow(
+                    sql -> {
+                        try (Statement statement = connection.createStatement()) {
+                            statement.execute(sql);
+                        } catch (SQLException e) {
+                            throw new RuntimeException(e);
+                        }
+                    },
+                    database,
+                    tableName,
+                    id);
+        }
+    }
+
     private void insertCheckpointRestoreRow(String database, String tableName, int id) {
-        executeSql(
+        insertCheckpointRestoreRow(this::executeSql, database, tableName, id);
+    }
+
+    private void insertCheckpointRestoreRow(
+            Consumer<String> executor, String database, String tableName, int id) {
+        executor.accept(
                 "INSERT INTO "
                         + database
                         + "."

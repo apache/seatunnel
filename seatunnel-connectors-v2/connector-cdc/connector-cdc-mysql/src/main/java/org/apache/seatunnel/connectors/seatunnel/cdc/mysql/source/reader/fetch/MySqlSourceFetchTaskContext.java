@@ -287,7 +287,7 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
                         ? BinlogOffset.INITIAL_OFFSET
                         : getInitOffset(mySqlSplit);
         LOG.info("mysql cdc start at {}", offset);
-        MySqlOffsetContext mySqlOffsetContext = loader.load(offset.getOffset());
+        MySqlOffsetContext mySqlOffsetContext = loader.load(offset.toDebeziumOffset());
 
         if (!isBinlogAvailable(mySqlOffsetContext)) {
             throw new IllegalStateException(

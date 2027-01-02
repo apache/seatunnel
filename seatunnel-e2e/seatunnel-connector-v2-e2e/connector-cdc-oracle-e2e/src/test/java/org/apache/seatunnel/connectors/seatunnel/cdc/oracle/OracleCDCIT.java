@@ -500,8 +500,34 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
             value = {},
             type = {EngineType.SPARK, EngineType.FLINK},
             disabledReason = "Currently SPARK and FLINK do not support restore")
-    public void testMultiTableWithRestore(TestContainer container)
-            throws IOException, InterruptedException {
+    public void testMultiTableWithRestore(TestContainer container) throws Exception {
+        verifyMultiTableRestore(
+                container,
+                "/oraclecdc_to_oracle_with_multi_table_mode_one_table.conf",
+                "/oraclecdc_to_oracle_with_multi_table_mode_two_table.conf");
+    }
+
+    /**
+     * Same savepoint and restore as {@link #testMultiTableWithRestore}, with Debezium transaction
+     * metadata enabled, so the saved offset holds the transaction id and per-table event counts.
+     *
+     * @param container engine test container used to run and restore the job
+     */
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "Currently SPARK and FLINK do not support restore")
+    public void testMultiTableWithRestoreAndTransactionMetadata(TestContainer container)
+            throws Exception {
+        verifyMultiTableRestore(
+                container,
+                "/oraclecdc_to_oracle_with_transaction_metadata_one_table.conf",
+                "/oraclecdc_to_oracle_with_transaction_metadata_two_table.conf");
+    }
+
+    private void verifyMultiTableRestore(
+            TestContainer container, String oneTableConf, String twoTableConf) throws Exception {
 
         clearTable(SCEHMA_NAME, SOURCE_TABLE1);
         clearTable(SCEHMA_NAME, SOURCE_TABLE2);
@@ -512,22 +538,23 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
         insertSourceTable(SCEHMA_NAME, SOURCE_TABLE2);
 
         Long jobId = JobIdGenerator.newJobId();
-        CompletableFuture.supplyAsync(
-                () -> {
-                    try {
-                        return container.executeJob(
-                                "/oraclecdc_to_oracle_with_multi_table_mode_one_table.conf",
-                                String.valueOf(jobId));
-                    } catch (Exception e) {
-                        log.error("Commit task exception :" + e.getMessage());
-                        throw new RuntimeException(e);
-                    }
-                });
+        CompletableFuture<Container.ExecResult> startedJob =
+                CompletableFuture.supplyAsync(
+                        () -> {
+                            try {
+                                return container.executeJob(oneTableConf, String.valueOf(jobId));
+                            } catch (Exception e) {
+                                throw new RuntimeException(e);
+                            }
+                        });
 
-        // stream stage
-        await().atMost(600000, TimeUnit.MILLISECONDS)
-                .untilAsserted(
-                        () ->
+        boolean cancelled = false;
+        try {
+            // stream stage
+            await().atMost(600000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                failIfJobEnded(startedJob);
                                 Assertions.assertAll(
                                         () ->
                                                 Assertions.assertIterableEquals(
@@ -538,15 +565,17 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
                                                         querySql(
                                                                 getSourceQuerySQL(
                                                                         SCEHMA_NAME,
-                                                                        SINK_TABLE1)))));
+                                                                        SINK_TABLE1))));
+                            });
 
-        // insert update delete
-        updateSourceTable(SCEHMA_NAME, SOURCE_TABLE1);
+            // insert update delete
+            updateSourceTable(SCEHMA_NAME, SOURCE_TABLE1);
 
-        // stream stage
-        await().atMost(600000, TimeUnit.MILLISECONDS)
-                .untilAsserted(
-                        () ->
+            // stream stage
+            await().atMost(600000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                failIfJobEnded(startedJob);
                                 Assertions.assertAll(
                                         () ->
                                                 Assertions.assertIterableEquals(
@@ -557,55 +586,31 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
                                                         querySql(
                                                                 getSourceQuerySQL(
                                                                         SCEHMA_NAME,
-                                                                        SINK_TABLE1)))));
+                                                                        SINK_TABLE1))));
+                            });
 
-        Assertions.assertEquals(0, container.savepointJob(String.valueOf(jobId)).getExitCode());
+            Assertions.assertEquals(0, container.savepointJob(String.valueOf(jobId)).getExitCode());
 
-        // Restore job with add a new table
-        CompletableFuture.supplyAsync(
-                () -> {
-                    try {
-                        container.restoreJob(
-                                "/oraclecdc_to_oracle_with_multi_table_mode_two_table.conf",
-                                String.valueOf(jobId));
-                    } catch (Exception e) {
-                        log.error("Commit task exception :" + e.getMessage());
-                        throw new RuntimeException(e);
-                    }
-                    return null;
-                });
+            Container.ExecResult startResult = startedJob.get(180, TimeUnit.SECONDS);
+            Assertions.assertEquals(0, startResult.getExitCode(), startResult.getStderr());
 
-        // stream stage
-        await().atMost(600000, TimeUnit.MILLISECONDS)
-                .untilAsserted(
-                        () ->
-                                Assertions.assertAll(
-                                        () ->
-                                                Assertions.assertIterableEquals(
-                                                        querySql(
-                                                                getSourceQuerySQL(
-                                                                        SCEHMA_NAME,
-                                                                        SOURCE_TABLE1)),
-                                                        querySql(
-                                                                getSourceQuerySQL(
-                                                                        SCEHMA_NAME, SINK_TABLE1))),
-                                        () ->
-                                                Assertions.assertIterableEquals(
-                                                        querySql(
-                                                                getSourceQuerySQL(
-                                                                        SCEHMA_NAME,
-                                                                        SOURCE_TABLE2)),
-                                                        querySql(
-                                                                getSourceQuerySQL(
-                                                                        SCEHMA_NAME,
-                                                                        SINK_TABLE2)))));
+            // Restore job with add a new table
+            CompletableFuture<Container.ExecResult> restoredJob =
+                    CompletableFuture.supplyAsync(
+                            () -> {
+                                try {
+                                    return container.restoreJob(
+                                            twoTableConf, String.valueOf(jobId));
+                                } catch (Exception e) {
+                                    throw new RuntimeException(e);
+                                }
+                            });
 
-        updateSourceTable(SCEHMA_NAME, SOURCE_TABLE2);
-
-        // stream stage
-        await().atMost(600000, TimeUnit.MILLISECONDS)
-                .untilAsserted(
-                        () ->
+            // stream stage
+            await().atMost(600000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                failIfJobEnded(restoredJob);
                                 Assertions.assertAll(
                                         () ->
                                                 Assertions.assertIterableEquals(
@@ -625,18 +630,85 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
                                                         querySql(
                                                                 getSourceQuerySQL(
                                                                         SCEHMA_NAME,
-                                                                        SINK_TABLE2)))));
+                                                                        SINK_TABLE2))));
+                            });
 
-        log.info("****************** container logs start ******************");
-        String containerLogs = container.getServerLogs();
-        log.info(containerLogs);
-        Assertions.assertFalse(containerLogs.contains("ERROR"));
-        log.info("****************** container logs end ******************");
+            updateSourceTable(SCEHMA_NAME, SOURCE_TABLE2);
+
+            // stream stage
+            await().atMost(600000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                failIfJobEnded(restoredJob);
+                                Assertions.assertAll(
+                                        () ->
+                                                Assertions.assertIterableEquals(
+                                                        querySql(
+                                                                getSourceQuerySQL(
+                                                                        SCEHMA_NAME,
+                                                                        SOURCE_TABLE1)),
+                                                        querySql(
+                                                                getSourceQuerySQL(
+                                                                        SCEHMA_NAME, SINK_TABLE1))),
+                                        () ->
+                                                Assertions.assertIterableEquals(
+                                                        querySql(
+                                                                getSourceQuerySQL(
+                                                                        SCEHMA_NAME,
+                                                                        SOURCE_TABLE2)),
+                                                        querySql(
+                                                                getSourceQuerySQL(
+                                                                        SCEHMA_NAME,
+                                                                        SINK_TABLE2))));
+                            });
+
+            log.info("****************** container logs start ******************");
+            String containerLogs = container.getServerLogs();
+            log.info(containerLogs);
+            Assertions.assertFalse(containerLogs.contains("ERROR"));
+            log.info("****************** container logs end ******************");
+
+            // Stop the restored job so it does not write into the tables of the next test.
+            Container.ExecResult cancelJobResult = container.cancelJob(String.valueOf(jobId));
+            Assertions.assertEquals(0, cancelJobResult.getExitCode(), cancelJobResult.getStderr());
+            await().atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            "CANCELED",
+                                            container.getJobStatus(String.valueOf(jobId))));
+            cancelled = true;
+            Container.ExecResult restoreResult = restoredJob.get(180, TimeUnit.SECONDS);
+            Assertions.assertEquals(0, restoreResult.getExitCode(), restoreResult.getStderr());
+        } finally {
+            if (!cancelled) {
+                // Keep the original failure, and do not leave a running writer to the next test.
+                try {
+                    container.cancelJob(String.valueOf(jobId));
+                } catch (Exception e) {
+                    log.warn("Failed to cancel job {}", jobId, e);
+                }
+            }
+        }
 
         clearTable(SCEHMA_NAME, SOURCE_TABLE1);
         clearTable(SCEHMA_NAME, SOURCE_TABLE2);
         clearTable(SCEHMA_NAME, SINK_TABLE1);
         clearTable(SCEHMA_NAME, SINK_TABLE2);
+    }
+
+    /**
+     * Stops an await as soon as the streaming job has ended, with the error of the job instead of a
+     * row mismatch after the full timeout.
+     *
+     * @param job result of the command that started or restored the job
+     */
+    private static void failIfJobEnded(CompletableFuture<Container.ExecResult> job) {
+        if (job.isDone()) {
+            Container.ExecResult result = job.join();
+            throw new IllegalStateException(
+                    "Job ended with exit code " + result.getExitCode() + ": " + result.getStderr());
+        }
     }
 
     private static List<List<Object>> querySql(String sql) {
