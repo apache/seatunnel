@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import static org.apache.seatunnel.connectors.seatunnel.paimon.source.converter.SqlToPaimonPredicateConverter.addFilterColumns;
 import static org.apache.seatunnel.connectors.seatunnel.paimon.source.converter.SqlToPaimonPredicateConverter.convertSqlSelectToPaimonProjectionIndex;
 import static org.apache.seatunnel.connectors.seatunnel.paimon.source.converter.SqlToPaimonPredicateConverter.convertToPlainSelect;
 
@@ -113,7 +114,8 @@ public class PaimonSource
                             ReadBuilder readBuilder =
                                     paimonTable
                                             .newReadBuilder()
-                                            .withProjection(projectionIndex)
+                                            .withProjection(
+                                                    addFilterColumns(projectionIndex, predicate))
                                             .withFilter(predicate);
                             this.paimonTables.put(tableKey, paimonTable);
                             this.readBuilders.put(tableKey, readBuilder);

@@ -120,7 +120,7 @@ Paimon 用户密码。当底层 catalog 开启认证时配置；连接器不会�
 
 目前，`where` 支持`<, <=, >, >=, =, !=, or, and,is null, is not null, between...and, in , not in, like`，其他暂不支持。 
 
-Projection 已支持,你可以选择特定的列，例如：select id, name from st_test where id > 100。
+Projection 已支持,你可以选择特定的列，例如：select id, name from st_test where id > 100。过滤条件也可以使用未选择的列。
 
 由于 Paimon 限制，目前不支持 `Having`, `Group By` 和 `Order By`。
 

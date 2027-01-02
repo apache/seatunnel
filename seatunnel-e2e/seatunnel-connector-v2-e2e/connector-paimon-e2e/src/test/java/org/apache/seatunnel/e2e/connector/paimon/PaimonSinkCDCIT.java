@@ -552,6 +552,10 @@ public class PaimonSinkCDCIT extends AbstractPaimonIT implements TestResource {
         Container.ExecResult readResult2 =
                 container.executeJob("/paimon_to_assert_with_filter2.conf");
         Assertions.assertEquals(0, readResult2.getExitCode());
+        Container.ExecResult readNotSelectedResult =
+                container.executeJob("/paimon_filter_on_not_selected_column.conf");
+        Assertions.assertEquals(
+                0, readNotSelectedResult.getExitCode(), readNotSelectedResult.getStderr());
         Container.ExecResult readResult3 =
                 container.executeJob("/paimon_to_assert_with_filter3.conf");
         Assertions.assertEquals(0, readResult3.getExitCode());

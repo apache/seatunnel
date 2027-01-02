@@ -25,6 +25,8 @@ import org.apache.seatunnel.common.utils.TimeUtils;
 import org.apache.paimon.data.BinaryString;
 import org.apache.paimon.data.Decimal;
 import org.apache.paimon.data.Timestamp;
+import org.apache.paimon.predicate.CompoundPredicate;
+import org.apache.paimon.predicate.LeafPredicate;
 import org.apache.paimon.predicate.Predicate;
 import org.apache.paimon.predicate.PredicateBuilder;
 import org.apache.paimon.types.DataField;
@@ -74,6 +76,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public class SqlToPaimonPredicateConverter {
 
@@ -147,6 +150,33 @@ public class SqlToPaimonPredicateConverter {
         }
         PredicateBuilder builder = new PredicateBuilder(rowType);
         return parseExpressionToPredicate(builder, rowType, whereExpression);
+    }
+
+    /**
+     * Adds the columns of the filter after the selected columns. Paimon can only filter on columns
+     * that it reads. The reader converts only the selected columns, so the added ones do not reach
+     * the output.
+     */
+    public static int[] addFilterColumns(int[] projectionIndex, Predicate predicate) {
+        if (projectionIndex == null || predicate == null) {
+            return projectionIndex;
+        }
+        List<Integer> columns = Arrays.stream(projectionIndex).boxed().collect(Collectors.toList());
+        addFilterColumns(columns, predicate);
+        return columns.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    private static void addFilterColumns(List<Integer> columns, Predicate predicate) {
+        if (predicate instanceof CompoundPredicate) {
+            ((CompoundPredicate) predicate)
+                    .children()
+                    .forEach(child -> addFilterColumns(columns, child));
+            return;
+        }
+        int index = ((LeafPredicate) predicate).index();
+        if (!columns.contains(index)) {
+            columns.add(index);
+        }
     }
 
     public static Map<String, String> parseDynamicOptions(String sql) {
