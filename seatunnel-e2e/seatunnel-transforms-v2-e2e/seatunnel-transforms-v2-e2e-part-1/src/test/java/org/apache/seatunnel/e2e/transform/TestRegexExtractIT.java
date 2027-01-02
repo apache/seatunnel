@@ -43,6 +43,16 @@ public class TestRegexExtractIT extends TestSuiteBase {
         Assertions.assertEquals(0, execResult.getExitCode());
     }
 
+    @TestTemplate
+    public void testDuplicateOutputFields(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result =
+                container.executeJob("/regexextract/duplicate_output_fields.conf");
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertNotEquals(0, result.getExitCode(), output);
+        Assertions.assertTrue(output.contains("Duplicate output field 'part'"), output);
+    }
+
     /** A transform configured only through {@code table_transform} entries must be accepted. */
     @TestTemplate
     public void testRegexExtractTableTransformOnly(TestContainer container)

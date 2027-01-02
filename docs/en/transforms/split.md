@@ -10,7 +10,7 @@
 
 ## Description
 
-The Split transform splits one input field into several output fields. The input value is converted with `toString()` and split by `separator`, which is a Java regular expression. The produced columns are always `STRING` columns and are appended after the input columns; the original field is kept. Split supports multi-table configuration, see [Multi-Table Configuration](#multi-table-configuration).
+The Split transform splits one input field into several output fields. The input value is converted with `toString()` and split by `separator`, which is a Java regular expression. The transform writes each part to a new or existing `STRING` column. Split supports multi-table configuration, see [Multi-Table Configuration](#multi-table-configuration).
 
 ## Key Features
 
@@ -26,7 +26,7 @@ The Split transform splits one input field into several output fields. The input
 |-------------------|--------------------|----------|---------------|------------------------------------------------------------------------------------------------------|
 | separator         | String             | yes      | -             | Java regular expression used to split the field.                                                     |
 | split_field       | String             | yes      | -             | Input field to split. It must exist in the input table.                                              |
-| output_fields     | Array&lt;String&gt; | yes      | -             | Names of the output fields, in order. The list must not be empty.                                    |
+| output_fields     | Array&lt;String&gt; | yes      | -             | Names of the output fields, in order. The list must be nonempty and contain unique names.                                    |
 | table_match_regex | String             | no       | `.*`          | Regex of the table paths that the transform level rule applies to.                                   |
 | table_transform   | Array&lt;Map&gt;    | no       | `[]`          | Per-table rules, see [Multi-Table Transform](transform-multi-table.md).                              |
 | rule_match_mode   | String             | no       | `FIRST_MATCH` (duplicate `table_path` entries are rejected unless set explicitly) | How multiple `table_transform` entries with the same `table_path` are evaluated.                     |
@@ -66,7 +66,9 @@ The field must exist in the input table. Otherwise the job fails with error code
 
 The names of the fields produced by the transform, in order. The list must not be empty.
 
-Every output column is a nullable `STRING` column with length 200. The columns are appended after the existing input columns; the input field is not removed.
+Each name must be unique within its own `output_fields` list, including in each `table_transform` entry. For example, change `["part", "part"]` to `["part", "code"]` to keep both values. Different rules can use the same names.
+
+Split appends new fields as nullable `STRING` columns with length 200. If an output name matches an input column, Split overwrites that column in place.
 
 The number of entries also controls how the input value is split:
 

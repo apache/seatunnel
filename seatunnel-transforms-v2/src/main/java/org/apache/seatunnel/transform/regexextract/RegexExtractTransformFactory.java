@@ -27,6 +27,7 @@ import org.apache.seatunnel.api.table.factory.TableTransformFactory;
 import org.apache.seatunnel.api.table.factory.TableTransformFactoryContext;
 import org.apache.seatunnel.transform.common.TableTransformRuleValidator;
 import org.apache.seatunnel.transform.common.TransformCommonOptions;
+import org.apache.seatunnel.transform.common.UniqueOutputFieldsValidator;
 
 import com.google.auto.service.AutoService;
 
@@ -50,7 +51,10 @@ public class RegexExtractTransformFactory implements TableTransformFactory {
                         .required(RegexExtractTransformConfig.KEY_REGEX_PATTERN)
                         .required(
                                 RegexExtractTransformConfig.KEY_OUTPUT_FIELDS,
-                                Conditions.notEmpty(RegexExtractTransformConfig.KEY_OUTPUT_FIELDS))
+                                Conditions.notEmpty(RegexExtractTransformConfig.KEY_OUTPUT_FIELDS),
+                                Conditions.extension(
+                                        RegexExtractTransformConfig.KEY_OUTPUT_FIELDS,
+                                        new UniqueOutputFieldsValidator()))
                         .optional(
                                 RegexExtractTransformConfig.KEY_DEFAULT_VALUES,
                                 Conditions.extension(
