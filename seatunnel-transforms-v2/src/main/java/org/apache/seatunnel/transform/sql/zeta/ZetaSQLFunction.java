@@ -438,7 +438,7 @@ public class ZetaSQLFunction {
             CaseExpression caseExpression = (CaseExpression) expression;
             final Object value = executeCaseExpr(caseExpression, inputFields);
             SeaTunnelDataType<?> type = zetaSQLType.getExpressionType(expression);
-            return SystemFunction.castAs(value, type);
+            return SystemFunction.castBranchResult(value, type);
         }
         if (expression instanceof BinaryExpression) {
             return executeBinaryExpr((BinaryExpression) expression, inputFields);
@@ -1157,7 +1157,7 @@ public class ZetaSQLFunction {
         if (result == null || resultType.equals(zetaSQLType.getExpressionType(branchExpr))) {
             return result;
         }
-        return SystemFunction.castAs(result, resultType);
+        return SystemFunction.castBranchResult(result, resultType);
     }
 
     private Object computeDateTimeLiteralExpression(DateTimeLiteralExpression expression) {
