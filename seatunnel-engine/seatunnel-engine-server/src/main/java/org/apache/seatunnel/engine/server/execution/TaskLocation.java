@@ -32,6 +32,7 @@ import java.io.Serializable;
 
 @ToString
 public class TaskLocation implements IdentifiedDataSerializable, Serializable {
+    private static final long serialVersionUID = 6110992751648086856L;
 
     private TaskGroupLocation taskGroupLocation;
     private long taskID;

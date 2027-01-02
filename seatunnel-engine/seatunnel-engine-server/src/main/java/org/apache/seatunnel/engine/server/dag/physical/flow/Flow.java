@@ -21,6 +21,7 @@ import java.io.Serializable;
 import java.util.List;
 
 public abstract class Flow implements Serializable {
+    private static final long serialVersionUID = 2199354499966689870L;
 
     protected final List<Flow> next;
 

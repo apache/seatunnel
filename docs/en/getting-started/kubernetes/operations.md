@@ -83,6 +83,10 @@ When image or configuration changes, StatefulSet updates Pods in order. Recommen
 If tools such as Reloader automatically restart Pods, ensure they do not restart too many Workers in a short time.
 :::
 
+:::caution Warning
+A rolling update that changes the SeaTunnel version runs two versions in one cluster, which is not supported. Members of different versions may be unable to deploy tasks to each other, so a running job can fail instead of recovering. To change the version, follow [Upgrade SeaTunnel (Zeta)](../../engines/zeta/upgrade.md).
+:::
+
 ## PodDisruptionBudget
 
 Configure PodDisruptionBudget for Master and Worker in production to limit unavailable Pods during voluntary disruption:

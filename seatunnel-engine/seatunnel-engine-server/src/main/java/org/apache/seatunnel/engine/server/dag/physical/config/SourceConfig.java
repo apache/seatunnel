@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.dag.physical.config;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 public class SourceConfig implements FlowConfig {
+    private static final long serialVersionUID = -7418701341940583804L;
 
     private TaskLocation enumeratorTask;
 

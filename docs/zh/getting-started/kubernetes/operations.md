@@ -83,6 +83,10 @@ kubectl get pods -l app=seatunnel,component=worker
 如果使用 Reloader 等工具自动重启 Pod，需要确保不会在短时间内同时重启过多 Worker。
 :::
 
+:::caution 注意
+如果滚动更新同时变更了 SeaTunnel 版本，集群中会同时运行两个版本，目前不支持这种方式。不同版本的节点之间可能无法部署任务，运行中的作业可能直接失败而不是恢复。升级版本请参见 [升级 SeaTunnel（Zeta）](../../engines/zeta/upgrade.md)。
+:::
+
 ## PodDisruptionBudget
 
 生产环境建议为 Master 和 Worker 配置 PodDisruptionBudget，限制自愿驱逐时的不可用 Pod 数：

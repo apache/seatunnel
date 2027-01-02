@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.server.dag.physical.config;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 public class SinkConfig implements FlowConfig {
+    private static final long serialVersionUID = -2882421135074252320L;
 
     private TaskLocation committerTask;
     private boolean containCommitter;

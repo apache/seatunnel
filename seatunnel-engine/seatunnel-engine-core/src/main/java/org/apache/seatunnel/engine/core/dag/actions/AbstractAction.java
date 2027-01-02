@@ -27,6 +27,8 @@ import java.util.List;
 import java.util.Set;
 
 public abstract class AbstractAction implements Action {
+    private static final long serialVersionUID = 3925798015051025148L;
+
     private String name;
     private transient List<Action> upstreams = new ArrayList<>();
     // This is used to assign a unique ID to every Action

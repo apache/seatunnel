@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Set;
 
 public class SinkAction<IN, StateT, CommitInfoT, AggregatedCommitInfoT> extends AbstractAction {
+    private static final long serialVersionUID = -8715419530793414312L;
+
     private final SeaTunnelSink<IN, StateT, CommitInfoT, AggregatedCommitInfoT> sink;
 
     public SinkAction(
