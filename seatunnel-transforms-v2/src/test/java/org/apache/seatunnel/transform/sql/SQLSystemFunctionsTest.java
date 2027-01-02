@@ -34,6 +34,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -72,6 +73,161 @@ public class SQLSystemFunctionsTest {
 
         Assertions.assertEquals(123, outRow.getField(0));
         Assertions.assertNull(outRow.getField(1));
+    }
+
+    @Test
+    public void testBooleanCastsRejectInvalidNumbers() {
+        assertInvalidBooleanCast(
+                BasicType.LONG_TYPE,
+                4294967296L,
+                4294967297L,
+                -4294967295L,
+                Long.MIN_VALUE,
+                Long.MAX_VALUE);
+        assertInvalidBooleanCast(
+                BasicType.FLOAT_TYPE, 0.5f, -0.5f, Float.NaN, Float.POSITIVE_INFINITY);
+        assertInvalidBooleanCast(
+                BasicType.DOUBLE_TYPE,
+                1.5d,
+                Math.nextDown(1.0d),
+                Math.nextUp(1.0d),
+                Double.MIN_VALUE,
+                Double.NaN,
+                Double.NEGATIVE_INFINITY);
+    }
+
+    private void assertInvalidBooleanCast(SeaTunnelDataType<?> type, Number... inputs) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(new String[] {"v"}, new SeaTunnelDataType[] {type});
+        for (Number input : inputs) {
+            TransformException error =
+                    Assertions.assertThrows(
+                            TransformException.class,
+                            () ->
+                                    runSql(
+                                            "select cast(v as boolean) as b from dual",
+                                            rowType,
+                                            input),
+                            input.toString());
+            Assertions.assertTrue(
+                    error.getCause()
+                            .getMessage()
+                            .contains("Unsupported CAST AS Boolean: " + input));
+            Assertions.assertNull(
+                    runSql("select try_cast(v as boolean) as b from dual", rowType, input)
+                            .getField(0),
+                    input.toString());
+        }
+    }
+
+    @Test
+    public void testBooleanCastsPreserveValidValuesAndNull() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"i", "f", "d", "s", "b"},
+                        new SeaTunnelDataType[] {
+                            BasicType.LONG_TYPE,
+                            BasicType.FLOAT_TYPE,
+                            BasicType.DOUBLE_TYPE,
+                            BasicType.STRING_TYPE,
+                            BasicType.BOOLEAN_TYPE
+                        });
+        String query =
+                "select cast(i as boolean), try_cast(f as boolean), cast(d as boolean), "
+                        + "cast(s as boolean), cast(b as boolean) from dual";
+        Assertions.assertArrayEquals(
+                new Object[] {true, false, true, false, true},
+                runSql(query, rowType, 1L, -0.0f, 1.0d, "FaLsE", true).getFields());
+        Assertions.assertArrayEquals(
+                new Object[] {false, true, false, null, null},
+                runSql(query, rowType, 0L, 1.0f, -0.0d, null, null).getFields());
+        Assertions.assertArrayEquals(
+                new Object[5], runSql(query, rowType, null, null, null, null, null).getFields());
+    }
+
+    @Test
+    public void testDecimalFallbackToBooleanUsesExactValue() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"flag", "fallback"},
+                        new SeaTunnelDataType[] {BasicType.BOOLEAN_TYPE, new DecimalType(20, 18)});
+        for (String function : new String[] {"coalesce", "ifnull"}) {
+            String query = "select " + function + "(flag, fallback) as b from dual";
+            Assertions.assertEquals(
+                    true, runSql(query, rowType, null, new BigDecimal("1.00")).getField(0));
+            Assertions.assertEquals(
+                    false, runSql(query, rowType, null, new BigDecimal("0.00")).getField(0));
+            Assertions.assertThrows(
+                    TransformException.class,
+                    () -> runSql(query, rowType, null, new BigDecimal("1.000000000000000001")));
+        }
+    }
+
+    @Test
+    public void testDecimalToBooleanProjectionFailsDuringTypeInference() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"amt"}, new SeaTunnelDataType[] {new DecimalType(20, 18)});
+        for (String function : new String[] {"CAST", "TRY_CAST"}) {
+            String query = "SELECT " + function + "(amt AS BOOLEAN) AS b FROM dual";
+            TransformException error =
+                    Assertions.assertThrows(
+                            TransformException.class, () -> runSqlReturnType(query, rowType));
+            Assertions.assertTrue(
+                    error.getMessage().contains("Unsupported CAST FROM DECIMAL AS type: BOOLEAN"));
+        }
+    }
+
+    @Test
+    public void testDecimalTryCastInWhereSelectsInvalidValuesAndNull() {
+        Assertions.assertEquals(
+                Arrays.asList(1, 2, 3, 6),
+                filterDecimalIds(
+                        "TRY_CAST(amt AS BOOLEAN) IS NULL",
+                        new BigDecimal("1.000000000000000001"),
+                        new BigDecimal("0.999999999999999999"),
+                        new BigDecimal("0.000000000000000001"),
+                        BigDecimal.ONE,
+                        BigDecimal.ZERO,
+                        null));
+    }
+
+    @Test
+    public void testDecimalCastInWhereRejectsInvalidValuesAtRowTime() {
+        String predicate = "CAST(amt AS BOOLEAN) = true";
+        Assertions.assertEquals(
+                Collections.singletonList(1),
+                filterDecimalIds(predicate, BigDecimal.ONE, BigDecimal.ZERO, null));
+        BigDecimal invalid = new BigDecimal("1.000000000000000001");
+        TransformException error =
+                Assertions.assertThrows(
+                        TransformException.class, () -> filterDecimalIds(predicate, invalid));
+        Assertions.assertTrue(
+                error.getCause().getMessage().contains("Unsupported CAST AS Boolean: " + invalid));
+    }
+
+    private List<Integer> filterDecimalIds(String predicate, BigDecimal... amounts) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "amt"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, new DecimalType(20, 18)});
+        String query = "SELECT id, amt FROM dual WHERE " + predicate;
+        SQLTransform transform =
+                new SQLTransform(
+                        ReadonlyConfig.fromMap(Collections.singletonMap("query", query)),
+                        CatalogTableUtil.getCatalogTable("test", rowType));
+        transform.getProducedCatalogTable();
+        List<Integer> ids = new ArrayList<>();
+        for (int i = 0; i < amounts.length; i++) {
+            List<SeaTunnelRow> rows =
+                    transform.transformRow(new SeaTunnelRow(new Object[] {i + 1, amounts[i]}));
+            if (rows != null) {
+                for (SeaTunnelRow row : rows) {
+                    ids.add((Integer) row.getField(0));
+                }
+            }
+        }
+        return ids;
     }
 
     @Test

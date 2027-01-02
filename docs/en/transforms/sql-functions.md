@@ -1266,8 +1266,21 @@ Example:
 NOTE:
 Converts a value to a BOOLEAN data type according to the following rules:
 1. If the value can be interpreted as a boolean string (`'true'` or `'false'`), it returns the corresponding boolean value.
-2. If the value can be interpreted as a numeric value (`1` or `0`), it returns `true` for `1` and `false` for `0`.
+2. A numeric input must equal `1` (true) or `0` (false) exactly. For example, `CAST(1.0 AS BOOLEAN)` returns `true`, but `TRY_CAST(1.5 AS BOOLEAN)` and `TRY_CAST(4294967297 AS BOOLEAN)` return `NULL`.
 3. If the value cannot be interpreted according to the above rules, it throws a `TransformException`.
+
+For a `DECIMAL` column `amt`, the position of the conversion matters in Zeta SQL:
+
+- When `CAST(amt AS BOOLEAN)` or `TRY_CAST(amt AS BOOLEAN)` is itself a `SELECT` output column,
+  Zeta rejects the conversion while inferring the output type, before reading rows.
+- In `WHERE TRY_CAST(amt AS BOOLEAN) IS NULL`, Zeta evaluates the conversion for each row.
+  The filter keeps nulls and values other than exact zero and one.
+- In `WHERE CAST(amt AS BOOLEAN) = true`, one matches, zero and null do not match, and any
+  other value raises an error when evaluated.
+
+Some nested expressions also evaluate the conversion at row time. For example, when the boolean
+column `flag` is null, `COALESCE(flag, amt)` and `IFNULL(flag, amt)` check the decimal fallback
+against zero and one without rounding.
 
 NOTE:
 Casting to `INT` | `INTEGER` throws a `TransformException` when the source value is outside the

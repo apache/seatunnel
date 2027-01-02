@@ -1268,8 +1268,19 @@ CAST(FLAG AS BOOLEAN)
 注意：将值转换为布尔数据类型时，遵循以下规则：
 
 1.  如果值可以被解释为布尔字符串（'true' 或 'false'），则返回相应的布尔值。
-2.  如果值可以被解释为数值（1 或 0），则对于 1 返回 true，对于 0 返回 false。
+2.  数值必须恰好等于 `1`（返回 `true`）或 `0`（返回 `false`）。例如，`CAST(1.0 AS BOOLEAN)` 返回 `true`，而 `TRY_CAST(1.5 AS BOOLEAN)` 和 `TRY_CAST(4294967297 AS BOOLEAN)` 都返回 `NULL`。
 3.  如果值无法根据以上规则进行解释，则抛出 TransformException 异常。
+
+在 Zeta SQL 中，将 `DECIMAL` 列 `amt` 转为布尔值时，转换表达式所在的位置会影响检查时机。
+
+- 当 `CAST(amt AS BOOLEAN)` 或 `TRY_CAST(amt AS BOOLEAN)` 本身是 `SELECT` 的输出列时，
+  Zeta 在推断输出类型时就会拒绝该转换，此时尚未读取数据。
+- 在 `WHERE TRY_CAST(amt AS BOOLEAN) IS NULL` 中，Zeta 逐行执行转换。
+  该条件保留空值和不等于 0 或 1 的数值。
+- 在 `WHERE CAST(amt AS BOOLEAN) = true` 中，1 匹配，0 和空值不匹配，转换其他数值时报错。
+
+部分嵌套表达式也会逐行执行转换。例如，当布尔列 `flag` 为空时，`COALESCE(flag, amt)` 和
+`IFNULL(flag, amt)` 会直接判断备用的十进制数是否等于 0 或 1，不做舍入。
 
 注意：转换为 INT | INTEGER 时，如果来源值超出目标类型的取值范围，将抛出 TransformException，
 例如 `CAST(3000000000 AS INT)`。对于字符串来源，TINYINT 与 SMALLINT 的行为相同，例如
