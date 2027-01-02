@@ -140,6 +140,8 @@ Example:
 
 INSERT(NAME, 1, 1, ' ')
 
+`INSERT('abc', 2, 2147483647, 'X')` returns `aX`.
+
 ### LOWER / LCASE
 
 ```LOWER | LCASE(string) -> STRING```
@@ -392,6 +394,8 @@ Example:
 
 CALL SUBSTRING('[Hello]', 2);
 CALL SUBSTRING('hour', 3, 2);
+
+`SUBSTRING('abc', 2, 2147483647)` returns `bc`.
 
 ### TO_CHAR
 

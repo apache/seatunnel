@@ -59,6 +59,27 @@ public class StringFunctionTest {
     }
 
     @Test
+    public void testSubstringClampsLengthBeforeOverflow() {
+        Assertions.assertEquals(
+                "bc", StringFunction.substring(Arrays.asList("abc", 2, Integer.MAX_VALUE)));
+        Assertions.assertEquals(
+                "bc", StringFunction.substring(Arrays.asList("abc", -2, Integer.MAX_VALUE)));
+        Assertions.assertNull(StringFunction.substring(Arrays.asList("abc", 2, 0)));
+        Assertions.assertNull(
+                StringFunction.substring(Arrays.asList("abc", -5, Integer.MIN_VALUE)));
+    }
+
+    @Test
+    public void testInsertClampsLengthBeforeOverflow() {
+        Assertions.assertEquals(
+                "aX", StringFunction.insert(Arrays.asList("abc", 2, Integer.MAX_VALUE, "X")));
+        Assertions.assertEquals(
+                "abcX", StringFunction.insert(Arrays.asList("abc", 4, Integer.MAX_VALUE, "X")));
+        Assertions.assertEquals(
+                "abc", StringFunction.insert(Arrays.asList("abc", 5, Integer.MAX_VALUE, "X")));
+    }
+
+    @Test
     public void testSubstringWithLocalDate() {
         List<Object> args = new ArrayList<>();
 

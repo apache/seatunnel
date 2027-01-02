@@ -257,7 +257,7 @@ public class StringFunction {
         if (start < 0 || length <= 0 || len2 == 0 || start > len1) {
             return s1;
         }
-        if (start + length > len1) {
+        if (length > len1 - start) {
             length = len1 - start;
         }
         return s1.substring(0, start) + s2 + s1.substring(start + length);
@@ -772,15 +772,16 @@ public class StringFunction {
         } else if (start < 0) {
             start = sl + start + 1;
         }
-        int end = v3 == null ? Math.max(sl + 1, start) : start + ((Number) v3).intValue();
+        // Widen before adding so a large length cannot wrap past either end of the string.
+        long end = v3 == null ? (long) sl + 1 : (long) start + ((Number) v3).intValue();
         // SQL Standard requires "data exception - substring error" when
         // end < start but H2 does not throw it for compatibility
         start = Math.max(start, 1);
-        end = Math.min(end, sl + 1);
+        end = Math.min(end, (long) sl + 1);
         if (start > sl || end <= start) {
             return null;
         }
-        return s.substring(start - 1, end - 1);
+        return s.substring(start - 1, (int) (end - 1));
     }
 
     public static String toChar(List<Object> args) {
