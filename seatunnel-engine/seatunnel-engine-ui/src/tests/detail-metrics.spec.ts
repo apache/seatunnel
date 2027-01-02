@@ -67,6 +67,36 @@ describe('detail metrics helpers', () => {
     })
   })
 
+  test.each(['Sink[0].fake', 'Sink[0].public.fake'])(
+    'ignores a lone metric belonging to another sink (%s)',
+    (key) => {
+      const vertex = { ...sinkVertex, tablePaths: ['fake'] }
+      const metricMap = { [key]: '37' }
+
+      expect(readVertexMetricValue(metricMap, vertex, 'fake')).toBe(0)
+      expect(collectVertexMetrics('TableSinkWriteCount', metricMap, vertex)).toEqual({})
+    }
+  )
+
+  test.each(['fake', 'public.fake', 'archiveSink[0].fake', 'Sink[1].public.fake'])(
+    'keeps compatible table keys for the selected sink (%s)',
+    (key) => {
+      const vertex = { ...sinkVertex, tablePaths: ['fake'] }
+      const metricMap = { [key]: '37' }
+
+      expect(readVertexMetricValue(metricMap, vertex, 'fake')).toBe(37)
+      expect(collectVertexMetrics('TableSinkWriteCount', metricMap, vertex)).toEqual({
+        'TableSinkWriteCount.fake': '37'
+      })
+    }
+  )
+
+  test('keeps a unique suffix match when the vertex has no identifier', () => {
+    const vertex = { ...sinkVertex, vertexName: 'legacy-sink' }
+    const metricMap = { 'Sink[0].fake.user_table': '37' }
+    expect(readVertexMetricValue(metricMap, vertex, 'fake.user_table')).toBe(37)
+  })
+
   test('returns 0 when metricMap is undefined', () => {
     expect(readVertexMetricValue(undefined, sourceVertex, 'fake.user_table')).toBe(0)
   })

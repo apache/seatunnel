@@ -96,7 +96,7 @@ describe('detail', () => {
     vi.useRealTimers()
   })
 
-  test('should not display NaN when tablePaths does not match metrics keys', async () => {
+  test('shows prefixed metrics only on the reporting sink when sinks share a table', async () => {
     const mockJob = {
       jobId: '123456789',
       jobName: 'Oracle-CDC-Test',
@@ -109,16 +109,16 @@ describe('detail', () => {
         SourceReceivedBytesPerSeconds: '1024',
         SourceReceivedCount: '141',
         SourceReceivedQPS: '10',
-        SinkWriteBytes: '98304',
+        SinkWriteBytes: '2048',
         SinkWriteBytesPerSeconds: '512',
-        SinkWriteCount: '138',
+        SinkWriteCount: '37',
         SinkWriteQPS: '9',
         TableSourceReceivedBytes: { 'Source[0].fake': '119028' },
         TableSourceReceivedCount: { 'Source[0].fake': '141' },
         TableSourceReceivedQPS: { 'Source[0].fake': '10' },
         TableSourceReceivedBytesPerSeconds: { 'Source[0].fake': '1024' },
-        TableSinkWriteBytes: { 'Sink[0].fake': '98304' },
-        TableSinkWriteCount: { 'Sink[0].fake': '138' },
+        TableSinkWriteBytes: { 'Sink[0].fake': '2048' },
+        TableSinkWriteCount: { 'Sink[0].fake': '37' },
         TableSinkWriteQPS: { 'Sink[0].fake': '9' },
         TableSinkWriteBytesPerSeconds: { 'Sink[0].fake': '512' }
       },
@@ -136,6 +136,12 @@ describe('detail', () => {
             vertexId: 2,
             type: 'sink',
             vertexName: 'pipeline-1 [Sink[0]-FakeSink]',
+            tablePaths: ['fake']
+          },
+          {
+            vertexId: 3,
+            type: 'sink',
+            vertexName: 'pipeline-1 [Sink[1]-FakeSink]',
             tablePaths: ['fake']
           }
         ]
@@ -165,6 +171,19 @@ describe('detail', () => {
     expect(wrapper.text()).toContain('Oracle-CDC-Test')
 
     expect(wrapper.text()).not.toContain('NaN')
+
+    const sinkRows = wrapper
+      .findAll('.job-detail-table tbody tr')
+      .filter((row) => row.text().includes('Sink['))
+      .map((row) => {
+        const [name, , writeBytes, , writeCount] = row.findAll('td').map((cell) => cell.text())
+        return { name, writeBytes, writeCount }
+      })
+    expect(sinkRows).toEqual([
+      { name: 'pipeline-1 [Sink[0]-FakeSink]', writeBytes: '2048', writeCount: '37' },
+      { name: 'pipeline-1 [Sink[1]-FakeSink]', writeBytes: '0', writeCount: '0' }
+    ])
+    wrapper.unmount()
   })
 
   test('should show a missing-job state and stop polling for found:false', async () => {
