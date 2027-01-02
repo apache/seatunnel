@@ -471,15 +471,18 @@ public class StarRocksCatalog implements Catalog {
     protected Optional<PrimaryKey> getPrimaryKey(String schema, String table) throws SQLException {
 
         List<String> pkFields = new ArrayList<>();
-        try (Statement stmt = conn.createStatement();
-                ResultSet rs =
-                        stmt.executeQuery(
-                                String.format(
-                                        "SELECT COLUMN_NAME FROM information_schema.columns where TABLE_SCHEMA = '%s' AND TABLE_NAME = '%s' AND COLUMN_KEY = 'PRI' ORDER BY ORDINAL_POSITION",
-                                        schema, table))) {
-            while (rs.next()) {
-                String columnName = rs.getString("COLUMN_NAME");
-                pkFields.add(columnName);
+        try (PreparedStatement stmt =
+                conn.prepareStatement(
+                        "SELECT COLUMN_NAME FROM information_schema.columns "
+                                + "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? "
+                                + "AND COLUMN_KEY = 'PRI' ORDER BY ORDINAL_POSITION")) {
+            stmt.setString(1, schema);
+            stmt.setString(2, table);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    String columnName = rs.getString("COLUMN_NAME");
+                    pkFields.add(columnName);
+                }
             }
         }
         if (!pkFields.isEmpty()) {
