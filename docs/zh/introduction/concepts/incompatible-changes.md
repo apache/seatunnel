@@ -4,6 +4,12 @@
 
 ## dev
 
+### PostgreSQL CDC 和 OpenGauss CDC：严格一致性初始快照的复制槽要求
+
+- 当 `startup.mode = initial` 且 `exactly_once = true` 时，任务需要一个流式复制槽，每个并发快照 reader 还需要一个回填复制槽。并行度为 N 时，除其他任务使用的复制槽外，`max_replication_slots` 至少要为此任务预留 N+1 个槽位。
+- 升级和重启时应保留原流式复制槽及其 WAL。复制槽缺失或位点超过所需回放起点时，恢复会停止。重建同名复制槽无法找回历史 WAL。若原历史记录已不可用，请不带旧 checkpoint 重新执行初始快照，并核对和修正目标端数据。
+- 进程异常退出后，检查是否存在仍保留 WAL 的非活跃 `*_st_backfill_*` 复制槽。仅清理已确认无任务使用的孤儿槽，切勿删除恢复所需的流式复制槽。
+
 ### Tablestore 源的作业结束条件与故障恢复
 
 `BATCH` 现在使用 `BaseData`，并等待 Tablestore 确认全量读取完成后再结束作业。恢复时会重新扫描未读完的表。
