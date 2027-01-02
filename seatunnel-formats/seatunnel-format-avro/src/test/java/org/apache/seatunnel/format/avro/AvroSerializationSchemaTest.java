@@ -29,10 +29,12 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 
 import org.apache.avro.Schema;
+import org.apache.avro.generic.GenericDatumReader;
 import org.apache.avro.generic.GenericDatumWriter;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.generic.GenericRecordBuilder;
 import org.apache.avro.io.BinaryEncoder;
+import org.apache.avro.io.DecoderFactory;
 import org.apache.avro.io.EncoderFactory;
 
 import org.junit.jupiter.api.Assertions;
@@ -188,6 +190,24 @@ class AvroSerializationSchemaTest {
         Assertions.assertEquals(bigDecimal1.compareTo(bigDecimal), 0);
         LocalDateTime localDateTime1 = (LocalDateTime) subRow.getField(13);
         Assertions.assertEquals(localDateTime1.compareTo(localDateTime), 0);
+    }
+
+    @Test
+    public void testTinyIntPreservesSignInAvroInt() throws IOException {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"n"}, new SeaTunnelDataType<?>[] {BasicType.BYTE_TYPE});
+        AvroSerializationSchema writer = new AvroSerializationSchema(rowType);
+        // Reading back as a SeaTunnel TINYINT would narrow the int to a byte and hide sign errors.
+        GenericDatumReader<GenericRecord> reader =
+                new GenericDatumReader<>(
+                        SeaTunnelRowTypeToAvroSchemaConverter.buildAvroSchemaWithRowType(rowType));
+        for (int value = Byte.MIN_VALUE; value <= Byte.MAX_VALUE; value++) {
+            byte[] bytes = writer.serialize(new SeaTunnelRow(new Object[] {(byte) value}));
+            GenericRecord record =
+                    reader.read(null, DecoderFactory.get().binaryDecoder(bytes, null));
+            Assertions.assertEquals(value, record.get("n"));
+        }
     }
 
     private SeaTunnelRow buildSeaTunnelRowValueNull() {

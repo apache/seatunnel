@@ -126,8 +126,7 @@ public class RowToAvroConverter implements Serializable {
                 Class<?> typeClass = seaTunnelDataType.getTypeClass();
                 if (typeClass == Byte.class) {
                     if (data instanceof Byte) {
-                        Byte aByte = (Byte) data;
-                        return Byte.toUnsignedInt(aByte);
+                        return ((Byte) data).intValue();
                     }
                 } else if (typeClass == Short.class) {
                     if (data instanceof Short) {
