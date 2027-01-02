@@ -79,7 +79,10 @@ table rename or filter transform) fall back to broadcasting to all configured si
 downstream sequence progress cannot stall (note that fallback broadcasts add one sequence entry per
 affected source table in each sink table's keyed state). Each table's schema progress, latest
 schema and pending rows are checkpointed as keyed state and move together during supported
-rescaling. Pending buffer limits default to `100000` records and `67108864` bytes (64 MiB) —
+rescaling. Transforms on schema-evolution streams use the same table-keyed protocol, checkpointing
+their committed input schema per table so recovery restores runtime schemas before processing
+dependent rows, and failing without restarts when a transform rejects an incompatible schema change.
+Pending buffer limits default to `100000` records and `67108864` bytes (64 MiB) —
 enforced per operator subtask in `SchemaOperator` and per table in `BroadcastSchemaSinkOperator` —
 and can be tuned via `schema-changes.buffer.max-records` and `schema-changes.buffer.max-bytes`
 (in `env`, or overridden per `source`/`sink`). State backend and task memory must still be sized
@@ -112,7 +115,9 @@ monitoring and alerting:
 - `schemaEvolutionPendingCheckpoints`: remaining checkpoint completions before the paused `FlinkSourceReader` resumes polling
 - `schemaEvolutionSinkPendingRows`: buffered data rows awaiting schema controls across tables in `BroadcastSchemaSinkOperator`
 
-Earlier Flink schema-evolution checkpoints are not migrated to this keyed protocol. See
+Earlier Flink schema-evolution checkpoints and savepoints—including pipelines whose transforms
+previously ran as stateless operators before moving to this table-keyed stateful transform
+operator—are not migrated to this keyed protocol. See
 [incompatible changes](../concepts/incompatible-changes.md) before upgrading an existing job.
 
 ## Multi-database and multi-table routing

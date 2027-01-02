@@ -71,11 +71,14 @@ schema 序号，每条入队 DDL 均需在被后续 checkpoint 快照捕获后�
 被 transform 过滤的控制消息，或表路径未匹配到 Sink 表（例如经过表重命名或表过滤 transform）
 的控制消息会兜底广播到全部已配置的目标表，避免下游出现序号缺口（注意兜底广播会在每张 Sink 表的
 keyed state 中为受影响的源表记录序号条目）。每张表的 schema 进度、最新结构和等待行保存在
-keyed state 中，在 Flink 支持的扩缩容恢复中一起迁移。等待缓冲上限默认为 `100000` 条、
-`67108864` 字节（64 MiB）——在 `SchemaOperator` 中按算子子任务限制，在
-`BroadcastSchemaSinkOperator` 中按表限制——可通过 `schema-changes.buffer.max-records`
-和 `schema-changes.buffer.max-bytes` 配置（可在 `env` 中统一配置，或在 `source`/`sink`
-中单独覆盖）；仍需按子任务承载的全部表配置状态后端和内存，缩容时尤其需要注意。
+keyed state 中，在 Flink 支持的扩缩容恢复中一起迁移。开启模式演进链路中的 Transform 算子同样
+运行在该按表分区的协议内，按表持久化已提交的输入 schema，确保故障或 Savepoint 恢复后在处理
+依赖数据行之前先还原运行时 schema；当 Transform 拒绝不兼容的 schema 变更时，作业会以不可重启
+异常明确快速失败。等待缓冲上限默认为 `100000` 条、`67108864` 字节（64 MiB）——在
+`SchemaOperator` 中按算子子任务限制，在 `BroadcastSchemaSinkOperator` 中按表限制——可通过
+`schema-changes.buffer.max-records` 和 `schema-changes.buffer.max-bytes` 配置（可在 `env`
+中统一配置，或在 `source`/`sink` 中单独覆盖）；仍需按子任务承载的全部表配置状态后端和内存，
+缩容时尤其需要注意。
 
 恢复后，翻译层在转发该表的数据前，通过 writer 的 `applySchemaChange` 发送
 `RestoreTableSchemaEvent`。连接器必须仅重建运行时 schema，不对此事件执行物理 DDL。
@@ -100,7 +103,8 @@ Flink 在 schema evolution 算子和 Source Reader 上暴露了以下指标用�
 - `schemaEvolutionPendingCheckpoints`：`FlinkSourceReader` 恢复轮询前还需等待的 checkpoint 次数
 - `schemaEvolutionSinkPendingRows`：`BroadcastSchemaSinkOperator` 当前子任务各表缓冲的待下发数据行数
 
-旧版 Flink schema evolution checkpoint 不会自动迁移到新的 keyed 协议。
+旧版 Flink schema evolution 的 checkpoint 与 savepoint（包括此前以无状态算子运行、现升级为按表 keyed
+有状态算子的 Transform 链路）不会自动迁移到新的 keyed 协议。
 升级已有任务前请阅读[不兼容变更](../concepts/incompatible-changes.md)。
 
 ## 多库多表路由
