@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.BlockTask;
+import org.apache.seatunnel.engine.server.execution.CallAndCloseThrowRuntimeExceptionTask;
 import org.apache.seatunnel.engine.server.execution.ExceptionTestTask;
 import org.apache.seatunnel.engine.server.execution.FixedCallTestTimeTask;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
@@ -548,6 +549,71 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
         // Check that each Task is only Done once
         assertEquals(count, stopTime.size());
+    }
+
+    @Test
+    public void testBlockingWorkerFallbackCloseWhenCallAndCloseThrowRuntimeException() {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        CallAndCloseThrowRuntimeExceptionTask task = new CallAndCloseThrowRuntimeExceptionTask();
+
+        CompletableFuture<TaskExecutionState> future =
+                deployLocalTask(
+                        taskExecutionService,
+                        new TaskGroupDefaultImpl(
+                                new TaskGroupLocation(
+                                        jobId, pipeLineId, FLAKE_ID_GENERATOR.newId()),
+                                "call-and-close-throw",
+                                Lists.newArrayList(task)));
+
+        await().atMost(10, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            // The failure future can complete before fallback close starts.
+                            assertEquals(FAILED, future.get().getExecutionState());
+                            assertTrue(task.getCloseCalled().get());
+                        });
+    }
+
+    @Test
+    public void testBlockingWorkerRestoresClassLoaderWhenFallbackCloseThrowsError()
+            throws Exception {
+        ClassLoader taskLoader = new ClassLoader(getClass().getClassLoader()) {};
+        AtomicReference<Thread> closingThread = new AtomicReference<>();
+        AtomicReference<ClassLoader> loaderAtClose = new AtomicReference<>();
+        Task task =
+                new CallAndCloseThrowRuntimeExceptionTask() {
+                    @Override
+                    public void close() {
+                        loaderAtClose.set(Thread.currentThread().getContextClassLoader());
+                        closingThread.set(Thread.currentThread());
+                        // Bypass the Exception handler so only the outer finally can restore the
+                        // loader.
+                        throw new AssertionError("close-fail");
+                    }
+                };
+        ConcurrentHashMap<Long, ClassLoader> loaders = new ConcurrentHashMap<>();
+        loaders.put(task.getTaskID(), taskLoader);
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        newTaskGroupLocation(), "close-error", Lists.newArrayList(task));
+        PassiveCompletableFuture<TaskExecutionState> result =
+                server.getTaskExecutionService()
+                        .deployLocalTask(
+                                FLAKE_ID_GENERATOR.newId(),
+                                group,
+                                loaders,
+                                new ConcurrentHashMap<>(),
+                                () -> {},
+                                failure -> {});
+        assertEquals(FAILED, result.get(10, TimeUnit.SECONDS).getExecutionState());
+        await().atMost(10, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Thread worker = closingThread.get();
+                            Assertions.assertNotNull(worker);
+                            Assertions.assertSame(taskLoader, loaderAtClose.get());
+                            Assertions.assertNotSame(taskLoader, worker.getContextClassLoader());
+                        });
     }
 
     @Test
