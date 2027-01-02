@@ -19,6 +19,8 @@ package org.apache.seatunnel.engine.server.checkpoint.monitor;
 
 import org.apache.seatunnel.shade.com.google.common.base.Strings;
 
+import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
@@ -69,6 +71,25 @@ public class CheckpointMonitorService {
             }
         }
         return overviewMap;
+    }
+
+    /**
+     * Returns the overview store as a future, creating it off the calling thread on first use.
+     *
+     * <p>Creating the store registers a cluster listener and scans the backing map, and both block
+     * until the cluster answers. On an idle master the first use is a client read, so that work
+     * must not run on the calling thread: it is handed to the engine's asynchronous executor. The
+     * store itself stays lazy, so nothing touches the cluster state while the master is still
+     * starting.
+     *
+     * @return a future completed with the overview store
+     */
+    private CompletableFuture<CheckpointOverviewStateStore> overviewStoreAsync() {
+        CheckpointOverviewStateStore store = overviewMap;
+        if (store != null) {
+            return CompletableFuture.completedFuture(store);
+        }
+        return CompletableFuture.supplyAsync(this::getOverviewMap);
     }
 
     public void onCheckpointTriggered(
@@ -200,9 +221,40 @@ public class CheckpointMonitorService {
         return Optional.ofNullable(overview);
     }
 
+    /**
+     * Returns the overview without blocking the calling thread.
+     *
+     * <p>Use this variant from Hazelcast operation threads; see {@link
+     * CheckpointOverviewStateStore#getAsync(Long)} for why a blocking read is not allowed there.
+     * The first read on a master also creates the store, see {@link #overviewStoreAsync()}.
+     */
+    public PassiveCompletableFuture<CheckpointOverview> getOverviewAsync(long jobId) {
+        return new PassiveCompletableFuture<>(
+                overviewStoreAsync().thenCompose(store -> store.getAsync(jobId)));
+    }
+
     public List<CheckpointHistoryEntry> getHistory(
             long jobId, Integer pipelineId, int limit, CheckpointStatus status) {
-        CheckpointOverview overview = getOverviewMap().get(jobId);
+        return buildHistory(getOverviewMap().get(jobId), pipelineId, limit, status);
+    }
+
+    /**
+     * Returns the checkpoint history without blocking the calling thread.
+     *
+     * <p>Use this variant from Hazelcast operation threads; see {@link
+     * CheckpointOverviewStateStore#getAsync(Long)} for why a blocking read is not allowed there.
+     * The first read on a master also creates the store, see {@link #overviewStoreAsync()}.
+     */
+    public PassiveCompletableFuture<List<CheckpointHistoryEntry>> getHistoryAsync(
+            long jobId, Integer pipelineId, int limit, CheckpointStatus status) {
+        return new PassiveCompletableFuture<>(
+                overviewStoreAsync()
+                        .thenCompose(store -> store.getAsync(jobId))
+                        .thenApply(overview -> buildHistory(overview, pipelineId, limit, status)));
+    }
+
+    private static List<CheckpointHistoryEntry> buildHistory(
+            CheckpointOverview overview, Integer pipelineId, int limit, CheckpointStatus status) {
         if (overview == null) {
             return Collections.emptyList();
         }
