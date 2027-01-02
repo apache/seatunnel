@@ -60,14 +60,9 @@ public class PaimonSaveModeHandler extends DefaultSaveModeHandler {
     public void handleSchemaSaveMode() {
         checkBranchSaveMode();
         super.handleSchemaSaveMode();
-        TablePath tablePath = catalogTable.getTablePath();
-        Table paimonTable = ((PaimonCatalog) catalog).getPaimonTable(tablePath);
         Table loadTable = this.supportLoadTable.getLoadTable();
         if (loadTable == null || this.schemaSaveMode == SchemaSaveMode.RECREATE_SCHEMA) {
-            if (isNonMainBranch()) {
-                paimonTable = ((FileStoreTable) paimonTable).switchToBranch(branch);
-            }
-            this.supportLoadTable.setLoadTable(paimonTable);
+            refreshLoadTableFromCatalog();
         }
     }
 
@@ -75,6 +70,19 @@ public class PaimonSaveModeHandler extends DefaultSaveModeHandler {
     public void handleDataSaveMode() {
         checkBranchSaveMode();
         super.handleDataSaveMode();
+        // Paimon truncateTable drops and recreates the table; refresh stale handles (e.g. REST).
+        if (this.dataSaveMode == DataSaveMode.DROP_DATA && catalog.tableExists(tablePath)) {
+            refreshLoadTableFromCatalog();
+        }
+    }
+
+    private void refreshLoadTableFromCatalog() {
+        TablePath path = catalogTable.getTablePath();
+        Table paimonTable = ((PaimonCatalog) catalog).getPaimonTable(path);
+        if (isNonMainBranch()) {
+            paimonTable = ((FileStoreTable) paimonTable).switchToBranch(branch);
+        }
+        this.supportLoadTable.setLoadTable(paimonTable);
     }
 
     @Override
