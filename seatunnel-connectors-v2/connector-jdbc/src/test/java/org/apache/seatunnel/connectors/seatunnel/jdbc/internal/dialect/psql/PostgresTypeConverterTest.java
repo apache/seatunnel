@@ -1010,6 +1010,34 @@ public class PostgresTypeConverterTest {
     }
 
     @Test
+    public void testConvertLtree() {
+        BasicTypeDefine<Object> typeDefine =
+                BasicTypeDefine.builder()
+                        .name("path")
+                        .columnType("ltree")
+                        .dataType("ltree")
+                        .build();
+        Column column = PostgresTypeConverter.INSTANCE.convert(typeDefine);
+        Assertions.assertEquals(typeDefine.getName(), column.getName());
+        Assertions.assertEquals(BasicType.STRING_TYPE, column.getDataType());
+        Assertions.assertNull(column.getColumnLength());
+        Assertions.assertEquals(PostgresTypeConverter.PG_LTREE, column.getSourceType());
+    }
+
+    @Test
+    public void testReconvertLtree() {
+        Column column =
+                PhysicalColumn.builder()
+                        .name("path")
+                        .dataType(BasicType.STRING_TYPE)
+                        .sourceType(PostgresTypeConverter.PG_LTREE)
+                        .build();
+        BasicTypeDefine typeDefine = PostgresTypeConverter.INSTANCE.reconvert(column);
+        Assertions.assertEquals(PostgresTypeConverter.PG_LTREE, typeDefine.getColumnType());
+        Assertions.assertEquals(PostgresTypeConverter.PG_LTREE, typeDefine.getDataType());
+    }
+
+    @Test
     public void testConvertNetworkAddressTypes() {
         BasicTypeDefine<Object> typeDefine =
                 BasicTypeDefine.builder().name("test").columnType("cidr").dataType("cidr").build();

@@ -474,4 +474,19 @@ public class PostgresJdbcRowConverterTest {
         Assertions.assertEquals("geography", pg.getType());
         Assertions.assertEquals("0102FF", pg.getValue());
     }
+
+    @Test
+    public void testToExternalWritesLtreeAsPgObject() throws SQLException {
+        TableSchema tableSchema = createTableSchema("path", BasicType.STRING_TYPE, "ltree");
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "Top.Science.Astronomy"});
+        PreparedStatement statement = mock(PreparedStatement.class);
+
+        converter.toExternal(tableSchema, null, row, statement);
+
+        ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
+        verify(statement).setObject(eq(2), captor.capture());
+        PGobject pg = (PGobject) captor.getValue();
+        Assertions.assertEquals("ltree", pg.getType());
+        Assertions.assertEquals("Top.Science.Astronomy", pg.getValue());
+    }
 }
