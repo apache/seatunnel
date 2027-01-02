@@ -65,7 +65,9 @@ must allow stream closure to unblock them.
 
 Closing a channel stops dispatch through existing handler contexts before a concurrent
 `close()` can return. The channel then calls `CallbackLifecycle.stopAdmission()` outside its
-lock. Keep lifecycle methods nonblocking. A handler may close its own channel and return
+lock, even if the channel closes before startup or while the initializer is running.
+Only a fully registered pipeline published by the channel receives `channelInactive`.
+Keep lifecycle methods nonblocking. A handler may close its own channel and return
 before `channelInactive` releases its resources.
 
 Inbound handlers declare `inboundType()` and run in registration order. Outbound handlers run

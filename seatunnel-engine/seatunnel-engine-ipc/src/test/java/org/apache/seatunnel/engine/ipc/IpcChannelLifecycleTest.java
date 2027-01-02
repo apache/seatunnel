@@ -63,7 +63,24 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
     }
 
     @Test
-    void concurrentCloseRejectsContextWorkBeforeTheLifecycleHookReturns() throws Exception {
+    void closeBeforeStartStopsAdmissionBeforeOwnerNotification() throws IOException {
+        DefaultCallbackLifecycle lifecycle = new DefaultCallbackLifecycle();
+        List<Boolean> activeAtDisconnect = new ArrayList<>();
+        try (IpcChannel channel =
+                loopbackBuilder()
+                        .callbackLifecycle(lifecycle)
+                        .disconnected(cause -> activeAtDisconnect.add(lifecycle.isActive()))
+                        .build()) {
+            channel.close();
+        }
+        assertEquals(List.of(false), activeAtDisconnect);
+        assertFalse(lifecycle.tryEnter());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void concurrentCloseRejectsDispatchBeforeTheLifecycleHookReturns(boolean duringInit)
+            throws Exception {
         Pause stopping = new Pause();
         DefaultCallbackLifecycle lifecycle =
                 new DefaultCallbackLifecycle() {
@@ -73,27 +90,44 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
                         super.stopAdmission();
                     }
                 };
+        AtomicReference<CompletableFuture<Void>> closing = new AtomicReference<>();
         try (IpcChannel channel = loopbackBuilder().callbackLifecycle(lifecycle).build();
                 stopping) {
             AtomicInteger late = new AtomicInteger();
-            OnActive active =
-                    ctx -> {
-                        CompletableFuture<Void> close = CompletableFuture.runAsync(channel::close);
-                        try {
-                            assertDoesNotThrow(stopping::awaitBlocked);
-                            channel.close();
+            Runnable closeTwice =
+                    () -> {
+                        closing.set(CompletableFuture.runAsync(channel::close));
+                        assertDoesNotThrow(stopping::awaitBlocked);
+                        channel.close();
+                    };
+            OnActive next = ctx -> late.incrementAndGet();
+            if (duringInit) {
+                AtomicReference<IpcChannelPipeline> captured = new AtomicReference<>();
+                IpcChannelInitializer initializer =
+                        pipeline -> {
+                            captured.set(pipeline.addLast(next));
+                            // Registration must not make the chain visible to channel writers.
+                            assertThrows(
+                                    IOException.class, () -> channel.write(emptyFrame(1, NORMAL)));
+                            closeTwice.run();
+                            pipeline.fireChannelActive();
+                        };
+                assertThrows(IllegalStateException.class, () -> channel.start(initializer));
+                assertThrows(IOException.class, () -> captured.get().write(emptyFrame(1, NORMAL)));
+            } else {
+                OnActive active =
+                        ctx -> {
+                            closeTwice.run();
                             assertThrows(IOException.class, () -> ctx.write(emptyFrame(1, NORMAL)));
                             ctx.fireChannelActive();
                             assertDoesNotThrow(() -> ctx.fireChannelRead("late"));
-                            assertEquals(0, late.get());
-                        } finally {
-                            stopping.resume();
-                            await(close);
-                        }
-                    };
-            OnActive next = ctx -> late.incrementAndGet();
-            channel.start(p -> p.addLast(active).addLast(next));
+                        };
+                channel.start(p -> p.addLast(active).addLast(next));
+            }
+            assertEquals(0, late.get());
         }
+        await(closing.get());
+        assertFalse(lifecycle.isActive());
     }
 
     @ParameterizedTest
@@ -157,6 +191,7 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
     @ValueSource(booleans = {true, false})
     void startupFailureClosesOutsideTheChannelMonitor(boolean initializerFails) {
         AtomicReference<IpcChannel> owner = new AtomicReference<>();
+        DefaultCallbackLifecycle lifecycle = new DefaultCallbackLifecycle();
         List<String> events = new ArrayList<>();
         RuntimeException failure = new IllegalStateException("startup");
         OutputStream pipe =
@@ -168,15 +203,17 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
                     }
                 };
         try (IpcChannel channel =
-                new IpcChannel(
-                        InputStream.nullInputStream(),
-                        pipe,
-                        SETTINGS,
-                        cause -> {
-                            assertFalse(Thread.holdsLock(owner.get()));
-                            assertSame(failure, cause);
-                            events.add("owner");
-                        })) {
+                IpcChannel.builder(InputStream.nullInputStream(), pipe)
+                        .settings(SETTINGS)
+                        .callbackLifecycle(lifecycle)
+                        .disconnected(
+                                cause -> {
+                                    assertFalse(Thread.holdsLock(owner.get()));
+                                    assertFalse(lifecycle.isActive());
+                                    assertSame(failure, cause);
+                                    events.add("owner");
+                                })
+                        .build()) {
             owner.set(channel);
             IpcChannelInitializer initializer =
                     pipeline -> {

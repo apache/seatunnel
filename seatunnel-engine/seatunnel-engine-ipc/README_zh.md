@@ -64,6 +64,8 @@ IpcChannel channel = IpcChannel.builder(input, output)
 
 并发调用 `close()` 时，通道先停止已有 Handler 上下文的事件分发，再在锁外调用
 `CallbackLifecycle.stopAdmission()`。即使另一次 `close()` 先返回，旧上下文也无法继续收发消息。
+启动前或初始化期间关闭通道也会触发生命周期的停止通知。只有注册完成并由通道发布的
+Pipeline 才会收到 `channelInactive` 事件。
 生命周期方法应避免阻塞。Handler 可以在回调内关闭通道，待回调返回后再由 `channelInactive` 清理资源。
 
 入站处理器通过 `inboundType()` 声明类型，按注册顺序执行。出站处理器按相反顺序执行。

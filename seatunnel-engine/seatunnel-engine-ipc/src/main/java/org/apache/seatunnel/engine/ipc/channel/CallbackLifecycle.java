@@ -39,8 +39,9 @@ public interface CallbackLifecycle extends CallbackAdmission {
     }
 
     /**
-     * Reject further entries. The channel invokes this outside its monitor after stopping pipeline
-     * dispatch and before notifying the owner. Admitted callbacks may still finish.
+     * Reject further entries. The channel calls this once outside its monitor before notifying the
+     * owner, even if it closes before start or during initialization. Any existing pipeline has
+     * stopped dispatch. Admitted callbacks may still finish.
      */
     void stopAdmission();
 

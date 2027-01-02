@@ -56,6 +56,8 @@ public final class IpcChannel implements AutoCloseable {
     private final IpcTransport transport;
     private final CallbackLifecycle callbackLifecycle;
     private final Consumer<Throwable> disconnected;
+    // Guarded by the channel monitor. Only a fully registered pipeline is published to writers.
+    private IpcChannelPipeline initializing;
     private volatile IpcChannelPipeline pipeline;
     private volatile boolean closed;
     private boolean started;
@@ -236,11 +238,7 @@ public final class IpcChannel implements AutoCloseable {
         try {
             IpcChannelPipeline installed =
                     IpcChannelPipeline.initialize(
-                            this::disconnect,
-                            callbackLifecycle,
-                            handlers ->
-                                    handlers.addLast(transport).addLast(decoder).addLast(encoder),
-                            endpoint);
+                            this::disconnect, callbackLifecycle, this::installTransport, endpoint);
             activate(installed);
         } catch (RuntimeException | Error failure) {
             disconnect(failure);
@@ -248,11 +246,20 @@ public final class IpcChannel implements AutoCloseable {
         }
     }
 
+    /** Let close stop dispatch before the endpoint initializer can retain the pipeline. */
+    private synchronized void installTransport(IpcChannelPipeline handlers) {
+        if (closed) {
+            throw new IllegalStateException("IPC channel closed during initialization");
+        }
+        initializing = handlers.addLast(transport).addLast(decoder).addLast(encoder);
+    }
+
     private void activate(IpcChannelPipeline installed) {
         synchronized (this) {
             if (closed) {
                 throw new IllegalStateException("IPC channel closed during initialization");
             }
+            initializing = null;
             pipeline = installed;
         }
         installed.fireChannelActive();
@@ -287,16 +294,19 @@ public final class IpcChannel implements AutoCloseable {
                 return;
             }
             current = pipeline;
-            // A second close must not return while an existing context can still dispatch.
+            // Stop dispatch before a second close can return. Only a published pipeline gets
+            // channelInactive because the initializer may still be registering handlers.
             if (current != null) {
                 current.stopAdmission();
+            } else if (initializing != null) {
+                initializing.stopAdmission();
+                initializing = null;
             }
             closed = true;
         }
-        // The pipeline has stopped dispatch. Invoke extension code outside the channel monitor.
-        if (current != null) {
-            stopSafely(callbackLifecycle::stopAdmission, cause);
-        }
+        // The channel owns the lifecycle from construction, even if startup never completes.
+        // Invoke extension code outside the channel monitor and before notifying the owner.
+        stopSafely(callbackLifecycle::stopAdmission, cause);
         stopSafely(transport::stop, cause);
         // Closing a process pipe can wait for a writer that only the owner can unblock.
         try {
