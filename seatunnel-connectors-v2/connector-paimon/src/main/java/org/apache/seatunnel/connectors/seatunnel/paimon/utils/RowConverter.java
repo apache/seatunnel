@@ -56,7 +56,6 @@ import org.apache.paimon.utils.DateTimeUtils;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -327,9 +326,7 @@ public class RowConverter {
                                         .getPrecision();
                     }
                     Timestamp tzTimestamp = rowData.getTimestamp(i, tzPrecision);
-                    objects[i] =
-                            Instant.ofEpochMilli(tzTimestamp.getMillisecond())
-                                    .atOffset(ZoneOffset.UTC);
+                    objects[i] = tzTimestamp.toInstant().atOffset(ZoneOffset.UTC);
                     break;
                 case ARRAY:
                     InternalArray paimonArray = rowData.getArray(i);
@@ -503,11 +500,9 @@ public class RowConverter {
                     DataField tzDataField = SchemaUtil.getDataField(sinkFields, fieldName);
                     int tzWritePrecision =
                             ((LocalZonedTimestampType) tzDataField.type()).getPrecision();
-                    Instant instant = ((OffsetDateTime) fieldValue).toInstant();
                     binaryWriter.writeTimestamp(
                             i,
-                            Timestamp.fromEpochMillis(
-                                    instant.toEpochMilli(), instant.getNano() % 1_000_000),
+                            Timestamp.fromInstant(((OffsetDateTime) fieldValue).toInstant()),
                             tzWritePrecision);
                     break;
                 case TIME:

@@ -32,6 +32,10 @@ import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorException;
 
+import org.apache.paimon.catalog.Catalog;
+import org.apache.paimon.catalog.CatalogContext;
+import org.apache.paimon.catalog.CatalogFactory;
+import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.data.BinaryArray;
 import org.apache.paimon.data.BinaryArrayWriter;
 import org.apache.paimon.data.BinaryMap;
@@ -39,12 +43,22 @@ import org.apache.paimon.data.BinaryRow;
 import org.apache.paimon.data.BinaryRowWriter;
 import org.apache.paimon.data.BinaryString;
 import org.apache.paimon.data.Decimal;
+import org.apache.paimon.data.GenericRow;
 import org.apache.paimon.data.InternalRow;
 import org.apache.paimon.data.Timestamp;
 import org.apache.paimon.data.serializer.InternalArraySerializer;
 import org.apache.paimon.data.serializer.InternalMapSerializer;
 import org.apache.paimon.data.serializer.InternalRowSerializer;
+import org.apache.paimon.options.Options;
+import org.apache.paimon.reader.RecordReader;
+import org.apache.paimon.reader.RecordReaderIterator;
+import org.apache.paimon.schema.Schema;
 import org.apache.paimon.schema.TableSchema;
+import org.apache.paimon.table.FileStoreTable;
+import org.apache.paimon.table.sink.BatchTableCommit;
+import org.apache.paimon.table.sink.BatchTableWrite;
+import org.apache.paimon.table.sink.BatchWriteBuilder;
+import org.apache.paimon.table.source.ReadBuilder;
 import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.DataType;
 import org.apache.paimon.types.DataTypes;
@@ -54,13 +68,17 @@ import org.apache.paimon.utils.DateTimeUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import lombok.extern.slf4j.Slf4j;
 
 import java.math.BigDecimal;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -1111,6 +1129,137 @@ public class RowConverterTest {
         Assertions.assertSame(
                 RowConverter.resolveFieldMapping(alignedType, alignedSinkSchema),
                 RowConverter.resolveFieldMapping(alignedType, alignedSinkSchema));
+    }
+
+    @Test
+    public void paimonToSeaTunnelPreservesTimestampTzSubMillisecondPrecision() {
+        RowType nestedPaimonType =
+                RowType.of(
+                        new DataType[] {DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6)},
+                        new String[] {"nested_ts"});
+        RowType paimonRowType =
+                RowType.of(
+                        new DataType[] {
+                            DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6),
+                            DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(9),
+                            DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6),
+                            DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(3),
+                            nestedPaimonType,
+                            DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6)
+                        },
+                        new String[] {
+                            "ts_micros",
+                            "ts_nanos",
+                            "ts_pre_epoch",
+                            "ts_millis",
+                            "nested_row",
+                            "ts_null"
+                        });
+        TableSchema paimonTableSchema = tableSchema(paimonRowType);
+        SeaTunnelRowType nestedSeaTunnelType =
+                new SeaTunnelRowType(
+                        new String[] {"nested_ts"},
+                        new SeaTunnelDataType<?>[] {LocalTimeType.OFFSET_DATE_TIME_TYPE});
+        SeaTunnelRowType seaTunnelType =
+                new SeaTunnelRowType(
+                        new String[] {
+                            "ts_micros",
+                            "ts_nanos",
+                            "ts_pre_epoch",
+                            "ts_millis",
+                            "nested_row",
+                            "ts_null"
+                        },
+                        new SeaTunnelDataType<?>[] {
+                            LocalTimeType.OFFSET_DATE_TIME_TYPE,
+                            LocalTimeType.OFFSET_DATE_TIME_TYPE,
+                            LocalTimeType.OFFSET_DATE_TIME_TYPE,
+                            LocalTimeType.OFFSET_DATE_TIME_TYPE,
+                            nestedSeaTunnelType,
+                            LocalTimeType.OFFSET_DATE_TIME_TYPE
+                        });
+
+        OffsetDateTime micros =
+                OffsetDateTime.of(2024, 2, 29, 0, 0, 0, 123_456_000, ZoneOffset.UTC);
+        OffsetDateTime nanos = OffsetDateTime.of(2024, 2, 29, 0, 0, 0, 123_456_789, ZoneOffset.UTC);
+        OffsetDateTime preEpoch =
+                OffsetDateTime.of(1969, 12, 31, 23, 59, 59, 123_456_000, ZoneOffset.UTC);
+        OffsetDateTime millis =
+                OffsetDateTime.of(2024, 2, 29, 0, 0, 0, 123_000_000, ZoneOffset.UTC);
+        OffsetDateTime nested = OffsetDateTime.of(2025, 1, 2, 3, 4, 5, 654_321_000, ZoneOffset.UTC);
+
+        SeaTunnelRow inputRow =
+                new SeaTunnelRow(
+                        new Object[] {
+                            micros,
+                            nanos,
+                            preEpoch,
+                            millis,
+                            new SeaTunnelRow(new Object[] {nested}),
+                            null
+                        });
+
+        InternalRow written = RowConverter.reconvert(inputRow, seaTunnelType, paimonTableSchema);
+        SeaTunnelRow readBack = RowConverter.convert(written, seaTunnelType, paimonTableSchema);
+
+        Assertions.assertEquals(micros, readBack.getField(0));
+        Assertions.assertEquals(nanos, readBack.getField(1));
+        Assertions.assertEquals(preEpoch, readBack.getField(2));
+        Assertions.assertEquals(millis, readBack.getField(3));
+        Assertions.assertEquals(nested, ((SeaTunnelRow) readBack.getField(4)).getField(0));
+        Assertions.assertNull(readBack.getField(5));
+    }
+
+    @Test
+    public void paimonFileStoreTablePreservesTimestampTzMicrosForParquetAndAvro(
+            @TempDir Path tempDir) throws Exception {
+        OffsetDateTime expected =
+                OffsetDateTime.of(2024, 2, 29, 0, 0, 0, 123_456_000, ZoneOffset.UTC);
+        SeaTunnelRowType seaTunnelType =
+                new SeaTunnelRowType(
+                        new String[] {"ts_ltz"},
+                        new SeaTunnelDataType<?>[] {LocalTimeType.OFFSET_DATE_TIME_TYPE});
+
+        for (String format : Arrays.asList("parquet", "avro")) {
+            Path warehouse = tempDir.resolve("warehouse_" + format);
+            Options options = new Options();
+            options.set("warehouse", warehouse.toUri().toString());
+            try (Catalog catalog = CatalogFactory.createCatalog(CatalogContext.create(options))) {
+                catalog.createDatabase("test_db", true);
+                Identifier id = Identifier.create("test_db", "ts_table");
+                Schema schema =
+                        Schema.newBuilder()
+                                .column("ts_ltz", DataTypes.TIMESTAMP_WITH_LOCAL_TIME_ZONE(6))
+                                .option("file.format", format)
+                                .build();
+                catalog.createTable(id, schema, false);
+                FileStoreTable table = (FileStoreTable) catalog.getTable(id);
+
+                BatchWriteBuilder writeBuilder = table.newBatchWriteBuilder();
+                try (BatchTableWrite write = writeBuilder.newWrite();
+                        BatchTableCommit commit = writeBuilder.newCommit()) {
+                    write.write(GenericRow.of(Timestamp.fromInstant(expected.toInstant())));
+                    commit.commit(write.prepareCommit());
+                }
+
+                ReadBuilder readBuilder = table.newReadBuilder();
+                List<SeaTunnelRow> actualRows = new java.util.ArrayList<>();
+                try (RecordReader<InternalRow> reader =
+                                readBuilder.newRead().createReader(readBuilder.newScan().plan());
+                        RecordReaderIterator<InternalRow> iterator =
+                                new RecordReaderIterator<>(reader)) {
+                    while (iterator.hasNext()) {
+                        actualRows.add(
+                                RowConverter.convert(
+                                        iterator.next(), seaTunnelType, table.schema()));
+                    }
+                }
+
+                Assertions.assertEquals(1, actualRows.size(), "format=" + format);
+                Assertions.assertEquals(
+                        expected, actualRows.get(0).getField(0), "format=" + format);
+            }
+        }
     }
 
     private static SeaTunnelRowType nestedRowType(SeaTunnelDataType<?> buyerNameType) {
