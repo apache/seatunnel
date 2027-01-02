@@ -118,6 +118,12 @@ Sink plugin common parameters, please refer to [Sink Common Options](../common-o
 | ARRAY               | L                       |
 | NULL                | NULL                    |
 
+### Numeric values
+
+The sink writes `BIGINT`, `FLOAT`, `DOUBLE` and `DECIMAL` values unchanged, including numbers inside `MAP` and `ARRAY` columns. DynamoDB rejects numbers it cannot store, such as `NaN`, infinity and `DOUBLE` values outside its supported range.
+
+Earlier versions converted these values to a 32-bit integer. If you upgrade an existing job, see [Incompatible Changes](../../introduction/concepts/incompatible-changes.md) before you replay data.
+
 ## Task Example
 
 The following example reads rows from `source_table` and writes them to `sink_table`.
