@@ -36,6 +36,37 @@ public class ConditionTest {
                     .and(TEST_NUM, 1000);
 
     @Test
+    void valueInErrorIsLocalToTheOptedInRule() {
+        Condition<Integer> positive = Conditions.greaterThan(TEST_NUM, 0);
+        OptionRule original = OptionRule.builder().optional(TEST_NUM, positive).build();
+        OptionRule detailed =
+                OptionRule.builder().optional(TEST_NUM, positive.withValueInError()).build();
+
+        Assertions.assertTrue(validationError(detailed).contains("(was -7)"));
+        Assertions.assertFalse(validationError(original).contains("-7"));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void conditionCopiesPreserveValueInError() {
+        Condition<Integer> positive = Conditions.greaterThan(TEST_NUM, 0).withValueInError();
+        ConditionRule rule = ConditionRule.of(positive, OptionRule.builder().build());
+        Condition<?> detached = rule.getExpression().getCondition();
+        for (Condition<?> copy : new Condition<?>[] {positive.copyChain(), detached}) {
+            OptionRule copied = OptionRule.builder().optional(TEST_NUM, copy).build();
+            Assertions.assertTrue(validationError(copied).contains("(was -7)"));
+        }
+    }
+
+    private static String validationError(OptionRule rule) {
+        ReadonlyConfig input = ReadonlyConfig.fromMap(Map.of(TEST_NUM.key(), -7));
+        return Assertions.assertThrows(
+                        OptionValidationException.class,
+                        () -> ConfigValidator.of(input).validate(rule))
+                .getMessage();
+    }
+
+    @Test
     public void testToString() {
         Assertions.assertEquals(
                 "'option.mode' == EARLIEST || ('option.mode' == LATEST && 'option.num' == 1000)",

@@ -246,7 +246,7 @@ public class ConfigValidator {
                             formatError(
                                     constraint.getOption().key(),
                                     TYPE_VALUE,
-                                    constraint.toString()));
+                                    constraint.describeFailure(config)));
                 }
             } catch (OptionValidationException e) {
                 errors.add(

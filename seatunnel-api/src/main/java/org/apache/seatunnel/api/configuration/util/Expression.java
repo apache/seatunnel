@@ -76,11 +76,11 @@ public class Expression {
 
     /** Presents a detached legacy expression with one node for each OR-separated AND group. */
     static Expression fromCondition(Condition<?> condition) {
-        Condition<?> tail = copyOperand(condition);
+        Condition<?> tail = condition.copyOperand();
         Expression head = of(tail);
         Expression group = head;
         for (Condition<?> node = condition; node.hasNext(); node = node.getNext()) {
-            Condition<?> operand = copyOperand(node.getNext());
+            Condition<?> operand = node.getNext().copyOperand();
             if (Boolean.TRUE.equals(node.and())) {
                 tail.and(operand);
             } else {
@@ -91,15 +91,6 @@ public class Expression {
             tail = operand;
         }
         return head;
-    }
-
-    private static <T> Condition<T> copyOperand(Condition<T> condition) {
-        return new Condition<>(
-                condition.getOption(),
-                condition.getOperator(),
-                condition.getExpectValue(),
-                condition.getCompareOption(),
-                condition.getExtension());
     }
 
     public Expression and(Expression next) {
