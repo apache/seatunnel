@@ -86,7 +86,7 @@ Apache License 2.0，并以 Java 8 为目标版本。shaded GCS Hadoop 库已打
 | date_format | string | 否 | `yyyy-MM-dd` | 使用 `text`、`csv`、`excel` 或 `xml` 格式写入 date 类型数据时使用的日期格式。 |
 | datetime_format | string | 否 | `yyyy-MM-dd HH:mm:ss` | 使用 `text`、`csv`、`excel` 或 `xml` 格式写入 timestamp 类型数据时使用的时间格式。 |
 | time_format | string | 否 | `HH:mm:ss` | 使用 `text`、`csv`、`excel` 或 `xml` 格式写入 time 类型数据时使用的时间格式。 |
-| multi_table_sink_replica | int | 否 | `1` | 多表写入模式下每张表的 Sink writer 副本数，必须至少为 1。 |
+| multi_table_sink_replica | int | 否 | `1` | 多表写入模式下每张表的 Sink writer 副本数，必须至少为 1。请保持为 1：GcsFile writer 尚未声明副本模式，取值大于 1 会被拒绝。详见 [Sink 常用选项](../common-options/sink-common-options.md)。 |
 | max_rows_in_memory | int | 否 | - | 仅在 file_format_type 为 excel 时使用。 |
 | sheet_max_rows | int | 否 | 1048576 | 仅在 file_format_type 为 excel 时使用。 |
 | sheet_name | string | 否 | Sheet0 | 仅在 file_format_type 为 excel 时使用。 |

@@ -126,8 +126,10 @@ Recommended practices:
 
 - Route tables from different upstream databases to different physical sink tables when you want to
   keep schemas isolated.
-- `multi_table_sink_replica` controls connector-internal writers. It does not remove the Flink
-  per-table subtask restriction described above.
+- With a Jdbc sink and a primary key or `primary_keys` for every table, `multi_table_sink_replica` above 1 gives
+  parallel connector-internal writers. It does not remove the Flink per-table subtask restriction
+  described above. Other sinks reject a value above 1, see
+  [Sink Common Options](../../connectors/common-options/sink-common-options.md).
 - Outside the Flink routing mode above, if you intentionally route multiple upstream tables to the same physical sink table, make sure
   those tables stay schema-compatible and that their keys do not conflict.
 

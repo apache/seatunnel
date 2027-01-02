@@ -18,7 +18,7 @@ The old configuration name `source_table_name` is deprecated, please migrate to 
 | Name          | Type   | Required | Default | Description                                                                                                                                                                                                                                                                                                                                  |
 |---------------|--------|----------|---------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | plugin_input | list | Required for complex Zeta jobs | - | Upstream dataset name or list of names. |
-| multi_table_sink_replica | Int | No       | 1       | The replica number of the multi-table sink writer: when a sink writes multiple tables, each sink subtask creates this many writers for each child table. Must be at least 1. |
+| multi_table_sink_replica | Int | No       | 1       | The replica number of the multi-table sink writer: when a sink writes multiple tables, each sink subtask creates this many writers for each child table. Must be at least 1. A value above 1 needs a sink whose writer declares a replica mode, see the section below. |
 | table_options | Map | No       | -       | Sink-specific table options applied when the target table is auto-created during SaveMode. Allowed keys and semantics are defined and validated by each sink connector (and its database dialect); see the connector documentation for supported options. |
 | metadata_datasource_id | String | No       | -       | The data source ID for retrieving connection configuration from Metadata Center. When specified, the connector will fetch connection details (e.g., URL, username, password) from the external metadata service instead of using direct configuration. See [Metadata SPI](../../introduction/concepts/metadata-spi.md) for more information. |
 
@@ -28,7 +28,29 @@ Set `plugin_input` to a dataset name (a string) or an array of names declared by
 
 ### multi_table_sink_replica [int]
 
-The replica number of the multi-table sink writer. When the sink writes multiple tables, each sink subtask creates this many writers for each child table, so the job-wide writer count per table also scales with the sink parallelism. Must be at least `1`; smaller values fail validation. Larger values increase per-table write parallelism but also increase resource usage, and can hit writer-side write conflicts on systems that only tolerate a single writer per table.
+The number of writers of each table in one subtask of a multi-table sink, so the job-wide writer
+count per table also scales with the sink parallelism. The default is 1 and smaller values fail
+validation. Larger values increase the write parallelism of a table and the resource usage.
+With a value above 1, the rows of a table are spread over its writers, so the writer must
+declare through `SupportMultiTableSinkWriter.replicaMode()` how that can be done safely:
+
+- `KEYED`: rows are routed by the key from `primaryKey()`, so all changes of one key reach the
+  same writer in order. A writer that declares it without a key is rejected. Jdbc declares it,
+  except with `is_exactly_once`, so a Jdbc table needs a primary key in its schema, or
+  `primary_keys`, configured or inherited from a unique key. A key of type `BYTES` (for example `BINARY` or `VARBINARY`) is hashed by array
+  identity, not content, so the changes of one binary key can reach different writers: keep the
+  option at 1 for such a table.
+- `RANDOM`: rows may go to any writer. Only for writers whose result does not depend on the
+  write order.
+- `UNSUPPORTED`, the default: the job fails when the writer is created or restored, and the
+  error names the table, the connector and the writer class. Set the option to 1 for such a sink.
+
+Each writer keeps its own checkpoint state, which is not moved to another writer. After the value
+is changed in either direction, restoring a checkpoint fails when part of that state would be left
+without a writer; a higher value also moves every subtask above 0 to other writers. Change the
+value in a job that does not restore such a checkpoint. The check does not reject a changed sink
+parallelism. When the parallelism is reduced, the state of the removed subtasks is not restored,
+and a warning names their writers.
 
 ### table_options [map]
 

@@ -50,7 +50,7 @@ import ChangeLog from '../changelog/connector-elasticsearch.md';
 | common-options         |         | 否    | -                            | Sink 连接器插件通用参数，详情请参见 [Sink Common Options](../common-options/sink-common-options.md)。 |
 | vectorization_fields   | array   | 否    | -                            | 需要以稠密向量形式存储的字段名列表。 |
 | vector_dimensions      | int     | 否    | 0                            | `vectorization_fields` 中存储的稠密向量的维度，需与 `vectorization_fields` 一起设置。 |
-| multi_table_sink_replica | int   | 否    | 1                            | 写多表时每个 sink writer 的副本数。 |
+| multi_table_sink_replica | int   | 否    | 1                            | 写多表时每个 sink writer 的副本数。请保持为 1：Elasticsearch writer 尚未声明副本模式，取值大于 1 会被拒绝。详见 [Sink 常用选项](../common-options/sink-common-options.md)。 |
 
 
 ### hosts [array]
@@ -81,7 +81,7 @@ import ChangeLog from '../changelog/connector-elasticsearch.md';
 
 ### multi_table_sink_replica [int]
 
-多表写入时，每张表对应的 Sink Writer 副本数。通常保持默认值即可；只有单表写入压力较大、需要更多写入并行度时再调大。
+多表写入时，每张表对应的 Sink Writer 副本数。请保持为 1：Elasticsearch writer 尚未声明副本模式，取值大于 1 会被拒绝。详见 [Sink 常用选项](../common-options/sink-common-options.md)。
 
 ## 认证
 

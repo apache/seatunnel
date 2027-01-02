@@ -39,17 +39,21 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.constants.JobMode;
 
 import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 /**
@@ -60,6 +64,7 @@ import java.util.stream.Collectors;
  * <p>This class multiplies writers per subtask using {@code replicaNum} to fill blocking write
  * queues in {@link MultiTableSinkWriter}, improving throughput for multi-table workloads.
  */
+@Slf4j
 public class MultiTableSink
         implements SeaTunnelSink<
                         SeaTunnelRow,
@@ -69,6 +74,9 @@ public class MultiTableSink
                 SupportSchemaEvolutionSink {
 
     @Getter private final Map<TablePath, SeaTunnelSink> sinks;
+    /** Connector name of each table identifier, so replica errors can name the connector. */
+    private final Map<String, String> connectorNames;
+
     private final int replicaNum;
     @Getter private final MultiTableFailurePolicy failurePolicy;
     private final List<MultiTableFailedTable> initialFailedTables;
@@ -88,6 +96,9 @@ public class MultiTableSink
      */
     public MultiTableSink(MultiTableFactoryContext context) {
         this.sinks = context.getSinks();
+        Map<String, String> names = new HashMap<>();
+        sinks.forEach((tablePath, sink) -> names.put(tablePath.toString(), sink.getPluginName()));
+        this.connectorNames = Collections.unmodifiableMap(names);
         this.replicaNum =
                 context.getOptions().get(SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA);
         // replicaNum is the writer count per subtask and becomes the queue count and the
@@ -140,19 +151,24 @@ public class MultiTableSink
         Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> writers = new HashMap<>();
         Map<SinkIdentifier, SinkWriter.Context> sinkWritersContext = new HashMap<>();
         Map<SinkIdentifier, SinkContextProxy> proxyContexts = new HashMap<>();
-        for (int i = 0; i < replicaNum; i++) {
-            for (TablePath tablePath : sinks.keySet()) {
-                if (shouldSkipFailedTable(initialFailedTables, tablePath)) {
-                    continue;
+        try {
+            for (int i = 0; i < replicaNum; i++) {
+                for (TablePath tablePath : sinks.keySet()) {
+                    if (shouldSkipFailedTable(initialFailedTables, tablePath)) {
+                        continue;
+                    }
+                    SeaTunnelSink sink = sinks.get(tablePath);
+                    int index = context.getIndexOfSubtask() * replicaNum + i;
+                    SinkIdentifier id = SinkIdentifier.of(tablePath.toString(), index);
+                    SinkContextProxy proxy = new SinkContextProxy(index, replicaNum, context);
+                    writers.put(id, sink.createWriter(proxy));
+                    proxyContexts.put(id, proxy);
+                    sinkWritersContext.put(id, context);
                 }
-                SeaTunnelSink sink = sinks.get(tablePath);
-                int index = context.getIndexOfSubtask() * replicaNum + i;
-                SinkIdentifier id = SinkIdentifier.of(tablePath.toString(), index);
-                SinkContextProxy proxy = new SinkContextProxy(index, replicaNum, context);
-                writers.put(id, sink.createWriter(proxy));
-                proxyContexts.put(id, proxy);
-                sinkWritersContext.put(id, context);
             }
+        } catch (IOException | RuntimeException | Error e) {
+            MultiTableSinkWriter.closeWritersAfterInitFailure(writers.values(), e);
+            throw e;
         }
         MultiTableSinkWriter writer =
                 new MultiTableSinkWriter(
@@ -164,6 +180,7 @@ public class MultiTableSink
                         initialFailedTables,
                         tableRetryTimes,
                         tableRetryIntervalSeconds,
+                        connectorNames,
                         getSupportedSchemaChangeTypesByTable());
         registerAggregatedFlushIfNeeded(context, writer, proxyContexts);
         return writer;
@@ -175,7 +192,8 @@ public class MultiTableSink
      * <p>Checkpoint states are matched back to per-table writers using {@link SinkIdentifier}
      * (composed of table identifier and computed index). If no matching state is found for a given
      * table and replica, a fresh writer is created instead via {@link
-     * SeaTunnelSink#createWriter(SinkWriter.Context)}.
+     * SeaTunnelSink#createWriter(SinkWriter.Context)}. Non-empty state that matches no writer after
+     * a changed replica count is rejected, see {@link #checkEveryWriterStateIsRestored}.
      *
      * @param context the sink writer context providing subtask index and parallelism info
      * @param states the list of checkpoint states from a previous snapshot
@@ -196,32 +214,38 @@ public class MultiTableSink
                         .collect(Collectors.toList());
         List<MultiTableFailedTable> effectiveFailedTables = new ArrayList<>(initialFailedTables);
         effectiveFailedTables.addAll(restoredFailedTables);
+        checkEveryWriterStateIsRestored(context, states, effectiveFailedTables);
 
-        for (int i = 0; i < replicaNum; i++) {
-            for (TablePath tablePath : sinks.keySet()) {
-                if (shouldSkipFailedTable(effectiveFailedTables, tablePath)) {
-                    continue;
+        try {
+            for (int i = 0; i < replicaNum; i++) {
+                for (TablePath tablePath : sinks.keySet()) {
+                    if (shouldSkipFailedTable(effectiveFailedTables, tablePath)) {
+                        continue;
+                    }
+                    SeaTunnelSink sink = sinks.get(tablePath);
+                    int index = context.getIndexOfSubtask() * replicaNum + i;
+                    SinkIdentifier sinkIdentifier = SinkIdentifier.of(tablePath.toString(), index);
+                    SinkContextProxy proxy = new SinkContextProxy(index, replicaNum, context);
+                    List<?> state =
+                            states.stream()
+                                    .map(
+                                            multiTableState ->
+                                                    multiTableState.getStates().get(sinkIdentifier))
+                                    .filter(Objects::nonNull)
+                                    .flatMap(Collection::stream)
+                                    .collect(Collectors.toList());
+                    if (state.isEmpty()) {
+                        writers.put(sinkIdentifier, sink.createWriter(proxy));
+                    } else {
+                        writers.put(sinkIdentifier, sink.restoreWriter(proxy, state));
+                    }
+                    proxyContexts.put(sinkIdentifier, proxy);
+                    sinkWritersContext.put(sinkIdentifier, context);
                 }
-                SeaTunnelSink sink = sinks.get(tablePath);
-                int index = context.getIndexOfSubtask() * replicaNum + i;
-                SinkIdentifier sinkIdentifier = SinkIdentifier.of(tablePath.toString(), index);
-                SinkContextProxy proxy = new SinkContextProxy(index, replicaNum, context);
-                List<?> state =
-                        states.stream()
-                                .map(
-                                        multiTableState ->
-                                                multiTableState.getStates().get(sinkIdentifier))
-                                .filter(Objects::nonNull)
-                                .flatMap(Collection::stream)
-                                .collect(Collectors.toList());
-                if (state.isEmpty()) {
-                    writers.put(sinkIdentifier, sink.createWriter(proxy));
-                } else {
-                    writers.put(sinkIdentifier, sink.restoreWriter(proxy, state));
-                }
-                proxyContexts.put(sinkIdentifier, proxy);
-                sinkWritersContext.put(sinkIdentifier, context);
             }
+        } catch (IOException | RuntimeException | Error e) {
+            MultiTableSinkWriter.closeWritersAfterInitFailure(writers.values(), e);
+            throw e;
         }
         MultiTableSinkWriter writer =
                 new MultiTableSinkWriter(
@@ -233,10 +257,96 @@ public class MultiTableSink
                         effectiveFailedTables,
                         tableRetryTimes,
                         tableRetryIntervalSeconds,
+                        connectorNames,
                         getSupportedSchemaChangeTypesByTable());
 
         registerAggregatedFlushIfNeeded(context, writer, proxyContexts);
         return writer;
+    }
+
+    /**
+     * Fails when {@code multi_table_sink_replica} was changed and {@code states} hold writer state
+     * that this restore would pass to no writer.
+     *
+     * <p>A writer gets the state stored under {@code subtask index * replicaNum + replica}. After
+     * {@code multi_table_sink_replica} is changed in either direction, part of the checkpointed
+     * state can have no writer here. It used to be dropped without a message, although connectors
+     * keep pending commits in it, so a table that this job still writes now fails the restore
+     * instead. Empty state is ignored, since nothing is lost, and so is the state of tables that
+     * the job no longer writes or skips after a failure.
+     *
+     * <p>A lower sink parallelism alone does not fail the restore: a subtask then also receives the
+     * state of a removed subtask, which has no writer here as before, and this is logged. Each
+     * {@link MultiTableState} is the snapshot of one subtask with all its writers, so the number of
+     * writers of a table in it is the replica count of the checkpoint.
+     */
+    private void checkEveryWriterStateIsRestored(
+            SinkWriter.Context context,
+            List<MultiTableState> states,
+            Collection<MultiTableFailedTable> failedTables) {
+        Set<String> tables = new HashSet<>();
+        for (TablePath tablePath : sinks.keySet()) {
+            if (!shouldSkipFailedTable(failedTables, tablePath)) {
+                tables.add(tablePath.toString());
+            }
+        }
+        int first = context.getIndexOfSubtask() * replicaNum;
+        int last = first + replicaNum - 1;
+        Set<String> replicaChanged = new TreeSet<>();
+        Set<String> parallelismChanged = new TreeSet<>();
+        for (MultiTableState state : states) {
+            if (state.getStates() == null) {
+                continue;
+            }
+            Map<String, Long> replicasByTable =
+                    state.getStates().keySet().stream()
+                            .collect(
+                                    Collectors.groupingBy(
+                                            SinkIdentifier::getTableIdentifier,
+                                            Collectors.counting()));
+            state.getStates()
+                    .forEach(
+                            (id, writerState) -> {
+                                String table = id.getTableIdentifier();
+                                if (writerState == null
+                                        || writerState.isEmpty()
+                                        || !tables.contains(table)
+                                        || (id.getIndex() >= first && id.getIndex() <= last)) {
+                                    return;
+                                }
+                                (replicasByTable.get(table) == replicaNum
+                                                ? parallelismChanged
+                                                : replicaChanged)
+                                        .add(table + "#" + id.getIndex());
+                            });
+        }
+        if (!replicaChanged.isEmpty()) {
+            throw new IllegalArgumentException(
+                    String.format(
+                            "The checkpoint holds sink writer state that this job would not restore,"
+                                    + " for writers %s (table#writer index). Subtask %d restores"
+                                    + " writers %d to %d of each table, because"
+                                    + " '%s' is %d. Writer state is not moved between writers, so"
+                                    + " this happens after '%s' is changed, raised or reduced."
+                                    + " Restore with the '%s' of the checkpoint, or start the job"
+                                    + " without restoring it.",
+                            replicaChanged,
+                            context.getIndexOfSubtask(),
+                            first,
+                            last,
+                            SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA.key(),
+                            replicaNum,
+                            SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA.key(),
+                            SinkConnectorCommonOptions.MULTI_TABLE_SINK_REPLICA.key()));
+        }
+        if (!parallelismChanged.isEmpty()) {
+            log.warn(
+                    "The sink parallelism is lower than in the checkpoint: subtask {} received the state of writers {} (table#writer index) and does not restore it, because it runs writers {} to {} of each table",
+                    context.getIndexOfSubtask(),
+                    parallelismChanged,
+                    first,
+                    last);
+        }
     }
 
     private boolean shouldSkipFailedTable(

@@ -110,7 +110,7 @@ Flink 在 schema evolution 算子和 Source Reader 上暴露了以下指标用�
 推荐做法：
 
 - 如果希望不同上游库的表彼此隔离，请把它们路由到不同的物理下游表。
-- `multi_table_sink_replica` 控制连接器内部 writer，不能解除上述 Flink 单表单子任务的限制。
+- 使用 Jdbc Sink 且每张表都有主键或 `primary_keys` 时，可以将 `multi_table_sink_replica` 设置为大于 1，以使用多个连接器内部 writer 并行写入；它不能解除上述 Flink 单表单子任务的限制。其他 Sink 会拒绝大于 1 的取值，见 [Sink 常用选项](../../connectors/common-options/sink-common-options.md)。
 - 在上述 Flink 路由模式之外，如果你有意把多张上游表写入同一张物理下游表，请自行保证这些表的 schema 兼容，并确保主键不会冲突。
 
 ### 示例：不同源库中的同名表 -> 不同下游库中的同名表
