@@ -1311,12 +1311,6 @@ public abstract class BaseService {
         }
     }
 
-    protected String mapToUrlParams(Map<String, String> params) {
-        return params.entrySet().stream()
-                .map(entry -> entry.getKey() + "=" + entry.getValue())
-                .collect(Collectors.joining("&", "?", ""));
-    }
-
     protected JsonObject submitJobInternal(
             Config config,
             Map<String, String> requestParams,
@@ -1332,21 +1326,8 @@ public abstract class BaseService {
                         : requestParams.get(RestConstant.JOB_NAME));
 
         RestoreMode restoreMode = resolveRestoreMode(requestParams);
-        String jobIdStr = requestParams.get(RestConstant.JOB_ID);
-        Long finalJobId = StringUtils.isNotBlank(jobIdStr) ? Long.parseLong(jobIdStr) : null;
-        Long restoreSourceJobId =
-                StringUtils.isNotBlank(requestParams.get(RestConstant.RESTORE_SOURCE_JOB_ID))
-                        ? Long.parseLong(requestParams.get(RestConstant.RESTORE_SOURCE_JOB_ID))
-                        : null;
-        // Keep the legacy savepoint REST contract where jobId also identifies the restore source.
-        if (restoreMode == RestoreMode.SAVEPOINT && restoreSourceJobId == null) {
-            if (finalJobId != null) {
-                restoreSourceJobId = finalJobId;
-            } else {
-                throw new IllegalArgumentException(
-                        "restoreSourceJobId is required when restoreMode=" + restoreMode);
-            }
-        }
+        Long finalJobId = parseJobId(requestParams, RestConstant.JOB_ID);
+        Long restoreSourceJobId = resolveRestoreSourceJobId(requestParams, restoreMode);
         RestJobExecutionEnvironment restJobExecutionEnvironment =
                 new RestJobExecutionEnvironment(
                         seaTunnelServer,
@@ -1377,24 +1358,50 @@ public abstract class BaseService {
                 .add(RestConstant.JOB_NAME, jobConfig.getName());
     }
 
+    /** Resolves explicit modes or the legacy savepoint flag, without echoing client values. */
+    protected static RestoreMode resolveRestoreMode(Map<String, String> requestParams) {
+        String value = requestParams.get(RestConstant.RESTORE_MODE);
+        if (StringUtils.isNotBlank(value)) {
+            try {
+                return RestoreMode.valueOf(value.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(
+                        "restoreMode must be one of NONE, SAVEPOINT, CHECKPOINT.");
+            }
+        }
+        return Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))
+                ? RestoreMode.SAVEPOINT
+                : RestoreMode.NONE;
+    }
+
     /**
-     * Resolves the explicit restore contract before the legacy savepoint flag.
-     *
-     * <p>The explicit mode is normalized because REST callers are not limited to the Web UI. The
-     * legacy flag remains the fallback for existing clients that do not send {@code restoreMode}.
-     *
-     * @param requestParams REST query parameters.
-     * @return the requested restore mode, or {@link RestoreMode#NONE} when no restore is requested.
+     * Shares the restore-source contract between parameter prevalidation and submission. Only
+     * SAVEPOINT may use jobId as its source when restoreSourceJobId is absent or blank.
      */
-    private RestoreMode resolveRestoreMode(Map<String, String> requestParams) {
-        String restoreModeValue = requestParams.get(RestConstant.RESTORE_MODE);
-        if (StringUtils.isNotBlank(restoreModeValue)) {
-            return RestoreMode.valueOf(restoreModeValue.trim().toUpperCase(Locale.ROOT));
+    protected static Long resolveRestoreSourceJobId(
+            Map<String, String> requestParams, RestoreMode restoreMode) {
+        Long sourceId = parseJobId(requestParams, RestConstant.RESTORE_SOURCE_JOB_ID);
+        if (restoreMode == RestoreMode.SAVEPOINT && sourceId == null) {
+            sourceId = parseJobId(requestParams, RestConstant.JOB_ID);
         }
-        if (Boolean.parseBoolean(requestParams.get(RestConstant.IS_START_WITH_SAVE_POINT))) {
-            return RestoreMode.SAVEPOINT;
+        if (restoreMode.isRestore() && sourceId == null) {
+            throw new IllegalArgumentException(
+                    "restoreSourceJobId is required when restoreMode=" + restoreMode);
         }
-        return RestoreMode.NONE;
+        return sourceId;
+    }
+
+    /** Parses an optional id using the same blank and range rules before and during submission. */
+    protected static Long parseJobId(Map<String, String> requestParams, String key) {
+        String value = requestParams.get(key);
+        if (StringUtils.isBlank(value)) {
+            return null;
+        }
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(key + " must be a numeric job id.");
+        }
     }
 
     private void submitJob(

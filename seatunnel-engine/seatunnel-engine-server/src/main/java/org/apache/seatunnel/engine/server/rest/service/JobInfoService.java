@@ -491,20 +491,16 @@ public class JobInfoService extends BaseService {
                 && StringUtils.isBlank(requestParams.get(RestConstant.JOB_ID))) {
             throw new IllegalArgumentException("Please provide jobId when start with save point.");
         }
-        for (String idKey :
-                new String[] {RestConstant.JOB_ID, RestConstant.RESTORE_SOURCE_JOB_ID}) {
-            String value = requestParams.get(idKey);
-            if (StringUtils.isNotBlank(value)) {
-                try {
-                    Long.parseLong(value);
-                } catch (NumberFormatException e) {
-                    throw new IllegalArgumentException(idKey + " must be a numeric job id.", e);
-                }
-            }
-        }
+        parseJobId(requestParams, RestConstant.JOB_ID);
         validateCheckpointRestoreRequest(requestParams);
     }
 
+    /**
+     * Submits every job of a {@code /submit-jobs} request. The {@code params} of all entries are
+     * validated by {@link #validateSubmitRequestParams} before the first job is submitted, so an
+     * invalid {@code params} value rejects the whole request instead of leaving the jobs before it
+     * running.
+     */
     public JsonArray submitJobs(byte[] requestBody) {
         List<Tuple2<Map<String, String>, Config>> configTuples =
                 RestUtil.buildConfigList(requestHandle(requestBody));
@@ -515,9 +511,8 @@ public class JobInfoService extends BaseService {
                 configTuples.stream()
                         .map(
                                 tuple -> {
-                                    String urlParams = mapToUrlParams(tuple._1);
                                     Map<String, String> requestParams = new HashMap<>();
-                                    RestUtil.buildRequestParams(requestParams, urlParams);
+                                    RestUtil.buildRequestParamsFromJson(requestParams, tuple._1);
                                     validateSubmitRequestParams(requestParams);
                                     return new Tuple2<>(
                                             requestParams,
@@ -550,41 +545,10 @@ public class JobInfoService extends BaseService {
      * @param requestParams REST query parameters.
      */
     private void validateCheckpointRestoreRequest(Map<String, String> requestParams) {
-        String restoreModeValue = requestParams.get(RestConstant.RESTORE_MODE);
-        RestoreMode restoreMode;
-        try {
-            restoreMode =
-                    restoreModeValue == null || restoreModeValue.trim().isEmpty()
-                            ? (Boolean.parseBoolean(
-                                            requestParams.get(
-                                                    RestConstant.IS_START_WITH_SAVE_POINT))
-                                    ? RestoreMode.SAVEPOINT
-                                    : RestoreMode.NONE)
-                            : RestoreMode.valueOf(restoreModeValue.trim().toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException(
-                    "restoreMode must be one of NONE, SAVEPOINT, CHECKPOINT.", e);
-        }
+        RestoreMode restoreMode = resolveRestoreMode(requestParams);
+        Long restoreSourceJobId = resolveRestoreSourceJobId(requestParams, restoreMode);
         if (!restoreMode.isRestore()) {
             return;
-        }
-        String restoreSourceJobIdValue = requestParams.get(RestConstant.RESTORE_SOURCE_JOB_ID);
-        if (restoreMode == RestoreMode.SAVEPOINT && StringUtils.isBlank(restoreSourceJobIdValue)) {
-            restoreSourceJobIdValue = requestParams.get(RestConstant.JOB_ID);
-        }
-        if (restoreSourceJobIdValue == null || restoreSourceJobIdValue.trim().isEmpty()) {
-            throw new IllegalArgumentException(
-                    "restoreSourceJobId is required when restoreMode=" + restoreMode);
-        }
-        long restoreSourceJobId;
-        try {
-            // No trimming: the submit path parses the raw value as well, so a padded ID must fail
-            // here with a clear message rather than later with a bare NumberFormatException.
-            restoreSourceJobId = Long.parseLong(restoreSourceJobIdValue);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(
-                    "restoreSourceJobId must be a numeric job id, got: " + restoreSourceJobIdValue,
-                    e);
         }
         JobStatus sourceJobStatus;
         try {
