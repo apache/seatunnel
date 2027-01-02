@@ -17,11 +17,18 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.api.common.metrics.JobMetrics;
+import org.apache.seatunnel.api.common.metrics.Measurement;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.constants.PluginType;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.VertexInfo;
 import org.apache.seatunnel.engine.core.parse.JobConfigParser;
+import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
+import org.apache.seatunnel.engine.server.metrics.ConnectorMetricsCalcContext;
+import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,7 +42,10 @@ import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+
+import static org.apache.seatunnel.api.common.metrics.MetricNames.SOURCE_RECEIVED_COUNT;
 
 public class BaseServiceTableMetricsTest {
 
@@ -172,6 +182,42 @@ public class BaseServiceTableMetricsTest {
         Assertions.assertNotNull(tableSinkCommittedCount);
         Assertions.assertEquals(120L, tableSinkCommittedCount.get("fake.table1"));
         Assertions.assertEquals(240L, tableSinkCommittedCount.get("fake.table2"));
+    }
+
+    @Test
+    public void testJobInfoPreservesHashInTableNames() {
+        String firstTable = "db.orders#2025";
+        String secondTable = "db.orders#2026";
+        SeaTunnelMetricsContext context = new SeaTunnelMetricsContext();
+        ConnectorMetricsCalcContext source =
+                new ConnectorMetricsCalcContext(
+                        context,
+                        PluginType.SOURCE,
+                        true,
+                        List.of(TablePath.of(firstTable), TablePath.of(secondTable)));
+        source.updateMetrics(new SeaTunnelRow(new Object[] {1}), firstTable);
+        source.updateMetrics(new SeaTunnelRow(new Object[] {2}), secondTable);
+        source.updateMetrics(new SeaTunnelRow(new Object[] {3}), secondTable);
+
+        Map<String, List<Measurement>> counts = new HashMap<>();
+        for (String name :
+                List.of(
+                        SOURCE_RECEIVED_COUNT,
+                        SOURCE_RECEIVED_COUNT + "#" + firstTable,
+                        SOURCE_RECEIVED_COUNT + "#" + secondTable)) {
+            long count = context.counter(name).getCount();
+            counts.put(name, List.of(Measurement.of(name, count, 0L, Map.of())));
+        }
+        JobState state = new JobState(1L, "test", JobStatus.FINISHED, 0L, 1L, 2L, Map.of(), null);
+        JsonObject jobInfo =
+                jobInfoService.getJobInfoJson(state, JobMetrics.of(counts).toJsonString(), null);
+        JsonObject metrics = jobInfo.get("metrics").asObject();
+        JsonObject tableCounts = metrics.get("TableSourceReceivedCount").asObject();
+
+        Assertions.assertEquals("3", metrics.getString(SOURCE_RECEIVED_COUNT, null));
+        Assertions.assertEquals(2, tableCounts.size(), tableCounts.toString());
+        Assertions.assertEquals("1", tableCounts.getString(firstTable, null));
+        Assertions.assertEquals("2", tableCounts.getString(secondTable, null));
     }
 
     @Test

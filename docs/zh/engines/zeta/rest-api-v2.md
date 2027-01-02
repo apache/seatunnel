@@ -717,9 +717,13 @@ seatunnel:
 | SinkCommittedQPS | Sink 已提交速率（行/秒） |
 | SinkCommittedBytes | checkpoint 成功后的 Sink 已提交字节数 |
 | SinkCommittedBytesPerSeconds | Sink 已提交速率（字节/秒） |
-| TableSourceReceived* | 按表汇总的源指标，键格式 `TableSourceReceivedXXX#<表>` |
-| TableSinkWrite* | 按表汇总的 Sink 写入尝试，键格式 `TableSinkWriteXXX#<表>` |
-| TableSinkCommitted* | 按表汇总的 Sink 已提交指标，键格式 `TableSinkCommittedXXX#<表>` |
+| TableSourceReceived* | 按表汇总的源指标 |
+| TableSinkWrite* | 按表汇总的 Sink 写入尝试 |
+| TableSinkCommitted* | 按表汇总的 Sink 已提交指标 |
+
+表级指标的键保留完整的表路径，包括其中的 `#` 字符。
+例如，表 `db.orders#2025` 对应的键可以是 `Source[0].db.orders#2025` 或 `Sink[0].db.orders#2025`。
+如果 Zeta 无法确定指标所属的顶点，则直接使用 `db.orders#2025` 作为键。
 
 #### 诊断字段说明
 

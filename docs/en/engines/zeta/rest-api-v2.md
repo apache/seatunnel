@@ -732,9 +732,13 @@ previous master are not carried over.
 | SinkCommittedQPS | Sink committed rate (rows/s) |
 | SinkCommittedBytes | Sink committed bytes after checkpoint succeeds |
 | SinkCommittedBytesPerSeconds | Sink committed rate (bytes/s) |
-| TableSourceReceived* | Per-table source metrics, key format `TableSourceReceivedXXX#<table>` |
-| TableSinkWrite* | Per-table sink write attempts, key format `TableSinkWriteXXX#<table>` |
-| TableSinkCommitted* | Per-table sink committed metrics, key format `TableSinkCommittedXXX#<table>` |
+| TableSourceReceived* | Per-table source metrics |
+| TableSinkWrite* | Per-table sink write attempts |
+| TableSinkCommitted* | Per-table sink committed metrics |
+
+Per-table metric keys preserve the full table path, including any `#` characters.
+For example, `db.orders#2025` appears as `Source[0].db.orders#2025` or `Sink[0].db.orders#2025`.
+If Zeta cannot identify the vertex, it uses `db.orders#2025` as the key.
 
 #### Diagnostics field description
 
