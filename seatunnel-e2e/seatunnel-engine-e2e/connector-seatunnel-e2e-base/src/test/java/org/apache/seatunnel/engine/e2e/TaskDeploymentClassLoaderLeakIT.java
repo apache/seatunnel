@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.loader.SeaTunnelChildFirstClassLoader;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
@@ -140,6 +141,20 @@ public class TaskDeploymentClassLoaderLeakIT {
                     (DefaultClassLoaderService) workerServer.getClassLoaderService();
 
             int baselineClassLoaderCount = classLoaderService.queryClassLoaderCount();
+            // A failed deployment can release a loader before any driver code was used.
+            long unusedJob = System.nanoTime();
+            SeaTunnelChildFirstClassLoader unused =
+                    (SeaTunnelChildFirstClassLoader)
+                            classLoaderService.getClassLoader(unusedJob, Collections.emptyList());
+            String pool = "com.mongodb.internal.connection.PowerOfTwoBufferPool";
+            try {
+                Assertions.assertNull(unused.getAlreadyLoadedClass(pool));
+            } finally {
+                classLoaderService.releaseClassLoader(unusedJob, Collections.emptyList());
+            }
+            Assertions.assertNull(unused.getAlreadyLoadedClass(pool));
+            Assertions.assertEquals(
+                    baselineClassLoaderCount, classLoaderService.queryClassLoaderCount());
 
             for (int attempt = 0; attempt < FAILED_DEPLOYMENT_ATTEMPTS; attempt++) {
                 runOneFailedDeploymentAttempt(

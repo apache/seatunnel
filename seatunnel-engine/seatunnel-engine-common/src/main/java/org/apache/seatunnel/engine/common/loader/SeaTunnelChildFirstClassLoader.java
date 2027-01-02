@@ -75,6 +75,11 @@ public class SeaTunnelChildFirstClassLoader extends SeaTunnelBaseClassLoader {
         this.alwaysParentFirstPatterns = alwaysParentFirstPatterns;
     }
 
+    /** Inspect a released loader without defining a class or starting its static resources. */
+    public Class<?> getAlreadyLoadedClass(String name) {
+        return findLoadedClass(name);
+    }
+
     @Override
     protected synchronized Class<?> loadClassWithoutExceptionHandling(String name, boolean resolve)
             throws ClassNotFoundException {
