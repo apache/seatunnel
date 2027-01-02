@@ -16,6 +16,17 @@ Finish batch jobs before upgrading. If an older checkpoint omitted active splits
 full read and reconcile the results with the sink. A full read alone cannot recover historical
 changes to rows that have since been updated or deleted. See [Tablestore recovery](../../connectors/source/Tablestore.md#recovery).
 
+### Zeta Application Mode uses `seatunnel.yaml` for HTTP and HTTPS on all Pods
+
+The master and workers now keep the HTTP and HTTPS settings from `seatunnel.yaml` (#13277).
+With the bundled configuration, every Pod listens on HTTP port `8080` without authentication,
+even when `application.master.http-port` is unset. This option publishes a port only on the
+master headless Service.
+
+To retain the 3.1.0 behavior, set `seatunnel.engine.http.enable-http` and
+`seatunnel.engine.http.enable-https` to `false`. If you need these endpoints, restrict access
+to master and worker Pods with `NetworkPolicy` and store basic auth credentials in a Secret.
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.

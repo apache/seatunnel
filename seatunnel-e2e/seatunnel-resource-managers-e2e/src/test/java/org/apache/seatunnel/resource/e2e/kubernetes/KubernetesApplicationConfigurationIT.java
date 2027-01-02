@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.resource.e2e.kubernetes;
 
+import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 import org.apache.seatunnel.resource.kubernetes.client.KubernetesApplicationClient;
 
@@ -29,7 +30,12 @@ import io.kubernetes.client.openapi.models.V1ObjectMeta;
 import io.kubernetes.client.openapi.models.V1Pod;
 import io.kubernetes.client.openapi.models.V1Secret;
 import io.kubernetes.client.openapi.models.V1Service;
+import okhttp3.MediaType;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
@@ -132,6 +138,9 @@ public class KubernetesApplicationConfigurationIT extends AbstractKubernetesAppl
                         application.getClusterId(),
                         service.getSpec().getSelector().get(APPLICATION_LABEL));
                 assertEquals("master", service.getSpec().getSelector().get(ROLE_LABEL));
+                assertFalse(
+                        service.getSpec().getPorts().stream()
+                                .anyMatch(port -> "http".equals(port.getName())));
                 assertTrue(
                         master.getSpec()
                                 .getContainers()
@@ -336,5 +345,126 @@ public class KubernetesApplicationConfigurationIT extends AbstractKubernetesAppl
             assertNotNull(core.readNamespacedSecret(REFERENCE_SECRET, namespace, null));
             assertNotNull(core.readNamespacedConfigMap(RUNTIME_CONFIG_MAP, namespace, null));
         }
+    }
+
+    @Test
+    void publishesMasterHttpServicePortWhenConfigured() throws Exception {
+        try (KubernetesApplicationClient application = deployApplication("configuration-http")) {
+            try {
+                awaitWorkersRunning(application, 1);
+                V1Pod master = masterPod(application);
+                V1Service service =
+                        core.readNamespacedService(application.getClusterId(), namespace, null);
+                assertTrue(
+                        service.getSpec().getPorts().stream()
+                                .anyMatch(
+                                        port ->
+                                                "http".equals(port.getName())
+                                                        && Integer.valueOf(18080)
+                                                                .equals(port.getPort())
+                                                        && Integer.valueOf(18080)
+                                                                .equals(
+                                                                        port.getTargetPort()
+                                                                                .getIntValue())));
+                assertApplicationRestApi(
+                        application,
+                        "/api/v1/namespaces/"
+                                + namespace
+                                + "/services/http:"
+                                + application.getClusterId()
+                                + ":18080/proxy");
+                assertPodRestApi(application, master);
+                assertPodRestApi(application, workers(application).get(0));
+            } finally {
+                cancelAndAwait(application);
+            }
+        }
+    }
+
+    @Test
+    void keepsMasterAndWorkerHttpEnabledWithoutServicePort() throws Exception {
+        ApplicationSpecification withoutServicePort =
+                specification("configuration-http").toBuilder().masterHttpPort(null).build();
+        try (KubernetesApplicationClient application =
+                deployApplication(withoutServicePort, "configuration-http")) {
+            try {
+                awaitWorkersRunning(application, 1);
+                V1Pod master = masterPod(application);
+                V1Service service =
+                        core.readNamespacedService(application.getClusterId(), namespace, null);
+                assertFalse(
+                        service.getSpec().getPorts().stream()
+                                .anyMatch(port -> "http".equals(port.getName())));
+                assertPodRestApi(application, master);
+                assertPodRestApi(application, workers(application).get(0));
+            } finally {
+                cancelAndAwait(application);
+            }
+        }
+    }
+
+    private static void assertPodRestApi(KubernetesApplicationClient application, V1Pod pod)
+            throws IOException {
+        assertApplicationRestApi(
+                application,
+                "/api/v1/namespaces/"
+                        + namespace
+                        + "/pods/"
+                        + pod.getMetadata().getName()
+                        + ":18080/proxy");
+    }
+
+    private static void assertApplicationRestApi(
+            KubernetesApplicationClient application, String proxy) throws IOException {
+        // Wait for a read-only endpoint before submitting once. Retrying a successful POST could
+        // queue more jobs.
+        assertOverviewAvailable(application, proxy + "/overview");
+        Request request =
+                new Request.Builder()
+                        .url(apiClient.getBasePath() + proxy + "/submit-job?format=hocon")
+                        .post(
+                                RequestBody.create(
+                                        "env { job.mode = BATCH }\n"
+                                                + "source { FakeSource {} }\n"
+                                                + "sink { Console {} }\n",
+                                        MediaType.parse("text/plain; charset=utf-8")))
+                        .build();
+        try (Response response = apiClient.getHttpClient().newCall(request).execute()) {
+            assertEquals(400, response.code(), proxy);
+            assertNotNull(response.body());
+            assertTrue(response.body().string().contains("Application Mode"), proxy);
+        } catch (IOException | AssertionError failure) {
+            recordApplicationDiagnostics(application);
+            throw failure;
+        }
+    }
+
+    private static void assertOverviewAvailable(
+            KubernetesApplicationClient application, String path) {
+        withPodDiagnostics(
+                application,
+                () ->
+                        Awaitility.await()
+                                .atMost(120, TimeUnit.SECONDS)
+                                .pollInterval(2, TimeUnit.SECONDS)
+                                .untilAsserted(
+                                        () -> {
+                                            Request request =
+                                                    new Request.Builder()
+                                                            .url(apiClient.getBasePath() + path)
+                                                            .build();
+                                            try (Response response =
+                                                    apiClient
+                                                            .getHttpClient()
+                                                            .newCall(request)
+                                                            .execute()) {
+                                                assertEquals(200, response.code());
+                                                assertNotNull(response.body());
+                                                assertTrue(
+                                                        response.peekBody(Long.MAX_VALUE)
+                                                                .string()
+                                                                .contains("projectVersion"));
+                                            }
+                                        }));
     }
 }

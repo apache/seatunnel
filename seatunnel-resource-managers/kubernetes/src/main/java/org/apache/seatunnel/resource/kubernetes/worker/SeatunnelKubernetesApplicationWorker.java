@@ -20,6 +20,7 @@ package org.apache.seatunnel.resource.kubernetes.worker;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
+import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 
@@ -49,9 +50,11 @@ public final class SeatunnelKubernetesApplicationWorker {
         config.getHazelcastConfig().getNetworkConfig().setPortAutoIncrement(true);
         config.getHazelcastConfig().setProperty("hazelcast.shutdownhook.enabled", "true");
         config.getHazelcastConfig().setProperty("hazelcast.shutdownhook.policy", "GRACEFUL");
+        // REST needs the deployment type. Only the master owns the specification and driver.
+        ResourceManagerFactory workerFactory =
+                new ResourceManagerFactory(DeployType.KUBERNETES, null, null, null);
         HazelcastInstanceImpl worker =
-                SeaTunnelServerStarter.createHazelcastInstance(
-                        config, null, new ResourceManagerFactory());
+                SeaTunnelServerStarter.createHazelcastInstance(config, null, workerFactory);
         worker.getCluster().addMembershipListener(new MasterExitListener());
     }
 

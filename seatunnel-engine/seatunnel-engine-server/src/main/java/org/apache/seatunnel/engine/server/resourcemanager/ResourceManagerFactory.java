@@ -53,6 +53,13 @@ public class ResourceManagerFactory {
         this.driver = driver;
     }
 
+    /**
+     * Workers share the master's deployment type but do not receive its application specification.
+     */
+    public boolean isApplicationMode() {
+        return DeployType.KUBERNETES.equals(deployType);
+    }
+
     /** Creates an uninitialized manager once its node is available; the coordinator owns it. */
     public ResourceManager createResourceManager(NodeEngine nodeEngine, EngineConfig engineConfig) {
         if (DeployType.STANDALONE.equals(deployType)) {

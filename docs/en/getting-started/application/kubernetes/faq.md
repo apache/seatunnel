@@ -73,3 +73,4 @@ admission policy, ResourceQuota, or node capacity.
 - Keep connector credentials out of logs and prefer credential mechanisms supported by the connector, filesystem, or cluster.
 - Put `kubernetes.kubeconfig` in a permission-restricted deployment configuration file, or use the Kubernetes SDK default. Do not pass it with `-D` because command-line arguments may be visible to other users on the submission host.
 - Allow only required Hazelcast and external-system traffic in NetworkPolicy.
+- The bundled `seatunnel.yaml` enables unauthenticated HTTP on port `8080` on the master and every worker. Disable it when unused. Otherwise, enable basic auth using a Secret and restrict access to all application Pods with `NetworkPolicy`.

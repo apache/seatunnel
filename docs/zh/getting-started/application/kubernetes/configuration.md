@@ -80,6 +80,7 @@ Application Mode 在提交机上读取部署文件（`-a`，包含 `application.
 | `application.master.memory-mb` | int | no | `1024` | Master memory request 和 limit，单位 MiB。 |
 | `application.master.cpu-cores` | int | no | `1` | Master CPU request 和 limit。 |
 | `application.master.port` | int | no | `5801` | Master Hazelcast TCP 端口。 |
+| `application.master.http-port` | int | no | - | 可选的 Master headless Service `http` 端口；设置时须与 `seatunnel.yaml` 的 `seatunnel.engine.http.port` 一致。 |
 | `application.startup-timeout-millis` | long | no | `120000` | 用于 Master 等待 Worker 创建和注册，以及客户端连接建立；提交本身不等待 Master 启动。 |
 
 :::note
@@ -90,6 +91,17 @@ Application Mode 在提交机上读取部署文件（`-a`，包含 `application.
 `application.startup-timeout-millis` 不是作业执行时长限制，也不限制提交。提交器在 API 接受并
 启动 Job 后立即返回，镜像拉取慢、准入或调度问题不会使提交命令失败，可通过 `status` 和 Pod
 事件观察；Master 使用同一超时等待 Worker。
+:::
+
+:::note
+Master 和 Worker 都按 `seatunnel.yaml` 配置 HTTP 和 HTTPS。
+`application.master.http-port` 只在 Master 的 headless Service 上发布 `http` 端口。
+不设置此项时，Pod 仍按原配置监听。设置后，如果 HTTP 未开启、启用了动态端口或 HTTP
+端口与该配置不一致，Master 会提示错误并停止启动。
+
+随包提供的 `seatunnel.yaml` 会在每个 Pod 的 `8080` 端口开启无需认证的 HTTP 服务。
+请关闭不用的监听端口。如需保留，请用 Secret 配置 Basic Auth，并通过 `NetworkPolicy`
+限制对 Master 和 Worker Pod 的访问。
 :::
 
 ## 镜像与凭据

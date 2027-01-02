@@ -13,6 +13,16 @@
 升级前请先完成批作业。如果旧版检查点遗漏了正在读取的分片，请重新启动全量读取并与目标端数据核对。
 仅靠全量读取无法还原已更新或删除的行的历史变更。详见 [Tablestore 故障恢复](../../connectors/source/Tablestore.md#故障恢复)。
 
+### Zeta Application Mode 的所有 Pod 均按 `seatunnel.yaml` 配置 HTTP 和 HTTPS
+
+Master 和 Worker 现在都保留 `seatunnel.yaml` 中的 HTTP 和 HTTPS 设置（#13277）。
+使用随包提供的配置时，即使未设置 `application.master.http-port`，每个 Pod 也会在 `8080`
+端口开启无需认证的 HTTP 服务。该选项只负责在 Master 的 headless Service 上发布端口。
+
+如需保留 3.1.0 的行为，请把 `seatunnel.engine.http.enable-http` 和
+`seatunnel.engine.http.enable-https` 均设为 `false`。如需使用这些接口，请通过 `NetworkPolicy`
+限制对 Master 和 Worker Pod 的访问，并用 Secret 保存 Basic Auth 凭据。
+
 ### 脏数据收集器配置与扩展 SPI
 
 以下变化针对 #10502 引入的开发版脏数据 API。
