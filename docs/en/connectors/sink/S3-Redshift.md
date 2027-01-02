@@ -311,7 +311,7 @@ source {
 }
 
 sink {
-  S3-Redshift {
+  S3Redshift {
     jdbc_url = "jdbc:redshift://your-cluster.region.redshift.amazonaws.com:5439/your_database"
     jdbc_user = "your_user"
     jdbc_password = "your_password"
