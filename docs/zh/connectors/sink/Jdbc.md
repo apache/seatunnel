@@ -779,6 +779,95 @@ jdbc {
 
 ```
 
+### 使用自定义 SQL 实现条件 Upsert（PostgreSQL）
+
+当任务可能重放旧数据，并且旧数据不能覆盖新数据时，可以使用该模式，例如从权威数据源重新发送数据的批量修复任务。PostgreSQL 通过 `ON CONFLICT ... DO UPDATE ... WHERE` 完成比较，`query` 允许你自行编写这条语句。下面的配置和结果已经在 PostgreSQL 14 中验证。
+
+1. 创建目标表，并写入两行已有数据：
+
+```sql
+CREATE TABLE public.orders (
+  id BIGINT PRIMARY KEY,
+  customer_name VARCHAR(100) NOT NULL,
+  amount DECIMAL(10, 2) NOT NULL,
+  update_time TIMESTAMP NOT NULL
+);
+
+INSERT INTO public.orders VALUES
+  (1, 'Alice', 120.50, '2026-01-10 10:00:00'),
+  (2, 'Bob',    80.00, '2026-01-10 10:00:00');
+```
+
+2. 运行下面的任务。SeaTunnel 按上游字段顺序绑定四个 `?` 参数：`id`、`customer_name`、`amount`、`update_time`。
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 3
+    schema = {
+      fields {
+        id = bigint
+        customer_name = string
+        amount = "decimal(10, 2)"
+        update_time = timestamp
+      }
+    }
+    rows = [
+      { kind = INSERT, fields = [1, "Alice", 150.00, "2026-01-11T09:00:00"] }
+      { kind = INSERT, fields = [2, "Bob", 10.00, "2026-01-09T08:00:00"] }
+      { kind = INSERT, fields = [3, "Carol", 42.00, "2026-01-11T09:00:00"] }
+    ]
+  }
+}
+
+sink {
+  Jdbc {
+    url = "jdbc:postgresql://localhost:5432/sales"
+    driver = "org.postgresql.Driver"
+    username = "postgres"
+    password = "change_me"
+    generate_sink_sql = false
+    query = """
+      INSERT INTO public.orders AS t (id, customer_name, amount, update_time)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET
+        customer_name = EXCLUDED.customer_name,
+        amount = EXCLUDED.amount,
+        update_time = EXCLUDED.update_time
+      WHERE EXCLUDED.update_time > t.update_time
+    """
+  }
+}
+```
+
+3. 检查目标表：
+
+```sql
+SELECT id, customer_name, amount, update_time
+FROM public.orders
+ORDER BY id;
+```
+
+预期结果：
+
+| id | customer_name | amount | update_time | 原因 |
+|----|---------------|-------:|-------------|------|
+| 1 | Alice | 150.00 | 2026-01-11 09:00:00 | 新数据的时间更新，因此更新已有行。 |
+| 2 | Bob | 80.00 | 2026-01-10 10:00:00 | 新数据（2026-01-09）的时间更早，因此保留已有行。 |
+| 3 | Carol | 42.00 | 2026-01-11 09:00:00 | 该主键还不存在，因此插入新行。 |
+
+说明：
+
+- 在 `WHERE` 子句中，`EXCLUDED` 表示新到达的数据，`t` 表示表中已有的数据。只有新数据的 `update_time` 严格大于已有值时才会更新，因此 `update_time` 相等的数据不会覆盖已有行。
+- 任务统计会把三行都计为已写入，包括被跳过的旧数据。SeaTunnel 已发送这一行，只是 PostgreSQL 忽略了它，这不是错误。
+- 如果已有行的 `update_time` 可能为 `NULL`，比较结果不为真，该行将永远不会被更新。请将该列声明为 `NOT NULL`，或使用 `COALESCE` 进行比较。
+- 自定义 `query` 对每一行执行同一条语句，并且忽略行类型。该模式适用于只有插入的输入。如果输入是包含删除的 CDC 数据流、需要写入多张目标表或存在表结构变更，请改用 `generate_sink_sql = true`。
+
 ### 自定义 SQL 的 Exactly-once
 
 通过设置 `is_exactly_once` 开启精确一次语义
