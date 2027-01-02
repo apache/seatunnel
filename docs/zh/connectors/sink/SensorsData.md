@@ -170,6 +170,75 @@ Sink 插件通用参数，详见 [Sink 通用选项](../common-options/sink-comm
 
 ## 示例
 
+### 开箱即用作业示例
+
+下面的作业配置完整、在本机即可直接运行：用 FakeSource 生成示例数据，并把 SensorsData 记录打印到本地日志（`consumer = "console"`），无需 SensorsData 服务端即可验证记录结构。如需真正发送到 SensorsData，将 `consumer` 改为 `"batch"` 并把 `server_url` 指向你的接收地址即可。
+
+1. 在 `${SEATUNNEL_HOME}/config/plugin_config` 中加入连接器并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-sensorsdata
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 将下面的作业保存为 `${SEATUNNEL_HOME}/config/fake-to-sensorsdata.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    tinyint.min = 20
+    tinyint.max = 60
+    schema = {
+      fields {
+        c_id = "string"
+        c_tinyint = "tinyint"
+        c_bigint = "bigint"
+      }
+    }
+  }
+}
+
+sink {
+  SensorsData {
+    consumer = "console"
+    server_url = "https://your-sensorsdata-host:8106/sa?project=your_project"
+
+    record_type = users
+    schema = users
+    distinct_id_column = c_id
+    identity_fields = [
+      { target = "$identity_login_id", source = c_id }
+      { target = "$identity_mobile", source = c_bigint }
+    ]
+    property_fields = [
+      { target = age, source = c_tinyint, type = INT }
+      { target = mobile, source = c_bigint, type = BIGINT }
+    ]
+  }
+}
+```
+
+3. 运行作业：
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/fake-to-sensorsdata.conf -m local
+```
+
+日志会按行打印 SensorsData 用户记录。把 `consumer` 改为 `"batch"` 并配置真实的 `server_url`，即可将记录投递到 SensorsData。
+
 ### 基本事件跟踪
 
 ```hocon

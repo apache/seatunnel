@@ -80,6 +80,68 @@ For IoTDB source-to-sink jobs using `TIMESTAMP`, configure the same `zone_id` on
 
 ## Examples
 
+### Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates sample rows with FakeSource and writes them to IoTDB. `batch_size` is set explicitly so rows are flushed by size instead of only at checkpoint time.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-iotdb
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-iotdb.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 16
+    bigint.template = [1664035200001]
+    schema = {
+      fields {
+        device_name = "string"
+        temperature = "float"
+        moisture = "int"
+        event_ts = "bigint"
+      }
+    }
+  }
+}
+
+sink {
+  IoTDB {
+    node_urls = ["localhost:6667"]
+    username = "root"
+    password = "root"
+    key_device = "device_name"
+    key_timestamp = "event_ts"
+    batch_size = 1024
+  }
+}
+```
+
+3. Run the job:
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/fake-to-iotdb.conf -m local
+```
+
+When the job finishes, the `Job Statistic Information` block in the log shows how many rows were written. Each row becomes one IoTDB time series entry under the device path taken from the `device_name` field.
+
+### Write IoTDB with FakeSource
 ```hocon
 env {
   parallelism = 2

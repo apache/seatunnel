@@ -170,6 +170,75 @@ Sink plugin common parameters, please refer to [Sink Common Options](../common-o
 
 ## Examples
 
+### Ready-To-Use Job Example
+
+The following job is complete and runs as-is on your machine: it generates sample rows with FakeSource and prints the SensorsData records to the local log (`consumer = "console"`), so you can verify the record shape without a SensorsData server. To send records to SensorsData instead, set `consumer = "batch"` and point `server_url` at your receiving address.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-sensorsdata
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-sensorsdata.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    tinyint.min = 20
+    tinyint.max = 60
+    schema = {
+      fields {
+        c_id = "string"
+        c_tinyint = "tinyint"
+        c_bigint = "bigint"
+      }
+    }
+  }
+}
+
+sink {
+  SensorsData {
+    consumer = "console"
+    server_url = "https://your-sensorsdata-host:8106/sa?project=your_project"
+
+    record_type = users
+    schema = users
+    distinct_id_column = c_id
+    identity_fields = [
+      { target = "$identity_login_id", source = c_id }
+      { target = "$identity_mobile", source = c_bigint }
+    ]
+    property_fields = [
+      { target = age, source = c_tinyint, type = INT }
+      { target = mobile, source = c_bigint, type = BIGINT }
+    ]
+  }
+}
+```
+
+3. Run the job:
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/fake-to-sensorsdata.conf -m local
+```
+
+The log prints one SensorsData user record per row. Switch `consumer` to `"batch"` with a real `server_url` to deliver the records to SensorsData.
+
 ### Basic Event Tracking
 
 ```hocon

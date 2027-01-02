@@ -143,6 +143,66 @@ for details on substituting secrets at runtime.
 
 ## Task Example
 
+### Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates sample rows with FakeSource and upserts them as Couchbase documents keyed by the `c_id` field. The connection settings below are for local development; see [Security](#security) before deploying.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-couchbase
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-couchbase.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        c_id = "string"
+        c_name = "string"
+        c_score = "int"
+      }
+    }
+  }
+}
+
+sink {
+  Couchbase {
+    connection.string = "couchbase://127.0.0.1"
+    username = "Administrator"
+    password = "password"
+    bucket = "my_bucket"
+    collection = "my_collection"
+    primary-key = ["c_id"]
+    upsert-enable = true
+  }
+}
+```
+
+3. Run the job:
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/fake-to-couchbase.conf -m local
+```
+
+When the job finishes, the `Job Statistic Information` block in the log shows how many documents were written. With `upsert-enable = true`, re-running the job replaces documents with the same key instead of failing.
+
 ### Simple example *(development only)*
 
 > ⚠️ The connection string and credentials below are for **local development only**.

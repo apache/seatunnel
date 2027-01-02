@@ -124,6 +124,61 @@ Source 插件常用参数，具体请参考 [Source 常用选项](../common-opti
 
 ## 示例
 
+### 开箱即用作业示例
+
+下面的作业配置完整、可直接运行：读取一张 HBase 表，并将每行数据打印到 SeaTunnel 日志。
+
+1. 在 `${SEATUNNEL_HOME}/config/plugin_config` 中加入连接器并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-hbase
+connector-console
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 将下面的作业保存为 `${SEATUNNEL_HOME}/config/hbase-to-console.conf`，并把 ZooKeeper 地址、表名和列族替换为你的实际值：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Hbase {
+    zookeeper_quorum = "localhost:2181"
+    table = "seatunnel_test"
+    caching = 1000
+    batch = 100
+    schema = {
+      columns = [
+        { name = rowkey, type = string },
+        { name = "info:name", type = string },
+        { name = "info:score", type = double }
+      ]
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/hbase-to-console.conf -m local
+```
+
+作业结束后，日志中的 `Job Statistic Information` 会显示读写的行数。
+
 ### 按行键和时间范围读取
 
 ```hocon

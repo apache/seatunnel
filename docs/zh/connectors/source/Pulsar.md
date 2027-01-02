@@ -175,6 +175,64 @@ Source 插件通用参数请参考 [Source Common Options](../common-options/sou
 
 ## 示例
 
+### 开箱即用作业示例
+
+下面的作业配置完整、可直接运行：从一个 Pulsar Topic 消费 JSON 消息，并将每行数据打印到 SeaTunnel 日志。
+
+1. 在 `${SEATUNNEL_HOME}/config/plugin_config` 中加入连接器并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-pulsar
+connector-console
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 将下面的作业保存为 `${SEATUNNEL_HOME}/config/pulsar-to-console.conf`，并把服务地址和 Topic 替换为你的实际值：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Pulsar {
+    topic = "persistent://public/default/my-topic"
+    subscription.name = "seatunnel"
+    client.service-url = "pulsar://localhost:6650"
+    admin.service-url = "http://localhost:8080"
+    cursor.startup.mode = "EARLIEST"
+    cursor.stop.mode = "LATEST"
+    format = json
+    schema = {
+      fields {
+        id = int
+        name = string
+        score = double
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/pulsar-to-console.conf -m local
+```
+
+作业结束后，日志中的 `Job Statistic Information` 会显示读取的消息数。
+
 ### 单 Topic 批式读取
 
 ```hocon

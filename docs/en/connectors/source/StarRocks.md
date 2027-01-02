@@ -174,6 +174,65 @@ be_host_port_mapping = [
 
 ## Example
 
+### Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it reads one StarRocks table and prints every row to the SeaTunnel log.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-starrocks
+connector-console
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/starrocks-to-console.conf`, replacing the address and credentials with your own values:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  StarRocks {
+    nodeUrls = ["localhost:8030"]
+    username = "root"
+    password = "your_password"
+    database = "test"
+    table = "my_table"
+    schema {
+      fields {
+        id = bigint
+        name = string
+        score = double
+        created_at = timestamp
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/starrocks-to-console.conf -m local
+```
+
+When the job finishes, the `Job Statistic Information` block in the log shows how many rows were read and written.
+
+### Single Table Read
+
 ```
 source {
   StarRocks {
