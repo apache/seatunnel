@@ -16,6 +16,10 @@ Finish batch jobs before upgrading. If an older checkpoint omitted active splits
 full read and reconcile the results with the sink. A full read alone cannot recover historical
 changes to rows that have since been updated or deleted. See [Tablestore recovery](../../connectors/source/Tablestore.md#recovery).
 
+### MongoDB and MongoDB-CDC decimal overflow
+
+Both sources previously emitted `NULL` when a rounded amount exceeded the declared decimal precision. They now report a conversion error. Before upgrading, check the largest absolute values after rounding and widen the source and target columns if needed. For example, `999.995` requires `DECIMAL(6,2)` at scale 2.
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.

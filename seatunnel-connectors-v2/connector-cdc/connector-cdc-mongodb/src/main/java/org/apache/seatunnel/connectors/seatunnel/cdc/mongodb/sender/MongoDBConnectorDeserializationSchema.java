@@ -513,7 +513,11 @@ public class MongoDBConnectorDeserializationSchema
     public static BigDecimal fromBigDecimal(BigDecimal bd, int precision, int scale) {
         bd = bd.setScale(scale, RoundingMode.HALF_UP);
         if (bd.precision() > precision) {
-            return null;
+            throw new MongodbConnectorException(
+                    UNSUPPORTED_DATA_TYPE,
+                    String.format(
+                            "Rounded value exceeds the precision of DECIMAL(%d,%d)",
+                            precision, scale));
         }
         return bd;
     }

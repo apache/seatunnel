@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.common.utils.FileUtils;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mongodb.exception.MongodbConnectorException;
@@ -49,6 +50,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 import org.bson.BsonDocument;
 import org.bson.BsonDouble;
 import org.bson.Document;
+import org.bson.types.Decimal128;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -182,6 +184,43 @@ public class MongodbCDCIT extends TestSuiteBase implements TestResource {
         mongodbContainer.executeCommandFileInSeparateDatabase(MONGODB_DATABASE);
         initConnection();
         log.info("Mongodb Container are started");
+    }
+
+    @Test
+    public void testDecimalOverflowAfterRounding() {
+        MongoCollection<Document> amounts =
+                client.getDatabase(MONGODB_DATABASE).getCollection("decimal_overflow");
+        amounts.insertOne(new Document("amount", Decimal128.parse("999.995")));
+        BsonDocument document = amounts.withDocumentClass(BsonDocument.class).find().first();
+        Assertions.assertNotNull(document);
+        CatalogTable table =
+                CatalogTable.of(
+                        TableIdentifier.of(
+                                "mongodb",
+                                MONGODB_DATABASE,
+                                amounts.getNamespace().getCollectionName()),
+                        TableSchema.builder()
+                                .column(
+                                        PhysicalColumn.of(
+                                                "amount",
+                                                new DecimalType(5, 2),
+                                                5L,
+                                                true,
+                                                null,
+                                                ""))
+                                .build(),
+                        Collections.emptyMap(),
+                        Collections.emptyList(),
+                        "");
+        List<CatalogTable> tables = Collections.singletonList(table);
+        MongoDBConnectorDeserializationSchema schema =
+                new MongoDBConnectorDeserializationSchema(tables);
+        MongoDBConnectorDeserializationSchema.DeserializationRuntimeConverter converter =
+                schema.createConverter(tables).get(table.getTablePath().toString());
+        MongodbConnectorException error =
+                Assertions.assertThrows(
+                        MongodbConnectorException.class, () -> converter.convert(document));
+        Assertions.assertTrue(error.getMessage().contains("DECIMAL(5,2)"));
     }
 
     @Test

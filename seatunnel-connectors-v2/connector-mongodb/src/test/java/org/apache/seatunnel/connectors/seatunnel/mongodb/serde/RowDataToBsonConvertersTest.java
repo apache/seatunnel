@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.mongodb.serde;
 
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -26,7 +27,27 @@ import org.bson.BsonDocument;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
+
 class RowDataToBsonConvertersTest {
+
+    @Test
+    void testDecimalOverflowKeepsSinkException() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"amount"},
+                        new SeaTunnelDataType<?>[] {new DecimalType(5, 2)});
+        RowDataToBsonConverters.RowDataToBsonConverter converter =
+                RowDataToBsonConverters.createConverter(rowType);
+        SeaTunnelRow overflow = new SeaTunnelRow(new Object[] {new BigDecimal("999.995")});
+
+        Assertions.assertThrows(NullPointerException.class, () -> converter.convert(overflow));
+        BsonDocument document =
+                converter.convert(new SeaTunnelRow(new Object[] {new BigDecimal("999.994")}));
+        Assertions.assertEquals(
+                new BigDecimal("999.99"),
+                document.getDecimal128("amount").decimal128Value().bigDecimalValue());
+    }
 
     @Test
     void testTinyIntPreservesSignInBsonInt32() {
