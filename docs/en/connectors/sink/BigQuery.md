@@ -107,6 +107,8 @@ With sink parallelism greater than one, each subtask can receive the same schema
 - `batch`: uses BigQuery buffered write streams and commits data during SeaTunnel checkpoint/commit. This is the mode covered by the exactly-once feature mark.
 - `streaming`: uses the default stream and writes CDC records with BigQuery change fields. This mode is suitable for CDC upsert/delete records, but it is not marked as exactly-once by this connector.
 
+In `batch` mode a writer sends each batch without waiting for the response to the previous one, and checks every response no later than the next checkpoint. A writer keeps at most 100 batches, and at most 100 MB, waiting for a response and pauses when that limit is reached, so allow for that much memory per table in each sink subtask.
+
 For CDC writes in `streaming` mode, prepare the target BigQuery table with a primary key before starting the SeaTunnel job. The connector maps SeaTunnel row kinds to BigQuery change records: `INSERT` and `UPDATE_AFTER` are written as `UPSERT`, while `DELETE` and `UPDATE_BEFORE` are written as `DELETE`.
 
 #### sequence_number_column

@@ -34,6 +34,18 @@ public interface BigQueryWriter {
 
     default void onAppendSuccess(int rowCount) {}
 
+    /**
+     * Moves the append position past rows that were sent but are not acknowledged yet, so that the
+     * next append can be sent before their response arrives. A caller uses either this method or
+     * {@link #onAppendSuccess(int)} for one append, never both.
+     */
+    default void onAppendSent(int rowCount) {}
+
+    /** Returns the stream offset of the next append, or -1 for a stream without offsets. */
+    default long getNextOffset() {
+        return -1L;
+    }
+
     /** Returns whether the underlying JSON stream writer can no longer accept appends. */
     default boolean isClosed() {
         return false;

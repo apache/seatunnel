@@ -55,6 +55,24 @@ public class BigqueryIT extends AbstractBigqueryIT {
     }
 
     @TestTemplate
+    public void testBigQuerySinkWithMoreAppendsThanTheInFlightLimit(TestContainer container)
+            throws IOException, InterruptedException {
+        // Batch mode sends appends without waiting for each response. One row per append makes
+        // 300 appends before the only checkpoint, more than the 100 the writer keeps in flight.
+        Container.ExecResult execResult =
+                container.executeJob("/fake_to_bigquery_many_appends_sink.conf");
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+        TableResult result =
+                bigquery.query(
+                        QueryJobConfiguration.of(
+                                String.format(
+                                        "SELECT COUNT(*) FROM `%s.%s.%s`",
+                                        PROJECT_NAME, DATASET_NAME, TABLE_NAME)));
+        Assertions.assertEquals(300L, result.iterateAll().iterator().next().get(0).getLongValue());
+    }
+
+    @TestTemplate
     public void testBigQueryStreamingSink(TestContainer container)
             throws IOException, InterruptedException {
         createStreamingTable();

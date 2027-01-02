@@ -36,6 +36,7 @@ import org.mockito.MockedStatic;
 
 import com.google.api.core.ApiFuture;
 import com.google.api.core.ApiFutures;
+import com.google.api.core.SettableApiFuture;
 import com.google.api.gax.grpc.GrpcStatusCode;
 import com.google.api.gax.rpc.AlreadyExistsException;
 import com.google.api.gax.rpc.ApiException;
@@ -52,6 +53,7 @@ import com.google.cloud.bigquery.storage.v1.StorageError;
 import com.google.cloud.bigquery.storage.v1.TableSchema;
 import com.google.cloud.bigquery.storage.v1.WriteStream;
 import com.google.protobuf.Any;
+import com.google.protobuf.Int64Value;
 import com.google.rpc.Code;
 import com.google.rpc.Status;
 import io.grpc.protobuf.StatusProto;
@@ -61,6 +63,9 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -91,10 +96,10 @@ class BigQuerySinkBatchWriterTest {
         sinkWriter.buffer.put("row-1");
         sinkWriter.buffer.put("row-2");
 
-        sinkWriter.flush();
+        sinkWriter.flushAndAwait();
 
         assertEquals(1, streamWriter.appendCount);
-        assertEquals(2, streamWriter.successfulRowCount);
+        assertEquals(2, streamWriter.sentRowCount);
         assertEquals(0, streamWriter.closeCount);
         assertEquals(0, sinkWriter.buffer.length());
         assertSame(streamWriter, sinkWriter.streamWriter);
@@ -114,17 +119,17 @@ class BigQuerySinkBatchWriterTest {
         sinkWriter.buffer.put("row-1");
         sinkWriter.buffer.put("row-2");
 
-        sinkWriter.flush();
+        sinkWriter.flushAndAwait();
 
         assertEquals(1, streamWriter.appendCount);
-        assertEquals(2, streamWriter.successfulRowCount);
+        assertEquals(2, streamWriter.sentRowCount);
         assertEquals(0, streamWriter.closeCount);
         assertEquals(0, sinkWriter.buffer.length());
         assertSame(streamWriter, sinkWriter.streamWriter);
     }
 
     @Test
-    void testOutOfRangeResponseFailsAndRetainsBuffer() {
+    void testOutOfRangeResponseFailsEveryLaterCheck() {
         TestingBigQueryWriter streamWriter =
                 new TestingBigQueryWriter(
                         ApiFutures.immediateFuture(errorResponse(Code.OUT_OF_RANGE)));
@@ -132,17 +137,19 @@ class BigQuerySinkBatchWriterTest {
         sinkWriter.buffer.put("row-1");
         sinkWriter.buffer.put("row-2");
 
-        assertThrows(BigQueryConnectorException.class, sinkWriter::flush);
+        // The append is sent without waiting, so its failure shows up at the next check and
+        // stays there: no later checkpoint may report an offset past the failed rows.
+        sinkWriter.flush();
+        assertThrows(BigQueryConnectorException.class, sinkWriter::flushAndAwait);
+        assertThrows(BigQueryConnectorException.class, sinkWriter::flushAndAwait);
 
         assertEquals(1, streamWriter.appendCount);
-        assertEquals(0, streamWriter.successfulRowCount);
         assertEquals(0, streamWriter.closeCount);
-        assertEquals(2, sinkWriter.buffer.length());
         assertSame(streamWriter, sinkWriter.streamWriter);
     }
 
     @Test
-    void testOutOfRangeExceptionFailsAndRetainsBuffer() {
+    void testOutOfRangeExceptionStopsLaterAppends() {
         StatusCode statusCode = statusCode(StatusCode.Code.OUT_OF_RANGE);
         TestingBigQueryWriter streamWriter =
                 new TestingBigQueryWriter(
@@ -153,11 +160,13 @@ class BigQuerySinkBatchWriterTest {
                                         false)));
         BigQuerySinkBatchWriter sinkWriter = createSinkWriter(streamWriter);
         sinkWriter.buffer.put("row");
+        sinkWriter.flush();
+        sinkWriter.buffer.put("next-row");
 
+        // The failure is found before the next append, which is therefore never sent.
         assertThrows(BigQueryConnectorException.class, sinkWriter::flush);
 
         assertEquals(1, streamWriter.appendCount);
-        assertEquals(0, streamWriter.successfulRowCount);
         assertEquals(0, streamWriter.closeCount);
         assertEquals(1, sinkWriter.buffer.length());
         assertSame(streamWriter, sinkWriter.streamWriter);
@@ -180,6 +189,71 @@ class BigQuerySinkBatchWriterTest {
         assertEquals(0, streamWriter.successfulRowCount);
         assertEquals(1, streamWriter.closeCount);
         assertEquals(2, sinkWriter.buffer.length());
+    }
+
+    @Test
+    void testAppendsAreSentWithoutWaitingForEarlierResponses() throws Exception {
+        JsonStreamWriter jsonStreamWriter = mock(JsonStreamWriter.class);
+        when(jsonStreamWriter.append(any(JSONArray.class), anyLong()))
+                .thenReturn(SettableApiFuture.create());
+        BigQuerySinkBatchWriter sinkWriter = createSinkWriter(batchWriter(jsonStreamWriter));
+
+        // No response arrives, yet every batch is sent, each at the offset after the previous one.
+        for (int batch = 0; batch < 3; batch++) {
+            sinkWriter.buffer.put("row-1");
+            sinkWriter.buffer.put("row-2");
+            sinkWriter.flush();
+        }
+
+        InOrder order = inOrder(jsonStreamWriter);
+        order.verify(jsonStreamWriter).append(any(JSONArray.class), eq(0L));
+        order.verify(jsonStreamWriter).append(any(JSONArray.class), eq(2L));
+        order.verify(jsonStreamWriter).append(any(JSONArray.class), eq(4L));
+        assertEquals(0, sinkWriter.buffer.length());
+    }
+
+    @Test
+    void testCheckpointWaitsForEveryResponse() throws Exception {
+        SettableApiFuture<AppendRowsResponse> first = SettableApiFuture.create();
+        SettableApiFuture<AppendRowsResponse> second = SettableApiFuture.create();
+        JsonStreamWriter jsonStreamWriter = mock(JsonStreamWriter.class);
+        when(jsonStreamWriter.append(any(JSONArray.class), anyLong())).thenReturn(first, second);
+        BigQuerySinkBatchWriter sinkWriter = createSinkWriter(batchWriter(jsonStreamWriter));
+        sinkWriter.buffer.put("row-1");
+        sinkWriter.buffer.put("row-2");
+        sinkWriter.flush();
+        sinkWriter.buffer.put("row-3");
+
+        CompletableFuture<Optional<BigQueryCommitInfo>> commit =
+                CompletableFuture.supplyAsync(sinkWriter::prepareCommit);
+
+        // The commit offset covers both appends, so it is not reported while one is in flight.
+        first.set(appendedAt(0L));
+        assertThrows(TimeoutException.class, () -> commit.get(300, TimeUnit.MILLISECONDS));
+        second.set(appendedAt(2L));
+        assertEquals(
+                Optional.of(new BigQueryCommitInfo(NEW_STREAM, 2L)),
+                commit.get(10, TimeUnit.SECONDS));
+        assertEquals(3L, sinkWriter.snapshotState(1L).get(0).getNextOffset());
+    }
+
+    @Test
+    void testFailedAppendBlocksCheckpoint() throws Exception {
+        JsonStreamWriter jsonStreamWriter = mock(JsonStreamWriter.class);
+        when(jsonStreamWriter.append(any(JSONArray.class), anyLong()))
+                .thenReturn(
+                        ApiFutures.immediateFailedFuture(
+                                new OutOfRangeException(
+                                        new IOException("offset is beyond the stream end"),
+                                        statusCode(StatusCode.Code.OUT_OF_RANGE),
+                                        false)));
+        BigQuerySinkBatchWriter sinkWriter = createSinkWriter(batchWriter(jsonStreamWriter));
+        sinkWriter.buffer.put("row");
+        sinkWriter.flush();
+
+        // The offset already moved past the failed row, so neither call may hand it out.
+        assertThrows(BigQueryConnectorException.class, sinkWriter::prepareCommit);
+        assertThrows(BigQueryConnectorException.class, () -> sinkWriter.snapshotState(1L));
     }
 
     @Test
@@ -452,6 +526,18 @@ class BigQuerySinkBatchWriterTest {
                 ReadonlyConfig.fromMap(Collections.emptyMap()), streamWriter, null);
     }
 
+    private static BigQueryBatchWriter batchWriter(JsonStreamWriter jsonStreamWriter) {
+        return new BigQueryBatchWriter(jsonStreamWriter, NEW_STREAM, "test-table", 0L);
+    }
+
+    private static AppendRowsResponse appendedAt(long offset) {
+        return AppendRowsResponse.newBuilder()
+                .setAppendResult(
+                        AppendRowsResponse.AppendResult.newBuilder()
+                                .setOffset(Int64Value.of(offset)))
+                .build();
+    }
+
     private static AppendRowsResponse errorResponse(Code code) {
         return AppendRowsResponse.newBuilder()
                 .setError(
@@ -480,6 +566,7 @@ class BigQuerySinkBatchWriterTest {
         private final ApiFuture<AppendRowsResponse> result;
         private int appendCount;
         private int successfulRowCount;
+        private int sentRowCount;
         private int closeCount;
 
         private TestingBigQueryWriter(ApiFuture<AppendRowsResponse> result) {
@@ -495,6 +582,11 @@ class BigQuerySinkBatchWriterTest {
         @Override
         public void onAppendSuccess(int rowCount) {
             successfulRowCount += rowCount;
+        }
+
+        @Override
+        public void onAppendSent(int rowCount) {
+            sentRowCount += rowCount;
         }
 
         @Override
