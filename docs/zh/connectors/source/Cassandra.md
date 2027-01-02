@@ -60,6 +60,8 @@ Cassandra source 支持两种读取方式：
 | set               | ARRAY              |
 | map               | MAP                |
 
+Source 只读取 `blob` 列值本身的字节。空 `blob` 对应空数组，CQL `NULL` 对应 `null`。
+
 ## 连接预检查
 
 `--dry-run connect` 连接 Cassandra，并预编译每条配置的 SELECT 以获取投影后的 schema，不执行数据查询。单表和 `tables_configs` 使用与正常执行相同的列类型转换和表标识，不创建数据读取器。
