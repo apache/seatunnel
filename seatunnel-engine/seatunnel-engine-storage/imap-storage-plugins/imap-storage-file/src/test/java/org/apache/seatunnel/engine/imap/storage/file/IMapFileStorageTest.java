@@ -21,7 +21,11 @@
 package org.apache.seatunnel.engine.imap.storage.file;
 
 import org.apache.seatunnel.engine.imap.storage.api.ExpirableValue;
+import org.apache.seatunnel.engine.imap.storage.file.bean.IMapFileData;
 import org.apache.seatunnel.engine.imap.storage.file.common.FileConstants;
+import org.apache.seatunnel.engine.imap.storage.file.wal.reader.DefaultReader;
+import org.apache.seatunnel.engine.serializer.api.Serializer;
+import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileSystem;
@@ -29,6 +33,7 @@ import org.apache.hadoop.fs.Path;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 
@@ -36,8 +41,10 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -108,6 +115,66 @@ public class IMapFileStorageTest {
         Assertions.assertNull(loadAllDatas.get(key1Index));
 
         STORAGE.deleteAll(keys);
+    }
+
+    /**
+     * Consecutive writes of one key are usually stamped with the same millisecond, so their
+     * timestamps cannot tell which of them is the latest. Verifies that the one made last is
+     * loaded.
+     */
+    @Test
+    void testLoadsLastWriteOfOneKeyWithinTheSameMillisecond() throws IOException {
+        int keyCount = 100;
+        List<Object> keys = new ArrayList<>();
+        for (int i = 0; i < keyCount; i++) {
+            // "value-a" sorts before "value-b" and a delete before a value, which is how a
+            // timestamp collision is resolved when the write order is not known.
+            Assertions.assertTrue(STORAGE.store("overwritten" + i, "value-a"));
+            Assertions.assertTrue(STORAGE.store("overwritten" + i, "value-b"));
+            Assertions.assertTrue(STORAGE.delete("recreated" + i));
+            Assertions.assertTrue(STORAGE.store("recreated" + i, "value"));
+            Assertions.assertTrue(STORAGE.store("removed" + i, "value"));
+            Assertions.assertTrue(STORAGE.delete("removed" + i));
+            keys.addAll(Arrays.asList("overwritten" + i, "recreated" + i, "removed" + i));
+        }
+
+        Map<Object, Object> loaded = STORAGE.loadAll();
+        for (int i = 0; i < keyCount; i++) {
+            Assertions.assertEquals("value-b", loaded.get("overwritten" + i));
+            Assertions.assertEquals("value", loaded.get("recreated" + i));
+            Assertions.assertFalse(loaded.containsKey("removed" + i));
+        }
+        int collidedKeyCount = countKeysWrittenTwiceWithOneTimestamp(new HashSet<>(keys));
+
+        STORAGE.deleteAll(keys);
+        // The storage reads the clock itself, so the test cannot make two writes share a timestamp.
+        Assumptions.assumeTrue(
+                collidedKeyCount > 0,
+                "No key was written twice within one millisecond, so this run did not cover it");
+    }
+
+    /** Counts the keys of which the storage has stamped two writes with the same timestamp. */
+    private static int countKeysWrittenTwiceWithOneTimestamp(Set<Object> keys) throws IOException {
+        Serializer serializer = new ProtoStuffSerializer();
+        DefaultReader reader = new DefaultReader();
+        reader.initialize(FileSystem.get(CONF), serializer);
+        Path region =
+                new Path(
+                        STORAGE.namespace + "/" + STORAGE.clusterName + "/" + STORAGE.businessName,
+                        STORAGE.region);
+
+        Map<Object, Set<Long>> timestamps = new HashMap<>();
+        Set<Object> collidedKeys = new HashSet<>();
+        for (IMapFileData written : reader.readAllData(region)) {
+            Object key = serializer.deserialize(written.getKey(), String.class);
+            if (keys.contains(key)
+                    && !timestamps
+                            .computeIfAbsent(key, ignored -> new HashSet<>())
+                            .add(written.getTimestamp())) {
+                collidedKeys.add(key);
+            }
+        }
+        return collidedKeys.size();
     }
 
     @Test
