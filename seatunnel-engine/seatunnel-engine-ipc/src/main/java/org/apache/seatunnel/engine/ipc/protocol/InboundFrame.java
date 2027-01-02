@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.ipc.protocol;
 
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
+import org.apache.seatunnel.engine.ipc.flow.IpcInboundReservation;
 
 import java.io.InputStream;
 import java.util.Optional;
@@ -38,7 +39,7 @@ public final class InboundFrame {
     public final InputStream payload;
 
     private final IpcPayload buffer;
-    private IpcBudget.Reservation reservation;
+    private final IpcInboundReservation reservation;
 
     /**
      * Pairs the parsed header with its bounded payload.
@@ -54,7 +55,7 @@ public final class InboundFrame {
             IpcFrameHeader header,
             InputStream payload,
             IpcPayload buffer,
-            IpcBudget.Reservation reservation) {
+            IpcInboundReservation reservation) {
         this.header = header;
         this.payload = payload;
         this.buffer = buffer;
@@ -68,14 +69,14 @@ public final class InboundFrame {
 
     /**
      * Build a frame from decoder-owned segments and an optional charge acquired before reading. The
-     * decoder releases any unclaimed charge in a finally block after dispatch.
+     * decoder closes the read scope after dispatch, releasing any unclaimed charge.
      *
      * @param header validated wire metadata
      * @param buffer complete payload, with no unused page capacity
      * @param reservation inbound slot and bytes, or null for an unbudgeted frame
      */
     public static InboundFrame buffered(
-            IpcFrameHeader header, IpcPayload buffer, IpcBudget.Reservation reservation) {
+            IpcFrameHeader header, IpcPayload buffer, IpcInboundReservation reservation) {
         if (header.length != buffer.length()) {
             throw new IllegalArgumentException("IPC payload length does not match its header");
         }
@@ -95,7 +96,9 @@ public final class InboundFrame {
      * Move the complete immutable payload and its reservation to one asynchronous consumer. Call
      * once from the consuming handler, before returning, and stop forwarding this frame. A
      * successful handoff outlives channel close. The consumer must close the handle after use,
-     * including when queued work is discarded. If submission fails, the caller still owns it.
+     * including when queued work is discarded. If submission fails, the caller still owns it. Use
+     * an executor that reports rejection or explicitly closes discarded work. A silent discard
+     * would leave the slot and bytes reserved indefinitely.
      *
      * <pre>{@code
      * InboundFrame.OwnedPayload owned = frame.takeOwnership();
@@ -115,21 +118,11 @@ public final class InboundFrame {
      * @throws IllegalStateException if no inbound pool was selected, dispatch ended or the charge
      *     was already transferred
      */
-    public synchronized OwnedPayload takeOwnership() {
+    public OwnedPayload takeOwnership() {
         if (reservation == null) {
             throw new IllegalStateException("No active IPC inbound reservation");
         }
-        OwnedPayload owned = new OwnedPayload(buffer, reservation);
-        reservation = null;
-        return owned;
-    }
-
-    /** Decoder cleanup after dispatch. A transferred reservation belongs only to its new owner. */
-    public synchronized void releaseUnclaimed() {
-        if (reservation != null) {
-            reservation.close();
-            reservation = null;
-        }
+        return new OwnedPayload(buffer, reservation.transfer());
     }
 
     /** Single-consumer handle. Closing it does not close the channel or acknowledge the peer. */

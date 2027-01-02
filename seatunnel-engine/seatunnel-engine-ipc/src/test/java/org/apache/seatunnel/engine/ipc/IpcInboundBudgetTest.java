@@ -212,6 +212,27 @@ class IpcInboundBudgetTest {
     }
 
     @Test
+    void callbackFailureAfterHandoffLeavesTheChargeWithTheConsumer() throws Exception {
+        IpcBudget pool = new IpcBudget(1, 1);
+        IOException failure = new IOException("failed after handoff");
+        AtomicReference<InboundFrame.OwnedPayload> queued = new AtomicReference<>();
+        Throwable cause =
+                read(
+                        wire(1, new byte[] {7}),
+                        type -> pool,
+                        (ctx, frame) -> {
+                            queued.set(frame.takeOwnership());
+                            throw failure;
+                        });
+        try (InboundFrame.OwnedPayload owned = queued.get()) {
+            assertSame(failure, cause);
+            assertEquals(7, owned.payload().segment(0).get());
+            assertBudgetRejected(Reason.SLOTS_EXHAUSTED, pool::acquire);
+        }
+        assertRestored(pool, 1);
+    }
+
+    @Test
     void transferredPayloadKeepsTheWholeChargeAcrossDisconnect() throws Exception {
         IpcBudget pool = new IpcBudget(2, SEGMENT + 1);
         AtomicReference<InboundFrame.OwnedPayload> queued = new AtomicReference<>();

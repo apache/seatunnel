@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.ipc.codec;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
+import org.apache.seatunnel.engine.ipc.flow.IpcInboundReservation;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
@@ -91,24 +92,14 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
             IpcChannelHandlerContext ctx, DataInputStream input, IpcFrameHeader header)
             throws Exception {
         IpcBudget pool = inboundBudget.apply(header.type).orElse(null);
-        IpcBudget.Reservation reservation = pool == null ? null : pool.acquire(header.length);
-        InboundFrame frame = null;
-        try {
+        try (IpcInboundReservation reservation =
+                IpcInboundReservation.acquire(pool, header.length)) {
             IpcPayload payload =
                     header.length <= profile.segmentBytes
                             ? IpcPayload.takeOwnership(readSegment(input, header.length))
                             : readSegments(ctx, input, header.length);
             if (payload != null) {
-                frame = InboundFrame.buffered(header, payload, reservation);
-                ctx.fireChannelRead(frame);
-            }
-        } finally {
-            if (reservation != null) {
-                if (frame == null) {
-                    reservation.close();
-                } else {
-                    frame.releaseUnclaimed();
-                }
+                ctx.fireChannelRead(InboundFrame.buffered(header, payload, reservation));
             }
         }
     }
