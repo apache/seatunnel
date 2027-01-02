@@ -20,6 +20,7 @@ package org.apache.seatunnel.transform.exception;
 import org.apache.seatunnel.common.exception.CommonError;
 import org.apache.seatunnel.common.exception.CommonErrorCode;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
+import org.apache.seatunnel.common.utils.SqlFunctionSecretMasker;
 
 import org.apache.commons.collections4.map.SingletonMap;
 
@@ -78,13 +79,13 @@ public class TransformCommonError {
 
     public static TransformException sqlExpressionError(String expression, Throwable cause) {
         Map<String, String> params = new HashMap<>();
-        params.put("expression", expression);
+        params.put("expression", SqlFunctionSecretMasker.mask(expression));
         return new TransformException(EXPRESSION_EXECUTE_ERROR, params, cause);
     }
 
     public static TransformException sqlWhereStatementError(String wherebody, Throwable cause) {
         Map<String, String> params = new HashMap<>();
-        params.put("wherebody", wherebody);
+        params.put("wherebody", SqlFunctionSecretMasker.mask(wherebody));
         return new TransformException(WHERE_STATEMENT_ERROR, params, cause);
     }
 
@@ -130,7 +131,7 @@ public class TransformCommonError {
     private static Map<String, String> sqlSchemaChangeParams(
             String query, String table, String statement, String reason) {
         Map<String, String> params = new HashMap<>();
-        params.put("query", String.valueOf(query));
+        params.put("query", SqlFunctionSecretMasker.mask(String.valueOf(query)));
         params.put("table", String.valueOf(table));
         params.put("statement", String.valueOf(statement));
         params.put("reason", String.valueOf(reason));

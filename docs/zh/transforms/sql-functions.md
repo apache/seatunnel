@@ -1212,6 +1212,50 @@ AES_DECRYPT(AES_ENCRYPT(name, 'mySecretPass'), 'mySecretPass')
 
 AES_DECRYPT(cipher, 'mySecretPass', '1234567890123456')
 
+### SM4_ENCRYPT
+
+```SM4_ENCRYPT(value, key[, iv]) -> BINARY```
+
+使用 SM4/CBC/PKCS5Padding 加密 `value`，返回原始密文字节（BINARY）。如果 `value` 为 **NULL**，返回 **NULL**。Zeta 与 Calcite SQL transform 均支持。
+
+返回值为原始字节，与 `AES_ENCRYPT`/`AES_DECRYPT` 的 Base64 字符串封装刻意不同：输出可与任何符合规范的第三方 SM4/CBC 实现逐字节互通。如需展示或存储，可对结果使用 `TO_BASE64`，但在调用 `SM4_DECRYPT` 前必须先解码回原始字节。
+
+- `value`：待加密的明文。任何非空标量值都会被转换为字符串；数组与 Map 输入会被拒绝。
+- `key`：密钥。如果以 `base64:` 开头，则剩余部分按 Base64 解码为原始 SM4 密钥，长度必须恰好为 16 字节（SM4 仅支持 128 位，没有 192/256 变体）。其他值按口令处理：对其 UTF-8 字节做一次 SHA-256，取前 16 字节作为密钥，因此支持任意长度的口令。口令模式是无盐的快速 KDF，安全性较低；生产环境请使用随机的 `base64:` 密钥并作为机密保管。`base64:` 密钥与口令不可互换。
+- `iv`：可选的初始化向量。提供时，其 UTF-8 字节作为 IV 使用，必须恰好为 16 字节；返回值仅包含加密后的字节，调用方需自行保存 IV。省略时，每次调用生成 16 字节随机 IV 并拼接到密文头部，`SM4_DECRYPT` 无需显式 IV 即可恢复。显式传入 `NULL` 的 IV 会被拒绝（请改为省略该参数）。
+
+示例:
+
+SM4_ENCRYPT(name, 'mySecretPass')
+
+SM4_ENCRYPT(name, 'mySecretPass', '1234567890123456')
+
+SM4_ENCRYPT(name, 'base64:MTIzNDU2Nzg5MDEyMzQ1Ng==')
+
+SELECT SM4_DECRYPT(SM4_ENCRYPT(name, 'mySecretPass'), 'mySecretPass') AS name_dec FROM dual
+
+注意:
+- CBC 是无认证模式：密钥错误或密文损坏时，约 1/256 的概率会解出垃圾串而非报错，切勿依赖解密报错来判断密钥是否正确。
+- 省略 `iv` 时密文是非确定性的（每次调用都会生成新的随机 IV）。如需确定性密文，请显式提供 `iv`。
+
+### SM4_DECRYPT
+
+```SM4_DECRYPT(ciphertext, key[, iv]) -> STRING```
+
+解密原始 SM4/CBC/PKCS5Padding 密文字节（BINARY），返回 UTF-8 明文。如果 `ciphertext` 为 **NULL**，返回 **NULL**。Zeta 与 Calcite SQL transform 均支持。
+
+- `ciphertext`：由 `SM4_ENCRYPT` 生成的原始密文字节。不接受 Base64 字符串：`TO_BASE64` 仅用于展示，调用 `SM4_DECRYPT` 前须先解码回原始字节。
+- `key`：密钥，约定与 `SM4_ENCRYPT` 相同，必须与加密时使用的密钥一致。
+- `iv`：可选的初始化向量。省略时，取密文前 16 字节作为 IV（即 `SM4_ENCRYPT` 未提供 IV 时生成的格式）。提供时，其 UTF-8 字节作为 IV（必须为 16 字节），整个负载视为密文。显式传入 `NULL` 的 IV 会被拒绝。
+
+示例:
+
+SM4_DECRYPT(cipher, 'mySecretPass')
+
+SM4_DECRYPT(SM4_ENCRYPT(name, 'mySecretPass'), 'mySecretPass')
+
+SM4_DECRYPT(cipher, 'mySecretPass', '1234567890123456')
+
 ## JSON 函数
 
 ### GET_JSON_OBJECT

@@ -547,3 +547,9 @@ applies to its copy in this module.
 Sentry source HTTP transport:
      (Apache-2.0) httpclient (org.apache.httpcomponents:httpclient:4.5.13 - https://github.com/apache/httpcomponents-client)
      (Apache-2.0) httpcore (org.apache.httpcomponents:httpcore:4.4.16 - https://hc.apache.org/)
+
+The seatunnel-transforms-v2 module bundles the following dependency in its
+shaded JAR, relocated under org.apache.seatunnel.shade.transform:
+
+     (MIT License) Bouncy Castle Provider (JDK18ON Distribution) (org.bouncycastle:bcprov-jdk18on:1.87 - https://www.bouncycastle.org/java.html)
+     See licenses/LICENSE-bcprov-jdk18on.txt.
