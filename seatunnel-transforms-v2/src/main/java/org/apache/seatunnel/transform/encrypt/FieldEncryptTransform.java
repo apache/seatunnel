@@ -22,6 +22,9 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
+import org.apache.seatunnel.api.table.schema.event.AlterTableEvent;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.CommonError;
@@ -52,6 +55,7 @@ public class FieldEncryptTransform extends AbstractCatalogSupportMapTransform {
 
     private transient volatile Encryptor encryptor;
     private int[] encryptFieldIndexes;
+    private transient CatalogTable stagedInputCatalogTable;
 
     public FieldEncryptTransform(
             @NonNull ReadonlyConfig config, @NonNull CatalogTable catalogTable) {
@@ -114,7 +118,35 @@ public class FieldEncryptTransform extends AbstractCatalogSupportMapTransform {
 
     @Override
     protected TableSchema transformTableSchema() {
+        // Rebuild the cached indexes against the current schema, otherwise a column reorder
+        // would leave them pointing at the old positions and encrypt the wrong fields.
+        initializeFieldIndexes();
         return inputCatalogTable.getTableSchema();
+    }
+
+    @Override
+    public void setInputCatalogTable(@NonNull CatalogTable inputCatalogTable) {
+        // The engine and ChainedMapTransform hand in the upstream produced table before
+        // dispatching the same schema event. Stage it so mapSchemaChangeEvent adopts that
+        // authoritative schema instead of applying the original DDL on top of it, which can
+        // shift cached indexes and leave the configured secret field in clear text.
+        this.stagedInputCatalogTable = inputCatalogTable;
+        super.setInputCatalogTable(inputCatalogTable);
+    }
+
+    @Override
+    public SchemaChangeEvent mapSchemaChangeEvent(SchemaChangeEvent event) {
+        CatalogTable handed = stagedInputCatalogTable;
+        stagedInputCatalogTable = null;
+        if (event instanceof AlterTableEvent) {
+            if (handed == null) {
+                super.mapSchemaChangeEvent(event);
+            }
+            if (event instanceof RestoreTableSchemaEvent) {
+                event.setChangeAfter(getProducedCatalogTable());
+            }
+        }
+        return event;
     }
 
     @Override
