@@ -192,6 +192,20 @@ public abstract class AbstractMysqlCDCITBase extends TestSuiteBase implements Te
                                     query(getSourceQuerySQL(MYSQL_DATABASE, SOURCE_TABLE_1)),
                                     query(getSinkQuerySQL(MYSQL_DATABASE, SINK_TABLE)));
                         });
+
+        // Submit one update after the previous changes have reached the sink.
+        executeSql(
+                "UPDATE "
+                        + MYSQL_DATABASE
+                        + "."
+                        + SOURCE_TABLE_1
+                        + " SET f_bigint = 42 WHERE id = 5");
+        await().atMost(60000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertIterableEquals(
+                                        query(getSourceQuerySQL(MYSQL_DATABASE, SOURCE_TABLE_1)),
+                                        query(getSinkQuerySQL(MYSQL_DATABASE, SINK_TABLE))));
     }
 
     @TestTemplate

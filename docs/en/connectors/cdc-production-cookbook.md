@@ -371,6 +371,11 @@ coordinated schema migration plan. For complex DDL changes, use the following pr
 
 ## 6. Observing CDC Delay
 
+For CDC connectors that use the shared Debezium change-event queue, a source event wakes a reader
+waiting on an empty queue. The configured poll interval still bounds the wait when there are no
+events. To measure end-to-end latency, measure from source commit to target visibility, which also
+includes engine scheduling and the sink's flush or checkpoint policy.
+
 ### Query running job metrics via REST API
 
 ```bash

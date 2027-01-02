@@ -26,13 +26,9 @@ import io.debezium.annotation.SingleThreadAccess;
 import io.debezium.annotation.ThreadSafe;
 import io.debezium.config.ConfigurationDefaults;
 import io.debezium.time.Temporals;
-import io.debezium.util.Clock;
 import io.debezium.util.LoggingContext;
 import io.debezium.util.LoggingContext.PreviousContext;
-import io.debezium.util.Metronome;
 import io.debezium.util.ObjectSizeCalculator;
-import io.debezium.util.Threads;
-import io.debezium.util.Threads.Timer;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -41,6 +37,7 @@ import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -77,7 +74,7 @@ public class ChangeEventQueue<T> implements ChangeEventQueueMetrics {
     private final int maxQueueSize;
     private final long maxQueueSizeInBytes;
     private final BlockingQueue<T> queue;
-    private final Metronome metronome;
+    private final long pollTimeoutNanos;
     private final Supplier<PreviousContext> loggingContextSupplier;
     private final AtomicLong currentQueueSizeInBytes = new AtomicLong(0);
     private final Map<T, Long> objectMap = new ConcurrentHashMap<>();
@@ -109,7 +106,9 @@ public class ChangeEventQueue<T> implements ChangeEventQueueMetrics {
         this.maxBatchSize = maxBatchSize;
         this.maxQueueSize = maxQueueSize;
         this.queue = new LinkedBlockingDeque<>(maxQueueSize);
-        this.metronome = Metronome.sleeper(pollInterval, Clock.SYSTEM);
+        this.pollTimeoutNanos =
+                Temporals.min(pollInterval, ConfigurationDefaults.RETURN_CONTROL_INTERVAL)
+                        .toNanos();
         this.loggingContextSupplier = loggingContextSupplier;
         this.maxQueueSizeInBytes = maxQueueSizeInBytes;
         this.buffering = buffering;
@@ -250,18 +249,19 @@ public class ChangeEventQueue<T> implements ChangeEventQueueMetrics {
         try {
             LOGGER.debug("polling records...");
             List<T> records = new ArrayList<>();
-            final Timer timeout =
-                    Threads.timer(
-                            Clock.SYSTEM,
-                            Temporals.min(
-                                    pollInterval, ConfigurationDefaults.RETURN_CONTROL_INTERVAL));
-            while (!timeout.expired() && queue.drainTo(records, maxBatchSize) == 0) {
+            if (pollTimeoutNanos <= 0 || maxBatchSize <= 0) {
+                return records;
+            }
+            if (queue.drainTo(records, maxBatchSize) == 0) {
                 throwProducerExceptionIfPresent();
-
-                LOGGER.debug("no records available yet, sleeping a bit...");
-                // no records yet, so wait a bit
-                metronome.pause();
-                LOGGER.debug("checking for more records...");
+                // Wait on the queue so the producer can wake an idle consumer immediately.
+                T first = queue.poll(pollTimeoutNanos, TimeUnit.NANOSECONDS);
+                if (first == null) {
+                    throwProducerExceptionIfPresent();
+                } else {
+                    records.add(first);
+                    queue.drainTo(records, maxBatchSize - 1);
+                }
             }
             if (maxQueueSizeInBytes > 0 && records.size() > 0) {
                 records.parallelStream()
