@@ -20,6 +20,7 @@
 
 package org.apache.seatunnel.engine.imap.storage.file.disruptor;
 
+import org.apache.seatunnel.engine.imap.storage.api.exception.IMapStorageException;
 import org.apache.seatunnel.engine.imap.storage.file.bean.IMapFileData;
 import org.apache.seatunnel.engine.imap.storage.file.config.FileConfiguration;
 import org.apache.seatunnel.engine.imap.storage.file.future.RequestFuture;
@@ -45,6 +46,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.condition.OS.LINUX;
 import static org.junit.jupiter.api.condition.OS.MAC;
@@ -159,8 +161,90 @@ public class WALDisruptorTest {
         }
     }
 
+    @Test
+    void testRuntimeExceptionDoesNotKillWorkerThread() throws Exception {
+        AtomicInteger attempts = new AtomicInteger(0);
+        WALWorkHandler handler =
+                new WALWorkHandler(
+                        new WALWorkHandler.DataWriter() {
+                            @Override
+                            public void write(IMapFileData data) {
+                                if (attempts.incrementAndGet() == 1) {
+                                    throw new IMapStorageException(
+                                            new RuntimeException("Simulated OSS Connection reset"));
+                                }
+                            }
+
+                            @Override
+                            public void close() {}
+                        });
+
+        try (WALDisruptor disruptor = new WALDisruptor(handler)) {
+            long req1 = RequestFutureCache.getRequestId();
+            RequestFuture f1 = new RequestFuture();
+            RequestFutureCache.put(req1, f1);
+            try {
+                Assertions.assertTrue(disruptor.tryAppendPublish(null, req1));
+                Assertions.assertEquals(Boolean.FALSE, f1.get(5, TimeUnit.SECONDS));
+            } finally {
+                RequestFutureCache.remove(req1);
+            }
+
+            long req2 = RequestFutureCache.getRequestId();
+            RequestFuture f2 = new RequestFuture();
+            RequestFutureCache.put(req2, f2);
+            try {
+                Assertions.assertTrue(disruptor.tryAppendPublish(null, req2));
+                Assertions.assertEquals(Boolean.TRUE, f2.get(5, TimeUnit.SECONDS));
+            } finally {
+                RequestFutureCache.remove(req2);
+            }
+        }
+    }
+
+    @Test
+    void testUncaughtHandlerExceptionUnblocksFutureAndKeepsWorkerAlive() throws Exception {
+        AtomicInteger attempts = new AtomicInteger(0);
+        try (WALDisruptor disruptor =
+                new WALDisruptor(
+                        event -> {
+                            if (event.getType() != WALEventType.APPEND) {
+                                return;
+                            }
+                            if (attempts.incrementAndGet() == 1) {
+                                throw new IllegalStateException("Simulated uncaught runtime error");
+                            }
+                            RequestFuture future = RequestFutureCache.get(event.getRequestId());
+                            if (future != null) {
+                                future.done(true);
+                            }
+                        })) {
+            long req1 = RequestFutureCache.getRequestId();
+            RequestFuture f1 = new RequestFuture();
+            RequestFutureCache.put(req1, f1);
+            try {
+                Assertions.assertTrue(disruptor.tryAppendPublish(null, req1));
+                Assertions.assertEquals(Boolean.FALSE, f1.get(5, TimeUnit.SECONDS));
+            } finally {
+                RequestFutureCache.remove(req1);
+            }
+
+            long req2 = RequestFutureCache.getRequestId();
+            RequestFuture f2 = new RequestFuture();
+            RequestFutureCache.put(req2, f2);
+            try {
+                Assertions.assertTrue(disruptor.tryAppendPublish(null, req2));
+                Assertions.assertEquals(Boolean.TRUE, f2.get(5, TimeUnit.SECONDS));
+            } finally {
+                RequestFutureCache.remove(req2);
+            }
+        }
+    }
+
     @AfterAll
     public static void afterAll() throws IOException {
-        Assertions.assertTrue(FS.delete(new Path(FILEPATH), true));
+        if (FS != null) {
+            FS.delete(new Path(FILEPATH), true);
+        }
     }
 }

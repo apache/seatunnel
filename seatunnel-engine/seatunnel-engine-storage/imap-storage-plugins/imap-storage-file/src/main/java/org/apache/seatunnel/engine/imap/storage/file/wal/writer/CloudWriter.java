@@ -81,6 +81,9 @@ public abstract class CloudWriter implements IFileWriter<IMapFileData> {
     }
 
     private void write(byte[] bytes) {
+        int readerIndexBefore = bf.readerIndex();
+        int writerIndexBefore = bf.writerIndex();
+        int writtenLength;
         try (FSDataOutputStream out = fs.create(path, true)) {
             // Write to bytebuffer
             byte[] data = WALDataUtils.wrapperBytes(bytes);
@@ -89,16 +92,20 @@ public abstract class CloudWriter implements IFileWriter<IMapFileData> {
             // Read all bytes
             byte[] allBytes = new byte[bf.readableBytes()];
             bf.readBytes(allBytes);
+            writtenLength = allBytes.length;
 
             // write filesystem
             out.write(allBytes);
-
-            // check and reset
-            checkAndSetNextScheduleRotation(allBytes.length);
-
         } catch (Exception ex) {
+            // Roll back buffer indices so a failed flush neither drops prior buffered records nor
+            // leaves the failed record behind in the buffer.
+            bf.readerIndex(readerIndexBefore);
+            bf.writerIndex(writerIndexBefore);
             throw new IMapStorageException(ex);
         }
+
+        // Rotate or reset reader index only after the stream has been flushed and closed.
+        checkAndSetNextScheduleRotation(writtenLength);
     }
 
     private void checkAndSetNextScheduleRotation(long allBytes) {
