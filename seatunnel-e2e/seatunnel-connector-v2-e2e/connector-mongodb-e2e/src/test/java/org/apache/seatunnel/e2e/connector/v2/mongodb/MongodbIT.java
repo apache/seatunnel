@@ -29,6 +29,7 @@ import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -54,6 +55,7 @@ import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
 import org.bson.BsonDocument;
 import org.bson.BsonDouble;
+import org.bson.BsonTimestamp;
 import org.bson.Document;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -81,6 +83,9 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -382,6 +387,30 @@ public class MongodbIT extends AbstractMongodbIT {
             } finally {
                 writer.close();
             }
+        } finally {
+            collection.drop();
+        }
+    }
+
+    @Test
+    public void testReadBsonTimestamp() {
+        MongoCollection<BsonDocument> collection =
+                client.getDatabase(MONGODB_DATABASE)
+                        .getCollection("test_bson_timestamp", BsonDocument.class);
+        try {
+            collection.insertOne(
+                    new BsonDocument("event_time", new BsonTimestamp(1_700_000_000, 7)));
+            SeaTunnelRowType rowType =
+                    new SeaTunnelRowType(
+                            new String[] {"event_time"},
+                            new SeaTunnelDataType<?>[] {LocalTimeType.LOCAL_DATE_TIME_TYPE});
+            DocumentRowDataDeserializer reader =
+                    new DocumentRowDataDeserializer(rowType.getFieldNames(), rowType, false);
+            SeaTunnelRow row = reader.deserialize(collection.find().first());
+            Assertions.assertEquals(
+                    LocalDateTime.ofInstant(
+                            Instant.parse("2023-11-14T22:13:20Z"), ZoneId.systemDefault()),
+                    row.getField(0));
         } finally {
             collection.drop();
         }

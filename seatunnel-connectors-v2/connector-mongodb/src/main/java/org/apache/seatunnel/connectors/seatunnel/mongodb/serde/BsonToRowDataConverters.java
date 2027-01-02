@@ -225,7 +225,10 @@ public class BsonToRowDataConverters implements Serializable {
     private static LocalDateTime convertToLocalDateTime(BsonValue bsonValue) {
         Instant instant;
         if (bsonValue.isTimestamp()) {
-            instant = Instant.ofEpochMilli(bsonValue.asTimestamp().getValue());
+            // The low 32 bits are an increment within the second.
+            instant =
+                    Instant.ofEpochSecond(
+                            Integer.toUnsignedLong(bsonValue.asTimestamp().getTime()));
         } else if (bsonValue.isDateTime()) {
             instant = Instant.ofEpochMilli(bsonValue.asDateTime().getValue());
         } else {
