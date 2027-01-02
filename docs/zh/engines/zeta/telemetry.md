@@ -116,6 +116,23 @@ time() * 1000 - (seatunnel_engine_cluster_last_member_leave_timestamp_ms > 0)
 seatunnel_engine_cluster_partition_migration_in_progress
 ```
 
+### 分区副本迁移指标
+
+| 指标名称                                                        | 类型    | 单位 | 说明                                      |
+|-----------------------------------------------------------------|---------|------|-------------------------------------------|
+| seatunnel_engine_replica_migrations_total                        | Counter | -    | 当前成员观测到的分区副本迁移结果总数      |
+| seatunnel_engine_replica_migration_duration_samples_total        | Counter | -    | Hazelcast 报告的耗时大于零的迁移结果数    |
+| seatunnel_engine_replica_migration_duration_seconds_total        | Counter | 秒   | 已观测到的正值迁移耗时之和                |
+
+这些指标包含 `cluster` 标签和 `outcome` 标签，后者的取值为 `success` 或 `failure`。
+Hazelcast 主节点发布迁移结果事件，各个已注册的成员均可导出自己观测到的事件。
+同一事件可能出现在多个抓取目标上，跨目标求和可能重复计数。成员重启后计数器归零。
+
+耗时为零的事件计入迁移结果总数。Hazelcast 可能将不足一毫秒的迁移或未测量耗时的副本分配报告为零。
+计算平均耗时时，以耗时样本数为分母，结果仅反映耗时大于零的观测。
+未收到结果事件时不计数，例如 Hazelcast 在报告结果前跳过或中断了迁移。
+观测器注册成功后从零开始计数。遥测未启用或观测器注册失败时，不会导出这些时间序列。
+
 ### 引擎状态存储指标
 
 这些指标暴露 Zeta 引擎状态存储的基础大小和本地资源使用情况。当前后端是 Hazelcast IMap，因此 `backend`
