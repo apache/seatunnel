@@ -16,6 +16,7 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigValue;
 
 import java.io.File;
 import java.lang.ref.WeakReference;
+import java.math.BigDecimal;
 import java.net.URL;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -222,6 +223,13 @@ public class ConfigImpl {
                 return new ConfigInt(origin, (Integer) object, null);
             } else if (object instanceof Long) {
                 return new ConfigLong(origin, (Long) object, null);
+            } else if (object instanceof BigDecimal) {
+                BigDecimal decimal = (BigDecimal) object;
+                String plainText = decimal.toPlainString();
+                if (plainText.indexOf('.') < 0) {
+                    plainText = plainText + ".0";
+                }
+                return new ConfigDouble(origin, decimal.doubleValue(), plainText);
             } else {
                 return ConfigNumber.newNumber(origin, ((Number) object).doubleValue(), null);
             }

@@ -26,6 +26,7 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigSyntax;
 import org.apache.seatunnel.shade.com.typesafe.config.impl.Parseable;
 
 import org.apache.seatunnel.api.configuration.ConfigAdapter;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigMapPathUtils;
 import org.apache.seatunnel.api.sink.TablePlaceholder;
 import org.apache.seatunnel.common.utils.ConfigValueUtils;
@@ -256,7 +257,8 @@ public class ConfigBuilder {
         Map<String, String> userConfigMap = extractUserVariables(variables);
         Config resolvedConfig = substituteUserConfig(config, userConfigMap);
 
-        Map<String, Object> resolvedConfigMap = resolvedConfig.root().unwrapped();
+        Map<String, Object> resolvedConfigMap =
+                ReadonlyConfig.fromConfig(resolvedConfig).getSourceMap();
 
         processVariablesMap(resolvedConfigMap, userConfigMap);
 

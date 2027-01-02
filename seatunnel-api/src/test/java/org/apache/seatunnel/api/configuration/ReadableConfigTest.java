@@ -157,8 +157,8 @@ public class ReadableConfigTest {
         Assertions.assertEquals(
                 "Hello, Apache SeaTunnel",
                 config.get(Options.key("option.string").stringType().noDefaultValue()));
-        // 'option.double' is not represented as a string and is expected to lose precision
-        Assertions.assertNotEquals(
+        // 'option.double' preserves its original decimal literal precision through ReadonlyConfig
+        Assertions.assertEquals(
                 "3.1415926535897932384626433832795028841971",
                 config.get(Options.key("option.double").stringType().noDefaultValue()));
         Assertions.assertEquals(
