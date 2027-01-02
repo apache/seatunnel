@@ -95,6 +95,22 @@
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-remote-resources-plugin</artifactId>
+                <configuration>
+                    <!-- HugeGraph 1.7.0 publishes its root POM with a literal ${revision}.
+                         Maven 3.10 rejects that parent during the metadata lookup for hugegraph-common.
+                         Keep its entry in META-INF/DEPENDENCIES until the upstream POM is fixed. -->
+                    <excludeArtifactIds>hugegraph-common</excludeArtifactIds>
+                    <properties>
+                        <postDepListText xml:space="preserve"><![CDATA[
+  - hugegraph-common (https://github.com/apache/incubator-hugegraph-commons/tree/master/hugegraph-common) org.apache.hugegraph:hugegraph-common:jar:${hugegraph.client.version}
+    License: The Apache Software License, Version 2.0  (https://www.apache.org/licenses/LICENSE-2.0.txt)
+]]></postDepListText>
+                    </properties>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-jar-plugin</artifactId>
                 <configuration>
                     <archive>
