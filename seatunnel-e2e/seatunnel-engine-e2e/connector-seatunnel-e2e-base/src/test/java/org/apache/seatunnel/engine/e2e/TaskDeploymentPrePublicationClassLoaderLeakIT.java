@@ -34,7 +34,14 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
+import org.apache.seatunnel.engine.server.execution.WorkerJobTable;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
+import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
@@ -52,6 +59,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.spi.impl.NodeEngine;
 
 import java.io.File;
@@ -61,71 +69,32 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static java.util.Collections.emptySet;
 
 /**
- * Regression test for the second failure site closed by <a
- * href="https://github.com/apache/seatunnel/pull/11812">#11812</a> ("[Fix][Zeta] Release
- * classloaders after failed task deployment", issue <a
- * href="https://github.com/apache/seatunnel/issues/11808">#11808</a>).
+ * Verifies rollback before tracker publication on a real master and worker. The companion {@link
+ * TaskDeploymentClassLoaderLeakIT} covers synchronous failures during deserialization. Here {@link
+ * ContextInjectionFailureTask} fails in {@link Task#setTaskExecutionContext(TaskExecutionContext)}
+ * after all classpaths have been resolved. {@link Task#init()} would be too late because it runs
+ * after publication in every thread sharing mode.
  *
- * <p>{@code TaskExecutionService#deployTask} acquires one classloader reference per task while it
- * deserializes the tasks of a {@code TaskGroup}. Ownership of those references is only handed over
- * to the worker's regular bookkeeping when {@code deployLocalTask} publishes the tracker for the
- * {@link TaskGroupContext}. The tracker releases them once the group and its running callbacks have
- * finished. Before #11812 a deployment could fail at two distinct points without releasing what it
- * had already acquired:
+ * <p>The direct worker entry point acknowledges the request and reports the preparation failure
+ * asynchronously through {@code NotifyTaskStatusOperation}. The master responds with {@code
+ * JobNotFoundException} for the synthetic job, ending the worker's notification retries.
  *
- * <ul>
- *   <li><b>Site A</b>: a task fails to deserialize inside {@code deployTask}'s per-task loop,
- *       before the {@code TaskGroup} is constructed. {@code deployTask} itself throws and returns
- *       {@code TaskDeployState.failed(...)} synchronously; #11812 releases the references from
- *       {@code deployTask}'s own {@code catch (Throwable)}. That site is covered end to end by
- *       {@code TaskDeploymentClassLoaderLeakIT} (#12028), which poisons the serialized payload of
- *       the last task in a group so that it cannot be deserialized.
- *   <li><b>Site B</b>: every task deserializes correctly and the {@code TaskGroup} is built, but
- *       {@code deployLocalTask} then fails before publishing the tracker. {@code deployLocalTask}
- *       never throws: it completes its result future exceptionally, so {@code deployTask} still
- *       returns {@code TaskDeployState.success()} to the caller synchronously, and the failure only
- *       surfaces asynchronously when the future's completion callback reports {@link
- *       ExecutionState#FAILED} to the master through {@code notifyTaskStatusToMaster}. #11812
- *       releases the references from the {@code onFailureBeforeContextPublished} callback that
- *       {@code deployTask} wires into {@code deployLocalTask}. Until now this site was only
- *       exercised by {@code
- *       TaskExecutionServiceTest#testDeployTaskHandlesFailureBeforeContextPublication}, a unit test
- *       that stubs {@code notifyTaskStatusToMaster} out with Mockito and therefore never runs the
- *       asynchronous report against a master.
- * </ul>
- *
- * <p>This test targets Site B through the real worker-side path on a clustered master + worker pair
- * started with {@link SeaTunnelServerStarter}. The group is deployed through {@link
- * TaskExecutionService#deployTask} exactly as the master's deploy operation invokes it on the
- * worker, the failure is raised by a real {@link Task} lifecycle hook, and the resulting {@code
- * FAILED} state travels through the real {@code NotifyTaskStatusOperation} RPC to the real master.
- * The master's {@code CoordinatorService} answers with {@code JobNotFoundException} because no job
- * is registered for the synthetic job id, which is the production path a worker takes for a task
- * group whose job the master no longer tracks, and the branch that makes {@code
- * notifyTaskStatusToMaster} stop retrying instead of looping forever.
- *
- * <p>Which hook fails matters. {@link Task#init()} is invoked by the worker threads ({@code
- * BlockingWorker#run} and {@code CooperativeTaskWorker}) only after the context has been published,
- * so an {@code init()} failure takes the ordinary post-publication failure path and never reaches
- * Site B. The only per-task hook {@code deployLocalTask} invokes between {@code TaskGroup}
- * construction and publication, in every thread share mode, is {@link
- * Task#setTaskExecutionContext(TaskExecutionContext)}, so {@link ContextInjectionFailureTask} fails
- * there - the same hook #11812's own unit test used.
- *
- * <p>A control deployment of a valid group runs first. An asynchronous callback keeps using its
- * classloader while the worker reports completion to the master. The reference must be released
- * when that callback exits, before the test proceeds to the pre-publication failure cases.
+ * <p>An asynchronous callback keeps the control job alive after the worker reports completion. A
+ * second group of that job finishes and returns its slot to another job. A replay of the old
+ * deployment must be rejected even though the callback still holds the original job's loader.
  */
 public class TaskDeploymentPrePublicationClassLoaderLeakIT {
 
@@ -145,8 +114,8 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
      */
     private static final long ASYNC_REPORT_TIMEOUT_SECONDS = 60;
 
-    // Allow one deadline for callback startup and another for the terminal RPC to the master.
-    private static final long CALLBACK_WATCHDOG_SECONDS = TimeUnit.MINUTES.toSeconds(2);
+    // Allow for both terminal reports and deployment RPCs while the callback is held.
+    private static final long CALLBACK_WATCHDOG_SECONDS = TimeUnit.MINUTES.toSeconds(4);
 
     /**
      * Source of distinct job ids for every deployed group, seeded from the wall clock so ids never
@@ -158,10 +127,10 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
     /**
      * Deploys one valid control group and then {@value #FAILED_DEPLOYMENT_ATTEMPTS} groups that
      * fail before their {@link TaskGroupContext} is published, asserting for every failed attempt
-     * that {@code deployTask} reported success synchronously (the Site B signature), that no
-     * context was ever published, that every classloader reference the attempt acquired was
-     * released before {@code deployTask} returned, and that the failure was afterwards reported to
-     * the master as {@code FAILED} through the real notification RPC.
+     * that {@code deployTask} reported success synchronously, that no context was ever published,
+     * that every classloader reference the attempt acquired was released before {@code deployTask}
+     * returned, and that the failure was afterwards reported to the master as {@code FAILED}
+     * through the real notification RPC.
      */
     @Test
     public void testFailureBeforeContextPublicationReleasesClassLoadersAndReportsFailure()
@@ -200,9 +169,9 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             int baselineClassLoaderCount = classLoaderService.queryClassLoaderCount();
 
             runControlDeployment(
-                    taskExecutionService,
+                    workerServer,
                     classLoaderService,
-                    workerNodeEngine,
+                    masterNode.node.getNodeEngine(),
                     engineLog,
                     baselineClassLoaderCount);
 
@@ -231,12 +200,14 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
      * the classloader. Releasing the last callback must bring the reference count back to baseline.
      */
     private void runControlDeployment(
-            TaskExecutionService taskExecutionService,
+            SeaTunnelServer worker,
             DefaultClassLoaderService classLoaderService,
-            NodeEngine nodeEngine,
+            NodeEngine master,
             EngineLogCapture engineLog,
             int baselineClassLoaderCount)
-            throws IOException, InterruptedException {
+            throws Exception {
+        TaskExecutionService taskExecutionService = worker.getTaskExecutionService();
+        WorkerJobTable jobs = taskExecutionService.getJobTable();
         File controlTaskJar = File.createTempFile("pre-publication-control", ".jar");
         controlTaskJar.deleteOnExit();
         long controlJobId = JOB_ID_SEQUENCE.incrementAndGet();
@@ -255,8 +226,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                             location,
                             "control-" + controlJobId,
                             Collections.singletonList(
-                                    nodeEngine
-                                            .getSerializationService()
+                                    master.getSerializationService()
                                             .toData(new GatedTask(controlTaskId, controlJobId))),
                             Collections.singletonList(controlTaskJars),
                             Collections.singletonList(emptySet()));
@@ -266,6 +236,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
 
             Assertions.assertTrue(
                     taskDeployState.isSuccess(), "The control deployment must succeed");
+            Assertions.assertTrue(jobs.containsJob(controlJobId));
             // Ownership was transferred: the published context holds exactly the classloader the
             // service cached for this job, and that classloader carries the one reference
             // deployTask acquired for the task.
@@ -313,6 +284,9 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                     TaskGroupContextNotFoundException.class,
                     () -> taskExecutionService.getActiveExecutionContext(location),
                     "A finished group must leave the active contexts");
+            Assertions.assertTrue(jobs.containsJob(controlJobId));
+            replayAfterSlotHandoff(master, worker, controlJobId, controlTaskJars, engineLog);
+            Assertions.assertTrue(jobs.containsJob(controlJobId));
             Assertions.assertSame(
                     cachedClassLoader, publishedContext.getClassLoader(controlTaskId));
             Assertions.assertEquals(
@@ -326,6 +300,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                     .atMost(ASYNC_REPORT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .untilAsserted(
                             () -> {
+                                Assertions.assertFalse(jobs.containsJob(controlJobId));
                                 Assertions.assertNull(
                                         publishedContext.getClassLoader(controlTaskId));
                                 assertClassLoaderFullyReleased(
@@ -348,14 +323,77 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
     }
 
     /**
+     * Send the same serialized deployment before and after reassignment of the only fixed slot. The
+     * control group's callback still owns the same jars throughout the handoff.
+     */
+    private static void replayAfterSlotHandoff(
+            NodeEngine master,
+            SeaTunnelServer worker,
+            long jobId,
+            Set<URL> jars,
+            EngineLogCapture engineLog)
+            throws Exception {
+        TaskExecutionService tasks = worker.getTaskExecutionService();
+        SlotService slots = worker.getSlotService();
+        TaskGroupLocation location = new TaskGroupLocation(jobId, 1, 2);
+        TaskGroupImmutableInformation sibling =
+                new TaskGroupImmutableInformation(
+                        jobId,
+                        2L,
+                        TaskGroupType.DEFAULT,
+                        location,
+                        "slot-handoff",
+                        Collections.singletonList(
+                                master.getSerializationService().toData(new PassiveTask(2L))),
+                        Collections.singletonList(jars),
+                        Collections.singletonList(emptySet()));
+        SlotProfile slot = slots.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
+        Assertions.assertNotNull(slot);
+        Callable<TaskDeployState> deploy;
+        try {
+            Data task = master.getSerializationService().toData(sibling);
+            Data request =
+                    master.getSerializationService().toData(new DeployTaskOperation(slot, task));
+            deploy =
+                    () ->
+                            NodeEngineUtil.<TaskDeployState>sendOperationToMemberNode(
+                                            master,
+                                            master.getSerializationService().toObject(request),
+                                            slot.getWorker())
+                                    .get(30, TimeUnit.SECONDS);
+            Assertions.assertTrue(deploy.call().isSuccess());
+            awaitReportedToMaster(engineLog, location, ExecutionState.FINISHED, jobId);
+        } finally {
+            slots.releaseSlot(jobId, slot);
+        }
+
+        long nextJobId = JOB_ID_SEQUENCE.incrementAndGet();
+        SlotProfile next = slots.requestSlot(nextJobId, new ResourceProfile()).getSlotProfile();
+        Assertions.assertNotNull(next);
+        try {
+            Assertions.assertEquals(slot.getSlotID(), next.getSlotID());
+            Assertions.assertNotEquals(slot.getSequence(), next.getSequence());
+            TaskGroupContext finished = tasks.getExecutionContext(location);
+            ExecutionException rejection =
+                    Assertions.assertThrows(ExecutionException.class, deploy::call);
+            Assertions.assertInstanceOf(WrongTargetSlotException.class, rejection.getCause());
+            Assertions.assertSame(finished, tasks.getExecutionContext(location));
+            Assertions.assertTrue(tasks.getJobTable().containsJob(nextJobId));
+        } finally {
+            slots.releaseSlot(nextJobId, next);
+        }
+        Assertions.assertFalse(tasks.getJobTable().containsJob(nextJobId));
+    }
+
+    /**
      * Deploys one two-task group in which both tasks deserialize normally, each acquiring its own
      * classloader reference, and the second task then throws from {@link
      * Task#setTaskExecutionContext(TaskExecutionContext)} while {@code deployLocalTask} wires the
-     * tasks up, before the {@link TaskGroupContext} is published. Asserts the Site B contract:
-     * synchronous success from {@code deployTask}, no published or finished context, both
-     * references released before {@code deployTask} returned, no residue in the service's live
-     * classloader count, and an asynchronous {@code FAILED} report that reaches the master and
-     * terminates on the master's {@code JobNotFoundException}.
+     * tasks up, before the {@link TaskGroupContext} is published. Verifies synchronous success from
+     * {@code deployTask}, no published or finished context, both references released before {@code
+     * deployTask} returned, no residue in the service's live classloader count, and an asynchronous
+     * {@code FAILED} report that reaches the master and terminates on the master's {@code
+     * JobNotFoundException}.
      *
      * <p>The classloader assertions need no polling: the release runs inside {@code
      * deployLocalTask}'s catch block, on the deploying thread, before {@code deployTask} returns.
@@ -407,8 +445,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             TaskDeployState taskDeployState =
                     taskExecutionService.deployTask(taskGroupImmutableInformation);
 
-            // Site B signature: the deploying caller is told the deployment succeeded, because
-            // deployLocalTask reports its failure through the result future instead of throwing.
+            // The worker acknowledges the request and reports the failure asynchronously.
             Assertions.assertTrue(
                     taskDeployState.isSuccess(),
                     "Attempt "
@@ -423,6 +460,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                     TaskGroupContextNotFoundException.class,
                     () -> taskExecutionService.getExecutionContext(location),
                     "A group that failed before publication must not appear as finished either");
+            Assertions.assertFalse(taskExecutionService.getJobTable().containsJob(attemptJobId));
             assertClassLoaderFullyReleased(
                     classLoaderService, "attempt " + attempt, attemptJobId, "valid", validTaskJars);
             assertClassLoaderFullyReleased(
@@ -534,10 +572,10 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
     /**
      * Builds the per-node engine config for this test: a unique cluster name so parallel test runs
      * do not collide, classloader cache mode disabled so a fully released classloader is actually
-     * evicted (making eviction a second leak signal next to the reference count), blocking thread
-     * share mode so {@link GatedTask} may block inside {@code call()} without stalling a shared
-     * cooperative worker thread, and the embedded HTTP server disabled since this test never calls
-     * the REST API.
+     * evicted, a single fixed slot for deterministic reassignment, blocking thread share mode so
+     * {@link GatedTask} may block inside {@code call()} without stalling a shared cooperative
+     * worker thread, and the embedded HTTP server disabled since this test never calls the REST
+     * API.
      */
     @NotNull private static SeaTunnelConfig getSeaTunnelConfig(String testClusterName) {
         SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
@@ -545,17 +583,14 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
                 .getHazelcastConfig()
                 .setClusterName(TestUtils.getClusterName(testClusterName));
         seaTunnelConfig.getEngineConfig().setClassloaderCacheMode(false);
+        seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
+        seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(1);
         seaTunnelConfig.getEngineConfig().setTaskExecutionThreadShareMode(ThreadShareMode.OFF);
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
         return seaTunnelConfig;
     }
 
-    /**
-     * Minimal valid {@link Task} standing in for the "earlier task" of a multi-task group. It
-     * deserializes normally so its classloader reference is acquired, and its own {@code
-     * setTaskExecutionContext} succeeds; {@code call()} is never reached because the sibling task
-     * fails before the group is published.
-     */
+    /** Completes immediately when deployed alone. Also used before a failing sibling task. */
     private static class PassiveTask implements Task {
 
         private final Long taskId;
@@ -564,7 +599,6 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             this.taskId = taskId;
         }
 
-        /** Never invoked in this test; the group fails before any task starts executing. */
         @Override
         public ProgressState call() {
             return ProgressState.DONE;
@@ -580,8 +614,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
      * {@link Task} that deserializes normally but throws from {@link
      * #setTaskExecutionContext(TaskExecutionContext)}, the hook {@code deployLocalTask} invokes for
      * every task after the {@code TaskGroup} exists and before the {@link TaskGroupContext} is
-     * published. Failing here, rather than in {@link #init()} (which the worker threads only call
-     * after publication), is what places the failure at Site B.
+     * published. This makes rollback independent of the configured thread sharing mode.
      */
     private static class ContextInjectionFailureTask implements Task {
 
