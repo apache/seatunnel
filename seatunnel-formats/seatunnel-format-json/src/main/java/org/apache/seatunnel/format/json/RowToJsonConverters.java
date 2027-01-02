@@ -274,14 +274,10 @@ public class RowToJsonConverters implements Serializable {
         return new RowToJsonConverter() {
             @Override
             public JsonNode convert(ObjectMapper mapper, JsonNode reuse, Object value) {
-                ObjectNode node;
-
-                // reuse could be a NullNode if last record is null.
-                if (reuse == null || reuse.isNull()) {
-                    node = mapper.createObjectNode();
-                } else {
-                    node = (ObjectNode) reuse;
-                }
+                ObjectNode node =
+                        reuse instanceof ObjectNode
+                                ? (ObjectNode) reuse
+                                : mapper.createObjectNode();
 
                 for (int i = 0; i < arity; i++) {
                     String fieldName = fieldNames[i];
@@ -355,15 +351,10 @@ public class RowToJsonConverters implements Serializable {
         return new RowToJsonConverter() {
             @Override
             public JsonNode convert(ObjectMapper mapper, JsonNode reuse, Object value) {
-                ArrayNode node;
-
-                // reuse could be a NullNode if last record is null.
-                if (reuse == null || reuse.isNull()) {
-                    node = mapper.createArrayNode();
-                } else {
-                    node = (ArrayNode) reuse;
-                    node.removeAll();
-                }
+                ArrayNode node =
+                        reuse instanceof ArrayNode
+                                ? ((ArrayNode) reuse).removeAll()
+                                : mapper.createArrayNode();
 
                 Object[] arrayData = (Object[]) value;
                 int numElements = arrayData.length;
@@ -385,15 +376,10 @@ public class RowToJsonConverters implements Serializable {
         return new RowToJsonConverter() {
             @Override
             public JsonNode convert(ObjectMapper mapper, JsonNode reuse, Object value) {
-                ObjectNode node;
-
-                // reuse could be a NullNode if last record is null.
-                if (reuse == null || reuse.isNull()) {
-                    node = mapper.createObjectNode();
-                } else {
-                    node = (ObjectNode) reuse;
-                    node.removeAll();
-                }
+                ObjectNode node =
+                        reuse instanceof ObjectNode
+                                ? ((ObjectNode) reuse).removeAll()
+                                : mapper.createObjectNode();
 
                 Map<?, ?> mapData = (Map) value;
                 for (Map.Entry<?, ?> entry : mapData.entrySet()) {

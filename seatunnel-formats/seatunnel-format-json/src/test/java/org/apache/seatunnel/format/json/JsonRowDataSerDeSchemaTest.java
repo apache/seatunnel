@@ -54,6 +54,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalQueries;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TimeZone;
@@ -73,6 +74,7 @@ import static org.apache.seatunnel.api.table.type.VectorType.VECTOR_FLOAT_TYPE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -863,6 +865,79 @@ public class JsonRowDataSerDeSchemaTest {
         assertEquals(
                 "{\"bool\":\"\\\\N\",\"int\":\"\\\\N\",\"longValue\":\"\\\\N\",\"float\":\"\\\\N\",\"name\":\"\\\\N\",\"date\":\"\\\\N\",\"time\":\"\\\\N\",\"timestamp\":\"\\\\N\"}",
                 new String(new JsonSerializationSchema(schema, "\\N").serialize(expected)));
+    }
+
+    @Test
+    void testArrayAfterCustomNullMarker() {
+        assertAfterCustomNullMarker(INT_ARRAY_TYPE, new Integer[] {1, 2}, "{\"value\":[1,2]}");
+    }
+
+    @Test
+    void testMapAfterCustomNullMarker() {
+        assertAfterCustomNullMarker(
+                new MapType<>(STRING_TYPE, INT_TYPE),
+                Collections.singletonMap("a", 1),
+                "{\"value\":{\"a\":1}}");
+    }
+
+    @Test
+    void testRowAfterCustomNullMarker() {
+        assertAfterCustomNullMarker(
+                new SeaTunnelRowType(new String[] {"a"}, new SeaTunnelDataType<?>[] {INT_TYPE}),
+                new SeaTunnelRow(new Object[] {1}),
+                "{\"value\":{\"a\":1}}");
+    }
+
+    private static void assertAfterCustomNullMarker(
+            SeaTunnelDataType<?> type, Object value, String expected) {
+        SeaTunnelRowType schema =
+                new SeaTunnelRowType(new String[] {"value"}, new SeaTunnelDataType<?>[] {type});
+        JsonSerializationSchema serializer = new JsonSerializationSchema(schema, "N/A");
+        SeaTunnelRow first = new SeaTunnelRow(new Object[] {null});
+        SeaTunnelRow second = new SeaTunnelRow(new Object[] {value});
+
+        assertEquals(
+                "{\"value\":\"N/A\"}",
+                new String(serializer.serialize(first), StandardCharsets.UTF_8));
+        assertEquals(expected, new String(serializer.serialize(second), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void testCompatibleNestedNodesAreReusedWithoutStaleValues() {
+        SeaTunnelRowType schema =
+                new SeaTunnelRowType(
+                        new String[] {"array", "map", "row"},
+                        new SeaTunnelDataType<?>[] {
+                            INT_ARRAY_TYPE,
+                            new MapType<>(STRING_TYPE, INT_TYPE),
+                            new SeaTunnelRowType(
+                                    new String[] {"a"}, new SeaTunnelDataType<?>[] {INT_TYPE})
+                        });
+        JsonSerializationSchema serializer = new JsonSerializationSchema(schema, "N/A");
+        SeaTunnelRow first =
+                new SeaTunnelRow(
+                        new Object[] {
+                            new Integer[] {1, 2},
+                            Collections.singletonMap("a", 1),
+                            new SeaTunnelRow(new Object[] {1})
+                        });
+        SeaTunnelRow second =
+                new SeaTunnelRow(
+                        new Object[] {
+                            new Integer[] {3},
+                            Collections.singletonMap("b", 2),
+                            new SeaTunnelRow(new Object[] {2})
+                        });
+
+        JsonNode root = serializer.convert(first);
+        JsonNode array = root.get("array");
+        JsonNode map = root.get("map");
+        JsonNode row = root.get("row");
+        JsonNode next = serializer.convert(second);
+        assertSame(array, next.get("array"));
+        assertSame(map, next.get("map"));
+        assertSame(row, next.get("row"));
+        assertEquals("{\"array\":[3],\"map\":{\"b\":2},\"row\":{\"a\":2}}", next.toString());
     }
 
     @Test
