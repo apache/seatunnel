@@ -475,6 +475,8 @@ Maintains a `JobStore` for each jobId:
 
 `bucketStartMs = floor(nowMs / bucketMs) * bucketMs`
 
+The engine keeps the active bucket until the next bucket starts, even when `bucket_ms` exceeds the retention window. For a positive `windowMs`, the edges and vertices endpoints include the active bucket if it has data. Its `ts` can precede `fromMs`. Completed buckets are included only when their start time falls within the query window.
+
 2. `emitBlockedNs` (cumulative within bucket):
 
 - Raw metric is "cumulative counter", need delta:
@@ -600,7 +602,7 @@ In Job Detail's DAG view:
 ### 11.2 Master Side Overhead
 
 - Once per second call to `CoordinatorService.getRunningJobMetrics()` (existing capability)
-- Memory: Each job max `retentionMinutes * 60 / (bucketMs/1000)` buckets, bucket saves edges/vertices aggregation results (only within window)
+- Memory: Each job stores up to `floor(retentionMinutes * 60000 / bucketMs) + 1` buckets of edge and vertex aggregates, including the active bucket.
 
 ---
 

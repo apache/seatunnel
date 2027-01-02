@@ -413,7 +413,7 @@ public class RealtimeMetricsService {
 
             updateEdges(jobAgg, current);
             updateVertices(jobAgg, current);
-            evictOldBuckets(nowMs);
+            evictOldBuckets(nowMs, current.bucketStartMs);
         }
 
         private void updateEdges(JobAgg jobAgg, Bucket current) {
@@ -538,24 +538,40 @@ public class RealtimeMetricsService {
             return delta;
         }
 
-        private void evictOldBuckets(long nowMs) {
+        private void evictOldBuckets(long nowMs, long currentBucketStartMs) {
             long expireBeforeMs = nowMs - TimeUnit.MINUTES.toMillis(retentionMinutes);
-            while (!buckets.isEmpty() && buckets.peekFirst().bucketStartMs < expireBeforeMs) {
+            // Keep the bucket being updated so a retention window shorter than the bucket size
+            // cannot discard the active bucket before its next sample arrives.
+            while (!buckets.isEmpty()
+                    && buckets.peekFirst().bucketStartMs < expireBeforeMs
+                    && buckets.peekFirst().bucketStartMs != currentBucketStartMs) {
                 buckets.removeFirst();
             }
         }
 
+        private List<Bucket> selectBuckets(long fromMs, long nowMs) {
+            if (fromMs >= nowMs) {
+                return Collections.emptyList();
+            }
+            // Only the active bucket can start before the requested window.
+            long currentStartMs = (nowMs / bucketMs) * bucketMs;
+            long earliestStartMs = Math.min(fromMs, currentStartMs);
+            return buckets.stream()
+                    .filter(b -> b.bucketStartMs >= earliestStartMs && b.bucketStartMs <= nowMs)
+                    .collect(Collectors.toList());
+        }
+
         private synchronized Map<String, Object> toEdgesResponse(long windowMs) {
-            long nowMs = System.currentTimeMillis();
+            return toEdgesResponse(windowMs, System.currentTimeMillis());
+        }
+
+        private synchronized Map<String, Object> toEdgesResponse(long windowMs, long nowMs) {
             long requestedWindowMs = Math.max(0, windowMs);
             long retentionMs = TimeUnit.MINUTES.toMillis(retentionMinutes);
             long effectiveWindowMs = Math.min(requestedWindowMs, retentionMs);
             long fromMs = Math.max(0, nowMs - effectiveWindowMs);
 
-            List<Bucket> selected =
-                    buckets.stream()
-                            .filter(b -> b.bucketStartMs >= fromMs)
-                            .collect(Collectors.toList());
+            List<Bucket> selected = selectBuckets(fromMs, nowMs);
 
             Map<String, Object> resp = new HashMap<>();
             resp.put("bucketMs", bucketMs);
@@ -591,16 +607,16 @@ public class RealtimeMetricsService {
         }
 
         private synchronized Map<String, Object> toVerticesResponse(long windowMs) {
-            long nowMs = System.currentTimeMillis();
+            return toVerticesResponse(windowMs, System.currentTimeMillis());
+        }
+
+        private synchronized Map<String, Object> toVerticesResponse(long windowMs, long nowMs) {
             long requestedWindowMs = Math.max(0, windowMs);
             long retentionMs = TimeUnit.MINUTES.toMillis(retentionMinutes);
             long effectiveWindowMs = Math.min(requestedWindowMs, retentionMs);
             long fromMs = Math.max(0, nowMs - effectiveWindowMs);
 
-            List<Bucket> selected =
-                    buckets.stream()
-                            .filter(b -> b.bucketStartMs >= fromMs)
-                            .collect(Collectors.toList());
+            List<Bucket> selected = selectBuckets(fromMs, nowMs);
 
             Map<String, Object> resp = new HashMap<>();
             resp.put("bucketMs", bucketMs);
