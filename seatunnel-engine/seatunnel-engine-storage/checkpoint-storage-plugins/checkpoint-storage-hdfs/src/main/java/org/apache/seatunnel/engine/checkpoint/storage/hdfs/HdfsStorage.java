@@ -44,6 +44,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.apache.seatunnel.engine.checkpoint.storage.constants.StorageConstants.STORAGE_NAME_SPACE;
 
@@ -233,6 +234,17 @@ public class HdfsStorage extends AbstractCheckpointStorage {
         return pipelineStates;
     }
 
+    /** Keep only one checkpoint payload in memory while rebuilding retention. */
+    @Override
+    public void forEachCheckpoint(String jobId, String pipelineId, Consumer<PipelineState> visitor)
+            throws CheckpointStorageException {
+        for (String file : getFileNames(getStorageParentDirectory() + jobId)) {
+            if (pipelineId.equals(getPipelineIdByFileName(file))) {
+                visitor.accept(readPipelineState(file, jobId));
+            }
+        }
+    }
+
     @Override
     public void deleteCheckpoint(String jobId) {
         String jobPath = getStorageParentDirectory() + jobId;
@@ -311,25 +323,27 @@ public class HdfsStorage extends AbstractCheckpointStorage {
             throw new CheckpointStorageException(
                     "No checkpoint found for job, job id is: " + jobId);
         }
-        fileNames.forEach(
-                fileName -> {
-                    String checkpointIdByFileName = getCheckpointIdByFileName(fileName);
-                    if (pipelineId.equals(getPipelineIdByFileName(fileName))
-                            && checkpointIdList.contains(checkpointIdByFileName)) {
-                        try {
+        for (String fileName : fileNames) {
+            String checkpointIdByFileName = getCheckpointIdByFileName(fileName);
+            if (pipelineId.equals(getPipelineIdByFileName(fileName))
+                    && checkpointIdList.contains(checkpointIdByFileName)) {
+                try {
+                    boolean deleted =
                             fs.delete(
                                     new Path(path + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName),
                                     false);
-                        } catch (Exception e) {
-                            log.error(
-                                    "Failed to delete checkpoint {} for job {}, pipeline {}",
-                                    checkpointIdByFileName,
-                                    jobId,
-                                    pipelineId,
-                                    e);
-                        }
+                    if (!deleted) {
+                        throw new IOException("File system returned false");
                     }
-                });
+                } catch (Exception e) {
+                    throw new CheckpointStorageException(
+                            String.format(
+                                    "Failed to delete checkpoint %s for job %s, pipeline %s",
+                                    checkpointIdByFileName, jobId, pipelineId),
+                            e);
+                }
+            }
+        }
     }
 
     public List<String> getFileNames(String path) throws CheckpointStorageException {

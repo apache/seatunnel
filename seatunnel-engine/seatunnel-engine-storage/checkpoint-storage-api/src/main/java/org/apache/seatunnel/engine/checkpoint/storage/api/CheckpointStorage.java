@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 public interface CheckpointStorage {
 
@@ -85,6 +86,15 @@ public interface CheckpointStorage {
      */
     List<PipelineState> getCheckpointsByJobIdAndPipelineId(String jobId, String pipelineId)
             throws CheckpointStorageException;
+
+    /**
+     * Visit one pipeline's checkpoints for retention. Implementations can read one payload at a
+     * time. The default preserves compatibility with plugins implementing only the list API.
+     */
+    default void forEachCheckpoint(String jobId, String pipelineId, Consumer<PipelineState> visitor)
+            throws CheckpointStorageException {
+        getCheckpointsByJobIdAndPipelineId(jobId, pipelineId).forEach(visitor);
+    }
 
     /**
      * Delete all checkpoint data under the job

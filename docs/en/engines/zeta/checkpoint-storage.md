@@ -10,6 +10,10 @@ Checkpoint is a fault-tolerant recovery mechanism. This mechanism ensures that w
 
 ### Checkpoint Storage
 
+After a successful cleanup, `checkpoint.storage.max-retained` now keeps the latest configured number of regular checkpoints. Previously a batch could leave up to twice the limit minus one. Once the limit is reached, each new regular checkpoint can cause one batch deletion. Increase the limit before upgrading if you relied on the extra history, and plan for more frequent storage requests.
+
+Recovery waits for the next durable regular checkpoint before pruning. User savepoints are excluded. A cleanup failure can temporarily leave additional files. The next regular checkpoint rescans storage and retries.
+
 Checkpoint Storage is a storage mechanism for storing checkpoint data.
 
 SeaTunnel Engine supports the following checkpoint storage types:
