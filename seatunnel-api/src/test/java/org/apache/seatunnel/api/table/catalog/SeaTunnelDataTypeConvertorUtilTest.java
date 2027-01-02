@@ -19,6 +19,7 @@ package org.apache.seatunnel.api.table.catalog;
 
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
@@ -26,6 +27,9 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+
+import java.util.Locale;
 
 public class SeaTunnelDataTypeConvertorUtilTest {
 
@@ -93,6 +97,28 @@ public class SeaTunnelDataTypeConvertorUtilTest {
                 String.format(
                         "Unsupported parse SeaTunnel Type from '%s'.", invalidTypeDeclaration);
         Assertions.assertEquals(expectedMsg6, exception6.getMessage());
+    }
+
+    @Test
+    @ResourceLock("java.util.Locale")
+    void testLowercaseTypesWithTurkishLocale() {
+        Locale original = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            Assertions.assertEquals(
+                    BasicType.LONG_TYPE,
+                    SeaTunnelDataTypeConvertorUtil.deserializeSeaTunnelDataType("id", "bigint"));
+            Assertions.assertEquals(
+                    new MapType<>(new DecimalType(12, 2), BasicType.INT_TYPE),
+                    SeaTunnelDataTypeConvertorUtil.deserializeSeaTunnelDataType(
+                            "prices", "map<decimal(12,2), int>"));
+        } finally {
+            Locale.setDefault(original);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
+        }
     }
 
     @Test
