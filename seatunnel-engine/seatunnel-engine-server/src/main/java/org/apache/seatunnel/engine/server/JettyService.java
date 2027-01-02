@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.server.rest.servlet.CheckpointOverviewServlet
 import org.apache.seatunnel.engine.server.rest.servlet.CurrentNodeLogServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.EncryptConfigServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.FinishedJobsServlet;
+import org.apache.seatunnel.engine.server.rest.servlet.HazelcastMonitorServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.HttpServiceStatusServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.JobInfoServlet;
 import org.apache.seatunnel.engine.server.rest.servlet.LoggersServlet;
@@ -76,6 +77,7 @@ import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_CHEC
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_ENCRYPT_CONFIG;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_FINISHED_JOBS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_GET_ALL_LOG_NAME;
+import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_HAZELCAST_MONITOR;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_HTTP_SERVICE_STATUS;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_JOB_INFO;
 import static org.apache.seatunnel.engine.server.rest.RestConstant.REST_URL_LOG;
@@ -269,6 +271,9 @@ public class JettyService {
         context.addServlet(finishedJobsHolder, convertUrlToPath(REST_URL_FINISHED_JOBS));
         context.addServlet(
                 systemMonitoringHolder, convertUrlToPath(REST_URL_SYSTEM_MONITORING_INFORMATION));
+        context.addServlet(
+                new ServletHolder(new HazelcastMonitorServlet(nodeEngine)),
+                convertUrlToPath(REST_URL_HAZELCAST_MONITOR));
         context.addServlet(workerResourceHolder, convertUrlToPath(REST_URL_WORKER_RESOURCES));
         context.addServlet(jobInfoHolder, convertUrlToPath(REST_URL_JOB_INFO));
         context.addServlet(jobInfoHolder, convertUrlToPath(REST_URL_RUNNING_JOB));

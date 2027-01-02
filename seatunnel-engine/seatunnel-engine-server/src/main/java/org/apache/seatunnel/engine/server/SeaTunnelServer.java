@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.observability.cluster.ClusterObservabilityService;
+import org.apache.seatunnel.engine.server.observability.cluster.HazelcastMonitor;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.rest.service.BaseService;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
@@ -111,6 +112,7 @@ public class SeaTunnelServer
 
     @Getter private SeaTunnelHealthMonitor seaTunnelHealthMonitor;
     @Getter private ClusterObservabilityService clusterObservabilityService;
+    @Getter private final HazelcastMonitor hazelcastMonitor = new HazelcastMonitor();
 
     @Getter private final SeaTunnelConfig seaTunnelConfig;
     @Getter private final ResourceManagerFactory resourceManagerFactory;

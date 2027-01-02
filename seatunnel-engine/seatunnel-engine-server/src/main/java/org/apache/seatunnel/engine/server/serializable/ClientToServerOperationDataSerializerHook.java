@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.server.operation.CancelJobOperation;
 import org.apache.seatunnel.engine.server.operation.GetCheckpointHistoryOperation;
 import org.apache.seatunnel.engine.server.operation.GetCheckpointOverviewOperation;
 import org.apache.seatunnel.engine.server.operation.GetClusterHealthMetricsOperation;
+import org.apache.seatunnel.engine.server.operation.GetHazelcastMonitorOperation;
 import org.apache.seatunnel.engine.server.operation.GetJobCheckpointOperation;
 import org.apache.seatunnel.engine.server.operation.GetJobDetailStatusOperation;
 import org.apache.seatunnel.engine.server.operation.GetJobDiagnosticsOperation;
@@ -78,6 +79,7 @@ public final class ClientToServerOperationDataSerializerHook implements DataSeri
     public static final int GET_NODE_HTTP_PORT_OPERATION = 15;
     public static final int GET_JOB_TASK_MAPPING_OPERATION = 16;
     public static final int GET_JOB_DIAGNOSTICS_OPERATION = 17;
+    public static final int GET_HAZELCAST_MONITOR = 18;
 
     public static final int FACTORY_ID =
             FactoryIdHelper.getFactoryId(
@@ -139,6 +141,8 @@ public final class ClientToServerOperationDataSerializerHook implements DataSeri
                     return new GetJobTaskMappingOperation();
                 case GET_JOB_DIAGNOSTICS_OPERATION:
                     return new GetJobDiagnosticsOperation();
+                case GET_HAZELCAST_MONITOR:
+                    return new GetHazelcastMonitorOperation();
                 default:
                     throw new IllegalArgumentException("Unknown type id " + typeId);
             }
