@@ -30,7 +30,8 @@ public enum PulsarConnectorErrorCode implements SeaTunnelErrorCode {
     CREATE_PRODUCER_FAILED("PULSAR-08", "create producer failed"),
     CREATE_TRANSACTION_FAILED("PULSAR-09", "create transaction failed"),
     SEND_MESSAGE_FAILED("PULSAR-10", "send message failed"),
-    DESERIALIZATION_SCHEMA_NOT_FOUND("PULSAR-11", "Deserialization schema not found for table");
+    DESERIALIZATION_SCHEMA_NOT_FOUND("PULSAR-11", "Deserialization schema not found for table"),
+    TRANSACTION_NOT_OPEN("PULSAR-12", "transaction is no longer open");
 
     private final String code;
     private final String description;

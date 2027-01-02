@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.e2e.commitfailure;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
+import org.apache.seatunnel.api.sink.SinkCommitter;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
@@ -38,13 +39,20 @@ import java.util.Optional;
  * checkpoint state and as its commit info, which is what lets the test tell three things apart:
  * which checkpoint the restored writer resumed from, which commit info the restored committer was
  * asked to re-commit, and whether a later checkpoint committed data above the failure.
+ *
+ * <p>With {@code commit_in_writer_task} the sink commits through a {@link SinkCommitter} in the
+ * writer's own task instead. The pipeline then has no committer task group, and the commit info of
+ * a checkpoint can only come back after a restore if the engine kept it in the writer task's
+ * checkpoint state.
  */
 public class CommitFailureSink implements SeaTunnelSink<SeaTunnelRow, Long, String, String> {
 
     private final String probeKey;
+    private final boolean commitInWriterTask;
 
-    public CommitFailureSink(String probeKey) {
+    public CommitFailureSink(String probeKey, boolean commitInWriterTask) {
         this.probeKey = probeKey;
+        this.commitInWriterTask = commitInWriterTask;
     }
 
     @Override
@@ -84,8 +92,17 @@ public class CommitFailureSink implements SeaTunnelSink<SeaTunnelRow, Long, Stri
     }
 
     @Override
+    public Optional<SinkCommitter<String>> createCommitter() {
+        return commitInWriterTask
+                ? Optional.of(new CommitFailureCommitter(probeKey))
+                : Optional.empty();
+    }
+
+    @Override
     public Optional<SinkAggregatedCommitter<String, String>> createAggregatedCommitter() {
-        return Optional.of(new CommitFailureAggregatedCommitter(probeKey));
+        return commitInWriterTask
+                ? Optional.empty()
+                : Optional.of(new CommitFailureAggregatedCommitter(probeKey));
     }
 
     @Override

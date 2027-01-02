@@ -31,6 +31,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 final class PulsarContainerSupport {
@@ -52,6 +53,22 @@ final class PulsarContainerSupport {
             String networkAlias,
             Duration startupTimeout)
             throws InterruptedException {
+        return startPulsarContainer(
+                dockerClient, imageName, network, networkAlias, startupTimeout, container -> {});
+    }
+
+    /**
+     * Starts the container like the method above. The customizer can change the container before it
+     * starts, for example to enable transactions.
+     */
+    static PulsarContainer startPulsarContainer(
+            DockerClient dockerClient,
+            String imageName,
+            Network network,
+            String networkAlias,
+            Duration startupTimeout,
+            Consumer<PulsarContainer> customizer)
+            throws InterruptedException {
         ensureImageAvailable(dockerClient, imageName);
 
         PulsarContainer pulsarContainer =
@@ -61,6 +78,7 @@ final class PulsarContainerSupport {
                         .withStartupTimeout(startupTimeout)
                         .withLogConsumer(
                                 new Slf4jLogConsumer(DockerLoggerFactory.getLogger(imageName)));
+        customizer.accept(pulsarContainer);
 
         Startables.deepStart(Stream.of(pulsarContainer)).join();
         return pulsarContainer;

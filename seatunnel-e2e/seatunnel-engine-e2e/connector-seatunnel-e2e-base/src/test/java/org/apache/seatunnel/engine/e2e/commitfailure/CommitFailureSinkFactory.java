@@ -47,6 +47,15 @@ public class CommitFailureSinkFactory implements TableSinkFactory {
                     .noDefaultValue()
                     .withDescription("Probe key shared with the test that arms the commit failure");
 
+    /** Makes the sink commit in the writer's own task instead of an aggregated committer task. */
+    public static final Option<Boolean> COMMIT_IN_WRITER_TASK =
+            Options.key("commit_in_writer_task")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Commit through a SinkCommitter in the writer's task instead of an"
+                                    + " aggregated committer");
+
     @Override
     public String factoryIdentifier() {
         return IDENTIFIER;
@@ -54,12 +63,13 @@ public class CommitFailureSinkFactory implements TableSinkFactory {
 
     @Override
     public OptionRule optionRule() {
-        return OptionRule.builder().required(PROBE_KEY).build();
+        return OptionRule.builder().required(PROBE_KEY).optional(COMMIT_IN_WRITER_TASK).build();
     }
 
     @Override
     public TableSink createSink(TableSinkFactoryContext context) {
         ReadonlyConfig options = context.getOptions();
-        return () -> new CommitFailureSink(options.get(PROBE_KEY));
+        return () ->
+                new CommitFailureSink(options.get(PROBE_KEY), options.get(COMMIT_IN_WRITER_TASK));
     }
 }

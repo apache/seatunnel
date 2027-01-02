@@ -179,6 +179,8 @@ sequenceDiagram
 
 提交器由执行引擎在 checkpoint 成功后触发执行，用于使本次 checkpoint 对应的“准备写入”对外可见（运行位置取决于具体执行引擎实现）。
 
+在 SeaTunnel Engine 中，提交信息还会随 sink 任务的 checkpoint 状态一起保存。任务从该 checkpoint 恢复时，会在创建 writer 之前再次提交这些信息，因为引擎无法得知故障前提交是否已经执行。因此每次恢复时，`commit()` 都会收到通常已经提交过的提交信息。
+
 
 **契约要点**：
 - `commit(commitInfos)`：对一批提交信息执行提交；必须支持重试，因此要求幂等

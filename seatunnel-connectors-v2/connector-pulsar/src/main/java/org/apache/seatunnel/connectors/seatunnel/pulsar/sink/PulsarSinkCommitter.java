@@ -26,11 +26,15 @@ import org.apache.seatunnel.connectors.seatunnel.pulsar.state.PulsarCommitInfo;
 import org.apache.pulsar.client.api.PulsarClient;
 import org.apache.pulsar.client.api.PulsarClientException;
 import org.apache.pulsar.client.api.transaction.TransactionCoordinatorClient;
+import org.apache.pulsar.client.api.transaction.TransactionCoordinatorClientException.TransactionNotFoundException;
 import org.apache.pulsar.client.api.transaction.TxnID;
+
+import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.util.List;
 
+@Slf4j
 public class PulsarSinkCommitter implements SinkCommitter<PulsarCommitInfo> {
 
     private PulsarClientConfig clientConfig;
@@ -41,6 +45,23 @@ public class PulsarSinkCommitter implements SinkCommitter<PulsarCommitInfo> {
         this.clientConfig = clientConfig;
     }
 
+    PulsarSinkCommitter(TransactionCoordinatorClient coordinatorClient) {
+        this.coordinatorClient = coordinatorClient;
+    }
+
+    /**
+     * Commits the transaction of every commit info.
+     *
+     * <p>A restore commits the transaction of its checkpoint again, and that transaction has
+     * usually been committed already. The broker forgets a transaction as soon as it ends, so it
+     * answers that the transaction is not found, and it gives the same answer for a transaction it
+     * aborted at the transaction timeout. The two cases cannot be told apart, so such a transaction
+     * is skipped with a warning instead of failing every restore.
+     *
+     * @param commitInfos the transactions to commit
+     * @return the given commit infos
+     * @throws IOException if a transaction cannot be committed for another reason
+     */
     @Override
     public List<PulsarCommitInfo> commit(List<PulsarCommitInfo> commitInfos) throws IOException {
         if (commitInfos.isEmpty()) {
@@ -51,7 +72,17 @@ public class PulsarSinkCommitter implements SinkCommitter<PulsarCommitInfo> {
 
         for (PulsarCommitInfo pulsarCommitInfo : commitInfos) {
             TxnID txnID = pulsarCommitInfo.getTxnID();
-            client.commit(txnID);
+            try {
+                client.commit(txnID);
+            } catch (TransactionNotFoundException e) {
+                log.warn(
+                        "Pulsar transaction {} is no longer known to the broker, skip committing"
+                                + " it. It was either committed before, which is expected when a"
+                                + " restore commits its checkpoint again, or aborted at the"
+                                + " transaction timeout before it was committed, in which case the"
+                                + " rows written in it are lost.",
+                        txnID);
+            }
         }
         return commitInfos;
     }

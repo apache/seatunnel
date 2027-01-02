@@ -89,7 +89,7 @@ public class CommitFailureAggregatedCommitter implements SinkAggregatedCommitter
     public void close() {}
 
     /** Returns the largest row counter carried by the aggregated commit info, or -1 if empty. */
-    private static long rows(List<String> aggregatedCommitInfo) {
+    static long rows(List<String> aggregatedCommitInfo) {
         long rows = -1L;
         if (aggregatedCommitInfo == null) {
             return rows;

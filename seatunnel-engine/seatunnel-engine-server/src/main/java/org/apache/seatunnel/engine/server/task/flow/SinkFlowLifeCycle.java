@@ -354,12 +354,7 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
     @Override
     public void notifyCheckpointComplete(long checkpointId) throws Exception {
         if (committer.isPresent() && lastCommitInfo.isPresent()) {
-            boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
-            long commitStartNs = metricsEnabled ? System.nanoTime() : 0L;
-            committer.get().commit(Collections.singletonList(lastCommitInfo.get()));
-            if (metricsEnabled) {
-                sinkCommitNs.inc(System.nanoTime() - commitStartNs);
-            }
+            commit(Collections.singletonList(lastCommitInfo.get()));
         }
         connectorMetricsCalcContext.commitPendingMetrics(checkpointId);
         if (stageErrorHandler != null) {
@@ -383,18 +378,30 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         }
     }
 
+    private void commit(List<CommitInfoT> commitInfos) throws IOException {
+        boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
+        long commitStartNs = metricsEnabled ? System.nanoTime() : 0L;
+        committer.get().commit(commitInfos);
+        if (metricsEnabled) {
+            sinkCommitNs.inc(System.nanoTime() - commitStartNs);
+        }
+    }
+
     /**
-     * Creates the sink writer from the checkpoint state assigned to this action.
+     * Commits again what the restored checkpoint was about to commit, then creates the sink writer
+     * from the checkpoint state assigned to this action.
      *
      * <p>Serialized states are deserialized with the sink's writer-state serializer. An empty state
      * list creates a new writer; otherwise the states are passed to the sink's restore path. The
      * writer context and row-error handling are initialized before writer creation.
      *
      * @param actionStateList checkpoint state assigned to this sink action
-     * @throws Exception if state deserialization or writer creation fails
+     * @throws Exception if the restored commit info cannot be committed, or state deserialization
+     *     or writer creation fails
      */
     @Override
     public void restoreState(List<ActionSubtaskState> actionStateList) throws Exception {
+        commitRestoredCommitInfos(actionStateList);
         List<StateT> states = new ArrayList<>();
         if (writerStateSerializer.isPresent()) {
             states =
@@ -426,6 +433,59 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
         }
         this.deferTerminalWriteOutcomes = writerContext.isDeferredTerminalWriteOutcomesEnabled();
         wrapWriterIfNeed();
+    }
+
+    /**
+     * Commits again the commit info that the restored checkpoint holds for this sink.
+     *
+     * <p>A checkpoint is stored before the committer of this task commits it, so a restore cannot
+     * tell whether that commit was made. {@link SinkCommitter#commit(List)} is idempotent, so the
+     * restored commit info is committed again. When that fails the restore fails with it, which
+     * keeps the job from moving past a checkpoint whose rows are not committed.
+     *
+     * @param actionStateList checkpoint state assigned to this sink action
+     * @throws IOException if the restored commit info cannot be read or committed
+     */
+    private void commitRestoredCommitInfos(List<ActionSubtaskState> actionStateList)
+            throws IOException {
+        List<byte[]> restoredCommitInfos =
+                actionStateList.stream()
+                        .map(ActionSubtaskState::getCommitInfo)
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toList());
+        if (restoredCommitInfos.isEmpty()) {
+            return;
+        }
+        if (!committer.isPresent() || !commitInfoSerializer.isPresent()) {
+            log.warn(
+                    "The restored checkpoint holds {} commit info of sink [{}] that cannot be"
+                            + " committed again, because the sink no longer provides a committer"
+                            + " and a commit info serializer. taskLocation [{}]",
+                    restoredCommitInfos.size(),
+                    sinkAction.getName(),
+                    taskLocation);
+            return;
+        }
+        log.info(
+                "Committing {} commit info of the restored checkpoint again for sink [{}]."
+                        + " taskLocation [{}]",
+                restoredCommitInfos.size(),
+                sinkAction.getName(),
+                taskLocation);
+        try {
+            List<CommitInfoT> commitInfos = new ArrayList<>(restoredCommitInfos.size());
+            for (byte[] restoredCommitInfo : restoredCommitInfos) {
+                commitInfos.add(commitInfoSerializer.get().deserialize(restoredCommitInfo));
+            }
+            commit(commitInfos);
+        } catch (Exception e) {
+            throw new IOException(
+                    String.format(
+                            "Failed to commit the commit info of the restored checkpoint again"
+                                    + " for sink [%s], taskLocation [%s]",
+                            sinkAction.getName(), taskLocation),
+                    e);
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -810,11 +870,12 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
      * Prepares and snapshots the writer before acknowledging a checkpoint barrier.
      *
      * <p>Snapshot barriers prepare commit information, flush delayed row outcomes, seal pending
-     * metrics, and add serialized writer state to the running task. Commit information is also sent
-     * to the aggregate committer when configured. A failure invokes {@link
-     * SinkWriter#abortPrepare()} before it is propagated. When an aggregate committer is
-     * configured, non-snapshot barriers are forwarded to it. The task acknowledges the barrier
-     * after processing succeeds.
+     * metrics, and add serialized writer state to the running task. When the sink commits through a
+     * committer of this task, the serialized commit information is added next to that state, so
+     * that a restore from this checkpoint can commit it again. Commit information is also sent to
+     * the aggregate committer when configured. A failure invokes {@link SinkWriter#abortPrepare()}
+     * before it is propagated. When an aggregate committer is configured, non-snapshot barriers are
+     * forwarded to it. The task acknowledges the barrier after processing succeeds.
      *
      * @param barrier the barrier to process
      * @throws IOException if writer preparation or state snapshotting fails
@@ -839,23 +900,32 @@ public class SinkFlowLifeCycle<T, CommitInfoT extends Serializable, AggregatedCo
                 }
 
                 List<StateT> states = writer.snapshotState(barrier.getId());
+                // A writer with nothing to commit has a null payload. Serializers are not required
+                // to accept null.
+                byte[] commitInfoBytes = null;
+                if ((committer.isPresent() || containAggCommitter)
+                        && lastCommitInfo.isPresent()
+                        && commitInfoSerializer.isPresent()) {
+                    commitInfoBytes = commitInfoSerializer.get().serialize(lastCommitInfo.get());
+                }
+                // The committer of this task commits only after the checkpoint is stored, so the
+                // checkpoint keeps the commit info for a restore to commit it again.
+                byte[] restorableCommitInfo = committer.isPresent() ? commitInfoBytes : null;
                 if (!writerStateSerializer.isPresent()) {
                     runningTask.addState(
-                            barrier, ActionStateKey.of(sinkAction), Collections.emptyList());
+                            barrier,
+                            ActionStateKey.of(sinkAction),
+                            Collections.emptyList(),
+                            restorableCommitInfo);
                 } else {
                     runningTask.addState(
                             barrier,
                             ActionStateKey.of(sinkAction),
-                            serializeStates(writerStateSerializer.get(), states));
+                            serializeStates(writerStateSerializer.get(), states),
+                            restorableCommitInfo);
                 }
                 if (containAggCommitter) {
-                    // A writer with nothing to commit sends a null payload, which only triggers the
-                    // barrier. Serializers are not required to accept null.
-                    byte[] commitInfoBytes = null;
-                    if (lastCommitInfo.isPresent() && commitInfoSerializer.isPresent()) {
-                        commitInfoBytes =
-                                commitInfoSerializer.get().serialize(lastCommitInfo.get());
-                    }
+                    // A null payload only triggers the barrier.
                     runningTask
                             .getExecutionContext()
                             .sendToMember(

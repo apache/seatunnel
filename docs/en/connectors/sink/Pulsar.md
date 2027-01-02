@@ -99,6 +99,10 @@ Pulsar transaction timeout in seconds. The default value is `600`.
 
 This option is only used when `semantics = "EXACTLY_ONCE"`. If a transaction is not committed before the timeout, Pulsar aborts it automatically.
 
+If the transaction has already timed out when the next checkpoint is taken, the sink fails that checkpoint. The job then restores from the previous checkpoint and writes the rows again. A job whose checkpoint interval is longer than the timeout therefore keeps failing until the timeout is raised.
+
+If the transaction times out later, while the checkpoint is being completed or while the job is down before it restores, the rows written in it are lost, and the sink only logs a warning when it tries to commit it. The broker answers the same way for a transaction that is already committed, which is what a restored job commits again, so the two cases cannot be told apart. Keep the timeout well above the checkpoint interval plus the time the job may need to restore after a failure.
+
 ### pulsar.config [Map]
 
 Extra key/value properties attached to the Pulsar producer through `ProducerBuilder.properties(...)`. Pulsar keeps them as application-defined producer metadata, for example to identify the producer in topic stats.

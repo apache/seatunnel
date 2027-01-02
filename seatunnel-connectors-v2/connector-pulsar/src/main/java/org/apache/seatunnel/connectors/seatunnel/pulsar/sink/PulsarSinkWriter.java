@@ -218,10 +218,36 @@ public class PulsarSinkWriter
     public Optional<PulsarCommitInfo> prepareCommit() throws IOException {
         checkSendException();
         if (PulsarSemantics.EXACTLY_ONCE == pulsarSemantics && transaction != null) {
+            checkTransactionIsOpen();
             PulsarCommitInfo pulsarCommitInfo = new PulsarCommitInfo(this.transaction.getTxnID());
             return Optional.of(pulsarCommitInfo);
         } else {
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Fails the checkpoint when its transaction can no longer be committed.
+     *
+     * <p>The broker aborts a transaction at {@code transaction_timeout} and drops the rows written
+     * in it, and the client marks its transaction as timed out after the same delay. A checkpoint
+     * that handed such a transaction to the committer would complete without these rows. Failing
+     * before the checkpoint is taken makes the job restore from the previous checkpoint and write
+     * them again.
+     */
+    private void checkTransactionIsOpen() {
+        TransactionImpl.State state = transaction.getState();
+        if (TransactionImpl.State.OPEN != state) {
+            throw new PulsarConnectorException(
+                    PulsarConnectorErrorCode.TRANSACTION_NOT_OPEN,
+                    String.format(
+                            "Pulsar transaction %s is %s at the checkpoint and can no longer be"
+                                    + " committed, so the rows written in it would be lost. The"
+                                    + " checkpoint fails so that the job writes them again. A"
+                                    + " transaction times out %d seconds after it is opened"
+                                    + " (transaction_timeout), which must be longer than the"
+                                    + " checkpoint interval.",
+                            transaction.getTxnID(), state, transactionTimeout));
         }
     }
 

@@ -24,17 +24,34 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 /** define how to serialize SelectDBCommitInfo. */
 public class SelectDBCommitInfoSerializer implements Serializer<SelectDBCommitInfo> {
 
+    /** The longest encoded string {@link DataOutputStream#writeUTF} can write. */
+    private static final int MAX_UTF_LENGTH = 65535;
+
+    /**
+     * Writes the three fields as strings. The copy SQL lists every file of its checkpoint and can
+     * be too long for {@link DataOutputStream#writeUTF}; such a copy SQL is written as an empty
+     * string followed by its length and its bytes, so that a shorter one keeps its former bytes.
+     */
     @Override
     public byte[] serialize(SelectDBCommitInfo obj) throws IOException {
         try (final ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 final DataOutputStream out = new DataOutputStream(baos)) {
             out.writeUTF(obj.getHostPort());
             out.writeUTF(obj.getClusterName());
-            out.writeUTF(obj.getCopySQL());
+            String copySQL = obj.getCopySQL();
+            if (writeUTFLength(copySQL) <= MAX_UTF_LENGTH) {
+                out.writeUTF(copySQL);
+            } else {
+                byte[] copySQLBytes = copySQL.getBytes(StandardCharsets.UTF_8);
+                out.writeUTF("");
+                out.writeInt(copySQLBytes.length);
+                out.write(copySQLBytes);
+            }
             out.flush();
             return baos.toByteArray();
         }
@@ -46,8 +63,29 @@ public class SelectDBCommitInfoSerializer implements Serializer<SelectDBCommitIn
                 final DataInputStream in = new DataInputStream(bais)) {
             final String hostPort = in.readUTF();
             final String clusterName = in.readUTF();
-            final String copySQL = in.readUTF();
+            String copySQL = in.readUTF();
+            if (copySQL.isEmpty() && in.available() > 0) {
+                byte[] copySQLBytes = new byte[in.readInt()];
+                in.readFully(copySQLBytes);
+                copySQL = new String(copySQLBytes, StandardCharsets.UTF_8);
+            }
             return new SelectDBCommitInfo(hostPort, clusterName, copySQL);
         }
+    }
+
+    /** The number of bytes {@link DataOutputStream#writeUTF} needs for the string. */
+    private static long writeUTFLength(String value) {
+        long length = 0;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c >= 0x0001 && c <= 0x007F) {
+                length += 1;
+            } else if (c <= 0x07FF) {
+                length += 2;
+            } else {
+                length += 3;
+            }
+        }
+        return length;
     }
 }
