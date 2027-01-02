@@ -34,6 +34,12 @@ import java.util.function.IntPredicate;
  * retained by an application after delivery.
  */
 public final class IpcSettings {
+    /**
+     * V1 framing rules fixed by {@link Builder#build()}. The defaults are 64 KiB segments, at most
+     * one interleaved frame between consecutive segments and no priority types. Channels using
+     * these settings share this immutable profile. Each decoder independently verifies the peer's
+     * prefix against it before reading the first frame.
+     */
     private final IpcFramingProfile framingProfile;
 
     /**
