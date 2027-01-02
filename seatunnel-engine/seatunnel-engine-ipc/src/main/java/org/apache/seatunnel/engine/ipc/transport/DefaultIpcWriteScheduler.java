@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.ipc.transport;
 
-import org.apache.seatunnel.engine.ipc.codec.EncodedFrame;
+import org.apache.seatunnel.engine.ipc.codec.SchedulableFrame;
 
 import java.util.ArrayDeque;
 import java.util.function.Consumer;
@@ -28,8 +28,8 @@ import java.util.function.Consumer;
  * Local keys are accepted but do not constrain this policy.
  */
 public final class DefaultIpcWriteScheduler implements IpcWriteScheduler<Object> {
-    private final ArrayDeque<EncodedFrame<Object>> normal = new ArrayDeque<>();
-    private final ArrayDeque<EncodedFrame<Object>> priority = new ArrayDeque<>();
+    private final ArrayDeque<SchedulableFrame<Object>> normal = new ArrayDeque<>();
+    private final ArrayDeque<SchedulableFrame<Object>> priority = new ArrayDeque<>();
     private boolean lastWasPriority;
 
     @Override
@@ -38,12 +38,12 @@ public final class DefaultIpcWriteScheduler implements IpcWriteScheduler<Object>
     }
 
     @Override
-    public void offer(EncodedFrame<Object> frame) {
+    public void offer(SchedulableFrame<Object> frame) {
         (frame.isPriority() ? priority : normal).addLast(frame);
     }
 
     @Override
-    public EncodedFrame<Object> poll() {
+    public SchedulableFrame<Object> poll() {
         if (normal.isEmpty() && priority.isEmpty()) {
             return null;
         }
@@ -52,12 +52,12 @@ public final class DefaultIpcWriteScheduler implements IpcWriteScheduler<Object>
     }
 
     @Override
-    public EncodedFrame<Object> pollInterleaved(EncodedFrame<Object> current) {
+    public SchedulableFrame<Object> pollInterleaved(SchedulableFrame<Object> current) {
         return priority.pollFirst();
     }
 
     @Override
-    public void drain(Consumer<? super EncodedFrame<Object>> discard) {
+    public void drain(Consumer<? super SchedulableFrame<Object>> discard) {
         normal.forEach(discard);
         priority.forEach(discard);
         normal.clear();

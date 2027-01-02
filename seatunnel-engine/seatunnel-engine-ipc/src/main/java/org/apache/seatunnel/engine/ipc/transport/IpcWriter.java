@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.ipc.transport;
 
 import org.apache.seatunnel.engine.ipc.codec.EncodedFrame;
+import org.apache.seatunnel.engine.ipc.codec.SchedulableFrame;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 
@@ -64,9 +65,14 @@ final class IpcWriter<K> implements AutoCloseable {
         notifyAll();
     }
 
+    // Only the writer recovers the encoded bytes. Schedulers return the exact instance we offered.
+    private static <K> EncodedFrame<K> encoded(SchedulableFrame<K> frame) {
+        return (EncodedFrame<K>) frame;
+    }
+
     private synchronized EncodedFrame<K> next() throws InterruptedException {
         while (!closed) {
-            EncodedFrame<K> frame = scheduler.poll();
+            EncodedFrame<K> frame = encoded(scheduler.poll());
             if (frame != null) {
                 return frame;
             }
@@ -79,7 +85,7 @@ final class IpcWriter<K> implements AutoCloseable {
         if (closed) {
             throw new IllegalStateException("IPC writer closed during a segmented write");
         }
-        return scheduler.pollInterleaved(current);
+        return encoded(scheduler.pollInterleaved(current));
     }
 
     void drain(Consumer<Throwable> disconnect) {
@@ -135,6 +141,6 @@ final class IpcWriter<K> implements AutoCloseable {
         closed = true;
         // The drain loop owns any frame it has removed, including an interleaved frame.
         notifyAll();
-        scheduler.drain(EncodedFrame::release);
+        scheduler.drain(frame -> encoded(frame).release());
     }
 }

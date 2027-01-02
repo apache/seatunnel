@@ -38,7 +38,7 @@ import java.util.Objects;
  *
  * @param <K> type of the local scheduling key
  */
-public final class EncodedFrame<K> {
+public final class EncodedFrame<K> implements SchedulableFrame<K> {
     private final K orderingKey;
     private final IpcFrameHeader header;
     private final Buffer buffer;
@@ -93,17 +93,17 @@ public final class EncodedFrame<K> {
                 message.orderingKey, header, trafficClass, reservation, buffer, null);
     }
 
-    /** @return the immutable wire metadata, including the encoded payload length */
+    @Override
     public IpcFrameHeader header() {
         return header;
     }
 
-    /** @return the sender's local key, or null if no key was supplied */
+    @Override
     public K orderingKey() {
         return orderingKey;
     }
 
-    /** @return whether this frame fits in one segment and may pass an ordinary transfer */
+    @Override
     public boolean isPriority() {
         return trafficClass == TrafficClass.PRIORITY;
     }

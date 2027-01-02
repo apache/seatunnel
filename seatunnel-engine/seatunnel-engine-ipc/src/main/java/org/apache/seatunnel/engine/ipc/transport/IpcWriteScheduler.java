@@ -17,7 +17,7 @@
 
 package org.apache.seatunnel.engine.ipc.transport;
 
-import org.apache.seatunnel.engine.ipc.codec.EncodedFrame;
+import org.apache.seatunnel.engine.ipc.codec.SchedulableFrame;
 
 import java.util.function.Consumer;
 
@@ -29,7 +29,8 @@ import java.util.function.Consumer;
  * <p>The writer serializes queue operations under its monitor. Offers run on producer threads,
  * polls on the writer and drain on the thread stopping the channel. Keep these operations short,
  * nonblocking and free of I/O, callbacks into the channel and external locks. The scheduler owns
- * only the queue. It must never write, release, duplicate or retain a frame after removal.
+ * only the queue. Return each offered instance exactly once via poll, interleaving or drain. Never
+ * wrap, replace or keep a frame after removing it.
  *
  * <p>Ordering starts at successful admission, not at the start of concurrent serialization. To
  * preserve order for a key, select only the oldest queued frame for that key and do not pass a
@@ -51,7 +52,7 @@ public interface IpcWriteScheduler<K> {
      *
      * @param frame admitted frame, possibly with a null key
      */
-    void offer(EncodedFrame<K> frame);
+    void offer(SchedulableFrame<K> frame);
 
     /**
      * Remove the next complete frame to send at a frame boundary. A failure terminates the
@@ -59,7 +60,7 @@ public interface IpcWriteScheduler<K> {
      *
      * @return one previously offered frame, or null only when empty
      */
-    EncodedFrame<K> poll();
+    SchedulableFrame<K> poll();
 
     /**
      * Optionally remove one priority frame between two payload segments. Returning null resumes the
@@ -69,7 +70,7 @@ public interface IpcWriteScheduler<K> {
      * @param current interrupted frame, already removed by {@link #poll()} and owned by the writer
      * @return one queued priority frame, or null to continue
      */
-    EncodedFrame<K> pollInterleaved(EncodedFrame<K> current);
+    SchedulableFrame<K> pollInterleaved(SchedulableFrame<K> current);
 
     /**
      * Empty all queues on shutdown, including after a failed poll. This is the last queue
@@ -77,5 +78,5 @@ public interface IpcWriteScheduler<K> {
      *
      * @param discard writer-provided cleanup to invoke once per remaining frame before returning
      */
-    void drain(Consumer<? super EncodedFrame<K>> discard);
+    void drain(Consumer<? super SchedulableFrame<K>> discard);
 }
