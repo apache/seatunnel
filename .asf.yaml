@@ -380,6 +380,7 @@ github:
                   - ".github/review-policy-paths"
                   - ".github/workflows/**"
                   - ".github/actions/**"
+                  - ".github/scripts/build-status*.cjs"
                   - ".github/scripts/review-policy*.cjs"
     # END GENERATED TEAM REVIEWS
   # Classic branch protection is intentionally disabled: the rulesets above own

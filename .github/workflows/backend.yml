@@ -79,6 +79,8 @@ jobs:
         run: ./mvnw --batch-mode --quiet --no-snapshot-updates clean spotless:check
       - name: Check CI scope rules
         run: python3 -m unittest discover -s tools/update_modules_check -p 'test_*.py'
+      - name: Test fork Build status reporting
+        run: node --test .github/scripts/build-status.test.cjs
       - name: Check for .class files in git
         run: |
           echo "Checking for .class files tracked by git..."
