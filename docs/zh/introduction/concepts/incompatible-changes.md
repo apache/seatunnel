@@ -4,6 +4,16 @@
 
 ## dev
 
+### Email Sink 使用每个 Writer 独占的临时附件文件
+
+`email_attachment_name` 现在仅作为邮件附件的 MIME 显示文件名。每个 Writer 会把数据写入
+`java.io.tmpdir` 下自己独占的临时文件（`seatunnel-email-*.tmp`），并在发送尝试结束后删除该文件。
+连接器不再在工作目录中创建、覆盖、删除或读取同名文件。如果作业依赖从本地磁盘的
+`email_attachment_name` 路径读取附件，请改为从已发送邮件中读取，或使用文件 Sink 将数据持久化到本地。
+附件内容现在始终以 UTF-8 编码，不再使用 Worker 的平台默认字符集，因此此前使用其他默认字符集的
+Worker 写入非 ASCII 值时，附件字节可能发生变化。配置项名称、默认值和附件行格式均不变，多个并行任务
+或多个作业可以安全地复用同一个显示文件名。
+
 ### Tablestore 源的作业结束条件与故障恢复
 
 `BATCH` 现在使用 `BaseData`，并等待 Tablestore 确认全量读取完成后再结束作业。恢复时会重新扫描未读完的表。

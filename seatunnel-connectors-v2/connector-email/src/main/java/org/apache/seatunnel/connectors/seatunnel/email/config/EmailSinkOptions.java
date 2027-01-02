@@ -79,7 +79,7 @@ public class EmailSinkOptions {
             Options.key("email_attachment_name")
                     .stringType()
                     .defaultValue("emailsink.csv")
-                    .withDescription("The name of the email attachment file");
+                    .withDescription("The display name of the email attachment");
 
     public static final Option<String> EMAIL_FIELD_DELIMITER =
             Options.key("email_field_delimiter")

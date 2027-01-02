@@ -38,6 +38,32 @@ class AbstractTestContainerTest {
     private static final String VOLUME = AbstractTestContainer.CONTAINER_VOLUME_MOUNT_PATH;
 
     @Test
+    void shouldAppendConfiguredTestTempDirToJavaToolOptions() {
+        String previous = System.getProperty(AbstractTestContainer.JAVA_IO_TMPDIR_PROPERTY);
+        try {
+            System.setProperty(
+                    AbstractTestContainer.JAVA_IO_TMPDIR_PROPERTY, "/tmp/email-e2e-test");
+            TestSeaTunnelContainer container = new TestSeaTunnelContainer(null);
+
+            Assertions.assertEquals(
+                    "-Djava.io.tmpdir=/tmp/email-e2e-test", container.appendTestJavaIoTmpDir(null));
+            Assertions.assertEquals(
+                    "-Xmx1g -Djava.io.tmpdir=/tmp/email-e2e-test",
+                    container.appendTestJavaIoTmpDir("-Xmx1g"));
+
+            System.clearProperty(AbstractTestContainer.JAVA_IO_TMPDIR_PROPERTY);
+            Assertions.assertEquals("-Xmx1g", container.appendTestJavaIoTmpDir("-Xmx1g"));
+            Assertions.assertNull(container.appendTestJavaIoTmpDir(null));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(AbstractTestContainer.JAVA_IO_TMPDIR_PROPERTY);
+            } else {
+                System.setProperty(AbstractTestContainer.JAVA_IO_TMPDIR_PROPERTY, previous);
+            }
+        }
+    }
+
+    @Test
     void shouldSkipVolumeCleanupWhenContainerIsNotRunning() throws Exception {
         GenericContainer<?> container = stoppedContainer();
 
