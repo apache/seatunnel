@@ -272,15 +272,11 @@ public class DateTimeFunction {
         return null;
     }
 
-    public static LocalDateTime dateTrunc(List<Object> args) {
+    public static Temporal dateTrunc(List<Object> args) {
         Object raw = args.get(0);
         if (raw == null) {
             return null;
         }
-        LocalDateTime datetime =
-                raw instanceof OffsetDateTime
-                        ? ((OffsetDateTime) raw).toLocalDateTime()
-                        : (LocalDateTime) raw;
         String datetimeField = "DAY";
         if (args.size() >= 2) {
             String df = (String) args.get(1);
@@ -288,6 +284,13 @@ public class DateTimeFunction {
                 datetimeField = df.toUpperCase(Locale.ROOT);
             }
         }
+        if (raw instanceof LocalDate) {
+            return dateTruncDate((LocalDate) raw, datetimeField);
+        }
+        LocalDateTime datetime =
+                raw instanceof OffsetDateTime
+                        ? ((OffsetDateTime) raw).toLocalDateTime()
+                        : (LocalDateTime) raw;
         int year = datetime.getYear();
         int month = datetime.getMonthValue();
         int day = datetime.getDayOfMonth();
@@ -328,10 +331,30 @@ public class DateTimeFunction {
                         CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
                         String.format(
                                 "Unsupported dateTimeField: %s for function: %s",
-                                datetimeField, ZetaSQLFunction.DATEDIFF));
+                                datetimeField, ZetaSQLFunction.DATE_TRUNC));
         }
 
         return LocalDateTime.of(year, month, day, hour, minute, second);
+    }
+
+    private static LocalDate dateTruncDate(LocalDate date, String datetimeField) {
+        switch (datetimeField) {
+            case "YEAR":
+                return LocalDate.of(date.getYear(), 1, 1);
+            case "MONTH":
+                return LocalDate.of(date.getYear(), date.getMonthValue(), 1);
+            case "DAY":
+            case "HOUR":
+            case "MINUTE":
+            case "SECOND":
+                return date;
+            default:
+                throw new TransformException(
+                        CommonErrorCodeDeprecated.UNSUPPORTED_OPERATION,
+                        String.format(
+                                "Unsupported dateTimeField: %s for function: %s",
+                                datetimeField, ZetaSQLFunction.DATE_TRUNC));
+        }
     }
 
     public static String dayname(List<Object> args) {

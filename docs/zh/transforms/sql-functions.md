@@ -797,11 +797,12 @@ DATEDIFF(T1.CREATED, T2.CREATED, 'MONTH')
 
 ```DATE_TRUNC (dateAndTime, datetimeFieldString) -> dateAndTime (same type)```
 
-将指定的日期时间值截断到指定的字段。
+将指定的日期或时间戳值截断到指定的字段，输入 `DATE` 时返回 `DATE`，输入 `TIMESTAMP` 时返回 `TIMESTAMP`。
 
 示例:
 
 DATE_TRUNC(CREATED, 'DAY');
+DATE_TRUNC(BIRTH_DATE, 'MONTH');
 
 ### DAYNAME
 
