@@ -23,7 +23,8 @@ import java.util.Objects;
 
 /**
  * Two independent outbound pools per connection. Each class has its own pending slots. Normal
- * frames share the configured queue capacity and priority frames share one segment of bytes.
+ * frames share the configured queue capacity and priority frames share one segment of bytes. There
+ * is no additional inbound pool. Endpoints retaining payloads must bound their own queues.
  */
 public final class DefaultIpcBudgetPolicy implements IpcBudgetPolicy {
     private final IpcSettings settings;

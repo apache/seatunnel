@@ -22,12 +22,13 @@ import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
 import java.util.concurrent.Semaphore;
 
 /**
- * Non-blocking admission for one traffic class. Each frame reserves a slot before encoding, even
- * for an empty payload. The encoder charges allocated buffer capacity as it grows, or the full
- * backing array capacity of a transferred payload at admission.
+ * Non-blocking admission for a group of frames. Even an empty payload requires a slot. The encoder
+ * charges allocated capacity as it grows, or the full backing storage of a transferred payload at
+ * admission. A decoder with an inbound pool reserves the declared length up front.
  *
  * <p>If encoding or enqueueing fails, the encoder releases the slot and any reserved bytes. Once
- * enqueued, the frame holds both until the writer flushes or discards it.
+ * enqueued, the frame holds both until the writer flushes or discards it. An inbound reservation
+ * lasts through dispatch, or until the receiving owner releases a transferred payload.
  */
 public final class IpcBudget {
     private final Semaphore slots;
@@ -63,7 +64,7 @@ public final class IpcBudget {
      * Reserve a slot and any bytes already known before encoding. Check the full retained size
      * first so a busy queue cannot hide a permanent failure, even when all slots are in use.
      *
-     * @param retainedBytes initial backing storage to charge, or zero for a streaming encoder
+     * @param retainedBytes initial storage to charge, or zero for a streaming encoder
      * @return the reservation owned by the submitting thread
      * @throws IpcBudgetException if the frame cannot fit or capacity is temporarily unavailable
      */
@@ -98,7 +99,7 @@ public final class IpcBudget {
         return (int) amount;
     }
 
-    /** A single owner grows this reservation until it hands the frame to the writer. */
+    /** Single-owner charge. Transfer ownership before use on another thread. */
     public final class Reservation implements AutoCloseable {
         private int reserved;
 

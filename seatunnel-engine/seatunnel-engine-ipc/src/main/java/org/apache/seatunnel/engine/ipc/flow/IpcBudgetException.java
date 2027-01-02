@@ -20,13 +20,14 @@ package org.apache.seatunnel.engine.ipc.flow;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * Local admission failed before the writer accepted the frame. Callers can inspect the reason
- * without parsing the message. The endpoint owns any retry deadline or change to the payload.
+ * A local pool could not admit a frame. An outbound rejection happens before enqueueing, so the
+ * endpoint can decide whether to retry. Inbound rejection closes the connection before reading the
+ * payload. Inspect the reason rather than parsing the message.
  */
 public final class IpcBudgetException extends RejectedExecutionException {
     private static final long serialVersionUID = 1L;
 
-    /** Why the selected traffic class could not admit the frame. */
+    /** Why the selected pool could not admit the frame. */
     public enum Reason {
         /** Even an empty queue cannot fit the reservation. Waiting cannot make this frame fit. */
         RESERVATION_TOO_LARGE,

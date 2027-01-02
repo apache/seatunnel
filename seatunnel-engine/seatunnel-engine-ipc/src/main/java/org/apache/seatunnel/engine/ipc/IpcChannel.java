@@ -86,7 +86,8 @@ public final class IpcChannel implements AutoCloseable {
      * Create a channel with local scheduling and admission policies. Each policy can be customized
      * independently by passing {@link DefaultIpcWriteScheduler} or {@link DefaultIpcBudgetPolicy}
      * for the other. Both directions share one wire profile. Scheduling keys and budget selections
-     * stay local to this endpoint.
+     * stay local to this endpoint. An optional inbound pool must cover reassembly and any async
+     * ownership transfers. Exhausting it fails the connection before the payload is read.
      *
      * @param input bytes from the peer
      * @param output bytes to the peer
@@ -108,7 +109,8 @@ public final class IpcChannel implements AutoCloseable {
                 new IpcFramingProfile(Objects.requireNonNull(settings, "settings"));
         transport = new IpcTransport(input, output, profile, scheduler);
         encoder = new IpcFrameEncoder(settings, transport.orderingKeyType(), budgetPolicy);
-        decoder = new IpcFrameDecoder(profile, settings.maxMessageBytes);
+        decoder =
+                new IpcFrameDecoder(profile, settings.maxMessageBytes, budgetPolicy::inboundBudget);
     }
 
     /**
