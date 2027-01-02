@@ -30,7 +30,6 @@ import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
 import org.apache.seatunnel.engine.server.checkpoint.StateStoreCheckpointIDCounter;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
-import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 
@@ -40,17 +39,13 @@ import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.TearDown;
 
-import com.hazelcast.map.IMap;
-
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.time.Duration;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** Creates real checkpoint fixtures and exposes shared storage operations outside measured time. */
@@ -60,9 +55,6 @@ public class CheckpointStorageBenchmarkFixture {
     public static final int CHECKPOINT_OPERATIONS_PER_INVOCATION = 100;
 
     private static final Duration FIXTURE_CHECKPOINT_INTERVAL = Duration.ofSeconds(1);
-    private static final int[] DURABILITY_SAMPLE_INDEXES = {
-        0, CHECKPOINT_OPERATIONS_PER_INVOCATION / 2, CHECKPOINT_OPERATIONS_PER_INVOCATION - 1
-    };
 
     private final AtomicLong sequence = new AtomicLong();
     private final ProtoStuffSerializer serializer = new ProtoStuffSerializer();
@@ -75,7 +67,6 @@ public class CheckpointStorageBenchmarkFixture {
     private CounterStateStore<String> counterStore;
     private CheckpointOverviewStateStore overviewStore;
     private CheckpointMonitorService monitorService;
-    private IMap<String, Long> checkpointCounterMap;
     private long expectedCompletedCount;
 
     @Setup(Level.Trial)
@@ -113,12 +104,6 @@ public class CheckpointStorageBenchmarkFixture {
             counterStore = environment.getStateStores().checkpointCounterStore();
             overviewStore = environment.getStateStores().checkpointOverviewStateStore();
             monitorService = environment.getServer().getCheckpointMonitorService();
-            checkpointCounterMap =
-                    environment
-                            .getServer()
-                            .getNodeEngine()
-                            .getHazelcastInstance()
-                            .getMap(EngineStateStoreNames.CHECKPOINT_ID);
         } catch (Exception setupFailure) {
             try {
                 tearDown();
@@ -180,15 +165,6 @@ public class CheckpointStorageBenchmarkFixture {
     void updateOverview(CompletedCheckpoint checkpoint) {
         monitorService.onCheckpointCompleted(
                 checkpoint, CheckpointMonitorService.calculateStateSize(checkpoint));
-    }
-
-    void reloadCounterSamples(CheckpointOperation[] operations) {
-        Set<String> keys = new LinkedHashSet<>();
-        for (int index : DURABILITY_SAMPLE_INDEXES) {
-            keys.add(operations[index].counterKey);
-            checkpointCounterMap.evict(operations[index].counterKey);
-        }
-        checkpointCounterMap.loadAll(keys, true);
     }
 
     void validateCounter(CheckpointOperation operation, long allocatedCheckpointId) {
