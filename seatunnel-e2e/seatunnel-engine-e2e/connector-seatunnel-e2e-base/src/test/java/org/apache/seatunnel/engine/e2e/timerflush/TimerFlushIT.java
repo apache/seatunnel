@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.e2e.timerflush;
 
+import org.apache.seatunnel.api.common.metrics.Measurement;
+import org.apache.seatunnel.api.common.metrics.MetricNames;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
@@ -25,7 +27,10 @@ import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.QueueType;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.e2e.TestUtils;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.awaitility.Awaitility;
@@ -33,6 +38,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -59,7 +66,6 @@ public class TimerFlushIT {
         MultiTableFlushTestSinkWriter.reset();
         seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
         seaTunnelConfig.getHazelcastConfig().setClusterName(TestUtils.getClusterName(CLUSTER_NAME));
-        hazelcastInstance = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
     }
 
     @AfterEach
@@ -69,8 +75,11 @@ public class TimerFlushIT {
         }
     }
 
-    @Test
-    void testFlushTriggeredByEngineTimer() throws Exception {
+    @ParameterizedTest
+    @EnumSource(QueueType.class)
+    void testFlushTriggeredByEngineTimer(QueueType queueType) throws Exception {
+        seaTunnelConfig.getEngineConfig().setQueueType(queueType);
+        hazelcastInstance = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
         Common.setDeployMode(DeployMode.CLIENT);
         String filePath = TestUtils.getResource("timer_flush_enabled.conf");
         JobConfig jobConfig = new JobConfig();
@@ -95,12 +104,30 @@ public class TimerFlushIT {
                                             "Expected at least one flush with buffered rows; flushCount="
                                                     + TimerFlushTestSinkWriter.FLUSH_COUNT.get()));
 
-            jobProxy.cancelJob();
+            // A final barrier closes both ends after the queued rows and timer signals drain.
+            long jobId = jobProxy.getJobId();
+            client.getJobClient().savePointJob(jobId);
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            JobStatus.SAVEPOINT_DONE, jobProxy.getJobStatus()));
+            SeaTunnelServer server =
+                    hazelcastInstance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            List<Measurement> queueSizes =
+                    server.getCoordinatorService()
+                            .getJobMetrics(jobId)
+                            .get(MetricNames.INTERMEDIATE_QUEUE_SIZE);
+            Assertions.assertFalse(queueSizes.isEmpty());
+            for (Measurement size : queueSizes) {
+                Assertions.assertEquals(0L, size.value());
+            }
         }
     }
 
     @Test
     void testNoFlushWhenTimerDisabled() throws Exception {
+        hazelcastInstance = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
         Common.setDeployMode(DeployMode.CLIENT);
         String filePath = TestUtils.getResource("timer_flush_disabled.conf");
         JobConfig jobConfig = new JobConfig();
@@ -132,6 +159,7 @@ public class TimerFlushIT {
 
     @Test
     void testMultiTableAggregatedFlush() throws Exception {
+        hazelcastInstance = SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
         Common.setDeployMode(DeployMode.CLIENT);
         String filePath = TestUtils.getResource("timer_flush_multi_table.conf");
         JobConfig jobConfig = new JobConfig();

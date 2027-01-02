@@ -22,17 +22,28 @@ import org.apache.seatunnel.api.common.metrics.ThreadSafeCounter;
 import org.apache.seatunnel.api.signal.FlushSignal;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.transform.Collector;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.group.queue.IntermediateBlockingQueue;
+import org.apache.seatunnel.engine.server.task.group.queue.IntermediateDisruptor;
+import org.apache.seatunnel.engine.server.task.group.queue.disruptor.RecordEvent;
+import org.apache.seatunnel.engine.server.task.group.queue.disruptor.RecordEventHandler;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 
@@ -198,6 +209,61 @@ public class FlushSignalMetricsFlowTest {
         Assertions.assertEquals(0L, successCounter.getCount());
         Assertions.assertEquals(0L, failureCounter.getCount());
         Assertions.assertTrue(backing.isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void disruptorDrainsRowsAndSignalsAfterConsumerOnlyClose(boolean observability)
+            throws Exception {
+        SeaTunnelTask task = mockTask();
+        Mockito.when(task.isObservabilityEnabled()).thenReturn(observability);
+        IntermediateQueueFlowLifeCycle<?> consumer =
+                new IntermediateQueueFlowLifeCycle<>(
+                        task, new CompletableFuture<>(), Mockito.mock(IntermediateDisruptor.class));
+        CheckpointBarrier barrier =
+                new CheckpointBarrier(
+                        4L, 0L, CheckpointType.CHECKPOINT_TYPE, Set.of(TASK_LOCATION), Set.of());
+        List<Record<?>> published =
+                List.of(
+                        new Record<>(new SeaTunnelRow(new Object[] {"before"})),
+                        new Record<>(FlushSignal.of(1L, 1L)),
+                        new Record<>(barrier),
+                        new Record<>(new SeaTunnelRow(new Object[] {"after"})),
+                        new Record<>(FlushSignal.of(1L, 2L)));
+
+        // Start at dispatch with all five events already accounted for by the publisher.
+        Counter total = new ThreadSafeCounter("totalQueueSize");
+        Counter size = new ThreadSafeCounter("queueSize");
+        total.inc(published.size());
+        if (observability) {
+            size.inc(published.size());
+        }
+        List<Record<?>> forwarded = new ArrayList<>();
+        Collector<Record<?>> collector =
+                new Collector<Record<?>>() {
+                    @Override
+                    public void collect(Record<?> record) {
+                        long inFlight = published.size() - forwarded.size();
+                        Assertions.assertEquals(inFlight, total.getCount());
+                        Assertions.assertEquals(observability ? inFlight : 0L, size.getCount());
+                        forwarded.add(record);
+                    }
+
+                    @Override
+                    public void close() {}
+                };
+        RecordEventHandler handler = new RecordEventHandler(task, collector, consumer, total, size);
+        for (int i = 0; i < published.size(); i++) {
+            RecordEvent event = new RecordEvent();
+            event.setRecord(published.get(i));
+            handler.onEvent(event, i, i == published.size() - 1);
+        }
+
+        Mockito.verify(task).ack(barrier);
+        Assertions.assertTrue(consumer.getPrepareClose());
+        Assertions.assertEquals(published.subList(0, 3), forwarded);
+        Assertions.assertEquals(0L, total.getCount());
+        Assertions.assertEquals(0L, size.getCount());
     }
 
     private static SeaTunnelTask mockTask() {

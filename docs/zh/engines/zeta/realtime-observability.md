@@ -238,7 +238,7 @@ UpstreamFlow
 实现点：
 
 - 生产侧：`RecordEventProducer.onData(...)`
-- 消费侧：`RecordEventHandler.onEvent(...)`
+- 消费侧：`RecordEventHandler.onEvent(...)` 在 `collector.collect()` 返回后才扣减已转发记录的队列计数。消费者在 `prepareClose` 期间丢弃数据行或信号时，会立即扣减计数。Checkpoint barrier 仍会转发给下游。
 
 统计方式：
 
