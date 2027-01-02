@@ -26,7 +26,8 @@ import java.util.Objects;
 import java.util.function.IntPredicate;
 
 /**
- * Immutable wire rules shared across channels. Each decoder verifies its own connection.
+ * Immutable V1 framing rules. Both peers must agree on the segment size, interleaving limit and
+ * priority types. Channels can share a profile while each decoder verifies its own connection.
  *
  * <p>A 44-byte prefix precedes the first frame in each direction. The marker, segment size and
  * insertion limit are big-endian integers followed by a 32-byte priority bitmap. Type t occupies
@@ -45,6 +46,7 @@ public final class IpcFramingProfile {
     private static final int TYPE_COUNT = 256;
     private static final int TYPE_BYTES = TYPE_COUNT / Byte.SIZE;
 
+    /** The same 256 bits classify local frames and identify priority types to the peer. */
     private final byte[] priorityBitmap = new byte[TYPE_BYTES];
 
     /** Payload bytes between insertion points and the maximum size of each inserted frame. */
@@ -54,23 +56,23 @@ public final class IpcFramingProfile {
     public final int maxInterleavedFrames;
 
     /**
-     * Snapshots the priority bitmap once, without retaining the caller's predicate.
+     * Starts with 64 KiB segments, at most one frame between consecutive segments and no priority
+     * types.
      *
-     * @param segmentBytes payload size of each non-final segment
-     * @param maxInterleavedFrames maximum insertions between consecutive segments
-     * @param priorityTypes classifier evaluated once for each unsigned wire type
-     * @throws IllegalArgumentException if either framing limit is nonpositive
-     * @throws NullPointerException if the classifier is null
+     * @return a new builder independent of previously built profiles
      */
-    public IpcFramingProfile(
-            int segmentBytes, int maxInterleavedFrames, IntPredicate priorityTypes) {
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    private IpcFramingProfile(Builder builder) {
+        segmentBytes = builder.segmentBytes;
+        maxInterleavedFrames = builder.maxInterleavedFrames;
         if (segmentBytes <= 0 || maxInterleavedFrames <= 0) {
             throw new IllegalArgumentException(
                     "Expected positive segmentBytes and maxInterleavedFrames");
         }
-        this.segmentBytes = segmentBytes;
-        this.maxInterleavedFrames = maxInterleavedFrames;
-        Objects.requireNonNull(priorityTypes, "priorityTypes");
+        IntPredicate priorityTypes = builder.priorityTypes;
         for (int type = 0; type < TYPE_COUNT; type++) {
             if (priorityTypes.test(type)) {
                 int byteIndex = type / Byte.SIZE;
@@ -123,6 +125,63 @@ public final class IpcFramingProfile {
         input.readFully(peerTypes);
         if (!Arrays.equals(priorityBitmap, peerTypes)) {
             throw new IOException("IPC priority types mismatch");
+        }
+    }
+
+    /** Collects the framing rules that both peers must agree on before exchanging frames. */
+    public static final class Builder {
+        private int segmentBytes = 64 * 1024;
+        private int maxInterleavedFrames = 1;
+        private IntPredicate priorityTypes = type -> false;
+
+        private Builder() {}
+
+        /**
+         * Sets the size of a non-final segment (default 64 KiB). Priority payloads and any frame
+         * inserted between segments must fit in one segment.
+         *
+         * @param segmentBytes payload bytes per segment
+         * @return this builder
+         */
+        public Builder segmentBytes(int segmentBytes) {
+            this.segmentBytes = segmentBytes;
+            return this;
+        }
+
+        /**
+         * Bounds the number of frames a scheduler may insert between consecutive segments. Once the
+         * limit is reached, the writer resumes the interrupted payload.
+         *
+         * @param maxInterleavedFrames positive insertion limit (default one)
+         * @return this builder
+         */
+        public Builder maxInterleavedFrames(int maxInterleavedFrames) {
+            this.maxInterleavedFrames = maxInterleavedFrames;
+            return this;
+        }
+
+        /**
+         * Selects the types the default scheduler may insert between segments. All types are normal
+         * by default. Peers compare the full bitmap, including unused types.
+         *
+         * @param priorityTypes predicate over unsigned wire types from 0 through 255
+         * @return this builder
+         * @throws NullPointerException if the classifier is null
+         */
+        public Builder priorityTypes(IntPredicate priorityTypes) {
+            this.priorityTypes = Objects.requireNonNull(priorityTypes, "priorityTypes");
+            return this;
+        }
+
+        /**
+         * Evaluates the classifier once per wire type. The profile retains only the resulting
+         * bitmap, so later changes to the builder or predicate cannot affect existing channels.
+         *
+         * @return an immutable snapshot of the V1 framing rules
+         * @throws IllegalArgumentException if either framing limit is nonpositive
+         */
+        public IpcFramingProfile build() {
+            return new IpcFramingProfile(this);
         }
     }
 }

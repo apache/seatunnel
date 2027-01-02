@@ -95,11 +95,10 @@ class IpcPayloadTest extends AbstractIpcChannelTest {
             throws Exception {
         byte[] expected = sequence(61);
         BlockingQueue<InboundFrame> received = new ArrayBlockingQueue<>(1);
-        IpcSettings source = IpcSettings.builder().segmentBytes(11).build();
+        IpcFramingProfile profile = IpcFramingProfile.builder().segmentBytes(11).build();
+        IpcSettings source = IpcSettings.builder().framingProfile(profile).build();
         IpcPayload retained;
-        try (PipedInputStream input = new PipedInputStream();
-                IpcChannel channel =
-                        new IpcChannel(input, new PipedOutputStream(input), source, cause -> {})) {
+        try (IpcChannel channel = loopbackBuilder().settings(source).build()) {
             channel.start(onFrame((ctx, frame) -> received.add(frame)));
             channel.write(normalFrame(1, out -> out.write(expected)));
             InboundFrame frame = received.poll(5, TimeUnit.SECONDS);

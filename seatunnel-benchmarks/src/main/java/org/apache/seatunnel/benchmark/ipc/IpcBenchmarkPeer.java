@@ -19,6 +19,7 @@ package org.apache.seatunnel.benchmark.ipc;
 
 import org.apache.seatunnel.engine.ipc.IpcChannel;
 import org.apache.seatunnel.engine.ipc.IpcSettings;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
 import java.io.DataOutputStream;
@@ -46,18 +47,22 @@ public final class IpcBenchmarkPeer {
     private IpcBenchmarkPeer() {}
 
     /**
-     * Builds the same framing configuration on both sides of the pipes.
+     * Both JVMs use the same V1 profile so the probe can interrupt a segmented transfer.
      *
      * @param segmentBytes size of a single transmission segment
      * @return the settings used for this trial
      */
     public static IpcSettings settings(int segmentBytes) {
+        IpcFramingProfile profile =
+                IpcFramingProfile.builder()
+                        .segmentBytes(segmentBytes)
+                        .priorityTypes(type -> type == PROBE)
+                        .build();
         return IpcSettings.builder()
-                .segmentBytes(segmentBytes)
+                .framingProfile(profile)
                 .maxMessageBytes(64 << 20)
                 .maxPending(4)
                 .maxQueuedBytes(64 << 20)
-                .priorityTypes(type -> type == PROBE)
                 .build();
     }
 

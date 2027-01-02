@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.ipc.IpcSettings;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
 import org.junit.jupiter.api.Timeout;
@@ -45,12 +46,15 @@ public abstract class AbstractIpcTest {
     protected static final int SEGMENT = 16;
     protected static final IpcSettings SETTINGS =
             IpcSettings.builder()
-                    .segmentBytes(SEGMENT)
+                    .framingProfile(priorityProfileBuilder().segmentBytes(SEGMENT).build())
                     .maxMessageBytes(64)
                     .maxPending(2)
                     .maxQueuedBytes(64)
-                    .priorityTypes(type -> type == PRIORITY)
                     .build();
+
+    protected static IpcFramingProfile.Builder priorityProfileBuilder() {
+        return IpcFramingProfile.builder().priorityTypes(type -> type == PRIORITY);
+    }
 
     protected static OutboundFrame<?> normalFrame(long id, OutboundFrame.PayloadWriter payload) {
         return new OutboundFrame<>(id, NORMAL, payload);

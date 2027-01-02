@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -44,7 +43,8 @@ class IpcSettingsTest extends AbstractIpcTest {
         assertEquals(TrafficClass.NORMAL, defaults.trafficClass(PRIORITY));
 
         // Set the smaller message limit first. Only the final combination needs to be valid.
-        IpcSettings small = builder.maxMessageBytes(64).segmentBytes(SEGMENT).build();
+        IpcSettings small =
+                builder.maxMessageBytes(64).framingProfile(SETTINGS.framingProfile()).build();
         assertEquals(64, small.maxQueuedBytes);
         IpcSettings larger = builder.maxQueuedBytes(256).maxMessageBytes(128).build();
         assertEquals(256, larger.maxQueuedBytes);
@@ -52,23 +52,42 @@ class IpcSettingsTest extends AbstractIpcTest {
     }
 
     @Test
-    void eachBuildSnapshotsThePriorityTypes() {
+    void localLimitsCanDifferWithoutRebuildingTheFramingProfile() {
+        IpcFramingProfile profile =
+                priorityProfileBuilder().segmentBytes(SEGMENT).maxInterleavedFrames(2).build();
+        IpcSettings.Builder builder = IpcSettings.builder().framingProfile(profile);
+        IpcSettings sender = builder.maxMessageBytes(64).maxPending(4).build();
+        IpcSettings receiver = builder.maxMessageBytes(128).maxPending(1).build();
+
+        assertSame(profile, sender.framingProfile());
+        assertSame(profile, receiver.framingProfile());
+        assertEquals(64, sender.maxQueuedBytes);
+        assertEquals(128, receiver.maxQueuedBytes);
+        assertEquals(4, sender.maxPending);
+        assertEquals(1, receiver.maxPending);
+    }
+
+    @Test
+    void onlyBuildingAProfileEvaluatesTheClassifier() {
         AtomicInteger selected = new AtomicInteger(255);
         AtomicInteger evaluations = new AtomicInteger();
-        IpcSettings.Builder builder =
-                IpcSettings.builder()
+        IpcFramingProfile.Builder profiles =
+                IpcFramingProfile.builder()
                         .priorityTypes(
                                 type -> {
                                     evaluations.incrementAndGet();
                                     return type == selected.get();
                                 });
-        IpcSettings first = builder.build();
-        IpcFramingProfile snapshot = first.framingProfile();
+        IpcFramingProfile snapshot = profiles.build();
         selected.set(0);
-        IpcSettings second = builder.build();
+        IpcSettings.Builder builder = IpcSettings.builder().framingProfile(snapshot);
+        IpcSettings first = builder.build();
+        assertEquals(256, evaluations.get());
+        IpcFramingProfile updated = profiles.build();
+        IpcSettings second = builder.framingProfile(updated).build();
 
         assertSame(snapshot, first.framingProfile());
-        assertNotSame(snapshot, second.framingProfile());
+        assertSame(updated, second.framingProfile());
         assertEquals(TrafficClass.PRIORITY, first.trafficClass(255));
         assertEquals(TrafficClass.NORMAL, first.trafficClass(0));
         assertEquals(TrafficClass.NORMAL, second.trafficClass(255));
@@ -77,16 +96,14 @@ class IpcSettingsTest extends AbstractIpcTest {
     }
 
     @Test
-    void builderRejectsInvalidLimitsAndMissingClassifier() {
+    void builderRejectsInvalidLocalLimitsAndNullProfile() {
         for (IpcSettings.Builder invalid :
                 List.of(
-                        IpcSettings.builder().segmentBytes(0),
                         IpcSettings.builder().maxMessageBytes(1),
                         IpcSettings.builder().maxPending(0),
-                        IpcSettings.builder().maxInterleavedFrames(0),
                         IpcSettings.builder().maxQueuedBytes(0))) {
             assertThrows(IllegalArgumentException.class, invalid::build);
         }
-        assertThrows(NullPointerException.class, () -> IpcSettings.builder().priorityTypes(null));
+        assertThrows(NullPointerException.class, () -> IpcSettings.builder().framingProfile(null));
     }
 }

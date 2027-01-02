@@ -21,12 +21,22 @@ import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 
 import java.util.Objects;
-import java.util.function.IntPredicate;
 
 /**
  * Immutable settings that can be shared by multiple channels. The framing profile contains the
  * segment size, interleaving limit and priority types that peers must agree on. Message limits and
  * outbound budgets remain local.
+ *
+ * <p>For example, two endpoints can use the same protocol with different queue limits.
+ *
+ * <pre>{@code
+ * IpcFramingProfile profile = IpcFramingProfile.builder()
+ *         .maxInterleavedFrames(2)
+ *         .priorityTypes(type -> type == 1)
+ *         .build();
+ * IpcSettings sender = IpcSettings.builder().framingProfile(profile).maxPending(8).build();
+ * IpcSettings receiver = IpcSettings.builder().framingProfile(profile).maxPending(2).build();
+ * }</pre>
  *
  * <p>With the default budget policy each traffic class has its own slots and bytes. Custom pools
  * replace these local quotas without changing wire limits. A reservation lasts from encoding until
@@ -35,10 +45,10 @@ import java.util.function.IntPredicate;
  */
 public final class IpcSettings {
     /**
-     * V1 framing rules fixed by {@link Builder#build()}. The defaults are 64 KiB segments, at most
-     * one interleaved frame between consecutive segments and no priority types. Channels using
-     * these settings share this immutable profile. Each decoder independently verifies the peer's
-     * prefix against it before reading the first frame.
+     * Immutable V1 rules shared by channels even when their local limits differ. The default
+     * profile uses 64 KiB segments, permits one frame between consecutive segments and has no
+     * priority types. Each decoder verifies the peer's prefix against this profile before reading
+     * the first frame.
      */
     private final IpcFramingProfile framingProfile;
 
@@ -65,9 +75,8 @@ public final class IpcSettings {
     public final int maxQueuedBytes;
 
     /**
-     * Starts a new configuration with 64 KiB segments, a 64 MiB message limit and four frame slots
-     * per traffic class. The normal queue can hold one maximum-sized payload by default. All
-     * message types use normal traffic until the endpoint selects priority types.
+     * Starts with the default {@link IpcFramingProfile}, a 64 MiB message limit and four frame
+     * slots per traffic class. The normal queue can hold one maximum-sized payload by default.
      *
      * @return a builder independent of any existing channel
      */
@@ -76,18 +85,16 @@ public final class IpcSettings {
     }
 
     private IpcSettings(Builder builder) {
+        framingProfile = builder.framingProfile;
         maxMessageBytes = builder.maxMessageBytes;
         maxPending = builder.maxPending;
         maxQueuedBytes = builder.queueCapacity();
-        if (builder.segmentBytes > maxMessageBytes
+        if (framingProfile.segmentBytes > maxMessageBytes
                 || maxMessageBytes > maxQueuedBytes
                 || maxPending <= 0) {
             throw new IllegalArgumentException(
                     "Expected segmentBytes <= maxMessageBytes <= maxQueuedBytes and maxPending > 0");
         }
-        framingProfile =
-                new IpcFramingProfile(
-                        builder.segmentBytes, builder.maxInterleavedFrames, builder.priorityTypes);
     }
 
     /** @return the immutable wire rules shared by the reader and writer of each channel */
@@ -99,7 +106,7 @@ public final class IpcSettings {
      * Classifies outbound frames using the same bitmap that the decoder verifies with its peer.
      *
      * @param type unsigned wire type
-     * @return the class selected when the settings were created
+     * @return the class selected when the framing profile was built
      */
     public TrafficClass trafficClass(int type) {
         if (framingProfile.isPriority(type)) {
@@ -113,36 +120,28 @@ public final class IpcSettings {
      * snapshot. The builder is mutable and intended for use by one thread during setup.
      */
     public static final class Builder {
-        private int segmentBytes = 64 * 1024;
+        /** The default bitmap is immutable, so builders can reuse it across connections. */
+        private static final IpcFramingProfile DEFAULT_FRAMING_PROFILE =
+                IpcFramingProfile.builder().build();
+
+        private IpcFramingProfile framingProfile = DEFAULT_FRAMING_PROFILE;
         private int maxMessageBytes = 64 * 1024 * 1024;
         private int maxPending = 4;
-        private int maxInterleavedFrames = 1;
         private Integer maxQueuedBytes;
-        private IntPredicate priorityTypes = type -> false;
 
         private Builder() {}
 
         /**
-         * Sets the segment size (default 64 KiB). This controls insertion points and the default
-         * priority byte budget. Both peers must expect a marker at the same offset.
+         * Uses the supplied profile unchanged. Peers can share the same wire rules while choosing
+         * their own message limits and queue capacities. If omitted, the default profile from
+         * {@link IpcFramingProfile#builder()} applies.
          *
-         * @param segmentBytes bytes per segment and maximum size of a priority payload
+         * @param framingProfile immutable V1 rules agreed upon by both peers
          * @return this builder
+         * @throws NullPointerException if the profile is null
          */
-        public Builder segmentBytes(int segmentBytes) {
-            this.segmentBytes = segmentBytes;
-            return this;
-        }
-
-        /**
-         * Bounds the number of single-segment frames between consecutive segments. Once the limit
-         * is reached, the writer resumes the interrupted payload even if more frames wait.
-         *
-         * @param maxInterleavedFrames positive limit shared with the peer (default one)
-         * @return this builder
-         */
-        public Builder maxInterleavedFrames(int maxInterleavedFrames) {
-            this.maxInterleavedFrames = maxInterleavedFrames;
+        public Builder framingProfile(IpcFramingProfile framingProfile) {
+            this.framingProfile = Objects.requireNonNull(framingProfile, "framingProfile");
             return this;
         }
 
@@ -184,24 +183,10 @@ public final class IpcSettings {
         }
 
         /**
-         * Selects the single-segment types that the default scheduler may insert between segments.
-         * These types have reserved slots and bytes by default. Each build evaluates the predicate
-         * once for every unsigned type byte. Peers compare the resulting classifications before
-         * delivery, so even a difference for an unused type fails the connection.
+         * Checks the local limits against the selected profile before the channel allocates
+         * buffers.
          *
-         * @param priorityTypes predicate over wire types from 0 through 255
-         * @return this builder
-         * @throws NullPointerException if the predicate is null
-         */
-        public Builder priorityTypes(IntPredicate priorityTypes) {
-            this.priorityTypes = Objects.requireNonNull(priorityTypes, "priorityTypes");
-            return this;
-        }
-
-        /**
-         * Validates the combined limits before the channel allocates its buffers.
-         *
-         * @return immutable settings unaffected by later changes to this builder or predicate
+         * @return immutable settings unaffected by later changes to this builder
          * @throws IllegalArgumentException if a limit is nonpositive, a segment exceeds the message
          *     limit or the normal queue cannot hold a maximum-sized payload
          */

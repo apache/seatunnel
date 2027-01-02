@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.ipc.base.AbstractIpcChannelTest;
 import org.apache.seatunnel.engine.ipc.codec.SchedulableFrame;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
@@ -53,6 +54,9 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 /** Exercise the public scheduler contract through the real codec, writer and segment boundaries. */
 class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
+    private static final IpcFramingProfile TWO_INSERTIONS =
+            priorityProfileBuilder().segmentBytes(SEGMENT).maxInterleavedFrames(2).build();
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void onlyAnIndependentKeyMayPassTheActiveTransfer(boolean transfer) throws Exception {
@@ -89,9 +93,7 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
                     }
                 };
         assertOrder(
-                loopbackBuilder()
-                        .settings(schedulingSettings().maxInterleavedFrames(2).build())
-                        .scheduler(String.class, scheduler),
+                schedulingLoopback(TWO_INSERTIONS).scheduler(String.class, scheduler),
                 List.of(4L, 5L, 1L, 6L, 2L, 3L),
                 normalFrame(1, out -> out.write(new byte[SEGMENT + 1])),
                 new OutboundFrame<>(2, NORMAL, "A", out -> out.write(new byte[SEGMENT + 1])),
@@ -105,15 +107,15 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
     @ValueSource(booleans = {false, true})
     void defaultInsertionsPreserveTheNextPriorityTurnAndNormalFifo(boolean allowTwo)
             throws Exception {
-        IpcSettings.Builder settings = schedulingSettings();
+        IpcFramingProfile profile = SETTINGS.framingProfile();
         List<Long> expected = List.of(4L, 5L, 1L, 6L, 7L, 2L, 3L);
         if (allowTwo) {
-            settings.maxInterleavedFrames(2);
+            profile = TWO_INSERTIONS;
             // Inserting 5 and 6 leaves 7 its turn after 1. Small normal 3 cannot interrupt 2.
             expected = List.of(4L, 5L, 6L, 1L, 7L, 2L, 3L);
         }
         assertOrder(
-                loopbackBuilder().settings(settings.build()),
+                schedulingLoopback(profile),
                 expected,
                 normalFrame(1, out -> out.write(new byte[SEGMENT + 1])),
                 normalFrame(2, out -> out.write(new byte[SEGMENT + 1])),
@@ -124,8 +126,9 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
                 emptyFrame(7, PRIORITY));
     }
 
-    private static IpcSettings.Builder schedulingSettings() {
-        return IpcSettings.builder().segmentBytes(SEGMENT).priorityTypes(type -> type == PRIORITY);
+    private static IpcChannel.Builder schedulingLoopback(IpcFramingProfile profile)
+            throws IOException {
+        return loopbackBuilder().settings(IpcSettings.builder().framingProfile(profile).build());
     }
 
     private static void assertOrder(

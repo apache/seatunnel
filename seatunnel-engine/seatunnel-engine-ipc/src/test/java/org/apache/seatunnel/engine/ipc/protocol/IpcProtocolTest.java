@@ -68,11 +68,17 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
         // reader would silently deliver that marker as data and leave one byte on the wire.
         byte[] payload = new byte[96 * 1024];
         Arrays.fill(payload, (byte) 65);
-        IpcSettings senderSettings = IpcSettings.builder().segmentBytes(sendKiB * 1024).build();
-        IpcSettings receiverSettings =
-                IpcSettings.builder()
+        IpcFramingProfile senderProfile =
+                IpcFramingProfile.builder().segmentBytes(sendKiB * 1024).build();
+        IpcFramingProfile receiverProfile =
+                IpcFramingProfile.builder()
                         .segmentBytes(receiveKiB * 1024)
                         .priorityTypes(type -> type == extraPriority)
+                        .build();
+        IpcSettings senderSettings = IpcSettings.builder().framingProfile(senderProfile).build();
+        IpcSettings receiverSettings =
+                IpcSettings.builder()
+                        .framingProfile(receiverProfile)
                         .maxMessageBytes(256 * 1024)
                         .maxPending(1)
                         .build();
@@ -145,7 +151,7 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
     void inconsistentLocalSegmentSizesFailBeforeTheFrameHeader(boolean priority) throws Exception {
         // A custom pipeline can accidentally pair a wide encoder with a narrower transport.
         // Reject incompatible buffer pages and priority payloads that would need two segments.
-        IpcFramingProfile profile = new IpcFramingProfile(SEGMENT / 2, 1, type -> type == PRIORITY);
+        IpcFramingProfile profile = priorityProfileBuilder().segmentBytes(SEGMENT / 2).build();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (WriterFixture writer =
                 new WriterFixture(bytes, profile, Object.class, new DefaultIpcWriteScheduler())) {
@@ -166,7 +172,8 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
 
     @Test
     void standaloneDecoderRequiresRoomForOneSegment() {
-        IpcSettings.Builder builder = IpcSettings.builder().segmentBytes(SEGMENT);
+        IpcSettings.Builder builder =
+                IpcSettings.builder().framingProfile(SETTINGS.framingProfile());
         assertThrows(
                 IllegalArgumentException.class, () -> builder.maxMessageBytes(SEGMENT - 1).build());
         IpcSettings settings = builder.maxMessageBytes(SEGMENT).build();
@@ -174,17 +181,22 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
     }
 
     @Test
-    void standaloneProfileRejectsInvalidLimitsAndMissingClassifier() {
-        assertThrows(IllegalArgumentException.class, () -> new IpcFramingProfile(0, 1, t -> false));
-        assertThrows(IllegalArgumentException.class, () -> new IpcFramingProfile(1, 0, t -> false));
-        assertThrows(NullPointerException.class, () -> new IpcFramingProfile(1, 1, null));
+    void profileBuilderRejectsInvalidLimitsAndMissingClassifier() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> IpcFramingProfile.builder().segmentBytes(0).build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> IpcFramingProfile.builder().maxInterleavedFrames(0).build());
+        assertThrows(
+                NullPointerException.class, () -> IpcFramingProfile.builder().priorityTypes(null));
     }
 
     @Test
     void settingsAndProfileClassifyEveryUnsignedType() {
         IntPredicate selected = type -> type % 3 == 0;
-        IpcSettings settings = IpcSettings.builder().priorityTypes(selected).build();
-        IpcFramingProfile profile = settings.framingProfile();
+        IpcFramingProfile profile = IpcFramingProfile.builder().priorityTypes(selected).build();
+        IpcSettings settings = IpcSettings.builder().framingProfile(profile).build();
         for (int type = 0; type < 256; type++) {
             boolean priority = selected.test(type);
             assertEquals(priority, profile.isPriority(type));
@@ -197,12 +209,25 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
     }
 
     @Test
+    void defaultSettingsAndExplicitDefaultProfileUseTheSameV1Prefix() throws IOException {
+        IpcSettings defaults = IpcSettings.builder().build();
+        IpcFramingProfile profile = IpcFramingProfile.builder().build();
+        IpcSettings explicit = IpcSettings.builder().framingProfile(profile).maxPending(1).build();
+        byte[] expected =
+                ByteBuffer.allocate(44).putInt(0x53544601).putInt(65536).putInt(1).array();
+        for (IpcSettings settings : List.of(defaults, explicit)) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            settings.framingProfile().writeTo(new DataOutputStream(bytes));
+            assertArrayEquals(expected, bytes.toByteArray());
+        }
+    }
+
+    @Test
     void versionOneProfileHasStableBitOrderAndRejectsInvalidPrefixes() throws IOException {
         IpcFramingProfile profile =
-                IpcSettings.builder()
+                IpcFramingProfile.builder()
                         .priorityTypes(type -> type == 0 || type == 17 || type == 255)
-                        .build()
-                        .framingProfile();
+                        .build();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         profile.writeTo(new DataOutputStream(bytes));
         byte[] expected =
@@ -225,11 +250,11 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
 
     @Test
     void differingInterleavingLimitsFailBeforeReadingTheBitmap() throws IOException {
-        IpcSettings sender = IpcSettings.builder().maxInterleavedFrames(2).build();
+        IpcFramingProfile sender = IpcFramingProfile.builder().maxInterleavedFrames(2).build();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        sender.framingProfile().writeTo(new DataOutputStream(bytes));
+        sender.writeTo(new DataOutputStream(bytes));
         DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
-        IpcFramingProfile receiver = IpcSettings.builder().build().framingProfile();
+        IpcFramingProfile receiver = IpcFramingProfile.builder().build();
         assertThrows(IOException.class, () -> receiver.verify(input));
         assertEquals(32, input.available());
     }

@@ -31,8 +31,8 @@ import java.util.function.IntFunction;
  *
  * <p>An injected policy replaces the default pools. Size the sum of distinct pools for the
  * connection. In particular, reserve separate capacity for any traffic that must make progress when
- * another pool is full. Pool selection cannot change the wire classification, maximum message size
- * or single-segment priority limit in {@link IpcSettings}.
+ * another pool is full. Pool selection cannot change the local {@link IpcSettings#maxMessageBytes}
+ * limit or the priority types and segment size in {@link IpcSettings#framingProfile()}.
  *
  * <p>For example, to isolate one type and keep the default pools for the others:
  *

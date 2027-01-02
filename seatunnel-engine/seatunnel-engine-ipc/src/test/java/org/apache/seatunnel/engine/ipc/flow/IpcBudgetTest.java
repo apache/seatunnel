@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
@@ -52,10 +53,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class IpcBudgetTest extends AbstractIpcChannelTest {
     @Test
     void priorityCapacityCoversOneGapAndIsBoundedByAvailableSlots() {
-        IpcSettings.Builder builder =
-                IpcSettings.builder()
-                        .priorityTypes(type -> type == PRIORITY)
-                        .maxInterleavedFrames(2);
+        IpcFramingProfile profile = priorityProfileBuilder().maxInterleavedFrames(2).build();
+        IpcSettings.Builder builder = IpcSettings.builder().framingProfile(profile);
         IpcBudget pool = new DefaultIpcBudgetPolicy(builder.build()).outboundBudget(PRIORITY);
         try (IpcBudget.Reservation first = pool.acquire(40 * 1024);
                 IpcBudget.Reservation second = pool.acquire(40 * 1024)) {
@@ -65,19 +64,15 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
         IpcSettings single = builder.maxPending(1).build();
         IpcBudget bounded = new DefaultIpcBudgetPolicy(single).outboundBudget(PRIORITY);
         assertBudgetRejected(
-                Reason.RESERVATION_TOO_LARGE,
-                () -> bounded.acquire(single.framingProfile().segmentBytes + 1));
+                Reason.RESERVATION_TOO_LARGE, () -> bounded.acquire(profile.segmentBytes + 1));
     }
 
     @Test
     void explicitPriorityPoolBypassesDefaultCapacityCalculation() {
+        IpcFramingProfile profile =
+                priorityProfileBuilder().segmentBytes(1 << 30).maxInterleavedFrames(2).build();
         IpcSettings settings =
-                IpcSettings.builder()
-                        .segmentBytes(1 << 30)
-                        .maxMessageBytes(1 << 30)
-                        .maxInterleavedFrames(2)
-                        .priorityTypes(type -> type == PRIORITY)
-                        .build();
+                IpcSettings.builder().framingProfile(profile).maxMessageBytes(1 << 30).build();
         assertThrows(IllegalArgumentException.class, () -> new DefaultIpcBudgetPolicy(settings));
         IpcBudget priority = new IpcBudget(1, SEGMENT);
         IpcBudgetPolicy policy = new DefaultIpcBudgetPolicy(settings, priority);
@@ -126,7 +121,6 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
     })
     void streamingGrowthFitsTheSelectedPool(int capacity, int occupied, int split, int length)
             throws Exception {
-        IpcSettings settings = IpcSettings.builder().segmentBytes(64 * 1024).build();
         IpcBudget pool = new IpcBudget(2, capacity);
         byte[] body = new byte[length];
         Arrays.fill(body, 0, split, (byte) 1);
@@ -135,7 +129,7 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
         try (IpcBudget.Reservation other = pool.acquire(occupied);
                 IpcChannel channel =
                         loopbackBuilder()
-                                .settings(settings)
+                                .settings(IpcSettings.builder().build())
                                 .budgetPolicy(type -> pool)
                                 .disconnected(received::completeExceptionally)
                                 .build()) {
@@ -197,7 +191,7 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
     void blockedWriterChargesTheBackingArrayAndSendsOnlyTheSlice() throws Exception {
         IpcSettings settings =
                 IpcSettings.builder()
-                        .segmentBytes(1024)
+                        .framingProfile(IpcFramingProfile.builder().segmentBytes(1024).build())
                         .maxMessageBytes(1024)
                         .maxPending(2)
                         .build();
