@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class IpcChannelHandlerContext {
     private final IpcChannelHandler handler;
     private final IpcChannelPipeline pipeline;
+    private final boolean endpoint;
     private final IpcChannelHandlerContext previous;
     private IpcChannelHandlerContext next;
     private final AtomicBoolean notified = new AtomicBoolean();
@@ -34,29 +35,32 @@ public final class IpcChannelHandlerContext {
     /** Head sentinel. Only real handlers participate in event delivery. */
     IpcChannelHandlerContext(IpcChannelPipeline pipeline) {
         this.handler = null;
+        this.endpoint = false;
         this.pipeline = pipeline;
         this.previous = null;
     }
 
-    private IpcChannelHandlerContext(IpcChannelHandler handler, IpcChannelHandlerContext previous) {
+    private IpcChannelHandlerContext(
+            IpcChannelHandler handler, IpcChannelHandlerContext previous, boolean endpoint) {
+        this.endpoint = endpoint;
         this.handler = handler;
         this.pipeline = previous.pipeline;
         this.previous = previous;
     }
 
-    IpcChannelHandlerContext append(IpcChannelHandler handler) {
-        next = new IpcChannelHandlerContext(handler, this);
+    IpcChannelHandlerContext append(IpcChannelHandler handler, boolean endpoint) {
+        next = new IpcChannelHandlerContext(handler, this, endpoint);
         return next;
     }
 
-    /** @return whether this pipeline has begun delivering its terminal event */
+    /** @return whether the channel has stopped admitting new callbacks */
     public boolean isInactive() {
         return pipeline.isInactive();
     }
 
     /**
-     * Continues at the next inbound handler, skipping outbound-only steps. Ignore input buffered
-     * before shutdown once the pipeline has notified handlers to release their state.
+     * Continues at the next inbound handler, skipping outbound-only steps. Once admission stops,
+     * discard buffered input even if a previously entered handler is still running.
      *
      * @param message current or transformed message
      * @param <T> incoming message type
@@ -68,12 +72,9 @@ public final class IpcChannelHandlerContext {
             return;
         }
         for (IpcChannelHandlerContext link = next; link != null; link = link.next) {
-            if (link.handler instanceof IpcInboundHandler<?>) {
-                IpcInboundHandler<?> receiver = (IpcInboundHandler<?>) link.handler;
-                if (receiver.inboundType().isInstance(message)) {
-                    link.read(receiver, message);
-                    return;
-                }
+            if (link.handler instanceof IpcInboundHandler<?>
+                    && link.read((IpcInboundHandler<?>) link.handler, message)) {
+                return;
             }
         }
         throw new IOException("Unhandled IPC message of type " + message.getClass().getName());
@@ -99,29 +100,73 @@ public final class IpcChannelHandlerContext {
             throw new IOException("IPC channel is not active");
         }
         for (IpcChannelHandlerContext link = this; link != null; link = link.previous) {
-            if (link.handler instanceof IpcOutboundHandler<?>) {
-                IpcOutboundHandler<?> sender = (IpcOutboundHandler<?>) link.handler;
-                if (sender.outboundType().isInstance(message)) {
-                    link.write(sender, message);
-                    return;
-                }
+            if (link.handler instanceof IpcOutboundHandler<?>
+                    && link.write((IpcOutboundHandler<?>) link.handler, message)) {
+                return;
             }
         }
         throw new IOException("No IPC transport for outbound message");
     }
 
-    private <IN, T> void read(IpcInboundHandler<IN> receiver, T message) throws Exception {
-        receiver.channelRead(this, receiver.inboundType().cast(message));
+    private boolean tryEnter() {
+        return endpoint ? pipeline.tryEnter() : !isInactive();
     }
 
-    private <OUT, T> void write(IpcOutboundHandler<OUT> sender, T message) throws Exception {
-        sender.write(this, sender.outboundType().cast(message));
+    private void leave() {
+        if (endpoint) {
+            pipeline.leave();
+        }
+    }
+
+    // Return false only when dispatch should search for another handler. Type selection can
+    // itself close the channel. The volatile read after selection decides whether dispatch or
+    // stop won. If dispatch wins, the in-flight count protects the handler through its return.
+    private <IN> boolean read(IpcInboundHandler<IN> receiver, Object message) throws Exception {
+        if (!tryEnter()) {
+            return true;
+        }
+        try {
+            Class<IN> type = receiver.inboundType();
+            if (isInactive()) {
+                return true;
+            }
+            if (!type.isInstance(message)) {
+                return false;
+            }
+            receiver.channelRead(this, type.cast(message));
+            return true;
+        } finally {
+            leave();
+        }
+    }
+
+    private <OUT> boolean write(IpcOutboundHandler<OUT> sender, Object message) throws Exception {
+        if (!tryEnter()) {
+            throw new IOException("IPC channel is not active");
+        }
+        try {
+            Class<OUT> type = sender.outboundType();
+            if (isInactive()) {
+                throw new IOException("IPC channel is not active");
+            }
+            if (!type.isInstance(message)) {
+                return false;
+            }
+            sender.write(this, type.cast(message));
+            return true;
+        } finally {
+            leave();
+        }
     }
 
     /** Forwards activation to the next handler before the transport starts reading. */
     public void fireChannelActive() {
-        if (next != null && !isInactive()) {
-            next.handler.channelActive(next);
+        if (next != null && next.tryEnter()) {
+            try {
+                next.handler.channelActive(next);
+            } finally {
+                next.leave();
+            }
         }
     }
 

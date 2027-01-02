@@ -49,15 +49,12 @@ public final class IpcChannel implements AutoCloseable {
     private volatile IpcChannelPipeline pipeline;
     private volatile boolean closed;
     private boolean started;
-    // Guarded by this. A concurrent close can notify the owner immediately, but must not
-    // deliver channelInactive ahead of a channelActive callback already in progress.
-    private Thread activatingThread;
-    private Throwable deferredClose;
 
     /**
      * Takes ownership of an established connection. On disconnect the owner is notified before
      * either stream is closed so it can unblock I/O, for example by terminating a stalled peer. The
-     * callback must not wait for physical stream closure.
+     * callback must not wait for physical stream closure or release state still used by handlers.
+     * Handlers release their own resources in channelInactive after admitted callbacks exit.
      *
      * @param input bytes from the peer
      * @param output bytes to the peer
@@ -92,12 +89,11 @@ public final class IpcChannel implements AutoCloseable {
             IpcChannelPipeline installed =
                     IpcChannelPipeline.initialize(
                             this::disconnect,
-                            handlers -> {
-                                handlers.addLast(transport)
-                                        .addLast(new IpcFrameDecoder(settings))
-                                        .addLast(new IpcFrameEncoder(settings));
-                                endpoint.initChannel(handlers);
-                            });
+                            handlers ->
+                                    handlers.addLast(transport)
+                                            .addLast(new IpcFrameDecoder(settings))
+                                            .addLast(new IpcFrameEncoder(settings)),
+                            endpoint);
             activate(installed);
         } catch (RuntimeException | Error failure) {
             disconnect(failure);
@@ -110,22 +106,9 @@ public final class IpcChannel implements AutoCloseable {
             if (closed) {
                 throw new IllegalStateException("IPC channel closed during initialization");
             }
-            activatingThread = Thread.currentThread();
             pipeline = installed;
         }
-        try {
-            installed.fireChannelActive();
-        } finally {
-            Throwable cause;
-            synchronized (this) {
-                activatingThread = null;
-                cause = deferredClose;
-                deferredClose = null;
-            }
-            if (cause != null) {
-                finishClose(installed, cause);
-            }
-        }
+        installed.fireChannelActive();
     }
 
     /**
@@ -166,36 +149,20 @@ public final class IpcChannel implements AutoCloseable {
         try {
             disconnected.accept(cause);
         } finally {
-            if (!deferCloseDuringActivation(cause)) {
-                finishClose(current, cause);
+            // Arm teardown only after the owner had a chance to unblock the peer. If the last
+            // callback left during notification, this thread can finish closing immediately.
+            if (current == null) {
+                transport.close(cause);
+            } else {
+                current.fireChannelInactive(cause, () -> transport.close(cause));
             }
-        }
-    }
-
-    // Never wait for the activating thread. A handler may itself be waiting for this close.
-    // An inline ctx.close() keeps its synchronous teardown.
-    private synchronized boolean deferCloseDuringActivation(Throwable cause) {
-        if (activatingThread == null || activatingThread == Thread.currentThread()) {
-            return false;
-        }
-        deferredClose = cause;
-        return true;
-    }
-
-    private void finishClose(IpcChannelPipeline current, Throwable cause) {
-        try {
-            if (current != null) {
-                current.fireChannelInactive(cause);
-            }
-        } finally {
-            transport.close(cause);
         }
     }
 
     /**
-     * Aborts this connection and releases queued buffers. Repeated closes are harmless. If another
-     * thread is activating a handler, it delivers the terminal event and closes the streams on
-     * return. The owner is still notified immediately so it can unblock the peer.
+     * Stops admission and notifies the owner once. Never waits for an endpoint callback, even when
+     * called from that callback. The last callback to exit delivers the terminal event and closes
+     * the streams if they could not be closed immediately.
      */
     @Override
     public void close() {

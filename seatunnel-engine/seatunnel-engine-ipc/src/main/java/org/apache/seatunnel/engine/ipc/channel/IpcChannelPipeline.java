@@ -32,6 +32,12 @@ public final class IpcChannelPipeline {
     private final IpcChannelHandlerContext head;
     private IpcChannelHandlerContext tail;
     private boolean initialized;
+    private boolean installingEndpoint;
+    // The same monitor orders admission against stop. No handler, owner or stream operation
+    // runs while holding it. The volatile flag also lets a handler observe a concurrent stop.
+    private final Object lifecycle = new Object();
+    private int inFlight;
+    private Runnable deferredClose;
     private volatile boolean inactive;
 
     private IpcChannelPipeline(Consumer<Throwable> close) {
@@ -57,10 +63,29 @@ public final class IpcChannelPipeline {
      */
     public static IpcChannelPipeline initialize(
             Consumer<Throwable> close, IpcChannelInitializer initializer) {
+        return initialize(close, handlers -> {}, initializer);
+    }
+
+    /**
+     * Separates blocking stream operations from endpoint callbacks. A decoder waiting for input may
+     * need stream closure to return, so it cannot hold a reference that delays that closure. The
+     * decoded frames it forwards still go through normal endpoint admission.
+     *
+     * @param close requests shutdown of the owning connection
+     * @param transport installs the internal transport and codecs
+     * @param endpoint installs handlers whose resources are released on the terminal event
+     * @return the frozen pipeline for this connection
+     */
+    public static IpcChannelPipeline initialize(
+            Consumer<Throwable> close,
+            IpcChannelInitializer transport,
+            IpcChannelInitializer endpoint) {
         IpcChannelPipeline pipeline =
                 new IpcChannelPipeline(Objects.requireNonNull(close, "close"));
         try {
-            initializer.initChannel(pipeline);
+            transport.initChannel(pipeline);
+            pipeline.installingEndpoint = true;
+            endpoint.initChannel(pipeline);
         } finally {
             pipeline.initialized = true;
         }
@@ -76,7 +101,7 @@ public final class IpcChannelPipeline {
      */
     public IpcChannelPipeline addLast(IpcChannelHandler handler) {
         checkInitializing();
-        tail = tail.append(Objects.requireNonNull(handler));
+        tail = tail.append(Objects.requireNonNull(handler), installingEndpoint);
         return this;
     }
 
@@ -125,18 +150,67 @@ public final class IpcChannelPipeline {
         head.fireChannelActive();
     }
 
+    /** Pin the endpoint resources before invoking user code, including type selection. */
+    boolean tryEnter() {
+        synchronized (lifecycle) {
+            if (inactive) {
+                return false;
+            }
+            inFlight++;
+            return true;
+        }
+    }
+
+    /** The last callback claims any pending teardown, including when it called close itself. */
+    void leave() {
+        Runnable finish;
+        synchronized (lifecycle) {
+            if (--inFlight != 0 || deferredClose == null) {
+                return;
+            }
+            finish = deferredClose;
+            deferredClose = null;
+        }
+        finish.run();
+    }
+
     /** Reject buffered input and replies from in-flight handlers before notifying the owner. */
     public void stopAdmission() {
-        inactive = true;
+        synchronized (lifecycle) {
+            inactive = true;
+        }
+    }
+
+    /** Propagate the first close cause once all admitted callbacks have returned. */
+    public void fireChannelInactive(Throwable cause) {
+        fireChannelInactive(cause, () -> {});
     }
 
     /**
-     * Propagates the first close cause so handlers can release their connection-local state.
+     * Deliver the terminal event and then close the streams, without waiting for active callbacks.
+     * The owner calls this once after stopping admission and notifying its disconnect listener.
      *
-     * @param cause original reason for shutdown
+     * @param cause first reason for closing this connection
+     * @param closeStreams physical cleanup to run even if a handler fails
      */
-    public void fireChannelInactive(Throwable cause) {
-        stopAdmission();
-        head.fireChannelInactive(cause);
+    public void fireChannelInactive(Throwable cause, Runnable closeStreams) {
+        Runnable finish =
+                () -> {
+                    try {
+                        head.fireChannelInactive(cause);
+                    } finally {
+                        closeStreams.run();
+                    }
+                };
+        synchronized (lifecycle) {
+            inactive = true;
+            if (inFlight != 0) {
+                if (deferredClose == null) {
+                    deferredClose = finish;
+                }
+                return;
+            }
+        }
+        finish.run();
     }
 }

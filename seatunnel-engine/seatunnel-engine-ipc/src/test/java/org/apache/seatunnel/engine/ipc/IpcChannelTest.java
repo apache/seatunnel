@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelInitializer;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.channel.IpcDuplexHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
+import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
@@ -62,6 +63,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -731,6 +733,7 @@ class IpcChannelTest {
                                             public void channelActive(
                                                     IpcChannelHandlerContext ctx) {
                                                 ctx.close(failure);
+                                                events.add("return");
                                             }
 
                                             @Override
@@ -746,7 +749,7 @@ class IpcChannelTest {
         assertEquals(
                 initializerFails
                         ? List.of("owner", "close")
-                        : List.of("owner", "inactive", "close"),
+                        : List.of("owner", "return", "inactive", "close"),
                 events);
     }
 
@@ -814,6 +817,176 @@ class IpcChannelTest {
             assertThrows(IllegalStateException.class, () -> channel.start(initializer));
         } finally {
             closer.shutdownNow();
+        }
+    }
+
+    private enum ClosePoint {
+        TYPE_SELECTION,
+        IN_READ,
+        FROM_READ
+    }
+
+    @ParameterizedTest
+    @EnumSource(ClosePoint.class)
+    void closeStopsReadAdmissionAndDefersHandlerCleanup(ClosePoint point) throws Exception {
+        CountDownLatch paused = new CountDownLatch(1);
+        CompletableFuture<Void> resume = new CompletableFuture<>();
+        CompletableFuture<Throwable> inactive = new CompletableFuture<>();
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
+        IOException stop = new IOException("closed from reader");
+        IpcInboundHandler<InboundFrame> handler =
+                new IpcInboundHandler<InboundFrame>() {
+                    private void pause() {
+                        paused.countDown();
+                        // transport.stop() interrupts the reader. Keep the ordering deterministic
+                        // even when the endpoint is doing work that ignores interruption.
+                        resume.join();
+                    }
+
+                    @Override
+                    public Class<InboundFrame> inboundType() {
+                        if (point == ClosePoint.TYPE_SELECTION) {
+                            pause();
+                        }
+                        return InboundFrame.class;
+                    }
+
+                    @Override
+                    public void channelRead(IpcChannelHandlerContext ctx, InboundFrame frame)
+                            throws Exception {
+                        events.add("read");
+                        if (point == ClosePoint.FROM_READ) {
+                            ctx.close(stop);
+                        } else if (point == ClosePoint.IN_READ) {
+                            pause();
+                        }
+                        ctx.fireChannelRead(frame);
+                        events.add("return");
+                    }
+
+                    @Override
+                    public void channelInactive(IpcChannelHandlerContext ctx, Throwable cause) {
+                        events.add("inactive");
+                        inactive.complete(cause);
+                    }
+                };
+        try (PipedInputStream input = new PipedInputStream();
+                IpcChannel channel =
+                        new IpcChannel(
+                                input,
+                                new PipedOutputStream(input),
+                                SETTINGS,
+                                cause -> events.add("owner"))) {
+            channel.start(
+                    pipeline ->
+                            pipeline.addLast(handler).addLast((ctx, frame) -> events.add("late")));
+            channel.write(new OutboundFrame(1, NORMAL, out -> {}));
+            if (point != ClosePoint.FROM_READ) {
+                assertTrue(paused.await(5, TimeUnit.SECONDS));
+                channel.close();
+                assertTrue(events.contains("owner"));
+                assertFalse(inactive.isDone());
+                resume.complete(null);
+            }
+            Throwable cause = inactive.get(5, TimeUnit.SECONDS);
+            if (point == ClosePoint.FROM_READ) {
+                assertSame(stop, cause);
+            }
+            assertEquals(
+                    point == ClosePoint.TYPE_SELECTION
+                            ? List.of("owner", "inactive")
+                            : List.of("read", "owner", "return", "inactive"),
+                    events);
+        } finally {
+            resume.complete(null);
+        }
+    }
+
+    @Test
+    void lastConcurrentWriteReleasesHandlersEvenWhenItFails() throws Exception {
+        ExecutorService writers = Executors.newFixedThreadPool(2);
+        CountDownLatch entered = new CountDownLatch(2);
+        CountDownLatch first = new CountDownLatch(1);
+        CountDownLatch last = new CountDownLatch(1);
+        AtomicInteger releases = new AtomicInteger();
+        IOException failure = new IOException("write failed");
+        IpcOutboundHandler<CountDownLatch> handler =
+                new IpcOutboundHandler<CountDownLatch>() {
+                    @Override
+                    public Class<CountDownLatch> outboundType() {
+                        return CountDownLatch.class;
+                    }
+
+                    @Override
+                    public void write(IpcChannelHandlerContext ctx, CountDownLatch gate)
+                            throws Exception {
+                        entered.countDown();
+                        assertTrue(gate.await(5, TimeUnit.SECONDS));
+                        if (gate == last) {
+                            throw failure;
+                        }
+                    }
+
+                    @Override
+                    public void channelInactive(IpcChannelHandlerContext ctx, Throwable cause) {
+                        releases.incrementAndGet();
+                    }
+                };
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                IpcChannel channel =
+                        new IpcChannel(
+                                input, OutputStream.nullOutputStream(), SETTINGS, cause -> {})) {
+            channel.start(pipeline -> pipeline.addLast(handler));
+            Future<Void> success =
+                    writers.submit(
+                            () -> {
+                                channel.write(first);
+                                return null;
+                            });
+            Future<IOException> failed =
+                    writers.submit(
+                            () -> assertThrows(IOException.class, () -> channel.write(last)));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            channel.close();
+            first.countDown();
+            success.get(5, TimeUnit.SECONDS);
+            assertEquals(0, releases.get());
+            last.countDown();
+            assertSame(failure, failed.get(5, TimeUnit.SECONDS));
+            channel.close();
+            assertEquals(1, releases.get());
+        } finally {
+            writers.shutdownNow();
+        }
+    }
+
+    @Test
+    void blockedDecoderDoesNotDelayPhysicalClose() throws Exception {
+        CountDownLatch reading = new CountDownLatch(1);
+        CompletableFuture<Void> closed = new CompletableFuture<>();
+        InputStream input =
+                new InputStream() {
+                    @Override
+                    public int read() {
+                        reading.countDown();
+                        closed.join();
+                        return -1;
+                    }
+
+                    @Override
+                    public void close() {
+                        closed.complete(null);
+                    }
+                };
+        try (IpcChannel channel =
+                new IpcChannel(input, OutputStream.nullOutputStream(), SETTINGS, cause -> {})) {
+            channel.start(pipeline -> {});
+            assertTrue(reading.await(5, TimeUnit.SECONDS));
+            channel.close();
+            assertTrue(closed.isDone());
+        } finally {
+            closed.complete(null);
         }
     }
 

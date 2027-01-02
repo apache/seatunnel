@@ -24,11 +24,12 @@ package org.apache.seatunnel.engine.ipc.channel;
  * <p>The channel's reader thread invokes inbound handlers synchronously. Outbound handlers run on
  * the submitting threads, so writes can overlap reads and other writes.
  *
- * <p>The channel stops admission and notifies the owner before firing {@code channelInactive}.
- * Physical stream closure follows these callbacks. Closing from an inbound handler can invoke this
- * callback before {@code channelRead} returns. A close on another thread can overlap a read. The
- * pipeline ensures each handler receives this terminal event once even if an earlier handler fails
- * or omits forwarding.
+ * <p>The channel stops admission and notifies the owner before firing {@code channelInactive}. A
+ * close from any thread, including a handler, never waits for callbacks to exit. Admitted endpoint
+ * callbacks may finish using their resources. Once they have all returned, each handler receives
+ * the terminal event once, even if an earlier handler fails or omits forwarding. Physical stream
+ * closure follows. Work handed to another executor has its own lifetime and must arrange its own
+ * resource ownership.
  */
 public interface IpcChannelHandler {
     /**
