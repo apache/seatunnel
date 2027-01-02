@@ -574,6 +574,8 @@ public abstract class AbstractJdbcIT extends TestSuiteBase implements TestResour
                                 .build(),
                         tablesConfig,
                         MultiTableFailurePolicy.FAIL_FAST);
+        Assertions.assertEquals(1, tables.size());
+        tables.values().forEach(table -> verifyQueryCatalogTable(table.getCatalogTable()));
         Set<TablePath> tablePaths = tables.keySet();
 
         tablePaths.forEach(
@@ -587,6 +589,16 @@ public abstract class AbstractJdbcIT extends TestSuiteBase implements TestResour
                                     .getFullName()
                                     .equalsIgnoreCase(jdbcCase.getTablePathFullName()));
                 });
+    }
+
+    /**
+     * Verifies the catalog schema resolved from an explicit query after its metadata statement has
+     * been closed. Subclasses for default-dialect sources can assert driver-specific column labels,
+     * mapped types and scales here.
+     */
+    protected void verifyQueryCatalogTable(CatalogTable catalogTable) {
+        Assertions.assertNotNull(catalogTable);
+        Assertions.assertFalse(catalogTable.getTableSchema().getColumns().isEmpty());
     }
 
     protected Object[] toArrayResult(ResultSet resultSet, String[] fieldNames)
