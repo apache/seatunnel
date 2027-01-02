@@ -56,11 +56,7 @@ public final class EncodedFrame {
         this.reservation = reservation;
         if (message.payload instanceof IpcPayload) {
             transferred = (IpcPayload) message.payload;
-            if (transferred.length() > limit) {
-                throw new IOException("IPC payload too large");
-            }
-            // The queue holds the backing arrays until flush, but the peer sees only the slice.
-            reservation.grow(transferred.retainedBytes());
+            // The encoder already validated the length and reserved all retained bytes.
             buffer = null;
             header = new IpcFrameHeader(message.id, message.type, transferred.length());
             return;

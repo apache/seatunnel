@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelInitializer;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
+import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 
@@ -28,7 +29,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Objects;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 
 /**
@@ -120,7 +120,8 @@ public final class IpcChannel implements AutoCloseable {
      * @param message outbound value to encode now. A transferred {@code IpcPayload} remains
      *     immutable throughout the asynchronous write and any subsequent reuse.
      * @throws IOException if the channel is inactive or the payload is too large
-     * @throws RejectedExecutionException if the frame or byte budget is exhausted
+     * @throws IpcBudgetException if local admission fails. Its reason distinguishes a reservation
+     *     that can never fit from temporarily exhausted bytes or frame slots.
      * @throws Exception if a handler or payload encoder fails
      */
     public void write(Object message) throws Exception {

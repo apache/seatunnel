@@ -27,6 +27,8 @@ import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
+import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
+import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
@@ -37,6 +39,7 @@ import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -316,12 +319,12 @@ class IpcChannelTest {
                 try {
                     // The active frame holds every byte. An empty frame still fits one remaining
                     // slot.
-                    assertThrows(
-                            RejectedExecutionException.class,
+                    assertBudgetRejected(
+                            Reason.BYTES_EXHAUSTED,
                             () -> channel.write(new OutboundFrame(2, NORMAL, out -> out.write(1))));
                     channel.write(new OutboundFrame(3, NORMAL, out -> {}));
-                    assertThrows(
-                            RejectedExecutionException.class,
+                    assertBudgetRejected(
+                            Reason.SLOTS_EXHAUSTED,
                             () -> channel.write(new OutboundFrame(4, NORMAL, out -> {})));
                     OutboundFrame.PayloadWriter control =
                             transfer
@@ -350,6 +353,8 @@ class IpcChannelTest {
         Arrays.fill(bytes, 512, 1024, (byte) 42);
         IpcPayload first = IpcPayload.takeOwnership(bytes).slice(512, 512);
         IpcPayload second = IpcPayload.takeOwnership(new byte[1024]).slice(0, 512);
+        IpcPayload oversized = IpcPayload.takeOwnership(new byte[2048]).slice(0, 1024);
+        OutboundFrame pinned = new OutboundFrame(5, NORMAL, oversized);
         // Even after reading the header, the pipe cannot hold the first payload.
         try (PipedInputStream input = new PipedInputStream();
                 PipedOutputStream peer = new PipedOutputStream(input);
@@ -358,18 +363,25 @@ class IpcChannelTest {
                 IpcChannel channel =
                         new IpcChannel(input, new PipedOutputStream(pipe), settings, cause -> {})) {
             channel.start(pipeline -> {});
+            assertBudgetRejected(Reason.RESERVATION_TOO_LARGE, () -> channel.write(pinned));
             channel.write(new OutboundFrame(1, NORMAL, first));
             new IpcFramingProfile(settings).verify(wire);
             assertEquals(512, IpcFrameHeader.readFrom(wire, 1024).length);
-            assertThrows(
-                    RejectedExecutionException.class,
+            assertBudgetRejected(
+                    Reason.BYTES_EXHAUSTED,
                     () -> channel.write(new OutboundFrame(2, NORMAL, second)));
 
             // The rejection returned its slot. Seeing the next header proves the first write
             // flushed and released its entire reservation before the retry.
             channel.write(new OutboundFrame(3, NORMAL, out -> {}));
+            // A full slot pool must not mask the permanent rejection of a known-size payload.
+            assertBudgetRejected(Reason.RESERVATION_TOO_LARGE, () -> channel.write(pinned));
+            assertBudgetRejected(
+                    Reason.SLOTS_EXHAUSTED,
+                    () -> channel.write(new OutboundFrame(4, NORMAL, second)));
             assertArrayEquals(Arrays.copyOfRange(bytes, 512, 1024), wire.readNBytes(512));
             assertEquals(3, IpcFrameHeader.readFrom(wire, 1024).id);
+            assertBudgetRejected(Reason.RESERVATION_TOO_LARGE, () -> channel.write(pinned));
             channel.write(new OutboundFrame(4, NORMAL, second));
             assertEquals(512, IpcFrameHeader.readFrom(wire, 1024).length);
             assertArrayEquals(new byte[512], wire.readNBytes(512));
@@ -486,8 +498,8 @@ class IpcChannelTest {
                                     new OutboundFrame(
                                             3, PRIORITY, IpcPayload.takeOwnership(new byte[17]))));
             IpcPayload priority = IpcPayload.takeOwnership(new byte[2 * SEGMENT]).slice(0, SEGMENT);
-            assertThrows(
-                    RejectedExecutionException.class,
+            assertBudgetRejected(
+                    Reason.RESERVATION_TOO_LARGE,
                     () -> channel.write(new OutboundFrame(3, PRIORITY, priority)));
             assertThrows(
                     IOException.class,
@@ -501,8 +513,8 @@ class IpcChannelTest {
                     IOException.class,
                     () -> channel.write(new OutboundFrame(3, NORMAL, oversized)));
             // Both ranges send 64 bytes. Only the second drops the extra one-byte array.
-            assertThrows(
-                    RejectedExecutionException.class,
+            assertBudgetRejected(
+                    Reason.RESERVATION_TOO_LARGE,
                     () -> channel.write(new OutboundFrame(3, NORMAL, oversized.slice(0, 64))));
             channel.write(new OutboundFrame(4, NORMAL, oversized.slice(1, 64)));
             assertEquals(4L, received.get(5, TimeUnit.SECONDS));
@@ -1361,6 +1373,35 @@ class IpcChannelTest {
         };
     }
 
+    private static void assertBudgetRejected(Reason expected, Executable submission) {
+        // Existing callers can still catch the JDK type without knowing about IPC-specific reasons.
+        RejectedExecutionException failure =
+                assertThrows(RejectedExecutionException.class, submission);
+        assertEquals(expected, assertInstanceOf(IpcBudgetException.class, failure).getReason());
+    }
+
+    @Test
+    void growthDistinguishesTheTotalBudgetFromTheRemainingBytes() {
+        IpcBudget budget = new IpcBudget(2, 1024);
+        try (IpcBudget.Reservation first = budget.acquire(512)) {
+            try (IpcBudget.Reservation other = budget.acquire(512)) {
+                assertBudgetRejected(Reason.BYTES_EXHAUSTED, () -> first.grow(512));
+                assertBudgetRejected(Reason.RESERVATION_TOO_LARGE, () -> first.grow(513));
+                assertBudgetRejected(
+                        Reason.RESERVATION_TOO_LARGE, () -> first.grow(Long.MAX_VALUE));
+                assertThrows(IllegalArgumentException.class, () -> first.grow(-1));
+            }
+            // Only the temporary failure becomes admissible when the other frame drains.
+            assertBudgetRejected(Reason.RESERVATION_TOO_LARGE, () -> first.grow(513));
+            first.grow(512);
+        }
+        // Neither failed admission nor failed growth can leak permits.
+        try (IpcBudget.Reservation full = budget.acquire(1024);
+                IpcBudget.Reservation empty = budget.acquire()) {
+            assertBudgetRejected(Reason.SLOTS_EXHAUSTED, budget::acquire);
+        }
+    }
+
     @Test
     void retainedCapacityCannotWrapIntoAnAvailableBudget() {
         // Reuse one half-array view to exercise the integer boundary with only 1 MiB of data.
@@ -1372,8 +1413,8 @@ class IpcChannelTest {
         assertEquals(1L << 31, composite.retainedBytes());
         IpcBudget budget = new IpcBudget(1, Integer.MAX_VALUE);
         try (IpcBudget.Reservation reservation = budget.acquire()) {
-            assertThrows(
-                    RejectedExecutionException.class,
+            assertBudgetRejected(
+                    Reason.RESERVATION_TOO_LARGE,
                     () -> reservation.grow(composite.retainedBytes()));
             reservation.grow(Integer.MAX_VALUE);
         }

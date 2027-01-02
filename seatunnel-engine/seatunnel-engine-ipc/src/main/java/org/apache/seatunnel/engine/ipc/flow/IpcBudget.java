@@ -17,7 +17,8 @@
 
 package org.apache.seatunnel.engine.ipc.flow;
 
-import java.util.concurrent.RejectedExecutionException;
+import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
+
 import java.util.concurrent.Semaphore;
 
 /**
@@ -31,6 +32,7 @@ import java.util.concurrent.Semaphore;
 public final class IpcBudget {
     private final Semaphore slots;
     private final Semaphore bytes;
+    private final int capacity;
 
     /**
      * Creates an independent limit for the frames and payload buffers held by producers.
@@ -42,6 +44,7 @@ public final class IpcBudget {
         if (frames <= 0 || capacity <= 0) {
             throw new IllegalArgumentException("IPC capacity must be positive");
         }
+        this.capacity = capacity;
         slots = new Semaphore(frames);
         bytes = new Semaphore(capacity);
     }
@@ -50,26 +53,64 @@ public final class IpcBudget {
      * Reserves a slot before invoking the payload writer. Admission never waits on the reader.
      *
      * @return a reservation to transfer to the writer on successful enqueue
-     * @throws RejectedExecutionException if all slots are in use
+     * @throws IpcBudgetException if all slots are in use
      */
     public Reservation acquire() {
+        return acquire(0);
+    }
+
+    /**
+     * Reserve a slot and any bytes already known before encoding. Check the full retained size
+     * first so a busy queue cannot hide a permanent failure, even when all slots are in use.
+     *
+     * @param retainedBytes initial backing storage to charge, or zero for a streaming encoder
+     * @return the reservation owned by the submitting thread
+     * @throws IpcBudgetException if the frame cannot fit or capacity is temporarily unavailable
+     */
+    public Reservation acquire(long retainedBytes) {
+        int initial = checkGrowth(0, retainedBytes);
         if (!slots.tryAcquire()) {
-            throw new RejectedExecutionException("IPC frame limit reached");
+            throw new IpcBudgetException(Reason.SLOTS_EXHAUSTED, "IPC frame limit reached");
         }
-        return new Reservation();
+        if (initial != 0 && !bytes.tryAcquire(initial)) {
+            slots.release();
+            throw new IpcBudgetException(Reason.BYTES_EXHAUSTED, "IPC byte limit reached");
+        }
+        return new Reservation(initial);
+    }
+
+    // Compare against the full class budget before narrowing to Semaphore's int permits.
+    // Subtracting the existing charge also avoids overflow when a composite grows a reservation.
+    private int checkGrowth(int reserved, long amount) {
+        if (amount < 0) {
+            throw new IllegalArgumentException("IPC byte charge must be non-negative");
+        }
+        if (amount > capacity - reserved) {
+            throw new IpcBudgetException(
+                    Reason.RESERVATION_TOO_LARGE,
+                    "IPC reservation exceeds capacity: reserved="
+                            + reserved
+                            + ", additional="
+                            + amount
+                            + ", capacity="
+                            + capacity);
+        }
+        return (int) amount;
     }
 
     /** A single owner grows this reservation until it hands the frame to the writer. */
     public final class Reservation implements AutoCloseable {
         private int reserved;
 
-        private Reservation() {}
+        private Reservation(int initial) {
+            reserved = initial;
+        }
 
         /**
          * Charges additional buffer capacity before allocation.
          *
          * @param amount number of extra bytes
-         * @throws RejectedExecutionException if the class is out of capacity
+         * @throws IpcBudgetException if the enlarged reservation cannot be admitted
          */
         public void grow(int amount) {
             grow((long) amount);
@@ -80,10 +121,11 @@ public final class IpcBudget {
             if (reserved < 0) {
                 throw new IllegalStateException("IPC reservation already closed");
             }
-            if (amount > Integer.MAX_VALUE || !bytes.tryAcquire(Math.toIntExact(amount))) {
-                throw new RejectedExecutionException("IPC byte limit reached");
+            int additional = checkGrowth(reserved, amount);
+            if (!bytes.tryAcquire(additional)) {
+                throw new IpcBudgetException(Reason.BYTES_EXHAUSTED, "IPC byte limit reached");
             }
-            reserved += (int) amount;
+            reserved += additional;
         }
 
         /** Returns both the accumulated buffer charge and the frame slot. */

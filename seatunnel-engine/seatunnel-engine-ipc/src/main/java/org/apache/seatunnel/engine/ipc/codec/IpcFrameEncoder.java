@@ -23,7 +23,10 @@ import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
+import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
+
+import java.io.IOException;
 
 /**
  * Encodes on the submitting thread. A full normal queue cannot prevent a small priority frame from
@@ -51,10 +54,19 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame> 
     @Override
     public void write(IpcChannelHandlerContext ctx, OutboundFrame message) throws Exception {
         boolean urgent = settings.trafficClass(message.type) == TrafficClass.PRIORITY;
-        IpcBudget.Reservation reservation = (urgent ? priority : normal).acquire();
+        int limit = urgent ? settings.segmentBytes : settings.maxMessageBytes;
+        long retainedBytes = 0;
+        if (message.payload instanceof IpcPayload) {
+            IpcPayload payload = (IpcPayload) message.payload;
+            // The peer sees the logical length, but the writer retains the complete arrays.
+            if (payload.length() > limit) {
+                throw new IOException("IPC payload too large");
+            }
+            retainedBytes = payload.retainedBytes();
+        }
+        IpcBudget.Reservation reservation = (urgent ? priority : normal).acquire(retainedBytes);
         boolean submitted = false;
         try {
-            int limit = urgent ? settings.segmentBytes : settings.maxMessageBytes;
             ctx.write(new EncodedFrame(message, urgent, limit, profile, reservation));
             submitted = true;
         } finally {
