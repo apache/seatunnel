@@ -66,13 +66,20 @@ CONCAT(NAME, '_')
 
 ### CONCAT_WS
 
-```CONCAT_WS(separatorString, string, string[, string ...] ) -> STRING```
+`CONCAT_WS(separatorString, value[, value ...]) -> STRING`
 
-使用分隔符组合字符串。如果分隔符为 **NULL**，则会被视为空字符串。其他 **NULL** 参数会被忽略。剩余的 **非NULL** 参数（如果有）将用指定的分隔符连接起来。如果没有剩余参数，则结果是一个空字符串。
+使用分隔符连接非 NULL 值。分隔符为 NULL 时按空字符串处理。如果没有可连接的值，结果为空字符串。
 
-示例:
+数组中的每个非 NULL 元素按顺序参与拼接。空数组和所有元素均为 NULL 的数组不会引入分隔符。空字符串仍算作一个值。
 
-CONCAT_WS(',', NAME, '_')
+例如，当 `items` 列的类型为 `ARRAY<STRING>` 时，`CONCAT_WS(',', 'a', items, 'b')` 的结果如下。
+
+| `items` | 结果 |
+| --- | --- |
+| `[]` | `a,b` |
+| `[NULL, NULL]` | `a,b` |
+| `['']` | `a,,b` |
+| `['x', NULL, 'y']` | `a,x,y,b` |
 
 ### HEXTORAW
 

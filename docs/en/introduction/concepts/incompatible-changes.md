@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Zeta SQL `CONCAT_WS` skips empty and all-NULL arrays
+
+When the `ARRAY<STRING>` column `items` contains `[]` or `[NULL, NULL]`, `CONCAT_WS(',', 'a', items, 'b')` now returns `a,b` instead of `a,,b`. An empty string still counts as a value, so `['']` still yields `a,,b`.
+
+Before replaying data after an upgrade, compare any downstream keys or hashes derived from this result with their stored values. Reconcile differences to avoid duplicate records. To preserve an intentional empty field, pass `''` explicitly.
+
 ### Tablestore source completion and recovery
 
 `BATCH` now uses `BaseData` and waits for Tablestore to confirm the full read before finishing.

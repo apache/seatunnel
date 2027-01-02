@@ -66,13 +66,20 @@ CONCAT(NAME, '_')
 
 ### CONCAT_WS
 
-```CONCAT_WS(separatorString, string, string[, string...]) -> STRING```
+`CONCAT_WS(separatorString, value[, value ...]) -> STRING`
 
-Combines strings with separator. If separator is **NULL** it is treated like an empty string. Other **NULL** parameters are ignored. Remaining **non-NULL** parameters, if any, are concatenated with the specified separator. If there are no remaining parameters the result is an empty string.
+Joins non-NULL values with the separator. A NULL separator acts as an empty string. If no values remain, the result is an empty string.
 
-Example:
+For array arguments, each non-NULL element contributes one value in order. Empty arrays and arrays containing only NULLs add no separators. An empty string still counts as a value.
 
-CONCAT_WS(',', NAME, '_')
+For example, `CONCAT_WS(',', 'a', items, 'b')` returns the following results for an `ARRAY<STRING>` column named `items`.
+
+| `items` | Result |
+| --- | --- |
+| `[]` | `a,b` |
+| `[NULL, NULL]` | `a,b` |
+| `['']` | `a,,b` |
+| `['x', NULL, 'y']` | `a,x,y,b` |
 
 ### HEXTORAW
 

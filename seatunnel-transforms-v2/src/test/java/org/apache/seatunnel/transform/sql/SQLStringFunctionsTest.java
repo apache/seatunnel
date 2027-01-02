@@ -20,6 +20,7 @@ package org.apache.seatunnel.transform.sql;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -87,6 +88,27 @@ public class SQLStringFunctionsTest {
 
         Assertions.assertEquals("John_Doe", outRow.getField(0));
         Assertions.assertEquals("John Doe", outRow.getField(1));
+    }
+
+    @Test
+    public void testConcatWsWithArrayColumn() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"empty_items", "null_items"},
+                        new SeaTunnelDataType[] {
+                            ArrayType.STRING_ARRAY_TYPE, ArrayType.STRING_ARRAY_TYPE
+                        });
+        SeaTunnelRow row =
+                runSql(
+                        "select CONCAT_WS(',', 'a', empty_items, 'b') as c1,"
+                                + " CONCAT_WS(',', 'a', null_items, 'b') as c2 from dual",
+                        rowType,
+                        new String[0],
+                        new String[] {null, null});
+
+        Assertions.assertAll(
+                () -> Assertions.assertEquals("a,b", row.getField(0)),
+                () -> Assertions.assertEquals("a,b", row.getField(1)));
     }
 
     @Test

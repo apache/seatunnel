@@ -51,6 +51,42 @@ public class ConcatWsFunctionTest {
                         genArgs(";", new String[] {"a", "b"}, new String[] {"1", "2"})));
     }
 
+    @Test
+    public void testConcatWsSkipsEmptyAndAllNullArrays() {
+        String[] empty = {};
+        String[] allNull = {null, null};
+        Assertions.assertAll(
+                () ->
+                        Assertions.assertEquals(
+                                "a,b", StringFunction.concatWs(genArgs(",", "a", empty, "b"))),
+                () ->
+                        Assertions.assertEquals(
+                                "a,b", StringFunction.concatWs(genArgs(",", "a", allNull, "b"))),
+                () ->
+                        Assertions.assertEquals(
+                                "b", StringFunction.concatWs(genArgs(",", empty, "b"))),
+                () ->
+                        Assertions.assertEquals(
+                                "a", StringFunction.concatWs(genArgs(",", "a", allNull))),
+                () -> Assertions.assertEquals("", StringFunction.concatWs(genArgs(",", allNull))),
+                () ->
+                        Assertions.assertEquals(
+                                "", StringFunction.concatWs(genArgs(",", empty, allNull))));
+    }
+
+    @Test
+    public void testConcatWsPreservesNonNullValues() {
+        Assertions.assertEquals(
+                "a,,b", StringFunction.concatWs(genArgs(",", "a", new String[] {""}, "b")));
+        Assertions.assertEquals(
+                "a,x,y,b",
+                StringFunction.concatWs(genArgs(",", "a", new String[] {"x", null, "y"}, "b")));
+        Assertions.assertEquals(
+                ",1,2", StringFunction.concatWs(genArgs(",", "", null, new int[] {1, 2})));
+        Assertions.assertEquals(
+                "axb", StringFunction.concatWs(genArgs(null, "a", new String[] {null, "x"}, "b")));
+    }
+
     public List<Object> genArgs(String separator, String[] arr) {
         List<Object> list = new ArrayList<>();
         list.add(separator);
