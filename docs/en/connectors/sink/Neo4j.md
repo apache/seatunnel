@@ -42,7 +42,7 @@ It supports one-row-at-a-time writes and batch writes with Cypher `UNWIND`.
 ## Notes
 
 - Configure at least one authentication method: username/password, bearer token, or Kerberos ticket. If several are configured, username/password takes precedence, followed by bearer token and Kerberos ticket.
-- In `ONE_BY_ONE` mode, `queryParamPosition` maps each Cypher placeholder to a field position in the input row.
+- In `ONE_BY_ONE` mode, `queryParamPosition` maps each Cypher placeholder to a field position in the input row. If the field is `null`, the sink binds the parameter to `null`. For example, `coalesce($name, 'unknown')` returns `'unknown'` when `$name` is `null`.
 - In `BATCH` mode, the query should use `UNWIND $batch AS row`. The connector passes the rows through the `batch` variable.
 - In `BATCH` mode, rows are written when `max_batch_size` is reached, at every checkpoint and when the job ends. A restored job may write the rows since the last checkpoint again.
 - Field positions in `queryParamPosition` start from `0`, following the input schema field order.
