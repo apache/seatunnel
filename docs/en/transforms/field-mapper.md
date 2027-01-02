@@ -28,6 +28,8 @@ Each key is an existing input field name, and its value is the output field name
 
 The mapping must not be empty. Every key must exist in the input schema of the table receiving this rule; a missing field causes transform initialization to fail. When `table_transform` contains entries, the transform-level `field_mapper` may be omitted. If it is supplied, it must still be a valid non-empty mapping.
 
+Output names must be unique within each `field_mapper`. For example, `{ a = "x", b = "x" }` is invalid. Different tables can reuse the same output name, and a field can keep its original name (`a = a`).
+
 Primary keys and constraint keys are retained, with their column names mapped, only when all of their columns remain in the output.
 
 Output columns follow the mapping order, rather than the input schema order. For example, `field_mapper = { name = display_name, id = id }` produces `display_name` followed by `id`, even when the input schema starts with `id`.
