@@ -19,8 +19,10 @@ const assert = require('node:assert/strict');
 const { existsSync, readFileSync } = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { parseGroups, readGroups, renderConfiguration } = require('./review-policy-config.cjs');
 const policy = require('./review-policy.cjs');
 
+const groups = readGroups();
 const head = 'a'.repeat(40);
 const previous = 'b'.repeat(40);
 const repo = { owner: 'apache', repo: 'seatunnel' };
@@ -35,17 +37,21 @@ const ordinaryFile = { filename: 'seatunnel-connectors-v2/connector-databend/src
 const patterns = readFileSync(path.join(__dirname, '..', 'review-policy-paths'), 'utf8')
   .split(/\r?\n/).filter(line => line.trim() && !line.trimStart().startsWith('#'));
 
-function nativeRule() {
+function nativeRule(filePatterns) {
   return {
     type: 'pull_request', ruleset_source_type: 'Repository', ruleset_source: 'apache/seatunnel',
     parameters: {
       dismiss_stale_reviews_on_push: true,
       required_reviewers: [{
         reviewer: { id: 5467871, type: 'Team' },
-        minimum_approvals: 2, file_patterns: [...patterns],
+        minimum_approvals: 2, file_patterns: [...filePatterns],
       }],
     },
   };
+}
+
+function nativeRules() {
+  return groups.map(group => nativeRule(group.patterns));
 }
 
 function fixture(config = {}) {
@@ -58,7 +64,7 @@ function fixture(config = {}) {
         assert.equal(method, 'GET /repos/{owner}/{repo}/rules/branches/{branch}');
         assert.deepEqual(args, { ...repo, branch: 'dev', per_page: 100 });
         config.onReadRules?.();
-        return config.rules ?? [nativeRule()];
+        return config.rules ?? nativeRules();
       }
       return (await method(args)).data;
     },
@@ -99,6 +105,77 @@ function resolve(github, action, workflowRun) {
   });
 }
 
+test('accept new groups and count exclusions toward the 15-pattern limit', () => {
+  const includes = Array.from({ length: 14 }, (_, index) => `module/${index}/**`);
+  const first = `# [Module]\n${includes.join('\n')}\n!module/0/docs/**`;
+  const source = `${first}\n\n# [New module]\n# Production files\nnew/src/main/**`;
+  assert.deepEqual(parseGroups(source.replaceAll('\n', '\r\n')), [
+    { name: 'Module', patterns: [...includes, '!module/0/docs/**'] },
+    { name: 'New module', patterns: ['new/src/main/**'] },
+  ]);
+  assert.throws(() => parseGroups(`${first}\nmodule/15/**`), /Module exceeds 15/);
+});
+
+test('reject ambiguous or incomplete review groups before generating rules', () => {
+  for (const [source, error] of [
+    ['# comment', /No review groups/],
+    ['a/**', /outside a review group/],
+    ['# [A', /Invalid review group/],
+    ['# [A ]\na/**', /Invalid review group/],
+    ['# [A]\n# [B]\nb/**', /Empty review group/],
+    ['# [A]\na/**\n# [A]\nb/**', /Duplicate review group/],
+    ['# [A]\na/**\n# [B]\na/**', /Duplicate review pattern/],
+    ['# [A]\na/**\n!a/ui/**\n!a/ui/**', /Duplicate review pattern/],
+    ['# [A]\n a/**', /whitespace/],
+    ['# [A]\na/**\n!', /Empty exclusion/],
+    ['# [A]\n!a/ui/**\na/**', /same group/],
+    ['# [A]\na/**\n# [B]\nb/**\n!a/ui/**', /same group/],
+    ['# [A]\n/a/**\n!/b/ui/**', /same group/],
+  ]) {
+    assert.throws(() => parseGroups(source), error);
+  }
+});
+
+test('keep valid gitignore exclusions after wildcard, unanchored and rooted inclusions', () => {
+  const ui = 'seatunnel-engine/seatunnel-engine-ui/pom.xml';
+  const server = 'seatunnel-engine/seatunnel-engine-server/pom.xml';
+  for (const [include, exclude] of [
+    ['**/pom.xml', '!seatunnel-engine/seatunnel-engine-ui/**'],
+    ['seatunnel-*/**/pom.xml', '!seatunnel-engine/seatunnel-engine-ui/**'],
+    ['pom.xml', '!seatunnel-engine/seatunnel-engine-ui/**'],
+    ['/seatunnel-engine/**/pom.xml', '!seatunnel-engine/seatunnel-engine-ui/**'],
+    ['seatunnel-engine/**/pom.xml', '!/seatunnel-engine/seatunnel-engine-ui/**'],
+    ['seatunnel-engine/**/pom.xml', '!**/seatunnel-engine-ui/**'],
+  ]) {
+    const groups = parseGroups(`# [POM]\n${include}\n${exclude}`);
+    assert.deepEqual(groups[0].patterns, [include, exclude]);
+    assert.equal(policy.touchesProtectedPath([{ filename: ui }], groups), false, exclude);
+    assert.equal(policy.touchesProtectedPath([{ filename: server }], groups), true, include);
+  }
+});
+
+test('keep a shared UI exclusion in each group when splitting Engine source and POM rules', () => {
+  const exclude = '!seatunnel-engine/seatunnel-engine-ui/**';
+  const split = parseGroups([
+    '# [Engine source]', 'seatunnel-engine/**/src/main/**', exclude,
+    '# [Engine POM]', 'seatunnel-engine/**/pom.xml', exclude,
+  ].join('\n'));
+  for (const file of ['src/main/App.java', 'pom.xml']) {
+    const ui = { filename: `seatunnel-engine/seatunnel-engine-ui/${file}` };
+    const server = { filename: `seatunnel-engine/seatunnel-engine-server/${file}` };
+    assert.equal(policy.touchesProtectedPath([ui], split), false, ui.filename);
+    assert.equal(policy.touchesProtectedPath([server], split), true, server.filename);
+  }
+});
+
+test('an exclusion in one group cannot cancel another group', () => {
+  const overlapping = parseGroups(
+    '# [Launch]\napp/ui/src/main/Launch.java\n# [Runtime]\napp/**/src/main/**\n!app/ui/**');
+  assert.equal(policy.touchesProtectedPath([{ filename: 'app/ui/src/main/Launch.java' }], overlapping), true);
+  assert.equal(policy.touchesProtectedPath([{ filename: 'app/ui/src/main/Other.java' }], overlapping), false);
+  assert.equal(policy.touchesProtectedPath([{ filename: 'app/server/src/main/Other.java' }], overlapping), true);
+});
+
 test('protect real startup and recovery paths, core source, and policy implementation', () => {
   for (const filename of [
     engineFile.filename,
@@ -114,6 +191,7 @@ test('protect real startup and recovery paths, core source, and policy implement
     '.github/workflows/review-policy-signal.yml',
     '.github/actions/example/action.yml',
     '.github/scripts/review-policy.test.cjs',
+    '.github/scripts/review-policy-config.cjs',
     '.asf.yaml',
   ]) {
     assert.equal(policy.touchesProtectedPath([{ filename }]), true, filename);
@@ -168,37 +246,83 @@ test('include PostgreSQL-family JDBC and CDC production paths in the native rule
   }
 });
 
-test('recognize only the complete active native team review rule', async () => {
-  const cases = [
-    [() => {}, true],
-    [rule => { rule.parameters.required_reviewers = []; }, false],
-    [rule => { rule.ruleset_source = 'someone/seatunnel'; }, false],
-    [rule => { rule.parameters.dismiss_stale_reviews_on_push = false; }, false],
-    [rule => { rule.parameters.required_reviewers[0].reviewer.id = 42; }, false],
-    [rule => { rule.parameters.required_reviewers[0].minimum_approvals = 1; }, false],
-    [rule => { rule.parameters.required_reviewers[0].file_patterns.pop(); }, false],
-    [rule => { rule.parameters.required_reviewers[0].file_patterns.reverse(); }, false],
-  ];
-  for (const [change, expected] of cases) {
-    const rule = nativeRule();
-    change(rule);
-    const { github } = fixture({ rules: [rule] });
-    assert.equal(await policy.hasNativeReviewPolicy(github, repo), expected);
-  }
-  const { github } = fixture({ rules: [] });
-  assert.equal(await policy.hasNativeReviewPolicy(github, repo), false);
+test('match all native groups in any order and report incomplete ASF synchronization', async () => {
+  const missing = rules => policy.missingReviewGroups(fixture({ rules }).github, repo);
+  const names = groups.map(group => group.name);
+  assert.deepEqual(await missing([{ type: 'merge_queue' }, ...nativeRules().reverse()]), []);
+  assert.deepEqual(await missing([]), names);
+  assert.deepEqual(await missing([nativeRule(patterns)]), names);
+  const partial = nativeRules().slice(1);
+  assert.deepEqual(await missing([...partial, partial[0]]), [names[0]]);
+  assert.deepEqual(await missing(nativeRules().slice(2)), names.slice(0, 2));
 });
 
-test('report the native rule only for protected or incomplete file lists', async () => {
+test('accept only the numeric committer team ID or its exact decimal string', async () => {
+  const rules = nativeRules();
+  const { github } = fixture({ rules });
+  const reviewer = rules[0].parameters.required_reviewers[0].reviewer;
+  for (const id of [5467871, '5467871']) {
+    reviewer.id = id;
+    assert.deepEqual(await policy.missingReviewGroups(github, repo), []);
+  }
+  for (const id of ['5467872', '05467871', '5467871 ', [5467871]]) {
+    reviewer.id = id;
+    assert.deepEqual(await policy.missingReviewGroups(github, repo), [groups[0].name]);
+  }
+});
+
+test('refresh the same PR against live rules before, during and after ASF synchronization', async () => {
+  // The Merge Queue baseline can be active even when the team rules failed to sync.
+  const baseline = nativeRule([]);
+  delete baseline.parameters.required_reviewers;
+  baseline.parameters.required_approving_review_count = 1;
+  const rules = [baseline];
+  const { github, writes } = fixture({ rules, files: { 42: [{ filename: '.asf.yaml' }] } });
+  const [first, ...others] = nativeRules();
+  const before = await policy.evaluate(github, context, head);
+  assert.match(before[0].description, /Check ASF sync on dev/);
+  assert.ok(before[0].description.endsWith(groups.map(group => group.name).join(', ')));
+  rules.push(...others);
+  const partial = await policy.evaluate(github, context, head);
+  assert.equal(partial[0].description, `PR #42: Check ASF sync on dev for ${groups[0].name}`);
+  rules.push(first);
+  await policy.evaluate(github, context, head);
+  assert.deepEqual(writes.map(status => status.state), ['error', 'error', 'success']);
+  assert.ok(writes.every(status => status.sha === head && status.description.length <= 140));
+});
+
+test('reject a group with the wrong source, team, approval settings or ordered patterns', async () => {
+  for (const change of [
+    rule => { rule.type = 'other'; },
+    rule => { rule.parameters.required_reviewers = []; },
+    rule => { rule.ruleset_source_type = 'Organization'; },
+    rule => { rule.ruleset_source = 'someone/seatunnel'; },
+    rule => { rule.parameters.dismiss_stale_reviews_on_push = false; },
+    rule => { rule.parameters.required_reviewers[0].reviewer.id = 42; },
+    rule => { rule.parameters.required_reviewers[0].reviewer.type = 'User'; },
+    rule => { rule.parameters.required_reviewers[0].minimum_approvals = 1; },
+    rule => { rule.parameters.required_reviewers[0].file_patterns.pop(); },
+    rule => { rule.parameters.required_reviewers[0].file_patterns.reverse(); },
+  ]) {
+    const rules = nativeRules();
+    const index = groups.findIndex(group => group.name === 'Engine');
+    change(rules[index]);
+    const { github } = fixture({ rules });
+    assert.deepEqual(await policy.missingReviewGroups(github, repo), ['Engine']);
+  }
+});
+
+test('check native rules only for protected or incomplete file lists', async () => {
   const { github } = fixture({ files: { 42: [ordinaryFile] } });
-  const unavailable = async () => false;
-  assert.deepEqual(await policy.approvalResult(github, repo, pull, unavailable),
+  const unavailable = async () => ['Engine'];
+  assert.deepEqual(await policy.approvalResult(github, repo, pull, () => assert.fail('Unexpected rule lookup')),
     { state: 'success', description: 'PR #42: standard review' });
   const incomplete = { ...pull, changed_files: 3001 };
-  assert.equal((await policy.approvalResult(github, repo, incomplete, unavailable)).state, 'error');
-  assert.equal((await policy.approvalResult(github, repo, incomplete, async () => true)).state, 'success');
+  assert.deepEqual(await policy.approvalResult(github, repo, incomplete, unavailable),
+    { state: 'error', description: 'PR #42: Check ASF sync on dev for Engine' });
+  assert.equal((await policy.approvalResult(github, repo, incomplete, async () => [])).state, 'success');
   const protectedFixture = fixture();
-  assert.deepEqual(await policy.approvalResult(protectedFixture.github, repo, pull, async () => true),
+  assert.deepEqual(await policy.approvalResult(protectedFixture.github, repo, pull, async () => []),
     { state: 'success', description: 'PR #42: GitHub enforces two committer approvals' });
 });
 
@@ -279,9 +403,11 @@ test('reevaluate a surviving shared-head PR after a sibling closes or retargets 
 test('publish the strictest result for open PRs sharing a SHA and do nothing when none remain', async () => {
   const { github, writes, pulls } = fixture({ rules: [], files: { 42: [ordinaryFile] } });
   pulls.set(43, { ...pull, number: 43 });
-  await policy.evaluate(github, context, head);
-  assert.deepEqual(writes.map(({ state, description }) => [state, description]),
-    [['error', 'PR #43: Native team review rule is not active']]);
+  const results = await policy.evaluate(github, context, head);
+  assert.equal(writes[0].state, 'error');
+  assert.match(writes[0].description, /^PR #43: Check ASF sync on dev for /);
+  assert.ok(writes[0].description.length <= 140);
+  assert.ok(results[1].description.endsWith(groups.map(group => group.name).join(', ')));
   pulls.clear();
   assert.deepEqual(await policy.evaluate(github, context, head), []);
   assert.equal(writes.length, 1);
@@ -303,17 +429,47 @@ test('report a native rules or status API failure without leaving a pending comm
     [['success', runUrl], ['error', runUrl]]);
 });
 
-test('keep native file patterns aligned with the advisory check and preserve Build', () => {
+test('replace only the marked block and refuse missing, reversed or duplicate markers', () => {
+  const begin = '    # BEGIN GENERATED TEAM REVIEWS';
+  const end = '    # END GENERATED TEAM REVIEWS';
+  const prefix = `    - name: Merge Queue\r\n${begin}\r\n`;
+  const suffix = `${end}\r\n  protected_branches: {}`;
+  const updated = renderConfiguration(`${prefix}    stale\r\n${suffix}`, parseGroups('# [New]\nnew/**'));
+  assert.ok(updated.startsWith(prefix) && updated.endsWith(suffix));
+  assert.match(updated, /name: Review - New\r\n/);
+  assert.doesNotMatch(updated, /    stale\r\n/);
+  for (const lines of [[], [begin], [end], [end, begin], [begin, begin, end], [begin, end, end]]) {
+    assert.throws(() => renderConfiguration(lines.join('\n'), groups), /markers/);
+  }
+});
+
+test('keep the generated rules and advisory check in sync while preserving Build and the queue', () => {
   const root = path.join(__dirname, '..', '..');
-  const configuration = readFileSync(path.join(root, '.asf.yaml'), 'utf8');
-  const patternBlock = configuration.match(/                file_patterns:\n((?:                  - ".*"\n)+)/);
-  assert.ok(patternBlock);
-  const configuredPatterns = patternBlock[1].trimEnd().split('\n')
-    .map(line => JSON.parse(line.trim().slice(2)));
-  assert.deepEqual(configuredPatterns, patterns);
-  assert.match(configuration, /name: Protected paths review/);
-  assert.match(configuration, /id: 5467871\n                  type: Team\n                minimum_approvals: 2/);
+  const configuration = readFileSync(path.join(root, '.asf.yaml'), 'utf8').replaceAll('\r\n', '\n');
+  assert.equal(renderConfiguration(configuration, groups), configuration,
+    'Run node .github/scripts/review-policy-config.cjs --write');
+  const blocks = [...configuration.matchAll(/file_patterns:\n((?: +- ".*"\n)+)/g)];
+  const observed = blocks.map(block => block[1].trimEnd().split('\n')
+    .map(line => JSON.parse(line.trim().slice(2))));
+  assert.deepEqual(observed, groups.map(group => group.patterns));
+  assert.deepEqual(observed.flat(), patterns);
+  const [queue, rest] = configuration.split('    # BEGIN GENERATED TEAM REVIEWS');
+  const [generated] = rest.split('    # END GENERATED TEAM REVIEWS');
+  assert.match(queue, /name: Merge Queue/);
+  assert.match(queue, /required_approving_review_count: 1/);
+  assert.match(queue, /context: Build/);
+  assert.match(queue, /type: merge_queue/);
+  assert.doesNotMatch(generated, /actor_id: 19408713/);
+  for (const field of [
+    'actor_id: 118420, actor_type: Team, bypass_mode: always',
+    'include: [refs/heads/dev]', 'dismiss_stale_reviews_on_push: true',
+    'required_approving_review_count: 0', 'reviewer: {id: 5467871, type: Team}', 'minimum_approvals: 2',
+  ]) {
+    assert.equal(generated.split(field).length - 1, groups.length, field);
+  }
   assert.doesNotMatch(configuration, /context: Review Policy/);
+  assert.match(readFileSync(path.join(root, '.github/workflows/review-policy.yml'), 'utf8'),
+    /\/\.github\/scripts\/review-policy-config\.cjs/);
   assert.match(readFileSync(path.join(root, '.github/workflows/pr-signal.yml'), 'utf8'),
     /types: \[opened, reopened, synchronize\]/);
 });

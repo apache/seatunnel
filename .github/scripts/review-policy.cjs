@@ -16,17 +16,32 @@
  */
 
 const { execFileSync, spawnSync } = require('node:child_process');
-const { copyFileSync, mkdtempSync, readFileSync, rmSync } = require('node:fs');
+const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
+const { branch, committerTeamId, minimumApprovals, readGroups } = require('./review-policy-config.cjs');
 
-const branch = 'dev';
 const statusContext = 'Review Policy';
-const committerTeamId = 5467871;
-const policyFile = path.join(__dirname, '..', 'review-policy-paths');
 const shaPattern = /^[0-9a-f]{40}$/;
 
-function touchesProtectedPath(files) {
+// Only groups with exclusions need a separate git check-ignore invocation.
+// Pool positive patterns so adding another such group costs no extra process.
+function matchLists(groups) {
+  const lists = [];
+  const inclusions = [];
+  for (const { patterns } of groups) {
+    if (patterns.some(pattern => pattern.startsWith('!'))) {
+      lists.push(patterns);
+    } else {
+      inclusions.push(...patterns);
+    }
+  }
+  if (inclusions.length) lists.push(inclusions);
+  return lists;
+}
+
+function touchesProtectedPath(files, groups = readGroups()) {
   const paths = files.flatMap(file => [file.filename, file.previous_filename].filter(Boolean));
   if (paths.length === 0) {
     return false;
@@ -34,20 +49,23 @@ function touchesProtectedPath(files) {
   const directory = mkdtempSync(path.join(tmpdir(), 'seatunnel-review-'));
   try {
     execFileSync('git', ['init', '--quiet', directory]);
-    copyFileSync(policyFile, path.join(directory, '.gitignore'));
-    const result = spawnSync(
-      'git',
-      ['-C', directory, '-c', 'core.excludesFile=/dev/null', '-c', 'core.ignoreCase=false',
-        'check-ignore', '--no-index', '--stdin', '-z'],
-      { input: paths.join('\0') + '\0', stdio: ['pipe', 'ignore', 'pipe'] },
-    );
-    if (result.error) {
-      throw result.error;
-    }
-    if (result.status !== 0 && result.status !== 1) {
-      throw new Error(`Unable to match review paths: ${result.stderr}`);
-    }
-    return result.status === 0;
+    const input = paths.join('\0') + '\0';
+    return matchLists(groups).some(patterns => {
+      writeFileSync(path.join(directory, '.gitignore'), patterns.join('\n') + '\n');
+      const result = spawnSync(
+        'git',
+        ['-C', directory, '-c', 'core.excludesFile=/dev/null', '-c', 'core.ignoreCase=false',
+          'check-ignore', '--no-index', '--stdin', '-z'],
+        { input, stdio: ['pipe', 'ignore', 'pipe'] },
+      );
+      if (result.error) {
+        throw result.error;
+      }
+      if (result.status !== 0 && result.status !== 1) {
+        throw new Error(`Unable to match review paths: ${result.stderr}`);
+      }
+      return result.status === 0;
+    });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -105,36 +123,46 @@ async function resolveHeads(github, context) {
   return [head];
 }
 
-async function hasNativeReviewPolicy(github, repo) {
-  const patterns = readFileSync(policyFile, 'utf8').split(/\r?\n/)
-    .filter(line => line.trim() && !line.trimStart().startsWith('#'));
+function isCommitterTeam(reviewer) {
+  // GitHub can return the numeric team ID as a quoted decimal string.
+  return reviewer?.type === 'Team' &&
+    (reviewer.id === committerTeamId || reviewer.id === String(committerTeamId));
+}
+
+async function missingReviewGroups(github, repo) {
   const rules = await github.paginate('GET /repos/{owner}/{repo}/rules/branches/{branch}', {
     ...repo, branch, per_page: 100,
   });
-  return rules.some(rule =>
+  const reviewers = rules.filter(rule =>
     rule.type === 'pull_request' &&
     rule.ruleset_source_type === 'Repository' &&
     rule.ruleset_source === `${repo.owner}/${repo.repo}` &&
-    rule.parameters?.dismiss_stale_reviews_on_push === true &&
-    rule.parameters.required_reviewers?.some(required =>
-      required.reviewer?.type === 'Team' && required.reviewer.id === committerTeamId &&
-      required.minimum_approvals === 2 &&
-      required.file_patterns?.length === patterns.length &&
-      patterns.every((pattern, index) => pattern === required.file_patterns[index])));
+    rule.parameters?.dismiss_stale_reviews_on_push === true)
+    .flatMap(rule => rule.parameters.required_reviewers ?? [])
+    .filter(required => isCommitterTeam(required.reviewer) && required.minimum_approvals === minimumApprovals);
+  // GitHub can return rulesets in any order. Within a group the order of
+  // file patterns matters because a later exclusion can change the result.
+  return readGroups()
+    .filter(group => !reviewers.some(required => isDeepStrictEqual(required.file_patterns, group.patterns)))
+    .map(group => group.name);
 }
 
-async function approvalResult(github, repo, pull, getNativePolicy) {
+async function approvalResult(github, repo, pull, getMissingGroups) {
   const args = { ...repo, pull_number: pull.number, per_page: 100 };
   const files = await github.paginate(github.rest.pulls.listFiles, args);
   // GitHub lists at most 3,000 files. Use the protected-path policy if paths are missing.
   if (files.length === pull.changed_files && !touchesProtectedPath(files)) {
     return { state: 'success', description: `PR #${pull.number}: standard review` };
   }
-  if (!(await getNativePolicy())) {
-    return { state: 'error', description: `PR #${pull.number}: Native team review rule is not active` };
+  const missing = await getMissingGroups();
+  if (missing.length) {
+    // A PR can fix .asf.yaml while the base branch still lacks the active rules.
+    return {
+      state: 'error',
+      description: `PR #${pull.number}: Check ASF sync on ${branch} for ${missing.join(', ')}`,
+    };
   }
-  // The native rule enforces approvals in the merge box; this advisory status
-  // confirms that the rule is active, without asserting that approvals exist.
+  // The merge box checks actual approvals. The status only checks the rules.
   return { state: 'success', description: `PR #${pull.number}: GitHub enforces two committer approvals` };
 }
 
@@ -169,10 +197,12 @@ async function evaluate(github, context, head) {
   const { repo, serverUrl, runId } = context;
   const targetUrl = `${serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${runId}`;
   const publish = (state, description) => github.rest.repos.createCommitStatus({
-    ...repo, sha: head, state, context: statusContext, description, target_url: targetUrl,
+    ...repo, sha: head, state, context: statusContext, target_url: targetUrl,
+    // Keep the full list of groups in the workflow summary.
+    description: description.length > 140 ? description.slice(0, 137) + '...' : description,
   });
-  let nativePolicy;
-  const getNativePolicy = () => nativePolicy ??= hasNativeReviewPolicy(github, repo);
+  let missingGroups;
+  const getMissingGroups = () => missingGroups ??= missingReviewGroups(github, repo);
 
   try {
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -184,7 +214,7 @@ async function evaluate(github, context, head) {
       if (pulls.some(pull => !isOpenOnDev(pull) || pull.head.sha !== head)) {
         continue;
       }
-      const results = await Promise.all(pulls.map(pull => approvalResult(github, repo, pull, getNativePolicy)));
+      const results = await Promise.all(pulls.map(pull => approvalResult(github, repo, pull, getMissingGroups)));
       const fresh = await Promise.all(numbers.map(number => readPull(github, repo, number)));
       const currentNumbers = await pullNumbersAtHead(github, repo, head);
       if (numbers.length !== currentNumbers.length ||
@@ -213,4 +243,4 @@ async function evaluate(github, context, head) {
   }
 }
 
-module.exports = { approvalResult, evaluate, hasNativeReviewPolicy, resolveHeads, touchesProtectedPath };
+module.exports = { approvalResult, evaluate, missingReviewGroups, resolveHeads, touchesProtectedPath };
