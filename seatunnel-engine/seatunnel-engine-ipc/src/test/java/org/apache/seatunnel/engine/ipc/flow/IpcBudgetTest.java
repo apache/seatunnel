@@ -25,7 +25,6 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
-import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
@@ -66,7 +65,8 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
         IpcSettings single = builder.maxPending(1).build();
         IpcBudget bounded = new DefaultIpcBudgetPolicy(single).outboundBudget(PRIORITY);
         assertBudgetRejected(
-                Reason.RESERVATION_TOO_LARGE, () -> bounded.acquire(single.segmentBytes + 1));
+                Reason.RESERVATION_TOO_LARGE,
+                () -> bounded.acquire(single.framingProfile().segmentBytes + 1));
     }
 
     @Test
@@ -216,7 +216,7 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
             channel.start(pipeline -> {});
             assertWriteRejected(channel, Reason.RESERVATION_TOO_LARGE, pinned);
             channel.write(normalFrame(1, first));
-            new IpcFramingProfile(settings).verify(wire);
+            settings.framingProfile().verify(wire);
             assertEquals(512, IpcFrameHeader.readFrom(wire, 1024).length);
             assertWriteRejected(channel, Reason.BYTES_EXHAUSTED, normalFrame(2, second));
 
@@ -323,7 +323,7 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
                     new IpcTransport(
                             new ByteArrayInputStream(new byte[0]),
                             OutputStream.nullOutputStream(),
-                            new IpcFramingProfile(SETTINGS));
+                            SETTINGS.framingProfile());
             IpcChannelPipeline pipeline =
                     IpcChannelPipeline.initialize(
                             cause -> {}, handlers -> handlers.addLast(transport).addLast(encoder));

@@ -22,7 +22,6 @@ import org.apache.seatunnel.engine.ipc.IpcSettings;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
-import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
 import org.junit.jupiter.api.Timeout;
@@ -85,7 +84,7 @@ public abstract class AbstractIpcTest {
     protected static ByteArrayInputStream wire(int length, byte[] payload) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream data = new DataOutputStream(bytes);
-        new IpcFramingProfile(SETTINGS).writeTo(data);
+        SETTINGS.framingProfile().writeTo(data);
         new IpcFrameHeader(1, NORMAL, length).writeTo(data);
         data.write(payload);
         return new ByteArrayInputStream(bytes.toByteArray());

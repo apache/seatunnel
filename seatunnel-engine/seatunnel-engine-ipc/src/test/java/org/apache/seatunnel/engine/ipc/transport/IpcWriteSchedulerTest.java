@@ -24,7 +24,6 @@ import org.apache.seatunnel.engine.ipc.base.AbstractIpcChannelTest;
 import org.apache.seatunnel.engine.ipc.codec.SchedulableFrame;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
-import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
@@ -167,7 +166,7 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
         IpcWriter<String> writer =
                 new IpcWriter<>(
                         OutputStream.nullOutputStream(),
-                        new IpcFramingProfile(SETTINGS),
+                        SETTINGS.framingProfile(),
                         String.class,
                         scheduler);
         writer.close();
@@ -179,10 +178,7 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
     void writerProtectsTypedQueueWhenACustomPipelineSkipsEncoderValidation() throws Exception {
         try (WriterFixture writer =
                 new WriterFixture(
-                        OutputStream.nullOutputStream(),
-                        new IpcFramingProfile(SETTINGS),
-                        String.class,
-                        new KeyScheduler())) {
+                        OutputStream.nullOutputStream(), String.class, new KeyScheduler())) {
             OutboundFrame<Integer> wrongKey = new OutboundFrame<>(1, NORMAL, 42, out -> {});
             assertThrows(ClassCastException.class, () -> writer.pipeline.write(wrongKey));
             writer.pipeline.write(emptyFrame(2, NORMAL));
@@ -201,9 +197,7 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
                     }
                 };
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (WriterFixture writer =
-                new WriterFixture(
-                        bytes, new IpcFramingProfile(SETTINGS), String.class, scheduler)) {
+        try (WriterFixture writer = new WriterFixture(bytes, String.class, scheduler)) {
             OutboundFrame<?> large =
                     new OutboundFrame<>(1, NORMAL, "A", out -> out.write(new byte[2 * SEGMENT]));
             OutboundFrame<?> oversized =

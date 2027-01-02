@@ -88,7 +88,11 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame<?
                 pending = outboundBudget(message.type).acquire();
                 frame =
                         EncodedFrame.encode(
-                                message, trafficClass, limit, settings.segmentBytes, pending);
+                                message,
+                                trafficClass,
+                                limit,
+                                settings.framingProfile().segmentBytes,
+                                pending);
             }
             ctx.write(frame);
             pending = null; // The writer now releases the reservation on flush or discard.
@@ -102,7 +106,7 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame<?
     /** Priority frames must fit between two segments of an ordinary frame. */
     private int payloadLimit(TrafficClass trafficClass) {
         if (trafficClass == TrafficClass.PRIORITY) {
-            return settings.segmentBytes;
+            return settings.framingProfile().segmentBytes;
         }
         return settings.maxMessageBytes;
     }

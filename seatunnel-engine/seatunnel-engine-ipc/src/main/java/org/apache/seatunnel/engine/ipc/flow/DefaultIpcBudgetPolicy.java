@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.ipc.flow;
 
 import org.apache.seatunnel.engine.ipc.IpcSettings;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 
 import java.util.Objects;
 
@@ -55,9 +56,10 @@ public final class DefaultIpcBudgetPolicy implements IpcBudgetPolicy {
 
     private static IpcBudget defaultPriorityBudget(IpcSettings settings) {
         Objects.requireNonNull(settings, "settings");
-        int frames = Math.min(settings.maxPending, settings.maxInterleavedFrames);
+        IpcFramingProfile profile = settings.framingProfile();
+        int frames = Math.min(settings.maxPending, profile.maxInterleavedFrames);
         try {
-            int capacity = Math.multiplyExact(settings.segmentBytes, frames);
+            int capacity = Math.multiplyExact(profile.segmentBytes, frames);
             return new IpcBudget(settings.maxPending, capacity);
         } catch (ArithmeticException overflow) {
             throw new IllegalArgumentException(

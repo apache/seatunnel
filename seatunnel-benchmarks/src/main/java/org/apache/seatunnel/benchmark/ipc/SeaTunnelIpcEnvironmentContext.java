@@ -70,7 +70,8 @@ public class SeaTunnelIpcEnvironmentContext {
         if (peer != null) {
             throw new IllegalStateException("IPC benchmark peer was already started");
         }
-        IpcSettings settings = IpcBenchmarkPeer.settings(Math.multiplyExact(segmentKiB, 1024));
+        int segmentBytes = Math.multiplyExact(segmentKiB, 1024);
+        IpcSettings settings = IpcBenchmarkPeer.settings(segmentBytes);
         String java = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
         receipts.clear();
         failure = null;
@@ -81,11 +82,11 @@ public class SeaTunnelIpcEnvironmentContext {
                                 "-cp",
                                 System.getProperty("java.class.path"),
                                 IpcBenchmarkPeer.class.getName(),
-                                Integer.toString(settings.segmentBytes))
+                                Integer.toString(segmentBytes))
                         .redirectError(ProcessBuilder.Redirect.INHERIT)
                         .start();
         try {
-            gate = new SegmentGate(peer.getOutputStream(), settings.segmentBytes);
+            gate = new SegmentGate(peer.getOutputStream(), segmentBytes);
             channel = new IpcChannel(peer.getInputStream(), gate, settings, this::disconnected);
             channel.start(pipeline -> pipeline.addLast((ctx, frame) -> readReceipt(frame)));
             probe();

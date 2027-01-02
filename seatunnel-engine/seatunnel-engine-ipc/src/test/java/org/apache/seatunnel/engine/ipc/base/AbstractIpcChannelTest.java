@@ -146,22 +146,25 @@ public abstract class AbstractIpcChannelTest extends AbstractIpcTest {
         private final IpcTransport transport;
 
         public WriterFixture(OutputStream output) throws IOException {
-            this(
-                    output,
-                    new IpcFramingProfile(SETTINGS),
-                    Object.class,
-                    new DefaultIpcWriteScheduler());
+            this(output, Object.class, new DefaultIpcWriteScheduler());
         }
 
         public <K> WriterFixture(
+                OutputStream output, Class<K> keyType, IpcWriteScheduler<K> scheduler)
+                throws IOException {
+            this(output, SETTINGS.framingProfile(), keyType, scheduler);
+        }
+
+        /** Only the mismatched-encoder test supplies different wire limits to the transport. */
+        public <K> WriterFixture(
                 OutputStream output,
-                IpcFramingProfile profile,
+                IpcFramingProfile transportProfile,
                 Class<K> keyType,
                 IpcWriteScheduler<K> scheduler)
                 throws IOException {
-            this.profile = profile;
+            profile = transportProfile;
             transport = new IpcTransport(idleInput(), output, profile, keyType, scheduler);
-            IpcFrameDecoder decoder = new IpcFrameDecoder(profile, SETTINGS.maxMessageBytes);
+            IpcFrameDecoder decoder = new IpcFrameDecoder(SETTINGS);
             IpcFrameEncoder encoder = new IpcFrameEncoder(SETTINGS);
             pipeline =
                     IpcChannelPipeline.initialize(

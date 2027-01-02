@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.ipc.codec;
 
+import org.apache.seatunnel.engine.ipc.IpcSettings;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
@@ -43,34 +44,22 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
     private final IpcFramingProfile profile;
     private final int maxMessageBytes;
     private final IntFunction<Optional<IpcBudget>> inboundBudget;
-    // Confined to the reader. Interleaved frames share the enclosing stream's profile.
+    // Each reader verifies its own stream even when channels share the same settings.
     private boolean profileVerified;
 
-    /**
-     * @param profile wire rules shared with the writer on this connection
-     * @param maxMessageBytes local receive limit, independent of the peer's queue capacity
-     * @throws IllegalArgumentException if the receive limit is smaller than one segment
-     */
-    public IpcFrameDecoder(IpcFramingProfile profile, int maxMessageBytes) {
-        this(profile, maxMessageBytes, type -> Optional.empty());
+    /** @param settings validated framing rules and local receive limit for this connection */
+    public IpcFrameDecoder(IpcSettings settings) {
+        this(settings, type -> Optional.empty());
     }
 
     /**
-     * @param profile framing rules verified before any application frame
-     * @param maxMessageBytes logical limit checked before consulting the local admission policy
+     * @param settings validated framing rules and local receive limit for this connection
      * @param inboundBudget nonblocking lookup on the reader, including for interleaved frames
-     * @throws IllegalArgumentException if the receive limit is smaller than one segment
      */
-    public IpcFrameDecoder(
-            IpcFramingProfile profile,
-            int maxMessageBytes,
-            IntFunction<Optional<IpcBudget>> inboundBudget) {
+    public IpcFrameDecoder(IpcSettings settings, IntFunction<Optional<IpcBudget>> inboundBudget) {
+        this.profile = Objects.requireNonNull(settings, "settings").framingProfile();
+        this.maxMessageBytes = settings.maxMessageBytes;
         this.inboundBudget = Objects.requireNonNull(inboundBudget, "inboundBudget");
-        this.profile = Objects.requireNonNull(profile, "profile");
-        if (maxMessageBytes < profile.segmentBytes) {
-            throw new IllegalArgumentException("Expected maxMessageBytes >= segmentBytes");
-        }
-        this.maxMessageBytes = maxMessageBytes;
     }
 
     @Override

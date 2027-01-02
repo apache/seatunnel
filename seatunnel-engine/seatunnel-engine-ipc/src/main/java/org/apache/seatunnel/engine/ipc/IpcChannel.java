@@ -26,7 +26,6 @@ import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
 import org.apache.seatunnel.engine.ipc.flow.DefaultIpcBudgetPolicy;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetPolicy;
-import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 import org.apache.seatunnel.engine.ipc.transport.DefaultIpcWriteScheduler;
 import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
@@ -108,16 +107,15 @@ public final class IpcChannel implements AutoCloseable {
         if (policy == null) {
             policy = new DefaultIpcBudgetPolicy(settings);
         }
-        IpcFramingProfile profile = new IpcFramingProfile(settings);
         transport =
                 new IpcTransport(
                         builder.input,
                         builder.output,
-                        profile,
+                        settings.framingProfile(),
                         scheduling.keyType,
                         scheduling.scheduler);
         encoder = new IpcFrameEncoder(settings, scheduling.keyType, policy);
-        decoder = new IpcFrameDecoder(profile, settings.maxMessageBytes, policy::inboundBudget);
+        decoder = new IpcFrameDecoder(settings, policy::inboundBudget);
     }
 
     /** Keep the type token paired with its queue through builder configuration and assembly. */

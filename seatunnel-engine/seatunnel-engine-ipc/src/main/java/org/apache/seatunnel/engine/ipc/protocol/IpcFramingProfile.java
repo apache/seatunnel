@@ -17,18 +17,18 @@
 
 package org.apache.seatunnel.engine.ipc.protocol;
 
-import org.apache.seatunnel.engine.ipc.IpcSettings;
-import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
-
 import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.function.IntPredicate;
 
 /**
- * A 44-byte prefix precedes the first frame in each direction. The marker, segment size and
+ * Immutable wire rules shared across channels. Each decoder verifies its own connection.
+ *
+ * <p>A 44-byte prefix precedes the first frame in each direction. The marker, segment size and
  * insertion limit are big-endian integers followed by a 32-byte priority bitmap. Type t occupies
  * bit (t % 8) of byte (t / 8), least significant bit first. Queue and message limits remain local.
  *
@@ -42,41 +42,56 @@ import java.util.Objects;
  */
 public final class IpcFramingProfile {
     private static final int MARKER = 0x53544600 | IpcFrameHeader.VERSION; // STF + version
-    private static final int TYPE_BYTES = 256 / Byte.SIZE;
+    private static final int TYPE_COUNT = 256;
+    private static final int TYPE_BYTES = TYPE_COUNT / Byte.SIZE;
 
-    private final byte[] priorityTypes = new byte[TYPE_BYTES];
+    private final byte[] priorityBitmap = new byte[TYPE_BYTES];
 
-    /** Number of payload bytes between insertion points. */
+    /** Payload bytes between insertion points and the maximum size of each inserted frame. */
     public final int segmentBytes;
 
     /** Maximum frames to insert at each boundary before resuming the current payload. */
     public final int maxInterleavedFrames;
 
-    /** Snapshot the encoder's unsigned type classifications for the wire and the decoder. */
-    public IpcFramingProfile(IpcSettings settings) {
-        segmentBytes = settings.segmentBytes;
-        maxInterleavedFrames = settings.maxInterleavedFrames;
-        for (int type = 0; type < 256; type++) {
-            if (settings.trafficClass(type) == TrafficClass.PRIORITY) {
+    /**
+     * Snapshots the priority bitmap once, without retaining the caller's predicate.
+     *
+     * @param segmentBytes payload size of each non-final segment
+     * @param maxInterleavedFrames maximum insertions between consecutive segments
+     * @param priorityTypes classifier evaluated once for each unsigned wire type
+     * @throws IllegalArgumentException if either framing limit is nonpositive
+     * @throws NullPointerException if the classifier is null
+     */
+    public IpcFramingProfile(
+            int segmentBytes, int maxInterleavedFrames, IntPredicate priorityTypes) {
+        if (segmentBytes <= 0 || maxInterleavedFrames <= 0) {
+            throw new IllegalArgumentException(
+                    "Expected positive segmentBytes and maxInterleavedFrames");
+        }
+        this.segmentBytes = segmentBytes;
+        this.maxInterleavedFrames = maxInterleavedFrames;
+        Objects.requireNonNull(priorityTypes, "priorityTypes");
+        for (int type = 0; type < TYPE_COUNT; type++) {
+            if (priorityTypes.test(type)) {
                 int byteIndex = type / Byte.SIZE;
                 int bitMask = 1 << (type % Byte.SIZE);
-                priorityTypes[byteIndex] |= bitMask;
+                priorityBitmap[byteIndex] |= bitMask;
             }
         }
     }
 
     /** Test an unsigned frame type against the exact bitmap verified on this connection. */
     public boolean isPriority(int type) {
-        Objects.checkIndex(type, TYPE_BYTES * Byte.SIZE);
+        Objects.checkIndex(type, TYPE_COUNT);
         int byteIndex = type / Byte.SIZE;
         int bitMask = 1 << (type % Byte.SIZE);
-        return (priorityTypes[byteIndex] & bitMask) != 0;
+        return (priorityBitmap[byteIndex] & bitMask) != 0;
     }
 
     /** Write the complete prefix in one operation on the channel writer. */
     public void writeTo(DataOutput output) throws IOException {
         ByteBuffer bytes = ByteBuffer.allocate(3 * Integer.BYTES + TYPE_BYTES);
-        bytes.putInt(MARKER).putInt(segmentBytes).putInt(maxInterleavedFrames).put(priorityTypes);
+        bytes.putInt(MARKER).putInt(segmentBytes).putInt(maxInterleavedFrames).put(priorityBitmap);
         output.write(bytes.array());
     }
 
@@ -106,7 +121,7 @@ public final class IpcFramingProfile {
         }
         byte[] peerTypes = new byte[TYPE_BYTES];
         input.readFully(peerTypes);
-        if (!Arrays.equals(priorityTypes, peerTypes)) {
+        if (!Arrays.equals(priorityBitmap, peerTypes)) {
             throw new IOException("IPC priority types mismatch");
         }
     }

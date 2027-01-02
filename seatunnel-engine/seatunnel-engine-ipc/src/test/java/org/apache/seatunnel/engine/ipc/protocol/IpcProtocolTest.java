@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.ipc.IpcChannel;
 import org.apache.seatunnel.engine.ipc.IpcSettings;
 import org.apache.seatunnel.engine.ipc.base.AbstractIpcChannelTest;
+import org.apache.seatunnel.engine.ipc.channel.IpcFrameHandler;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.transport.DefaultIpcWriteScheduler;
@@ -48,6 +49,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntPredicate;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -104,6 +106,22 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
     }
 
     @Test
+    void eachConnectionMustVerifyItsOwnPrefixEvenWhenSettingsAreShared() throws IOException {
+        List<Long> delivered = new ArrayList<>();
+        IpcFrameHandler handler = (ctx, frame) -> delivered.add(frame.header.id);
+        assertInstanceOf(EOFException.class, read(wire(0, new byte[0]), type -> null, handler));
+
+        // A second connection must reject a bare frame even after the first verified its prefix.
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        new IpcFrameHeader(2, NORMAL, 0).writeTo(new DataOutputStream(bytes));
+        ByteArrayInputStream bare = new ByteArrayInputStream(bytes.toByteArray());
+        Throwable failure = read(bare, type -> null, handler);
+        assertInstanceOf(IOException.class, failure);
+        assertFalse(failure instanceof EOFException);
+        assertEquals(List.of(1L), delivered);
+    }
+
+    @Test
     void onePrefixPrecedesTheFirstDequeuedFrameEvenWhenPriorityOvertakesData() throws Exception {
         try (PipedInputStream pipe = new PipedInputStream();
                 DataInputStream wire = new DataInputStream(pipe);
@@ -127,20 +145,16 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
     void inconsistentLocalSegmentSizesFailBeforeTheFrameHeader(boolean priority) throws Exception {
         // A custom pipeline can accidentally pair a wide encoder with a narrower transport.
         // Reject incompatible buffer pages and priority payloads that would need two segments.
-        IpcFramingProfile profile =
-                new IpcFramingProfile(
-                        IpcSettings.builder()
-                                .segmentBytes(SEGMENT / 2)
-                                .priorityTypes(type -> type == PRIORITY)
-                                .build());
+        IpcFramingProfile profile = new IpcFramingProfile(SEGMENT / 2, 1, type -> type == PRIORITY);
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (WriterFixture writer =
                 new WriterFixture(bytes, profile, Object.class, new DefaultIpcWriteScheduler())) {
             byte[] page = new byte[SEGMENT];
-            writer.pipeline.write(
-                    priority
-                            ? priorityFrame(1, IpcPayload.takeOwnership(page))
-                            : normalFrame(1, out -> out.write(page)));
+            if (priority) {
+                writer.pipeline.write(priorityFrame(1, IpcPayload.takeOwnership(page)));
+            } else {
+                writer.pipeline.write(normalFrame(1, out -> out.write(page)));
+            }
             writer.pipeline.fireChannelActive();
             assertInstanceOf(IllegalArgumentException.class, await(writer.disconnected));
             DataInputStream wire =
@@ -152,29 +166,43 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
 
     @Test
     void standaloneDecoderRequiresRoomForOneSegment() {
-        IpcFramingProfile profile = new IpcFramingProfile(SETTINGS);
+        IpcSettings.Builder builder = IpcSettings.builder().segmentBytes(SEGMENT);
         assertThrows(
-                IllegalArgumentException.class, () -> new IpcFrameDecoder(profile, SEGMENT - 1));
-        assertDoesNotThrow(() -> new IpcFrameDecoder(profile, SEGMENT));
+                IllegalArgumentException.class, () -> builder.maxMessageBytes(SEGMENT - 1).build());
+        IpcSettings settings = builder.maxMessageBytes(SEGMENT).build();
+        assertDoesNotThrow(() -> new IpcFrameDecoder(settings));
     }
 
     @Test
-    void decoderUsesTheSameClassificationForEveryUnsignedTypeAsTheEncoder() {
-        IpcSettings settings = IpcSettings.builder().priorityTypes(type -> type % 3 == 0).build();
-        IpcFramingProfile profile = new IpcFramingProfile(settings);
+    void standaloneProfileRejectsInvalidLimitsAndMissingClassifier() {
+        assertThrows(IllegalArgumentException.class, () -> new IpcFramingProfile(0, 1, t -> false));
+        assertThrows(IllegalArgumentException.class, () -> new IpcFramingProfile(1, 0, t -> false));
+        assertThrows(NullPointerException.class, () -> new IpcFramingProfile(1, 1, null));
+    }
+
+    @Test
+    void settingsAndProfileClassifyEveryUnsignedType() {
+        IntPredicate selected = type -> type % 3 == 0;
+        IpcSettings settings = IpcSettings.builder().priorityTypes(selected).build();
+        IpcFramingProfile profile = settings.framingProfile();
         for (int type = 0; type < 256; type++) {
-            assertEquals(
-                    settings.trafficClass(type) == TrafficClass.PRIORITY, profile.isPriority(type));
+            boolean priority = selected.test(type);
+            assertEquals(priority, profile.isPriority(type));
+            if (priority) {
+                assertEquals(TrafficClass.PRIORITY, settings.trafficClass(type));
+            } else {
+                assertEquals(TrafficClass.NORMAL, settings.trafficClass(type));
+            }
         }
     }
 
     @Test
     void versionOneProfileHasStableBitOrderAndRejectsInvalidPrefixes() throws IOException {
         IpcFramingProfile profile =
-                new IpcFramingProfile(
-                        IpcSettings.builder()
-                                .priorityTypes(type -> type == 0 || type == 17 || type == 255)
-                                .build());
+                IpcSettings.builder()
+                        .priorityTypes(type -> type == 0 || type == 17 || type == 255)
+                        .build()
+                        .framingProfile();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         profile.writeTo(new DataOutputStream(bytes));
         byte[] expected =
@@ -199,9 +227,9 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
     void differingInterleavingLimitsFailBeforeReadingTheBitmap() throws IOException {
         IpcSettings sender = IpcSettings.builder().maxInterleavedFrames(2).build();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        new IpcFramingProfile(sender).writeTo(new DataOutputStream(bytes));
+        sender.framingProfile().writeTo(new DataOutputStream(bytes));
         DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
-        IpcFramingProfile receiver = new IpcFramingProfile(IpcSettings.builder().build());
+        IpcFramingProfile receiver = IpcSettings.builder().build().framingProfile();
         assertThrows(IOException.class, () -> receiver.verify(input));
         assertEquals(32, input.available());
     }
@@ -305,7 +333,7 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
     void invalidFramesStopTheReaderBeforeDelivery(Fault fault) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream wire = new DataOutputStream(bytes);
-        new IpcFramingProfile(SETTINGS).writeTo(wire);
+        SETTINGS.framingProfile().writeTo(wire);
         int headerOffset = bytes.size();
         int type = fault == Fault.OVERSIZED_PRIORITY ? PRIORITY : NORMAL;
         new IpcFrameHeader(1, type, fault == Fault.OVERSIZED ? 65 : 17).writeTo(wire);

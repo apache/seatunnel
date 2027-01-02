@@ -18,14 +18,15 @@
 package org.apache.seatunnel.engine.ipc;
 
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 
 import java.util.Objects;
 import java.util.function.IntPredicate;
 
 /**
- * Immutable limits for a single connection. Each direction starts with a framing profile. Peers
- * must agree on segment size, interleaving limit and priority types before delivering a frame.
- * Message limits and outbound budgets can differ between peers.
+ * Immutable settings that can be shared by multiple channels. The framing profile contains the
+ * segment size, interleaving limit and priority types that peers must agree on. Message limits and
+ * outbound budgets remain local.
  *
  * <p>With the default budget policy each traffic class has its own slots and bytes. Custom pools
  * replace these local quotas without changing wire limits. A reservation lasts from encoding until
@@ -33,17 +34,7 @@ import java.util.function.IntPredicate;
  * retained by an application after delivery.
  */
 public final class IpcSettings {
-    /**
-     * Payload bytes per segment (default 64 KiB). This also limits the size of each priority
-     * payload and each frame inserted between segments. Both peers must use the same value.
-     */
-    public final int segmentBytes;
-
-    /**
-     * Maximum frames a scheduler can insert after each non-final segment (default one). Both peers
-     * must agree on this limit. Each inserted frame must fit in one segment.
-     */
-    public final int maxInterleavedFrames;
+    private final IpcFramingProfile framingProfile;
 
     /**
      * Maximum logical payload length in bytes for a normal frame (default 64 MiB). Applies to both
@@ -67,9 +58,6 @@ public final class IpcSettings {
      */
     public final int maxQueuedBytes;
 
-    // Snapshot all unsigned wire types once. Both framing verification and dispatch use this table.
-    private final TrafficClass[] classes = new TrafficClass[256];
-
     /**
      * Starts a new configuration with 64 KiB segments, a 64 MiB message limit and four frame slots
      * per traffic class. The normal queue can hold one maximum-sized payload by default. All
@@ -82,37 +70,36 @@ public final class IpcSettings {
     }
 
     private IpcSettings(Builder builder) {
-        segmentBytes = builder.segmentBytes;
         maxMessageBytes = builder.maxMessageBytes;
         maxPending = builder.maxPending;
         maxQueuedBytes = builder.queueCapacity();
-        maxInterleavedFrames = builder.maxInterleavedFrames;
-        if (segmentBytes <= 0
-                || segmentBytes > maxMessageBytes
+        if (builder.segmentBytes > maxMessageBytes
                 || maxMessageBytes > maxQueuedBytes
-                || maxPending <= 0
-                || maxInterleavedFrames <= 0) {
+                || maxPending <= 0) {
             throw new IllegalArgumentException(
-                    "Expected 0 < segmentBytes <= maxMessageBytes <= maxQueuedBytes"
-                            + " and positive maxPending and maxInterleavedFrames");
+                    "Expected segmentBytes <= maxMessageBytes <= maxQueuedBytes and maxPending > 0");
         }
-        for (int type = 0; type < classes.length; type++) {
-            if (builder.priorityTypes.test(type)) {
-                classes[type] = TrafficClass.PRIORITY;
-            } else {
-                classes[type] = TrafficClass.NORMAL;
-            }
-        }
+        framingProfile =
+                new IpcFramingProfile(
+                        builder.segmentBytes, builder.maxInterleavedFrames, builder.priorityTypes);
+    }
+
+    /** @return the immutable wire rules shared by the reader and writer of each channel */
+    public IpcFramingProfile framingProfile() {
+        return framingProfile;
     }
 
     /**
-     * Finds the scheduling policy without interpreting the application payload.
+     * Classifies outbound frames using the same bitmap that the decoder verifies with its peer.
      *
      * @param type unsigned wire type
      * @return the class selected when the settings were created
      */
     public TrafficClass trafficClass(int type) {
-        return classes[Objects.checkIndex(type, classes.length)];
+        if (framingProfile.isPriority(type)) {
+            return TrafficClass.PRIORITY;
+        }
+        return TrafficClass.NORMAL;
     }
 
     /**
