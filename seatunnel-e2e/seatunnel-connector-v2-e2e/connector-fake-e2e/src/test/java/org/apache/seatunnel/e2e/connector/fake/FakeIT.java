@@ -18,8 +18,10 @@
 package org.apache.seatunnel.e2e.connector.fake;
 
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.EngineType;
 import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.container.TestContainerId;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 import org.apache.seatunnel.e2e.common.junit.ReuseTestContainers;
 
 import org.junit.jupiter.api.Assertions;
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
 
 import java.io.IOException;
+import java.util.Collections;
 
 @ReuseTestContainers(TestContainerId.SEATUNNEL)
 public class FakeIT extends TestSuiteBase {
@@ -64,5 +67,42 @@ public class FakeIT extends TestSuiteBase {
             throws IOException, InterruptedException {
         Container.ExecResult result = container.executeJob("/fake_to_assert_auto_increment.conf");
         Assertions.assertEquals(0, result.getExitCode(), result.getStdout() + result.getStderr());
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason = "Spark translation does not support vector types")
+    public void testBinaryVectorDimension(TestContainer container)
+            throws IOException, InterruptedException {
+        assertBinaryVectorDimension(container, "/fake_binary_vector_dimension.conf");
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason = "Spark translation does not support vector types")
+    public void testBinaryVectorDimensionInTablesConfigs(TestContainer container)
+            throws IOException, InterruptedException {
+        assertBinaryVectorDimension(container, "/fake_binary_vector_table_dimension.conf");
+    }
+
+    private void assertBinaryVectorDimension(TestContainer container, String config)
+            throws IOException, InterruptedException {
+        Container.ExecResult valid =
+                container.executeJob(config, Collections.singletonList("dimension=8"));
+        Assertions.assertEquals(0, valid.getExitCode(), valid.getStdout() + valid.getStderr());
+
+        for (int dimension : new int[] {7, 9}) {
+            Container.ExecResult invalid =
+                    container.executeJob(
+                            config, Collections.singletonList("dimension=" + dimension));
+            String output = invalid.getStdout() + invalid.getStderr();
+            Assertions.assertNotEquals(0, invalid.getExitCode(), output);
+            Assertions.assertTrue(output.contains("binary.vector.dimension"), output);
+            Assertions.assertTrue(output.contains("positive multiple of 8"), output);
+        }
     }
 }

@@ -17,8 +17,11 @@
 
 package org.apache.seatunnel.connectors.seatunnel.fake.source;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.ConditionExtension;
 import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
@@ -36,6 +39,7 @@ import com.google.auto.service.AutoService;
 
 import java.io.Serializable;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.connectors.seatunnel.fake.config.FakeSourceOptions.ARRAY_SIZE;
@@ -85,6 +89,48 @@ import static org.apache.seatunnel.connectors.seatunnel.fake.config.FakeSourceOp
 
 @AutoService(Factory.class)
 public class FakeSourceFactory implements TableSourceFactory, SupportSourceDryRunValidation {
+    private static final ConditionExtension<Integer> BINARY_VECTOR_DIMENSION_CONSTRAINT =
+            new ConditionExtension<Integer>() {
+                @Override
+                public String description() {
+                    return "must be a positive multiple of 8";
+                }
+
+                @Override
+                public boolean evaluate(ReadonlyConfig config, Integer value) {
+                    return value != null && value > 0 && value % 8 == 0;
+                }
+            };
+
+    private static final ConditionExtension<List<Map<String, Object>>>
+            TABLE_BINARY_VECTOR_DIMENSION_CONSTRAINT =
+                    new ConditionExtension<List<Map<String, Object>>>() {
+                        @Override
+                        public String description() {
+                            return "requires each table to use a positive multiple of 8 for '"
+                                    + BINARY_VECTOR_DIMENSION.key()
+                                    + "'";
+                        }
+
+                        @Override
+                        public boolean evaluate(
+                                ReadonlyConfig config, List<Map<String, Object>> tables) {
+                            for (int i = 0; i < tables.size(); i++) {
+                                ReadonlyConfig tableConfig = ReadonlyConfig.fromMap(tables.get(i));
+                                if (!BINARY_VECTOR_DIMENSION_CONSTRAINT.evaluate(
+                                        tableConfig, tableConfig.get(BINARY_VECTOR_DIMENSION))) {
+                                    throw new OptionValidationException(
+                                            "%s[%d]: '%s' %s",
+                                            ConnectorCommonOptions.TABLE_CONFIGS.key(),
+                                            i,
+                                            BINARY_VECTOR_DIMENSION.key(),
+                                            BINARY_VECTOR_DIMENSION_CONSTRAINT.description());
+                                }
+                            }
+                            return true;
+                        }
+                    };
+
     @Override
     public String factoryIdentifier() {
         return "FakeSource";
@@ -94,6 +140,11 @@ public class FakeSourceFactory implements TableSourceFactory, SupportSourceDryRu
     public OptionRule optionRule() {
         return OptionRule.builder()
                 .exclusive(ConnectorCommonOptions.TABLE_CONFIGS, ConnectorCommonOptions.SCHEMA)
+                .optional(
+                        ConnectorCommonOptions.TABLE_CONFIGS,
+                        Conditions.extension(
+                                ConnectorCommonOptions.TABLE_CONFIGS,
+                                TABLE_BINARY_VECTOR_DIMENSION_CONSTRAINT))
                 // row.num=0 stays valid (empty source); split.num must be positive
                 .optional(ROW_NUM, Conditions.greaterOrEqual(ROW_NUM, 0))
                 .optional(SPLIT_NUM, Conditions.greaterThan(SPLIT_NUM, 0))
@@ -104,7 +155,9 @@ public class FakeSourceFactory implements TableSourceFactory, SupportSourceDryRu
                 .optional(STRING_LENGTH, Conditions.greaterOrEqual(STRING_LENGTH, 0))
                 .optional(VECTOR_DIMENSION, Conditions.greaterThan(VECTOR_DIMENSION, 0))
                 .optional(
-                        BINARY_VECTOR_DIMENSION, Conditions.greaterThan(BINARY_VECTOR_DIMENSION, 0))
+                        BINARY_VECTOR_DIMENSION,
+                        Conditions.extension(
+                                BINARY_VECTOR_DIMENSION, BINARY_VECTOR_DIMENSION_CONSTRAINT))
                 .optional(
                         TINYINT_MIN,
                         TINYINT_MAX,

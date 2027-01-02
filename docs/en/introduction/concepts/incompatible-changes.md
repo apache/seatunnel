@@ -842,13 +842,15 @@ If you project a timestamp as a string in the source query and keep it a `STRING
 
 - Declarative option constraints are now enforced at factory validation time instead of
   silently passing and failing only at runtime. Affected options: `split.num`,
-  `vector.dimension` and `binary.vector.dimension` must be > 0; `row.num`,
-  `split.read-interval`, `map.size`, `array.size`, `bytes.length` and `string.length` must be
-  >= 0; `tinyint.min/max`, `smallint.min/max`, `int.min/max`, `bigint.min/max`,
+  `vector.dimension` must be > 0; `binary.vector.dimension` must be a positive multiple
+  of 8; `row.num`, `split.read-interval`, `map.size`, `array.size`, `bytes.length`
+  and `string.length` must be >= 0; `tinyint.min/max`, `smallint.min/max`, `int.min/max`, `bigint.min/max`,
   `float.min/max`, `double.min/max` and `vector.float.min/max` must satisfy `min <= max`.
   Note that `row.num = 0` (empty source) is still valid. Existing jobs that set invalid
   values and previously ran successfully will now fail fast at startup with a validation
-  error.
+  error. Jobs that configured a non-multiple of 8 for `binary.vector.dimension`,
+  including in `tables_configs`, previously generated truncated vectors. Set the intended
+  positive multiple of 8 and ensure that it matches the downstream schema; the default remains 8.
 - Before generating rows, FakeSource now rejects `null` or out-of-range values in
   `tinyint.template` (`[-128, 127]`) and `smallint.template` (`[-32768, 32767]`).
   An empty list (`[]`) now fails validation in `template` mode but still uses the configured
