@@ -383,4 +383,42 @@ public class ClickhouseCreateTableTest {
                         + "COMMENT 'clickhouse test table';";
         Assertions.assertEquals(result, expected);
     }
+
+    @Test
+    public void testNameOnlyDoubledBacktickColumnInTemplate() {
+        List<Column> columns = new ArrayList<>();
+
+        columns.add(PhysicalColumn.of("id", BasicType.LONG_TYPE, (Long) null, false, null, ""));
+        columns.add(PhysicalColumn.of("a`b", BasicType.STRING_TYPE, (Long) null, false, null, ""));
+        columns.add(PhysicalColumn.of("name", BasicType.STRING_TYPE, (Long) null, false, null, ""));
+        columns.add(PhysicalColumn.of("score", BasicType.INT_TYPE, (Long) null, false, null, ""));
+
+        String result =
+                ClickhouseCatalogUtil.INSTANCE.getCreateTableSql(
+                        "CREATE TABLE IF NOT EXISTS `${database}`.`${table}` (\n"
+                                + "`id` Int64,\n"
+                                + "`a``b`,\n"
+                                + "`name`,\n"
+                                + "${rowtype_fields}\n"
+                                + ") ENGINE = MergeTree()\n"
+                                + "ORDER BY (`id`)",
+                        "test1",
+                        "test2",
+                        TableSchema.builder()
+                                .primaryKey(PrimaryKey.of("", Collections.singletonList("id")))
+                                .columns(columns)
+                                .build(),
+                        "",
+                        ClickhouseSinkOptions.SAVE_MODE_CREATE_TEMPLATE.key());
+
+        Assertions.assertEquals(
+                "CREATE TABLE IF NOT EXISTS `test1`.`test2` (\n"
+                        + "`id` Int64,\n"
+                        + "`a``b` String ,\n"
+                        + "`name` String ,\n"
+                        + "`score` Int32 \n"
+                        + ") ENGINE = MergeTree()\n"
+                        + "ORDER BY (`id`)",
+                result);
+    }
 }

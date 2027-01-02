@@ -136,6 +136,15 @@ public class MaxComputeCatalogUtil {
                     Column column = columnMap.get(col);
                     String newCol =
                             columnToMaxComputeType(column, MaxComputeTypeConverter.INSTANCE);
+                    String writtenName =
+                            template.substring(
+                                    columnInfo.getStartIndex() + offset,
+                                    columnInfo.getEndIndex() + offset);
+                    String formattedName = "`" + col + "`";
+                    if (!writtenName.equals(col) && newCol.startsWith(formattedName)) {
+                        // Keep a name such as `a``b` as written, the formatter gives `a`b`.
+                        newCol = "`" + writtenName + "`" + newCol.substring(formattedName.length());
+                    }
                     String prefix = template.substring(0, columnInfo.getStartIndex() + offset);
                     String suffix = template.substring(offset + columnInfo.getEndIndex());
                     if (prefix.endsWith("`")) {
@@ -147,7 +156,9 @@ public class MaxComputeCatalogUtil {
                         offset--;
                     }
                     template = prefix + newCol + suffix;
-                    offset += newCol.length() - columnInfo.getName().length();
+                    offset +=
+                            newCol.length()
+                                    - (columnInfo.getEndIndex() - columnInfo.getStartIndex());
                 } else {
                     throw new IllegalArgumentException("Can't find column " + col + " in table.");
                 }
