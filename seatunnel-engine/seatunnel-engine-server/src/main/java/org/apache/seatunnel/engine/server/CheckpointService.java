@@ -40,7 +40,8 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.function.BinaryOperator;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -118,21 +119,13 @@ public class CheckpointService {
                         checkpoint ->
                                 CheckpointRestoreUtils.matchesRestoreCheckpointType(
                                         checkpoint.getCheckpointType(), restoreMode))
-                .collect(Collectors.groupingBy(CompletedCheckpoint::getPipelineId))
+                .collect(
+                        Collectors.toMap(
+                                CompletedCheckpoint::getPipelineId,
+                                Function.identity(),
+                                BinaryOperator.maxBy(CheckpointRestoreUtils.RESTORE_ORDER)))
                 .values()
                 .stream()
-                .map(
-                        checkpoints ->
-                                checkpoints.stream()
-                                        .max(
-                                                Comparator.comparingLong(
-                                                                CompletedCheckpoint
-                                                                        ::getCheckpointId)
-                                                        .thenComparingLong(
-                                                                CompletedCheckpoint
-                                                                        ::getCompletedTimestamp)))
-                .filter(Optional::isPresent)
-                .map(Optional::get)
                 .sorted(Comparator.comparingInt(CompletedCheckpoint::getPipelineId))
                 .collect(Collectors.toList());
     }

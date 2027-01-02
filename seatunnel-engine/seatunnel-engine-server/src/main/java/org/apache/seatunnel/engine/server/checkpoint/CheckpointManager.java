@@ -57,7 +57,6 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -126,9 +125,11 @@ public class CheckpointManager {
 
     /**
      * @param masterFailoverRestore true when the job is being restored after a master node
-     *     switch/restart. The latest completed checkpoint of this job itself is preferred in that
-     *     case, falling back to {@code restoreSourceJobId}/{@code restoreMode} only when this job
-     *     has not completed any checkpoint yet.
+     *     switch/restart. Failover first asks storage for this job's latest checkpoint per
+     *     pipeline. Local file storage uses write order, so an asynchronous write can make an
+     *     earlier checkpoint with the same ID appear latest. If storage returns no checkpoint for
+     *     the pipeline, the lookup falls back to {@code restoreSourceJobId} and {@code
+     *     restoreMode}.
      */
     public CheckpointManager(
             long jobId,
@@ -225,14 +226,22 @@ public class CheckpointManager {
         }
         List<PipelineState> pipelineStates =
                 checkpointStorage.getCheckpointsByJobIdAndPipelineId(sourceJobId, pipelineId);
-        return pipelineStates.stream()
-                .filter(
-                        state ->
-                                CheckpointRestoreUtils.matchesRestoreCheckpointType(
-                                        deserializeCheckpoint(state).getCheckpointType(),
-                                        restoreMode))
-                .max(Comparator.comparingLong(PipelineState::getCheckpointId))
-                .orElse(null);
+        // Keep the original state for the coordinator and decode each candidate once for selection.
+        PipelineState latestState = null;
+        CompletedCheckpoint latest = null;
+        for (PipelineState state : pipelineStates) {
+            CompletedCheckpoint candidate = deserializeCheckpoint(state);
+            if (!CheckpointRestoreUtils.matchesRestoreCheckpointType(
+                    candidate.getCheckpointType(), restoreMode)) {
+                continue;
+            }
+            if (latest == null
+                    || CheckpointRestoreUtils.RESTORE_ORDER.compare(candidate, latest) > 0) {
+                latest = candidate;
+                latestState = state;
+            }
+        }
+        return latestState;
     }
 
     private CompletedCheckpoint deserializeCheckpoint(PipelineState pipelineState) {

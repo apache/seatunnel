@@ -19,8 +19,16 @@ package org.apache.seatunnel.engine.server.utils;
 
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
+import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
+
+import java.util.Comparator;
 
 public final class CheckpointRestoreUtils {
+
+    /** Runs restored from the same savepoint can reuse checkpoint IDs within a pipeline. */
+    public static final Comparator<CompletedCheckpoint> RESTORE_ORDER =
+            Comparator.comparingLong(CompletedCheckpoint::getCheckpointId)
+                    .thenComparingLong(CompletedCheckpoint::getCompletedTimestamp);
 
     private CheckpointRestoreUtils() {}
 

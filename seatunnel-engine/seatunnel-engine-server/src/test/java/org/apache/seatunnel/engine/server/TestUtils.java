@@ -36,8 +36,10 @@ import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.connectors.seatunnel.console.sink.ConsoleSink;
 import org.apache.seatunnel.connectors.seatunnel.fake.source.FakeSource;
+import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.actions.Action;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
@@ -46,17 +48,27 @@ import org.apache.seatunnel.engine.core.dag.logical.LogicalDagGenerator;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalEdge;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalVertex;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
+import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
+import org.apache.seatunnel.engine.server.checkpoint.ActionState;
+import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
+
+import org.junit.jupiter.params.provider.Arguments;
 
 import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
 import java.net.ServerSocket;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.stream.Stream;
 
 public class TestUtils {
     // ServerSocket(0) selects from the OS ephemeral port range. Reusing that port as the base of a
@@ -177,6 +189,46 @@ public class TestUtils {
 
     public static String getClusterName(String testClassName) {
         return System.getProperty("user.name") + "_" + testClassName;
+    }
+
+    /** The same storage listings exercise source preparation and coordinator initialization. */
+    public static Stream<Arguments> checkpointRestoreCandidates() {
+        PipelineState older = snapshot(3L, 1000L, CheckpointType.CHECKPOINT_TYPE, "older");
+        PipelineState newer = snapshot(3L, 2000L, CheckpointType.CHECKPOINT_TYPE, "newer");
+        PipelineState higherId = snapshot(4L, 1500L, CheckpointType.CHECKPOINT_TYPE, "higher-id");
+        PipelineState savepoint = snapshot(5L, 3000L, CheckpointType.SAVEPOINT_TYPE, "savepoint");
+        return Stream.of(
+                Arguments.of(Arrays.asList(older, newer, savepoint), "newer"),
+                Arguments.of(Arrays.asList(savepoint, newer, older), "newer"),
+                Arguments.of(Arrays.asList(older, newer, higherId, savepoint), "higher-id"));
+    }
+
+    private static PipelineState snapshot(
+            long id, long completed, CheckpointType type, String payload) {
+        ActionStateKey key = new ActionStateKey("source");
+        ActionState source = new ActionState(key, 1);
+        source.reportState(
+                0,
+                new ActionSubtaskState(
+                        key,
+                        0,
+                        Collections.singletonList(payload.getBytes(StandardCharsets.UTF_8))));
+        CompletedCheckpoint checkpoint =
+                new CompletedCheckpoint(
+                        17L,
+                        1,
+                        id,
+                        900L,
+                        type,
+                        completed,
+                        Collections.singletonMap(key, source),
+                        Collections.emptyMap());
+        return PipelineState.builder()
+                .jobId("17")
+                .pipelineId(1)
+                .checkpointId(id)
+                .states(new ProtoStuffSerializer().serialize(checkpoint))
+                .build();
     }
 
     public static LogicalDag createTestLogicalPlan(
