@@ -45,6 +45,7 @@ import java.util.LinkedList;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 import static com.hazelcast.config.ConfigAccessor.getActiveMemberNetworkConfig;
@@ -248,7 +249,8 @@ public class LiteNodeDropOutTcpIpJoiner extends TcpIpJoiner {
                     }
                 }
 
-                if (tryClaimMastership(possibleAddresses)) {
+                if (tryClaimMastership(possibleAddresses, startTime + maxJoinMillis)
+                        || clusterService.isJoined()) {
                     return;
                 }
 
@@ -307,9 +309,11 @@ public class LiteNodeDropOutTcpIpJoiner extends TcpIpJoiner {
         }
     }
 
-    private boolean tryClaimMastership(Collection<Address> addresses) {
+    private boolean tryClaimMastership(Collection<Address> addresses, long joinDeadline)
+            throws InterruptedException {
         boolean consensus = false;
-        if (isThisNodeMasterCandidate(addresses)) {
+        boolean candidate = isThisNodeMasterCandidate(addresses);
+        if (candidate) {
             consensus = claimMastership(addresses);
             if (consensus) {
                 if (logger.isFineEnabled()) {
@@ -330,7 +334,22 @@ public class LiteNodeDropOutTcpIpJoiner extends TcpIpJoiner {
             logger.fine("Cannot claim myself as master! Will try to connect a possible master...");
         }
         claimingMastership = false;
+        if (candidate && !consensus) {
+            waitAfterRejectedClaim(joinDeadline);
+        }
         return consensus;
+    }
+
+    /**
+     * Members that start together claim mastership at the same time and reject each other. A random
+     * wait keeps them from repeating this in step until the join timeout. The claiming flag is
+     * already cleared here, so this node can accept the claim of another member while it waits.
+     */
+    private void waitAfterRejectedClaim(long joinDeadline) throws InterruptedException {
+        long maxWait = Math.min(JOIN_RETRY_WAIT_TIME, joinDeadline - Clock.currentTimeMillis());
+        if (maxWait > 1) {
+            clusterService.blockOnJoin(ThreadLocalRandom.current().nextLong(1, maxWait));
+        }
     }
 
     @Override
