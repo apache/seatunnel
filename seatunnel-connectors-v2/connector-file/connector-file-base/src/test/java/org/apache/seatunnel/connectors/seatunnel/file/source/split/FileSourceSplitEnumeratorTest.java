@@ -30,7 +30,10 @@ import org.junit.jupiter.api.Test;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -121,7 +124,12 @@ public class FileSourceSplitEnumeratorTest {
                 new FileSourceSplitEnumerator(firstContext, filePaths, true);
         firstEnumerator.open();
         firstEnumerator.run();
+        Map<String, Integer> firstOwners = splitOwnersByPath(firstAssignSplitMap);
 
+        // Checkpoint after alpha finished; beta and gamma are still pending on their readers
+        // and are returned through addSplitsBack on restore, so the enumerator sees them
+        // as unassigned again.
+        FileSourceSplit finished = new FileSourceSplit("file:/tmp/knowledge/alpha.md");
         FileSourceState checkpointState =
                 new FileSourceState(
                         firstAssignSplitMap.values().stream()
@@ -133,10 +141,124 @@ public class FileSourceSplitEnumeratorTest {
         FileSourceSplitEnumerator restoredEnumerator =
                 new FileSourceSplitEnumerator(restoredContext, filePaths, checkpointState, true);
         restoredEnumerator.open();
+        for (Map.Entry<Integer, List<FileSourceSplit>> entry : firstAssignSplitMap.entrySet()) {
+            List<FileSourceSplit> pending =
+                    entry.getValue().stream()
+                            .filter(split -> !split.equals(finished))
+                            .collect(Collectors.toList());
+            restoredEnumerator.addSplitsBack(pending, entry.getKey());
+        }
+        restoredEnumerator.run();
+
+        Map<String, Integer> restoredOwners = splitOwnersByPath(restoredAssignSplitMap);
+        Assertions.assertFalse(restoredOwners.containsKey(finished.getFilePath()));
+        restoredOwners.forEach(
+                (path, owner) -> Assertions.assertEquals(firstOwners.get(path), owner, path));
+        Assertions.assertEquals(2, restoredOwners.size());
+    }
+
+    @Test
+    void restoredEnumeratorDoesNotReassignCheckpointedSplits() {
+        List<String> filePaths = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            filePaths.add("file" + i + ".txt");
+        }
+        int parallelism = 2;
+
+        Map<Integer, List<FileSourceSplit>> firstAssignSplitMap = new HashMap<>();
+        FileSourceSplitEnumerator firstEnumerator =
+                new FileSourceSplitEnumerator(
+                        new CapturingEnumeratorContext(parallelism, firstAssignSplitMap),
+                        filePaths);
+        firstEnumerator.open();
+        firstEnumerator.run();
+        FileSourceState checkpointState = firstEnumerator.snapshotState(1L);
+        Assertions.assertEquals(6, checkpointState.getAssignedSplit().size());
+
+        // Every file was handed out before the checkpoint; a restored enumerator must not
+        // hand them out a second time.
+        Map<Integer, List<FileSourceSplit>> restoredAssignSplitMap = new HashMap<>();
+        FileSourceSplitEnumerator restoredEnumerator =
+                new FileSourceSplitEnumerator(
+                        new CapturingEnumeratorContext(parallelism, restoredAssignSplitMap),
+                        filePaths,
+                        checkpointState);
+        restoredEnumerator.open();
+        restoredEnumerator.run();
+
+        Assertions.assertEquals(0, restoredEnumerator.currentUnassignedSplitSize());
+        restoredAssignSplitMap.forEach(
+                (reader, splits) ->
+                        Assertions.assertTrue(
+                                splits.isEmpty(),
+                                "reader " + reader + " was re-assigned " + splits));
+    }
+
+    @Test
+    void restoredEnumeratorReassignsOnlyReturnedSplits() {
+        List<String> filePaths = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            filePaths.add("file" + i + ".txt");
+        }
+        int parallelism = 1;
+
+        Map<Integer, List<FileSourceSplit>> firstAssignSplitMap = new HashMap<>();
+        FileSourceSplitEnumerator firstEnumerator =
+                new FileSourceSplitEnumerator(
+                        new CapturingEnumeratorContext(parallelism, firstAssignSplitMap),
+                        filePaths);
+        firstEnumerator.open();
+        firstEnumerator.run();
+        FileSourceState checkpointState = firstEnumerator.snapshotState(1L);
+
+        // The reader had finished file0 and file1 and still held file2 and file3 when the
+        // checkpoint completed; on restore it returns the two pending splits.
+        List<FileSourceSplit> pending =
+                Arrays.asList(new FileSourceSplit("file2.txt"), new FileSourceSplit("file3.txt"));
+        Map<Integer, List<FileSourceSplit>> restoredAssignSplitMap = new HashMap<>();
+        FileSourceSplitEnumerator restoredEnumerator =
+                new FileSourceSplitEnumerator(
+                        new CapturingEnumeratorContext(parallelism, restoredAssignSplitMap),
+                        filePaths,
+                        checkpointState);
+        restoredEnumerator.open();
+        restoredEnumerator.addSplitsBack(pending, 0);
+        Assertions.assertEquals(2, restoredEnumerator.currentUnassignedSplitSize());
         restoredEnumerator.run();
 
         Assertions.assertEquals(
-                splitOwnersByPath(firstAssignSplitMap), splitOwnersByPath(restoredAssignSplitMap));
+                new HashSet<>(pending), new HashSet<>(restoredAssignSplitMap.get(0)));
+        Assertions.assertEquals(0, restoredEnumerator.currentUnassignedSplitSize());
+        Assertions.assertEquals(4, restoredEnumerator.snapshotState(2L).getAssignedSplit().size());
+    }
+
+    @Test
+    void runningEnumeratorRedispatchesLateReturnToItsOwner() {
+        List<String> filePaths = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            filePaths.add("file" + i + ".txt");
+        }
+        int parallelism = 2;
+        Map<Integer, List<FileSourceSplit>> assignSplitMap = new HashMap<>();
+        FileSourceSplitEnumerator enumerator =
+                new FileSourceSplitEnumerator(
+                        new CapturingEnumeratorContext(parallelism, assignSplitMap), filePaths);
+        enumerator.open();
+        enumerator.run();
+        Map<String, Integer> owners = splitOwnersByPath(assignSplitMap);
+        Assertions.assertEquals(4, owners.size());
+        assignSplitMap.clear();
+
+        // A reader that failed after run() hands one split back; only that split is dispatched
+        // again, to the same owner, and the snapshot still covers every file.
+        FileSourceSplit returned = new FileSourceSplit("file2.txt");
+        enumerator.addSplitsBack(Collections.singletonList(returned), owners.get("file2.txt"));
+
+        Map<String, Integer> redispatched = splitOwnersByPath(assignSplitMap);
+        Assertions.assertEquals(
+                Collections.singletonMap("file2.txt", owners.get("file2.txt")), redispatched);
+        Assertions.assertEquals(0, enumerator.currentUnassignedSplitSize());
+        Assertions.assertEquals(4, enumerator.snapshotState(1L).getAssignedSplit().size());
     }
 
     private static Map<String, Integer> splitOwnersByPath(
@@ -166,12 +288,16 @@ public class FileSourceSplitEnumeratorTest {
 
         @Override
         public Set<Integer> registeredReaders() {
-            return null;
+            Set<Integer> readers = new HashSet<>();
+            for (int i = 0; i < parallelism; i++) {
+                readers.add(i);
+            }
+            return readers;
         }
 
         @Override
         public void assignSplit(int subtaskId, List<FileSourceSplit> splits) {
-            assignSplitMap.put(subtaskId, splits);
+            assignSplitMap.computeIfAbsent(subtaskId, k -> new ArrayList<>()).addAll(splits);
         }
 
         @Override

@@ -47,6 +47,8 @@ public class FileSourceSplitEnumerator
     private final boolean documentRoutingEnabled;
     private final Object lock = new Object();
     private final AtomicInteger assignCount = new AtomicInteger(0);
+    // Guarded by lock.
+    private boolean running;
 
     public FileSourceSplitEnumerator(
             SourceSplitEnumerator.Context<FileSourceSplit> context, List<String> filePaths) {
@@ -76,7 +78,7 @@ public class FileSourceSplitEnumerator
             FileSourceState sourceState,
             boolean documentRoutingEnabled) {
         this(context, filePaths, documentRoutingEnabled);
-        this.assignedSplit = sourceState.getAssignedSplit();
+        this.assignedSplit = new HashSet<>(sourceState.getAssignedSplit());
     }
 
     @Override
@@ -86,9 +88,10 @@ public class FileSourceSplitEnumerator
 
     @Override
     public void run() {
-        for (int i = 0; i < context.currentParallelism(); i++) {
-            LOGGER.info("Assigned splits to reader [{}]", i);
-            synchronized (lock) {
+        synchronized (lock) {
+            running = true;
+            for (int i = 0; i < context.currentParallelism(); i++) {
+                LOGGER.info("Assigned splits to reader [{}]", i);
                 assignSplit(i);
             }
         }
@@ -107,9 +110,26 @@ public class FileSourceSplitEnumerator
 
     @Override
     public void addSplitsBack(List<FileSourceSplit> splits, int subtaskId) {
-        if (!splits.isEmpty()) {
+        if (splits.isEmpty()) {
+            return;
+        }
+        synchronized (lock) {
             allSplit.addAll(splits);
-            assignSplit(subtaskId);
+            // A returned split is pending again; the checkpoint only recorded that it had
+            // been handed out once.
+            assignedSplit.removeAll(splits);
+            // Readers restore their pending splits before registering; run() starts after
+            // registration, so only a running enumerator dispatches a late return.
+            if (running) {
+                assignPendingSplitsToRegisteredReaders();
+            }
+        }
+    }
+
+    // Caller must hold lock while reading registered readers and updating split assignments.
+    private void assignPendingSplitsToRegisteredReaders() {
+        for (int reader : context.registeredReaders()) {
+            assignSplit(reader);
         }
     }
 
@@ -133,7 +153,10 @@ public class FileSourceSplitEnumerator
                 }
             }
         }
-        // assign splits
+        // Keep the full candidate order for round-robin ownership, then leave out the
+        // splits a checkpoint already recorded as handed out: a restored enumerator must not
+        // deliver finished files a second time.
+        currentTaskSplits.removeIf(assignedSplit::contains);
         context.assignSplit(taskId, currentTaskSplits);
         // save the state of assigned splits
         assignedSplit.addAll(currentTaskSplits);
@@ -170,18 +193,24 @@ public class FileSourceSplitEnumerator
 
     @Override
     public int currentUnassignedSplitSize() {
-        return allSplit.size() - assignedSplit.size();
+        synchronized (lock) {
+            return (int) allSplit.stream().filter(split -> !assignedSplit.contains(split)).count();
+        }
     }
 
     @Override
     public void registerReader(int subtaskId) {
-        // do nothing
+        synchronized (lock) {
+            if (running) {
+                assignPendingSplitsToRegisteredReaders();
+            }
+        }
     }
 
     @Override
     public FileSourceState snapshotState(long checkpointId) {
         synchronized (lock) {
-            return new FileSourceState(assignedSplit);
+            return new FileSourceState(new HashSet<>(assignedSplit));
         }
     }
 
