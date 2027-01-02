@@ -119,9 +119,15 @@ final class FakeTaskCheckpointManager extends CheckpointManager {
      * interval after the last report.
      */
     void startTask() {
+        // Starting the pipeline resets its deployment registry.
         reportedPipelineRunning(plan.getPipelineId(), false);
+        long executionId = jobId;
         for (TaskLocation task : plan.getPipelineSubtasks()) {
-            reportedTask(new TaskReportStatusOperation(task, SeaTunnelTaskState.READY_START));
+            getCheckpointCoordinator(plan.getPipelineId())
+                    .registerDeployment(task.getTaskGroupLocation(), executionId);
+            reportedTask(
+                    new TaskReportStatusOperation(
+                            task, SeaTunnelTaskState.READY_START, executionId));
         }
     }
 

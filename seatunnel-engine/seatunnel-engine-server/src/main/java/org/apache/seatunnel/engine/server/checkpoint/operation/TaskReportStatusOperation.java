@@ -43,6 +43,12 @@ public class TaskReportStatusOperation extends TracingOperation
 
     private TaskLocation location;
     private SeaTunnelTaskState status;
+    private Long executionId;
+
+    /** Decoder for the previous wire type. */
+    public TaskReportStatusOperation(TaskLocation location, SeaTunnelTaskState status) {
+        this(location, status, null);
+    }
 
     @Override
     public int getFactoryId() {
@@ -51,7 +57,9 @@ public class TaskReportStatusOperation extends TracingOperation
 
     @Override
     public int getClassId() {
-        return CheckpointDataSerializerHook.TASK_REPORT_STATUS_OPERATOR;
+        return executionId == null
+                ? CheckpointDataSerializerHook.TASK_REPORT_STATUS_OPERATOR
+                : CheckpointDataSerializerHook.DEPLOYMENT_TASK_REPORT_OPERATOR;
     }
 
     @Override
@@ -59,6 +67,9 @@ public class TaskReportStatusOperation extends TracingOperation
         super.writeInternal(out);
         out.writeObject(location);
         out.writeObject(status);
+        if (executionId != null) {
+            out.writeLong(executionId);
+        }
     }
 
     @Override
@@ -66,6 +77,9 @@ public class TaskReportStatusOperation extends TracingOperation
         super.readInternal(in);
         location = in.readObject(TaskLocation.class);
         status = in.readObject();
+        if (executionId != null) {
+            executionId = in.readLong();
+        }
     }
 
     @Override

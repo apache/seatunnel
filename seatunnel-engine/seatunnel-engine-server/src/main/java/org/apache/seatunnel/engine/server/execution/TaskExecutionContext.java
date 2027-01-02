@@ -34,19 +34,35 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 public class TaskExecutionContext {
 
     private final Task task;
+    private final long executionId;
     private final NodeEngineImpl nodeEngine;
     private final SeaTunnelEngineContext engineContext;
     private final TaskExecutionService taskExecutionService;
 
+    /** For contexts outside a deployed task group. Deployed tasks must pass their execution ID. */
     public TaskExecutionContext(
             Task task,
             NodeEngineImpl nodeEngine,
             SeaTunnelEngineContext engineContext,
             TaskExecutionService taskExecutionService) {
+        this(task, nodeEngine, engineContext, taskExecutionService, 0L);
+    }
+
+    public TaskExecutionContext(
+            Task task,
+            NodeEngineImpl nodeEngine,
+            SeaTunnelEngineContext engineContext,
+            TaskExecutionService taskExecutionService,
+            long executionId) {
+        this.executionId = executionId;
         this.task = task;
         this.nodeEngine = nodeEngine;
         this.engineContext = engineContext;
         this.taskExecutionService = taskExecutionService;
+    }
+
+    public long getExecutionId() {
+        return executionId;
     }
 
     public <E> InvocationFuture<E> sendToMaster(Operation operation) {

@@ -24,7 +24,6 @@ import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundExce
 import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -36,7 +35,7 @@ import java.io.IOException;
 
 @NoArgsConstructor
 @Slf4j
-public class CheckpointBarrierTriggerOperation extends TaskOperation {
+public class CheckpointBarrierTriggerOperation extends DeploymentCheckpointOperation {
     protected Barrier barrier;
 
     public CheckpointBarrierTriggerOperation(Barrier barrier, TaskLocation taskLocation) {
@@ -51,7 +50,9 @@ public class CheckpointBarrierTriggerOperation extends TaskOperation {
 
     @Override
     public int getClassId() {
-        return CheckpointDataSerializerHook.CHECKPOINT_BARRIER_TRIGGER_OPERATOR;
+        return wireType(
+                CheckpointDataSerializerHook.CHECKPOINT_BARRIER_TRIGGER_OPERATOR,
+                CheckpointDataSerializerHook.FENCED_CHECKPOINT_BARRIER_TRIGGER_OPERATOR);
     }
 
     @Override
@@ -73,8 +74,10 @@ public class CheckpointBarrierTriggerOperation extends TaskOperation {
         RetryUtils.retryWithException(
                 () -> {
                     Task task =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(taskLocation.getTaskGroupLocation())
+                            checkExecution(
+                                            server.getTaskExecutionService()
+                                                    .getActiveExecutionContext(
+                                                            taskLocation.getTaskGroupLocation()))
                                     .getTaskGroup()
                                     .getTask(taskLocation.getTaskID());
                     task.getExecutionContext()

@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.api.Serializer;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.checkpoint.operation.GetTaskExecutionIdOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskReportStatusOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TriggerSchemaChangeAfterCheckpointOperation;
@@ -61,6 +62,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -277,7 +279,44 @@ public class CheckpointManager {
     }
 
     protected void handleCheckpointError(int pipelineId, boolean neverRestore) {
-        jobMaster.handleCheckpointError(pipelineId, neverRestore);
+        CheckpointCoordinator coordinator = getCheckpointCoordinator(pipelineId);
+        CheckpointCoordinatorState failure = coordinator.currentFailure();
+        if (failure == null) {
+            return;
+        }
+        Runnable notifyPipeline =
+                () -> notifyFailedPipeline(pipelineId, neverRestore, coordinator, failure);
+        // A failed worker notification can still hold the outer completion monitor.
+        // Restore takes the pipeline monitor first, so never wait for it from that thread.
+        if (!Thread.holdsLock(coordinator)) {
+            notifyPipeline.run();
+            return;
+        }
+        try {
+            jobMaster.getExecutorService().execute(notifyPipeline);
+        } catch (RejectedExecutionException rejected) {
+            // A saturated coordinator pool must not strand the pipeline or force inline delivery.
+            CompletableFuture.EXECUTOR.execute(notifyPipeline);
+        }
+    }
+
+    private void notifyFailedPipeline(
+            int pipelineId,
+            boolean neverRestore,
+            CheckpointCoordinator coordinator,
+            CheckpointCoordinatorState failure) {
+        for (SubPlan pipeline : jobMaster.getPhysicalPlan().getPipelineList()) {
+            if (pipeline.getPipelineId() != pipelineId) {
+                continue;
+            }
+            // Restore replaces the result under this same pipeline monitor.
+            synchronized (pipeline) {
+                if (coordinator.currentFailure() == failure) {
+                    jobMaster.handleCheckpointError(pipelineId, neverRestore);
+                }
+            }
+            return;
+        }
     }
 
     private CheckpointCoordinator getCheckpointCoordinator(TaskLocation taskLocation) {
@@ -430,6 +469,12 @@ public class CheckpointManager {
 
     public boolean isPipelineSavePointEnd(PipelineLocation pipelineLocation) {
         return coordinatorMap.get(pipelineLocation.getPipelineId()).isEndOfSavePoint();
+    }
+
+    CompletableFuture<Long> getRunningExecutionId(TaskLocation location) {
+        return new CompletableFuture<>(
+                sendOperationToMemberNode(new GetTaskExecutionIdOperation(location))
+                        .thenApply(Long.class::cast));
     }
 
     protected InvocationFuture<?> sendOperationToMemberNode(TaskOperation operation) {
