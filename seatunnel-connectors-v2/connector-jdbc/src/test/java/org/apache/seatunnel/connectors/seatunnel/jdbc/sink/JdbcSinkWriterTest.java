@@ -76,6 +76,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
+import static java.util.Collections.singletonMap;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -466,6 +467,29 @@ class JdbcSinkWriterTest {
 
         Assertions.assertNull(dataSource.getConnectionTestQuery());
         dataSource.close();
+    }
+
+    /**
+     * Verifies that a user-supplied {@code connection-test-query} (or {@code connectionTestQuery})
+     * under the sink's {@code properties} block becomes HikariCP's pool-level test query instead of
+     * being forwarded only as a JDBC data-source property (#11769).
+     */
+    @Test
+    void testApplyConnectionValidationHonorsPropertiesConnectionTestQuery() {
+        for (String key : new String[] {"connection-test-query", "connectionTestQuery"}) {
+            HikariDataSource dataSource = new HikariDataSource();
+            JdbcConnectionConfig jdbcConnectionConfig =
+                    JdbcConnectionConfig.builder()
+                            .driverName("org.postgresql.Driver")
+                            .url("jdbc:postgresql://localhost:5432/test")
+                            .properties(singletonMap(key, "SELECT 42"))
+                            .build();
+
+            JdbcSinkWriter.applyConnectionValidation(dataSource, jdbcConnectionConfig);
+
+            Assertions.assertEquals("SELECT 42", dataSource.getConnectionTestQuery(), key);
+            dataSource.close();
+        }
     }
 
     /** Oracle sink ignores user auto_commit=true at runtime to keep failed batches atomic. */
