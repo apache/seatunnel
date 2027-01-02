@@ -154,6 +154,8 @@ jobs:
       benchmarks: ${{ steps.filter.outputs.benchmarks }}
       benchmark_tools: ${{ steps.filter.outputs.benchmark_tools }}
       docs: ${{ steps.filter.outputs.docs }}
+      dependency: ${{ steps.filter.outputs.dependency }}
+      backend-workflow: ${{ steps.filter.outputs.backend-workflow }}
       helm: ${{ steps.filter.outputs.helm }}
       installer: ${{ steps.filter.outputs.installer }}
       ut-modules: ${{ steps.ut-modules.outputs.modules || '[]' }}
@@ -197,8 +199,13 @@ jobs:
           echo "cv2-e2e_files=$file_list" >> $GITHUB_OUTPUT
           
           engine_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "seatunnel-engine/**"`
-          true_or_false=${engine_files%%$'\n'*}
           file_list=${engine_files#*$'\n'}
+          file_list=`python -c 'import json, sys; print(json.dumps([path for path in json.loads(sys.argv[1]) if not path.startswith("seatunnel-engine/seatunnel-engine-ui/")]))' "$file_list"`
+          if [[ "$file_list" == "[]" ]];then
+            true_or_false='false'
+          else
+            true_or_false='true'
+          fi
           echo "engine=$true_or_false" >> $GITHUB_OUTPUT
           echo "engine_files=$file_list" >> $GITHUB_OUTPUT
 
@@ -210,15 +217,31 @@ jobs:
           
           deleted_poms_files=`python tools/update_modules_check/check_file_updates.py d $workspace apache/dev origin/$current_branch "**/pom.xml"`
           true_or_false=${deleted_poms_files%%$'\n'*}
+          deleted_poms_changed=$true_or_false
           file_list=${deleted_poms_files#*$'\n'}
           echo "deleted-poms=$true_or_false" >> $GITHUB_OUTPUT
           echo "deleted-poms_files=$file_list" >> $GITHUB_OUTPUT
           
-          doc_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "docs/**"`
+          doc_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "docs/**" "tools/documents/**"`
           true_or_false=${doc_files%%$'\n'*}
           file_list=${doc_files#*$'\n'}
           echo "docs=$true_or_false" >> $GITHUB_OUTPUT
           echo "docs_files=$file_list" >> $GITHUB_OUTPUT
+
+          dependency_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "pom.xml" "**/pom.xml" ".mvn/**" "tools/dependencies/**" "**/*.jar" "LICENSE" "NOTICE" ".licenserc.yaml"`
+          true_or_false=${dependency_files%%$'\n'*}
+          if [[ "$deleted_poms_changed" == "true" ]];then
+            true_or_false='true'
+          fi
+          file_list=${dependency_files#*$'\n'}
+          echo "dependency=$true_or_false" >> $GITHUB_OUTPUT
+          echo "dependency_files=$file_list" >> $GITHUB_OUTPUT
+
+          backend_workflow_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch ".github/workflows/backend.yml"`
+          true_or_false=${backend_workflow_files%%$'\n'*}
+          file_list=${backend_workflow_files#*$'\n'}
+          echo "backend-workflow=$true_or_false" >> $GITHUB_OUTPUT
+          echo "backend-workflow_files=$file_list" >> $GITHUB_OUTPUT
 
           helm_files=`python tools/update_modules_check/check_file_updates.py ua $workspace apache/dev origin/$current_branch "deploy/kubernetes/**"`
           true_or_false=${helm_files%%$'\n'*}
@@ -570,7 +593,7 @@ jobs:
         run: deploy/kubernetes/helm-tests/test-chart.sh install
 
   dependency-license:
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true'
+    if: needs.changes.outputs.dependency == 'true' || needs.changes.outputs.backend-workflow == 'true'
     name: Dependency licenses
     needs: [ changes, sanity-check ]
     runs-on: ubuntu-latest
@@ -596,7 +619,7 @@ jobs:
         run: tools/dependencies/checkLicense.sh
 
   document:
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.docs == 'true'
+    if: needs.changes.outputs.docs == 'true' || needs.changes.outputs.backend-workflow == 'true'
     needs: [ changes, sanity-check ]
     name: Build website
     runs-on: ubuntu-latest
@@ -617,6 +640,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 18.20.7
+          cache: 'npm'
+          cache-dependency-path: seatunnel-website/package-lock.json
       # PR changes reach the current docs and the shared images only. Building every released
       # docs snapshot as well, in both locales, pushes this job past its timeout, so keep only
       # the newest snapshot, which the website config requires.
@@ -631,11 +656,11 @@ jobs:
         run: |
           cd seatunnel-website
           npm set strict-ssl false
-          npm install
+          npm ci
           npm run build
 
   seatunnel-ui:
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.ui == 'true'
+    if: needs.changes.outputs.ui == 'true' || needs.changes.outputs.backend-workflow == 'true'
     needs: [ changes, sanity-check ]
     name: Build SeaTunnel UI
     runs-on: ubuntu-latest
@@ -646,10 +671,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20.x
+          cache: 'npm'
+          cache-dependency-path: seatunnel-engine/seatunnel-engine-ui/package-lock.json
       - name: Install Dependencies and Check Code Style
         run: |
           cd seatunnel-engine/seatunnel-engine-ui/
-          npm install
+          npm ci
           npm run lint
       - name: Run unit tests
         run: |
@@ -699,7 +726,7 @@ jobs:
           # Keep this list in sync with surefire.module.args in the root pom.xml. The duplication
           # is tracked in apache/seatunnel#12655; do not remove these flags before that is fixed.
           SUREFIRE_JVM_ARGS: -Xmx3072m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8 --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED
-        if: runner.os != 'Windows'
+        if: (needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true') && runner.os != 'Windows'
       - name: Run unit tests (Windows)
         run: >-
           ./mvnw -B -T 1 clean verify -pl '!seatunnel-ci-tools'
@@ -710,7 +737,19 @@ jobs:
           # Keep in sync with the non-Windows step above; see its comment for why the module
           # flags must be repeated here as well as in the pom.xml surefire.module.args property.
           SUREFIRE_JVM_ARGS: -Xmx3072m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8 --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED
-        if: runner.os == 'Windows'
+        if: (needs.changes.outputs.api == 'true' || needs.changes.outputs.engine == 'true') && runner.os == 'Windows'
+      - name: run impacted modules unit test
+        run: ./mvnw -B -T 1 clean verify -DskipUT=false -DskipIT=true -D"license.skipAddThirdParty"=true -D"skip.ui"=true "-Dsurefire.jvm.args=$SUREFIRE_JVM_ARGS" --no-snapshot-updates -pl ':${{ join(fromJSON(needs.changes.outputs.ut-modules), ',:') }}' -am
+        env:
+          MAVEN_OPTS: -Xmx1536m -Dfile.encoding=UTF-8
+          SUREFIRE_JVM_ARGS: -Xmx3072m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8 --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED
+        if: needs.changes.outputs.api == 'false' && needs.changes.outputs.engine == 'false' && runner.os != 'Windows'
+      - name: run impacted modules unit test (Windows)
+        run: ./mvnw -B -T 1 clean verify -DskipUT=false -DskipIT=true -D"license.skipAddThirdParty"=true -D"skip.ui"=true "-Dsurefire.jvm.args=$env:SUREFIRE_JVM_ARGS" --no-snapshot-updates -pl ':${{ join(fromJSON(needs.changes.outputs.ut-modules), ',:') }}' -am
+        env:
+          MAVEN_OPTS: -Xmx1536m -Dfile.encoding=UTF-8
+          SUREFIRE_JVM_ARGS: -Xmx3072m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8 --add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED
+        if: needs.changes.outputs.api == 'false' && needs.changes.outputs.engine == 'false' && runner.os == 'Windows'
       - name: Run packaged Spark 3.5 launcher tests
         run: ./mvnw -B -T 1 verify -pl seatunnel-core/seatunnel-spark-starter/seatunnel-spark-3.5-starter -am -DskipUT=true -DskipIT=false -D"it.test=TestSpark35StarterJarContentIT" -D"it.failIfNoSpecifiedTests=false" -D"license.skipAddThirdParty"=true -D"skip.ui"=true --no-snapshot-updates
         env:
