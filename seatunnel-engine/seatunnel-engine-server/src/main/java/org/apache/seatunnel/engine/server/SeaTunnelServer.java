@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.observability.RealtimeMetricsService;
 import org.apache.seatunnel.engine.server.observability.cluster.ClusterObservabilityService;
+import org.apache.seatunnel.engine.server.observability.election.ElectionMonitorService;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.rest.service.BaseService;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
@@ -101,7 +102,7 @@ public class SeaTunnelServer
     private volatile SlotService slotService;
     @Getter private TaskExecutionService taskExecutionService;
     @Getter private ClassLoaderService classLoaderService;
-    private CoordinatorService coordinatorService;
+    private volatile CoordinatorService coordinatorService;
     @Getter private CheckpointService checkpointService;
     @Getter private CheckpointMonitorService checkpointMonitorService;
     @Getter private ScheduledExecutorService monitorService;
@@ -111,6 +112,7 @@ public class SeaTunnelServer
 
     @Getter private SeaTunnelHealthMonitor seaTunnelHealthMonitor;
     @Getter private ClusterObservabilityService clusterObservabilityService;
+    @Getter private ElectionMonitorService electionMonitorService;
 
     @Getter private final SeaTunnelConfig seaTunnelConfig;
     @Getter private final ResourceManagerFactory resourceManagerFactory;
@@ -165,6 +167,12 @@ public class SeaTunnelServer
         this.nodeEngine = (NodeEngineImpl) engine;
         this.clusterObservabilityService =
                 new ClusterObservabilityService(((NodeEngineImpl) engine).getNode());
+        this.electionMonitorService =
+                new ElectionMonitorService(
+                        ((NodeEngineImpl) engine).getNode(),
+                        () ->
+                                coordinatorService != null
+                                        && coordinatorService.isCoordinatorActive());
         BaseService.retainRunningJobDagJsonCache();
         // TODO Determine whether to execute there method on the master node according to the deploy
         // type
@@ -306,12 +314,18 @@ public class SeaTunnelServer
         if (clusterObservabilityService != null) {
             clusterObservabilityService.recordMemberAdded();
         }
+        if (electionMonitorService != null) {
+            electionMonitorService.onMembershipChanged();
+        }
     }
 
     @Override
     public void memberRemoved(MembershipServiceEvent event) {
         if (clusterObservabilityService != null) {
             clusterObservabilityService.recordMemberRemoved();
+        }
+        if (electionMonitorService != null) {
+            electionMonitorService.onMembershipChanged();
         }
         try {
             if (isMasterNode()) {

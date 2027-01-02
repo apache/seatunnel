@@ -2037,6 +2037,126 @@ Checkpoint 信息字段：
 
 ------------------------------------------------------------------------------------------
 
+### 获取集群选举与切主概览
+
+<details>
+ <summary><code>GET</code> <code><b>/cluster/election</b></code> <code>(返回当前节点视角的主节点选举与 Coordinator 切主概览)</code></summary>
+
+每个集群节点均以非阻塞方式返回自身本地视角，监控系统轮询全部 Master 节点即可判断无主（`sum(activeMasterCount) == 0`）、脑裂双主（`sum(activeMasterCount) > 1`）、在线 Master 节点数变化（`totalMasterCount`）、Coordinator 激活卡住以及切主作业恢复耗时。开启了 Jetty HTTP 的纯 Worker 节点同样会本地响应该接口（返回 `activeMasterCount: 0`、`coordinatorActive: false`，以及空的 `latestActivation` / `latestJobRestore` 对象）。
+
+#### 响应示例
+
+```json
+{
+  "generatedAt": 1734699942000,
+  "activeMasterCount": 1,
+  "totalMasterCount": 3,
+  "coordinatorActive": true,
+  "masterAddress": "10.0.0.1:5801",
+  "masterChanges": 1,
+  "latestActivation": {
+    "status": "SUCCEEDED",
+    "startTimestamp": 1734699940000,
+    "completedTimestamp": 1734699940320,
+    "durationMillis": 320
+  },
+  "latestJobRestore": {
+    "status": "COMPLETED",
+    "startTimestamp": 1734699940325,
+    "completedTimestamp": 1734699941800,
+    "durationMillis": 1475,
+    "restoredJobCount": 4,
+    "failedJobCount": 0
+  },
+  "inProgress": {
+    "activating": false,
+    "jobRestoring": false
+  },
+  "history": [
+    {
+      "eventType": "JOB_RESTORE_COMPLETED",
+      "timestamp": 1734699941800,
+      "masterAddress": "10.0.0.1:5801",
+      "durationMillis": 1475,
+      "restoredJobCount": 4,
+      "failedJobCount": 0
+    }
+  ]
+}
+```
+</details>
+
+#### 字段说明
+
+| 字段 | 说明 |
+| --- | --- |
+| `generatedAt` | 当前节点生成本次响应时的本地毫秒时间戳（`/cluster/election` 与 `/cluster/election/history` 返回的所有时间戳均来自当前服务节点的本地时钟）；计算切主激活或作业恢复已持续时长时请用 `generatedAt - activationStartTimestamp` / `jobRestoreStartTimestamp`，避免客户端与服务端时钟偏差。 |
+| `activeMasterCount` | 当前节点是否为 Active Master（`1` 或 `0`；轮询全部 Master 节点求和：`= 1` 正常、`= 0` 无主、`> 1` 脑裂）。 |
+| `totalMasterCount` | 当前集群在线的总 Master 节点数（主 + 备，即非 lite 成员数量）。 |
+| `coordinatorActive` | 本地 `CoordinatorService` 是否已完成激活并处于就绪服务状态（备 Master、纯 Worker 节点或激活失败重试期间为 `false`）。 |
+| `masterAddress` | 当前节点观测到的 Master 地址（`host:port`），未知时为 `null`。 |
+| `masterChanges` | 当前节点观测到的累计换主次数。 |
+| `latestActivation` | 最近一次新主激活 `CoordinatorService` 的结果（`status`、`startTimestamp`、`completedTimestamp`、`durationMillis`，失败时含结构化 `failureCode` 与脱敏后的简短 `failureReason`），未发生过激活时为 `{}`；原始异常明细仅保留在服务端日志。 |
+| `latestJobRestore` | 最近一次切主后恢复在跑作业的结果（`status`、`startTimestamp`、`completedTimestamp`、`durationMillis`、`restoredJobCount`、`failedJobCount`，失败时含结构化 `failureCode` 与脱敏后的简短 `failureReason`），未发生过恢复时为 `{}`；原始异常明细仅保留在服务端日志。 |
+| `inProgress` | 当前是否正在切主（`activating`、`jobRestoring`），进行中时附带节点本地开始时间戳（`activationStartTimestamp`、`jobRestoreStartTimestamp`）。 |
+| `history` | 按时间倒序保留的最近选举与切主事件（默认最多 `32` 条）。 |
+
+### 获取集群选举与切主历史
+
+<details>
+ <summary><code>GET</code> <code><b>/cluster/election/history</b></code> <code>(返回当前节点观测到的最近选举与切主历史记录)</code></summary>
+
+#### 查询参数
+
+| 参数 | 说明 |
+| --- | --- |
+| `limit` | 可选，最大返回条数（默认 `20`，必须大于 `0`；受内存环形缓冲区上限 `32` 截断）。非数字或非正数返回 HTTP `400`。 |
+| `eventType` | 可选过滤条件（不区分大小写）：`MASTER_CHANGED`、`ACTIVATION_SUCCEEDED`、`ACTIVATION_FAILED`、`STEPPED_DOWN`、`JOB_RESTORE_COMPLETED`、`JOB_RESTORE_FAILED`。非法值返回 HTTP `400`。 |
+
+#### 响应示例
+
+```json
+[
+  {
+    "eventType": "JOB_RESTORE_COMPLETED",
+    "timestamp": 1734699941800,
+    "masterAddress": "10.0.0.1:5801",
+    "durationMillis": 1475,
+    "restoredJobCount": 4,
+    "failedJobCount": 0
+  },
+  {
+    "eventType": "ACTIVATION_SUCCEEDED",
+    "timestamp": 1734699940320,
+    "masterAddress": "10.0.0.1:5801",
+    "durationMillis": 320
+  },
+  {
+    "eventType": "MASTER_CHANGED",
+    "timestamp": 1734699939950,
+    "previousMasterAddress": "10.0.0.2:5801",
+    "masterAddress": "10.0.0.1:5801"
+  }
+]
+```
+</details>
+
+#### 字段说明
+
+| 字段 | 说明 |
+| --- | --- |
+| `eventType` | 事件类型（`MASTER_CHANGED`、`ACTIVATION_SUCCEEDED`、`ACTIVATION_FAILED`、`STEPPED_DOWN`、`JOB_RESTORE_COMPLETED` 或 `JOB_RESTORE_FAILED`）。 |
+| `timestamp` | 节点本地事件时间戳（毫秒）。 |
+| `previousMasterAddress` | 切换前的 Master 地址（`host:port`），仅 `MASTER_CHANGED` 事件携带。 |
+| `masterAddress` | 记录该事件时观测到的当前 Master 地址（`host:port`），可选。 |
+| `durationMillis` | 操作耗时（毫秒），激活与作业恢复事件携带。 |
+| `restoredJobCount` | 实际恢复并重新入队的运行作业数，作业恢复事件携带。 |
+| `failedJobCount` | 恢复失败的作业数，作业恢复事件携带。 |
+| `failureCode` | 结构化失败分类码（`INTERRUPTED`、`TIMEOUT`、`CLUSTER_UNAVAILABLE`、`PARTIAL_JOB_RESTORE_FAILURE` 或 `INTERNAL_ERROR`），`ACTIVATION_FAILED` 与 `JOB_RESTORE_FAILED` 事件携带。 |
+| `failureReason` | 脱敏后的简短公开失败摘要，`ACTIVATION_FAILED` 与 `JOB_RESTORE_FAILED` 事件携带；原始异常明细仅保留在服务端日志。 |
+
+------------------------------------------------------------------------------------------
+
 ### 获取作业实时可观测性指标（内存时序，realtime）
 
 > 该组接口用于 Web UI 的“实时指标”展示，不依赖 Telemetry，不会落盘，只保留最近 N 分钟的内存 bucket。

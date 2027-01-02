@@ -30,12 +30,14 @@ import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.rest.RestConstant;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.client.config.ClientConfig;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.json.Json;
 import com.hazelcast.internal.json.JsonArray;
@@ -52,6 +54,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -700,6 +703,376 @@ public class CheckpointMonitorFailoverRestIT {
             shutdown(masterNode1);
             shutdown(masterNode2);
         }
+    }
+
+    @Test
+    public void testElectionMonitorEndpointsAcrossMasterFailover() throws Exception {
+        String clusterName = TestUtils.getClusterName("ElectionMonitorFailoverRestIT");
+
+        HazelcastInstanceImpl masterNode1 = null;
+        HazelcastInstanceImpl masterNode2 = null;
+        HazelcastInstanceImpl masterNode3 = null;
+        HazelcastInstanceImpl workerNode = null;
+        SeaTunnelClient engineClient = null;
+
+        int master1HttpPort = getAvailablePort();
+        int master2HttpPort = getAvailablePort();
+        int master3HttpPort = getAvailablePort();
+        int workerHttpPort = getAvailablePort();
+
+        try {
+            SeaTunnelConfig masterNode1Config = buildNodeConfig(clusterName, master1HttpPort);
+            SeaTunnelConfig masterNode2Config = buildNodeConfig(clusterName, master2HttpPort);
+            SeaTunnelConfig masterNode3Config = buildNodeConfig(clusterName, master3HttpPort);
+            SeaTunnelConfig workerNodeConfig = buildNodeConfig(clusterName, workerHttpPort);
+            workerNodeConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(WORKER_SLOT_NUM);
+
+            masterNode1 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode1Config);
+            masterNode2 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode2Config);
+            masterNode3 = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNode3Config);
+            workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerNodeConfig);
+
+            HazelcastInstanceImpl finalWorkerNode = workerNode;
+            Awaitility.await()
+                    .atMost(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            4,
+                                            finalWorkerNode.getCluster().getMembers().size(),
+                                            "three masters and one worker must form one cluster"));
+
+            awaitHttpReady(master1HttpPort);
+            awaitHttpReady(master2HttpPort);
+            awaitHttpReady(master3HttpPort);
+            awaitHttpReady(workerHttpPort);
+
+            List<HazelcastInstanceImpl> allMasters =
+                    Arrays.asList(masterNode1, masterNode2, masterNode3);
+            Map<HazelcastInstanceImpl, Integer> portByNode = new LinkedHashMap<>();
+            portByNode.put(masterNode1, master1HttpPort);
+            portByNode.put(masterNode2, master2HttpPort);
+            portByNode.put(masterNode3, master3HttpPort);
+            portByNode.put(workerNode, workerHttpPort);
+
+            HazelcastInstanceImpl initialActiveMaster = awaitActiveMasterFrom(allMasters);
+            int initialActiveHttpPort = portByNode.get(initialActiveMaster);
+            String initialMasterAddress = formatMemberAddress(initialActiveMaster);
+
+            // Observe pre-failover roles on active master, both standbys, and the worker.
+            awaitElectionOverview(
+                    initialActiveHttpPort, 1, 3, true, initialMasterAddress, 0L, "SUCCEEDED");
+            for (HazelcastInstanceImpl master : allMasters) {
+                if (master != initialActiveMaster) {
+                    JsonObject standbyBefore =
+                            awaitElectionOverview(
+                                    portByNode.get(master),
+                                    0,
+                                    3,
+                                    false,
+                                    initialMasterAddress,
+                                    0L,
+                                    null);
+                    Assertions.assertTrue(
+                            requireObject(standbyBefore, "latestActivation").isEmpty(),
+                            "standby master must not report an activation before taking over: "
+                                    + standbyBefore);
+                }
+            }
+            awaitElectionOverview(workerHttpPort, 0, 3, false, initialMasterAddress, 0L, null);
+
+            // Submit a real running streaming job so failover must restore exactly one active job.
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(clusterName);
+            engineClient = new SeaTunnelClient(clientConfig);
+
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName("ElectionMonitorFailoverRestIT");
+            ClientJobProxy job =
+                    submitJob(
+                            engineClient,
+                            masterNode1Config,
+                            jobConfig,
+                            TestUtils.getResource(CONF_FILE));
+            long jobId = job.getJobId();
+            awaitJobStatus(job, JobStatus.RUNNING);
+            awaitIdleSnapshot(initialActiveHttpPort, jobId, 1L);
+
+            // Force failover by shutting down the active master.
+            List<HazelcastInstanceImpl> survivingMasters = new ArrayList<>();
+            for (HazelcastInstanceImpl master : allMasters) {
+                if (master != initialActiveMaster) {
+                    survivingMasters.add(master);
+                }
+            }
+            initialActiveMaster.shutdown();
+
+            HazelcastInstanceImpl newActiveMaster = awaitActiveMasterFrom(survivingMasters);
+            HazelcastInstanceImpl survivingStandby =
+                    survivingMasters.get(0) == newActiveMaster
+                            ? survivingMasters.get(1)
+                            : survivingMasters.get(0);
+            int newActiveHttpPort = portByNode.get(newActiveMaster);
+            int survivingStandbyHttpPort = portByNode.get(survivingStandby);
+            String newMasterAddress = formatMemberAddress(newActiveMaster);
+            Assertions.assertNotEquals(
+                    initialMasterAddress,
+                    newMasterAddress,
+                    "a different master must be elected after forced failover");
+
+            Awaitility.await()
+                    .atMost(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            3,
+                                            newActiveMaster.getCluster().getMembers().size(),
+                                            "two surviving masters and one worker must remain"));
+
+            // 1. New active master reports role, masterChanges, activation, and restoredJobCount=1.
+            final JsonObject[] newMasterOverviewRef = new JsonObject[1];
+            Awaitility.await()
+                    .atMost(JOB_STATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .pollInterval(200L, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                JsonObject overview = fetchElectionOverview(newActiveHttpPort);
+                                Assertions.assertEquals(
+                                        1, overview.getInt("activeMasterCount", -1));
+                                Assertions.assertEquals(2, overview.getInt("totalMasterCount", -1));
+                                Assertions.assertTrue(
+                                        overview.getBoolean("coordinatorActive", false));
+                                Assertions.assertEquals(
+                                        newMasterAddress,
+                                        overview.getString("masterAddress", null));
+                                Assertions.assertTrue(
+                                        overview.getLong("masterChanges", 0L) >= 1L,
+                                        "new master must record the master change: " + overview);
+
+                                JsonObject inProgress = requireObject(overview, "inProgress");
+                                Assertions.assertFalse(inProgress.getBoolean("activating", true));
+                                Assertions.assertFalse(inProgress.getBoolean("jobRestoring", true));
+
+                                JsonObject latestActivation =
+                                        requireObject(overview, "latestActivation");
+                                Assertions.assertEquals(
+                                        "SUCCEEDED", latestActivation.getString("status", null));
+
+                                JsonObject latestJobRestore =
+                                        requireObject(overview, "latestJobRestore");
+                                Assertions.assertEquals(
+                                        "COMPLETED", latestJobRestore.getString("status", null));
+                                Assertions.assertEquals(
+                                        1, latestJobRestore.getInt("restoredJobCount", -1));
+                                Assertions.assertEquals(
+                                        0, latestJobRestore.getInt("failedJobCount", -1));
+                                newMasterOverviewRef[0] = overview;
+                            });
+
+            JsonArray newMasterHistory = fetchElectionHistory(newActiveHttpPort, "?limit=20");
+            Assertions.assertEquals(
+                    requireArray(newMasterOverviewRef[0], "history").toString(),
+                    newMasterHistory.toString(),
+                    "history endpoint must match overview history order on the new master");
+            int jobRestoreIndex = -1;
+            int activationIndex = -1;
+            int masterChangedIndex = -1;
+            for (int i = 0; i < newMasterHistory.size(); i++) {
+                JsonObject event = newMasterHistory.get(i).asObject();
+                String eventType = event.getString("eventType", null);
+                if ("JOB_RESTORE_COMPLETED".equals(eventType) && jobRestoreIndex == -1) {
+                    jobRestoreIndex = i;
+                    Assertions.assertEquals(1, event.getInt("restoredJobCount", -1));
+                    Assertions.assertEquals(0, event.getInt("failedJobCount", -1));
+                } else if ("ACTIVATION_SUCCEEDED".equals(eventType) && activationIndex == -1) {
+                    activationIndex = i;
+                } else if ("MASTER_CHANGED".equals(eventType) && masterChangedIndex == -1) {
+                    masterChangedIndex = i;
+                    Assertions.assertEquals(
+                            initialMasterAddress, event.getString("previousMasterAddress", null));
+                    Assertions.assertEquals(
+                            newMasterAddress, event.getString("masterAddress", null));
+                }
+            }
+            Assertions.assertTrue(
+                    jobRestoreIndex >= 0 && activationIndex >= 0 && masterChangedIndex >= 0,
+                    "new master history must contain MASTER_CHANGED, ACTIVATION_SUCCEEDED, and"
+                            + " JOB_RESTORE_COMPLETED: "
+                            + newMasterHistory);
+            Assertions.assertTrue(
+                    jobRestoreIndex < masterChangedIndex && activationIndex < masterChangedIndex,
+                    "history must be ordered newest-first with activation and job restore newer"
+                            + " than MASTER_CHANGED: "
+                            + newMasterHistory);
+
+            JsonArray filteredRestores =
+                    fetchElectionHistory(
+                            newActiveHttpPort, "?eventType=job_restore_completed&limit=5");
+            Assertions.assertEquals(1, filteredRestores.size());
+            Assertions.assertEquals(
+                    "JOB_RESTORE_COMPLETED",
+                    filteredRestores.get(0).asObject().getString("eventType", null));
+
+            // Verify real Jetty ExceptionHandlingFilter rejects invalid query parameters with 400.
+            Assertions.assertEquals(
+                    400,
+                    httpGet(
+                                    newActiveHttpPort,
+                                    RestConstant.REST_URL_CLUSTER_ELECTION_HISTORY + "?limit=0")
+                            .status);
+            Assertions.assertEquals(
+                    400,
+                    httpGet(
+                                    newActiveHttpPort,
+                                    RestConstant.REST_URL_CLUSTER_ELECTION_HISTORY
+                                            + "?eventType=UNKNOWN")
+                            .status);
+
+            // 2. Surviving standby master observes the new master without becoming active.
+            JsonObject standbyAfter =
+                    awaitElectionOverview(
+                            survivingStandbyHttpPort, 0, 2, false, newMasterAddress, 1L, null);
+            Assertions.assertTrue(
+                    requireObject(standbyAfter, "latestActivation").isEmpty(),
+                    "surviving standby must keep latestActivation empty: " + standbyAfter);
+            Assertions.assertTrue(
+                    requireObject(standbyAfter, "latestJobRestore").isEmpty(),
+                    "surviving standby must keep latestJobRestore empty: " + standbyAfter);
+            assertMasterChangedRecorded(
+                    survivingStandbyHttpPort, initialMasterAddress, newMasterAddress);
+
+            // 3. Surviving worker observes the same master transition locally.
+            JsonObject workerAfter =
+                    awaitElectionOverview(workerHttpPort, 0, 2, false, newMasterAddress, 1L, null);
+            Assertions.assertTrue(
+                    requireObject(workerAfter, "latestActivation").isEmpty(),
+                    "worker must keep latestActivation empty: " + workerAfter);
+            assertMasterChangedRecorded(workerHttpPort, initialMasterAddress, newMasterAddress);
+
+            awaitJobStatus(job, JobStatus.RUNNING);
+            ExecutorService cancelExecutor = Executors.newSingleThreadExecutor();
+            try {
+                Future<?> cancel = cancelExecutor.submit(job::cancelJob);
+                cancel.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } finally {
+                cancelExecutor.shutdownNow();
+            }
+            awaitJobStatus(job, JobStatus.CANCELED);
+        } finally {
+            if (engineClient != null) {
+                try {
+                    engineClient.close();
+                } catch (Throwable t) {
+                    log.warn("Engine client did not close cleanly", t);
+                }
+            }
+            shutdown(workerNode);
+            shutdown(masterNode1);
+            shutdown(masterNode2);
+            shutdown(masterNode3);
+        }
+    }
+
+    private static HazelcastInstanceImpl awaitActiveMasterFrom(
+            List<HazelcastInstanceImpl> candidates) {
+        final HazelcastInstanceImpl[] activeRef = new HazelcastInstanceImpl[1];
+        Awaitility.await()
+                .atMost(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(100L, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            activeRef[0] = null;
+                            for (HazelcastInstanceImpl candidate : candidates) {
+                                if (isCoordinatorActive(candidate)) {
+                                    activeRef[0] = candidate;
+                                    break;
+                                }
+                            }
+                            Assertions.assertNotNull(
+                                    activeRef[0],
+                                    "one candidate master must become the active coordinator");
+                        });
+        return activeRef[0];
+    }
+
+    private static String formatMemberAddress(HazelcastInstanceImpl node) {
+        Address address = node.getCluster().getLocalMember().getAddress();
+        return address.getHost() + ":" + address.getPort();
+    }
+
+    private static JsonObject fetchElectionOverview(int httpPort) throws IOException {
+        HttpResult result = httpGet(httpPort, RestConstant.REST_URL_CLUSTER_ELECTION);
+        Assertions.assertEquals(
+                200, result.status, () -> "GET /cluster/election failed: " + result);
+        return parseObject(result, "election overview");
+    }
+
+    private static JsonArray fetchElectionHistory(int httpPort, String query) throws IOException {
+        HttpResult result =
+                httpGet(httpPort, RestConstant.REST_URL_CLUSTER_ELECTION_HISTORY + query);
+        Assertions.assertEquals(
+                200, result.status, () -> "GET /cluster/election/history failed: " + result);
+        return parseArray(result, "election history");
+    }
+
+    private static JsonObject awaitElectionOverview(
+            int httpPort,
+            int expectedActiveMasterCount,
+            int expectedTotalMasterCount,
+            boolean expectedCoordinatorActive,
+            String expectedMasterAddress,
+            long minMasterChanges,
+            String expectedActivationStatus) {
+        final JsonObject[] overviewRef = new JsonObject[1];
+        Awaitility.await()
+                .atMost(CLUSTER_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .pollInterval(200L, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            JsonObject overview = fetchElectionOverview(httpPort);
+                            Assertions.assertTrue(overview.getLong("generatedAt", 0L) > 0L);
+                            Assertions.assertEquals(
+                                    expectedActiveMasterCount,
+                                    overview.getInt("activeMasterCount", -1));
+                            Assertions.assertEquals(
+                                    expectedTotalMasterCount,
+                                    overview.getInt("totalMasterCount", -1));
+                            Assertions.assertEquals(
+                                    expectedCoordinatorActive,
+                                    overview.getBoolean(
+                                            "coordinatorActive", !expectedCoordinatorActive));
+                            Assertions.assertEquals(
+                                    expectedMasterAddress,
+                                    overview.getString("masterAddress", null));
+                            Assertions.assertTrue(
+                                    overview.getLong("masterChanges", -1L) >= minMasterChanges,
+                                    "expected masterChanges >= "
+                                            + minMasterChanges
+                                            + " but got "
+                                            + overview);
+                            if (expectedActivationStatus != null) {
+                                Assertions.assertEquals(
+                                        expectedActivationStatus,
+                                        requireObject(overview, "latestActivation")
+                                                .getString("status", null));
+                            }
+                            overviewRef[0] = overview;
+                        });
+        return overviewRef[0];
+    }
+
+    private static void assertMasterChangedRecorded(
+            int httpPort, String previousMasterAddress, String newMasterAddress)
+            throws IOException {
+        JsonArray events = fetchElectionHistory(httpPort, "?eventType=MASTER_CHANGED&limit=5");
+        Assertions.assertFalse(
+                events.isEmpty(), "expected MASTER_CHANGED history entry on port " + httpPort);
+        JsonObject latestChange = events.get(0).asObject();
+        Assertions.assertEquals("MASTER_CHANGED", latestChange.getString("eventType", null));
+        Assertions.assertEquals(
+                previousMasterAddress, latestChange.getString("previousMasterAddress", null));
+        Assertions.assertEquals(newMasterAddress, latestChange.getString("masterAddress", null));
     }
 
     // --------------------------------------------------------------------------------------------

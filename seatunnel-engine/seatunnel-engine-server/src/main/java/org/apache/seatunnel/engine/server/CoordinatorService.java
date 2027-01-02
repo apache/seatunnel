@@ -76,6 +76,7 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
+import org.apache.seatunnel.engine.server.observability.election.ElectionMonitorService;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
@@ -122,6 +123,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
@@ -142,7 +144,8 @@ public class CoordinatorService {
     /**
      * The current history view, returned by the Lombok getter including after coordinator teardown.
      * Closing the view only deregisters listeners; reads remain valid for requests already in
-     * flight. Every activation constructs a fresh instance in {@link #initCoordinatorService()}.
+     * flight. Every activation constructs a fresh instance in {@link
+     * #initCoordinatorService(long)}.
      */
     @Getter private JobHistoryService jobHistoryService;
 
@@ -623,7 +626,7 @@ public class CoordinatorService {
         return runningJobMasterMap.get(jobId);
     }
 
-    private void initCoordinatorService() {
+    private void initCoordinatorService(long activationGeneration) {
         coordinatorServiceCleared.set(false);
         runningJobInfoIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
@@ -675,7 +678,44 @@ public class CoordinatorService {
         restoreAllJobFromMasterNodeSwitchFuture =
                 new PassiveCompletableFuture(
                         CompletableFuture.runAsync(
-                                this::restoreAllRunningJobFromMasterNodeSwitch, executorService));
+                                () -> {
+                                    ElectionMonitorService electionMonitor =
+                                            seaTunnelServer.getElectionMonitorService();
+                                    long startMs = System.currentTimeMillis();
+                                    AtomicInteger restoredJobCount = new AtomicInteger();
+                                    AtomicInteger failedJobCount = new AtomicInteger();
+                                    if (electionMonitor != null) {
+                                        electionMonitor.onJobRestoreStarted(
+                                                activationGeneration, startMs);
+                                    }
+                                    try {
+                                        restoreAllRunningJobFromMasterNodeSwitch(
+                                                restoredJobCount, failedJobCount);
+                                        if (electionMonitor != null) {
+                                            electionMonitor.onJobRestoreCompleted(
+                                                    activationGeneration,
+                                                    startMs,
+                                                    System.currentTimeMillis(),
+                                                    restoredJobCount.get(),
+                                                    failedJobCount.get());
+                                        }
+                                    } catch (Throwable t) {
+                                        logger.severe(
+                                                "Failed to restore running jobs during master node switch.",
+                                                t);
+                                        if (electionMonitor != null) {
+                                            electionMonitor.onJobRestoreFailed(
+                                                    activationGeneration,
+                                                    startMs,
+                                                    System.currentTimeMillis(),
+                                                    restoredJobCount.get(),
+                                                    failedJobCount.get(),
+                                                    t);
+                                        }
+                                        throw t;
+                                    }
+                                },
+                                executorService));
     }
 
     private void reschedulePendingJobCleanup() {
@@ -1006,7 +1046,8 @@ public class CoordinatorService {
      * JobMaster}. Each restored job is re-enqueued as a pending job so it can re-enter the normal
      * scheduling path on the new master.
      */
-    private void restoreAllRunningJobFromMasterNodeSwitch() {
+    private void restoreAllRunningJobFromMasterNodeSwitch(
+            AtomicInteger restoredJobCount, AtomicInteger failedJobCount) {
         List<Map.Entry<Long, JobInfo>> needRestoreFromMasterNodeSwitchJobs;
         try {
             needRestoreFromMasterNodeSwitchJobs =
@@ -1086,13 +1127,18 @@ public class CoordinatorService {
                                                     try {
                                                         // skip the job new submit
                                                         if (!runningJobMasterMap.containsKey(
-                                                                entry.getKey())) {
-                                                            restoreJobFromMasterActiveSwitch(
-                                                                    entry.getKey(),
-                                                                    entry.getValue());
+                                                                        entry.getKey())
+                                                                && restoreJobFromMasterActiveSwitch(
+                                                                        entry.getKey(),
+                                                                        entry.getValue())) {
+                                                            restoredJobCount.incrementAndGet();
                                                         }
-                                                    } catch (Exception e) {
-                                                        logger.severe(e);
+                                                    } catch (Throwable t) {
+                                                        failedJobCount.incrementAndGet();
+                                                        logger.severe(t);
+                                                        if (t instanceof Error) {
+                                                            throw (Error) t;
+                                                        }
                                                     }
                                                     logger.info(
                                                             String.format(
@@ -1123,7 +1169,8 @@ public class CoordinatorService {
      * @param jobId restored job identifier
      * @param jobInfo distributed immutable job metadata captured before the master switch
      */
-    private void restoreJobFromMasterActiveSwitch(@NonNull Long jobId, @NonNull JobInfo jobInfo) {
+    private boolean restoreJobFromMasterActiveSwitch(
+            @NonNull Long jobId, @NonNull JobInfo jobInfo) {
         Object jobState;
         try {
             jobState =
@@ -1140,7 +1187,7 @@ public class CoordinatorService {
         }
         if (jobState == null) {
             runningJobInfoIMap.remove(jobId);
-            return;
+            return false;
         }
         if (jobState instanceof JobStatus && ((JobStatus) jobState).isEndState()) {
             JobCleanupRecord cleanupRecord =
@@ -1150,7 +1197,7 @@ public class CoordinatorService {
             } else {
                 cleanupTerminalZombieJob(jobId, jobInfo, (JobStatus) jobState);
             }
-            return;
+            return false;
         }
 
         JobMaster jobMaster =
@@ -1186,6 +1233,7 @@ public class CoordinatorService {
         }
         jobMaster.getPhysicalPlan().updateJobState(JobStatus.PENDING);
         logger.info(String.format("The restore job enter pending queue, JobId: %s", jobId));
+        return true;
     }
 
     private void cleanupTerminalZombieJob(long jobId, JobInfo jobInfo, JobStatus finalStatus) {
@@ -1267,33 +1315,54 @@ public class CoordinatorService {
      * activation or a real step-down.
      */
     private synchronized void checkNewActiveMaster() {
+        ElectionMonitorService electionMonitor = seaTunnelServer.getElectionMonitorService();
+        long activationStartMs = 0L;
+        long activationGeneration = 0L;
         try {
             if (!isActive && this.seaTunnelServer.isMasterNode()) {
+                activationStartMs = System.currentTimeMillis();
+                if (electionMonitor != null) {
+                    activationGeneration = electionMonitor.onActivationStarted(activationStartMs);
+                }
                 logger.info(
                         "This node become a new active master node, begin init coordinator service");
                 if (this.executorService.isShutdown() || this.executorService.isTerminated()) {
                     this.executorService = createCoordinatorExecutor();
                 }
-                initCoordinatorService();
+                initCoordinatorService(activationGeneration);
                 pendingJobScheduleEpoch.incrementAndGet();
                 isActive = true;
                 startPendingJobScheduleThread();
                 seaTunnelServer.startRealtimeMetricsService(this);
+                if (electionMonitor != null) {
+                    electionMonitor.onActivationCompleted(
+                            activationGeneration, activationStartMs, System.currentTimeMillis());
+                }
             } else if (isActive && !this.seaTunnelServer.isMasterNode()) {
                 isActive = false;
                 logger.info(
                         "This node become leave active master node, begin clear coordinator service");
+                if (electionMonitor != null) {
+                    electionMonitor.onSteppedDown(System.currentTimeMillis());
+                }
                 seaTunnelServer.stopRealtimeMetricsService();
                 clearCoordinatorService();
             }
-        } catch (Exception e) {
+        } catch (Throwable t) {
             isActive = false;
-            logger.severe("check new active master error, will retry later.", e);
+            logger.severe("check new active master error, will retry later.", t);
+            if (activationStartMs > 0L && electionMonitor != null) {
+                electionMonitor.onActivationFailed(
+                        activationGeneration, activationStartMs, System.currentTimeMillis(), t);
+            }
             seaTunnelServer.stopRealtimeMetricsService();
             try {
                 clearCoordinatorService();
             } catch (Exception ex) {
                 logger.warning("clear coordinator service failed.", ex);
+            }
+            if (t instanceof Error) {
+                throw (Error) t;
             }
         }
     }
