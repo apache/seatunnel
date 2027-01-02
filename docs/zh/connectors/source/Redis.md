@@ -174,6 +174,20 @@ schema {
 
 当默认字段名和已有字段冲突，或者想使用更明确的字段名时，可以配置该选项。
 
+示例：
+
+```hocon
+key_field_name = custom_key
+hash_key_parse_mode = kv
+format = "json"
+schema = {
+  fields {
+      custom_key = string
+      name = string
+  }
+}
+```
+
 ### single_field_name [string]
 
 `read_key_enabled = true` 时，指定 Redis value 输出到哪一个字段。

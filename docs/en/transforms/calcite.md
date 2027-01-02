@@ -72,7 +72,7 @@ Function identifiers are case-insensitive. For example, `MASK(...)`, `mask(...)`
 
 #### MASK
 
-```MASK(value, start, end, maskChar) -> STRING```
+`MASK(value, start, end, maskChar) -> STRING`
 
 Replaces characters in range `[start, end)` with `maskChar`. Returns the original string if the range is invalid. Default mask char is `*` when null or empty.
 
@@ -84,7 +84,7 @@ SELECT MASK(phone, 3, 7, '*') AS masked_phone FROM t
 
 #### MASK_HASH
 
-```MASK_HASH(value) -> STRING```
+`MASK_HASH(value) -> STRING`
 
 Returns the SHA-256 hex hash (64 characters) of the input. Deterministic -- same input always produces the same hash.
 
@@ -96,7 +96,7 @@ SELECT MASK_HASH(phone) AS phone_hash FROM t
 
 #### DES_ENCRYPT
 
-```DES_ENCRYPT(password, data) -> STRING```
+`DES_ENCRYPT(password, data) -> STRING`
 
 Encrypts `data` with DES (CBC/PKCS5Padding) using `password` (must be >= 8 chars). Returns Base64-encoded ciphertext.
 
@@ -108,7 +108,7 @@ SELECT DES_ENCRYPT('12345678', secret) AS encrypted FROM t
 
 #### DES_DECRYPT
 
-```DES_DECRYPT(password, data) -> STRING```
+`DES_DECRYPT(password, data) -> STRING`
 
 Decrypts Base64-encoded `data` with the same password used for encryption.
 
@@ -122,7 +122,7 @@ SELECT DES_DECRYPT('12345678', encrypted_secret) AS original FROM t
 
 #### GET_JSON_OBJECT
 
-```GET_JSON_OBJECT(json, path) -> STRING```
+`GET_JSON_OBJECT(json, path) -> STRING`
 
 Extracts a value from a JSON string using a JSON path and returns it as a string. Returns `NULL` when any argument is `NULL`. It shares the Zeta implementation; see [GET_JSON_OBJECT](sql-functions.md#get_json_object) for the supported path syntax and examples.
 
@@ -140,7 +140,7 @@ SELECT GET_JSON_OBJECT('{"a":{"b":[1,2,3]}}', '$.a.b[1]') AS value FROM t
 
 #### COSINE_DISTANCE
 
-```COSINE_DISTANCE(vector1, vector2) -> DOUBLE```
+`COSINE_DISTANCE(vector1, vector2) -> DOUBLE`
 
 Returns a DOUBLE value between 0 and 1: 0 means identical vectors (completely similar), 1 means orthogonal vectors (completely dissimilar).
 
@@ -152,7 +152,7 @@ SELECT COSINE_DISTANCE(vec1, vec2) AS distance FROM t
 
 #### L1_DISTANCE
 
-```L1_DISTANCE(vector1, vector2) -> DOUBLE```
+`L1_DISTANCE(vector1, vector2) -> DOUBLE`
 
 Calculates the Manhattan (L1) distance between two vectors.
 
@@ -164,7 +164,7 @@ SELECT L1_DISTANCE(vec1, vec2) AS dist FROM t
 
 #### L2_DISTANCE
 
-```L2_DISTANCE(vector1, vector2) -> DOUBLE```
+`L2_DISTANCE(vector1, vector2) -> DOUBLE`
 
 Calculates the Euclidean (L2) distance between two vectors.
 
@@ -176,7 +176,7 @@ SELECT L2_DISTANCE(vec1, vec2) AS dist FROM t
 
 #### VECTOR_DIMS
 
-```VECTOR_DIMS(vector) -> INT```
+`VECTOR_DIMS(vector) -> INT`
 
 Returns an INT value representing the number of dimensions (elements) in the vector.
 
@@ -188,7 +188,7 @@ SELECT VECTOR_DIMS(embedding) AS dims FROM t
 
 #### VECTOR_NORM
 
-```VECTOR_NORM(vector) -> DOUBLE```
+`VECTOR_NORM(vector) -> DOUBLE`
 
 Calculates the L2 norm (Euclidean norm) of a vector, which represents the length or magnitude of the vector.
 
@@ -200,7 +200,7 @@ SELECT VECTOR_NORM(embedding) AS norm FROM t
 
 #### INNER_PRODUCT
 
-```INNER_PRODUCT(vector1, vector2) -> DOUBLE```
+`INNER_PRODUCT(vector1, vector2) -> DOUBLE`
 
 Calculates the inner product (dot product) of two vectors, which is used to measure the similarity and projection between the vectors.
 
@@ -212,7 +212,7 @@ SELECT INNER_PRODUCT(vec1, vec2) AS ip FROM t
 
 #### VECTOR_REDUCE
 
-```VECTOR_REDUCE(vector_field, target_dimension, method)```
+`VECTOR_REDUCE(vector_field, target_dimension, method)`
 
 Generic vector dimension reduction function that supports multiple reduction methods.
 
@@ -236,7 +236,7 @@ SELECT id, VECTOR_REDUCE(embedding, 64, 'SPARSE_RANDOM_PROJECTION') AS reduced F
 
 #### VECTOR_NORMALIZE
 
-```VECTOR_NORMALIZE(vector_field)```
+`VECTOR_NORMALIZE(vector_field)`
 
 Normalizes a vector to unit length (magnitude = 1). Useful for computing cosine similarity.
 

@@ -19,36 +19,36 @@ import ChangeLog from '../changelog/connector-elasticsearch.md';
 
 ## 配置参数选项
 
-| 参数名称                | 类型    | 是否必须 | 默认值或者描述                             |
-| ----------------------- | ------- | -------- |-------------------------------------|
-| hosts                   | 数组    | 是       | -                                   |
-| auth_type               | enum    | 否       | basic                               |
-| username                | string  | 否       | -                                   |
-| password                | string  | 否       | -                                   |
-| auth.api_key_id         | string  | 否       | -                                   |
-| auth.api_key            | string  | 否       | -                                   |
-| auth.api_key_encoded    | string  | 否       | -                                   |
-| index                   | string  | 否       | 未配置 `index_list` 时必须配置              |
-| index_list              | array   | 否       | 用来定义多索引同步任务                         |
-| source                  | array   | 否       | -                                   |
-| query                   | json    | 否       | {"match_all": {}}                   |
-| search_type             | enum    | 否       | 查询类型，SQL 或 DSL，默认 DSL              |
-| search_api_type         | enum    | 否       | 分页 API 类型，SCROLL 或 PIT，默认 SCROLL    |
-| sql_query               | string  | 否       | SQL 查询语句，当 search_type 为 SQL 时必须    |
-| scroll_time             | string  | 否       | 1m                                  |
-| scroll_size             | int     | 否       | 100                                 |
-| tls_verify_certificate  | boolean | 否       | true                                |
-| tls_verify_hostname     | boolean | 否       | true                                |
-| array_column            | map     | 否       |                                     |
-| tls_keystore_path       | string  | 否       | -                                   |
-| tls_keystore_password   | string  | 否       | -                                   |
-| tls_truststore_path     | string  | 否       | -                                   |
-| tls_truststore_password | string  | 否       | -                                   |
-| pit_keep_alive          | long    | 否       | 60000 (1 minute)                    |
-| pit_batch_size          | int     | 否       | 100                                 |
-| slice_max               | int     | 否       | 1（SCROLL 需 ES >= 5.0，PIT 需 ES >= 7.10） |
-| runtime_fields          | array   | 否       | -                                   |
-| common-options          |         | 否       | -                                   |
+| 参数名称                    | 类型      | 是否必须 | 默认值                | 描述                                                        |
+| ------------------------- | --------- | -------- | --------------------- | ----------------------------------------------------------- |
+| hosts                     | 数组      | 是       | -                     | Elasticsearch 集群 HTTP 地址，例如 `["host1:9200", "host2:9200"]` |
+| auth_type                 | enum      | 否       | basic                 | 认证类型：`basic`、`api_key` 或 `api_key_encoded`              |
+| username                  | string    | 否       | -                     | X-pack 用户名                                               |
+| password                  | string    | 否       | -                     | X-pack 密码                                                 |
+| auth.api_key_id           | string    | 否       | -                     | 用于认证的 Elasticsearch API key ID                          |
+| auth.api_key              | string    | 否       | -                     | 用于认证的 Elasticsearch API key 密钥                        |
+| auth.api_key_encoded      | string    | 否       | -                     | Base64 编码的 Elasticsearch API key（`id:key` 格式）           |
+| index                     | string    | 否       | -                     | Elasticsearch 索引名。未配置 `index_list` 时必须配置             |
+| index_list                | array     | 否       | -                     | 多索引同步任务列表；每一项可自带 `query`、`source`、`schema`、`scroll_size`、`scroll_time` 等参数 |
+| source                    | array     | 否       | -                     | 需要读取的索引字段；指定 `_id` 可以获取文档 id                       |
+| query                     | json      | 否       | {"match_all": {}}     | Elasticsearch DSL 查询语句，用于控制读取的数据范围                  |
+| search_type               | enum      | 否       | DSL                   | 查询类型：`DSL` 或 `SQL`                                     |
+| search_api_type           | enum      | 否       | SCROLL                | 分页 API 类型：`SCROLL` 或 `PIT`（Point in Time）               |
+| sql_query                 | string    | 否       | -                     | X-pack SQL 查询语句；当 `search_type` 为 `SQL` 时必须配置       |
+| scroll_time               | string    | 否       | 1m                    | Elasticsearch 为 scroll 请求保留搜索上下文的时长                 |
+| scroll_size               | int       | 否       | 100                   | 每次 scroll 请求返回的最大命中数                               |
+| tls_verify_certificate    | boolean   | 否       | true                  | 是否对 HTTPS 端点启用证书校验                                  |
+| tls_verify_hostname       | boolean   | 否       | true                  | 是否对 HTTPS 端点启用主机名校验                                |
+| array_column              | map       | 否       | {}                    | 声明数组类型的字段，因为 Elasticsearch 没有数组类型               |
+| tls_keystore_path         | string    | 否       | -                     | 用于 TLS 客户端认证的 keystore 路径                          |
+| tls_keystore_password     | string    | 否       | -                     | 所指定 keystore 的密钥密码                                   |
+| tls_truststore_path       | string    | 否       | -                     | 用于校验服务端证书的 truststore 路径                         |
+| tls_truststore_password   | string    | 否       | -                     | 所指定 truststore 的密钥密码                                 |
+| pit_keep_alive            | long      | 否       | 60000                 | PIT 保持存活的时间（毫秒）                                    |
+| pit_batch_size            | int       | 否       | 100                   | 每次 PIT 搜索请求返回的最大命中数                               |
+| runtime_fields            | array     | 否       | -                     | 查询时计算的 runtime fields；每一项包含 `name`、`type` 和 `script` |
+| slice_max                 | int       | 否       | 1                     | 将单个索引切分为多个分片并行读取；设置为 `> 1` 开启切片（SCROLL 需要 ES >= 5.0，PIT 需要 ES >= 7.10） |
+| common-options            |           | 否       | -                     | Source 插件公共参数，请参阅 [source 公共选项](../common-options/source-common-options.md) |
 
 ### hosts [array]
 

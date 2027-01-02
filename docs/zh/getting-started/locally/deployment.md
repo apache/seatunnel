@@ -48,6 +48,19 @@ Set-Location "apache-seatunnel-$version"
 sh bin/install-plugin.sh
 ```
 
+在 Windows 上，请从解压后的目录运行自带的批处理脚本。它使用 Maven Wrapper，因此无需单独安装 Maven：
+
+```bat
+cd apache-seatunnel-3.1.0
+bin\install-plugin.cmd
+```
+
+如果要为特定发行版本安装连接器，请将版本号传给同一个脚本：
+
+```bat
+bin\install-plugin.cmd 3.1.0
+```
+
 如果您需要指定的连接器版本，以3.1.0为例，您需要执行如下命令：
 
 ```bash
