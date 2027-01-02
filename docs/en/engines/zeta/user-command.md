@@ -152,7 +152,22 @@ This command will output the list of all jobs in the current cluster (including 
 sh bin/seatunnel.sh -j <jobId>
 ```
 
-This command will output the status information of the specified job.
+In a terminal, the command shows the job name, status, local timestamps and available pipeline and task group states. A failed job includes its reported error. If the cluster cannot find the job, the command prints a message with the requested ID.
+
+For example, a running job can appear as follows:
+
+```text
+Job ID: 42
+Job Name: orders
+Job Status: RUNNING
+Submit Time: 2026-12-11 10:00:00 +08:00
+Start Time: 2026-12-11 10:00:01 +08:00
+Duration: 0:02:15
+Pipeline 1: RUNNING
+  Task group 1: RUNNING
+```
+
+The supplied Bash launcher routes job-query logs to stderr and enables the terminal rendering when stdout is a real terminal. Other launchers must set `-Dseatunnel.logs.console_target=SYSTEM_ERR` for the log routing and `-Dseatunnel.cli.stdout.terminal=true` for the readable view; the native Windows launcher `seatunnel.cmd` sets neither, so it keeps the raw JSON with diagnostics on stdout. Pipes and file redirection preserve the original JSON response for scripts, for example `bin/seatunnel.sh -j 42 > job.json`.
 
 ## Getting The Monitoring Information Of Running Jobs
 
