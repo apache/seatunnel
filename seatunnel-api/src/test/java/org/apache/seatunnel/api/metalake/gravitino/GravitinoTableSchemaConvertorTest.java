@@ -38,8 +38,10 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import java.util.List;
+import java.util.Locale;
 
 public class GravitinoTableSchemaConvertorTest {
 
@@ -962,5 +964,30 @@ public class GravitinoTableSchemaConvertorTest {
         Assertions.assertEquals("public", catalogTable.getTableId().getSchemaName());
         Assertions.assertEquals("all_type", catalogTable.getTableId().getTableName());
         Assertions.assertEquals(tableSchema, catalogTable.getTableSchema());
+    }
+
+    @Test
+    @ResourceLock("java.util.Locale")
+    void testConvertTypeIsIndependentOfDefaultLocale() throws Exception {
+        Locale defaultLocale = Locale.getDefault();
+        Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale formatLocale = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            // In a Turkish or Azerbaijani locale an upper-case "I" is lower-cased to
+            // a dotless "i" (U+0131), so a locale dependent conversion would not match
+            // the type name below.
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            String json =
+                    "{\"columns\":[{\"name\":\"int_col\",\"type\":\"INTEGER\",\"nullable\":true}]}";
+            JsonNode metaInfo = OBJECT_MAPPER.readTree(json);
+            TableSchema schema = CONVERTOR.convertor(metaInfo);
+            Column column = schema.getColumns().get(0);
+            Assertions.assertEquals("int_col", column.getName());
+            Assertions.assertEquals(BasicType.INT_TYPE, column.getDataType());
+        } finally {
+            Locale.setDefault(defaultLocale);
+            Locale.setDefault(Locale.Category.DISPLAY, displayLocale);
+            Locale.setDefault(Locale.Category.FORMAT, formatLocale);
+        }
     }
 }
