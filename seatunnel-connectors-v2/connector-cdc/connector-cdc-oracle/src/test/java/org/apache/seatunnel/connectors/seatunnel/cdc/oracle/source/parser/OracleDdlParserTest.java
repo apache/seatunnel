@@ -29,11 +29,14 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oracle.Or
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 
 import io.debezium.relational.Tables;
 
 import java.util.List;
+import java.util.Locale;
 
+@ResourceLock("java.util.Locale")
 public class OracleDdlParserTest {
     private static final String PDB_NAME = "qyws_empi";
     private static final String SCHEMA_NAME = "QYWS_EMPI";
@@ -406,5 +409,40 @@ public class OracleDdlParserTest {
         Assertions.assertEquals(scale, column.getScale());
         Assertions.assertEquals(isNullable, column.isNullable());
         Assertions.assertEquals(defaultValue, column.getDefaultValue());
+    }
+
+    @Test
+    public void testParseDDLColumnNameIsIndependentOfDefaultLocale() {
+        Locale defaultLocale = Locale.getDefault();
+        Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale formatLocale = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            // In a Turkish or Azerbaijani locale an upper-case "I" lower-cases to a dotless "i",
+            // so a locale dependent conversion would report a column name that does not match the
+            // one in the database.
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            CustomOracleAntlrDdlParser localeParser =
+                    new CustomOracleAntlrDdlParser(TablePath.of(PDB_NAME, SCHEMA_NAME, TABLE_NAME));
+            localeParser.setCurrentDatabase(PDB_NAME);
+            localeParser.setCurrentSchema(SCHEMA_NAME);
+
+            String ddl = "alter table " + TABLE_NAME + " add (my_index number(19));";
+            localeParser.parse(ddl, new Tables());
+            List<AlterTableEvent> events = localeParser.getAndClearParsedEvents();
+            Assertions.assertEquals(1, events.size());
+            testColumn(
+                    events.get(0),
+                    "MY_INDEX",
+                    "number(19, 0)",
+                    "Decimal(19, 0)",
+                    19L,
+                    null,
+                    true,
+                    null);
+        } finally {
+            Locale.setDefault(defaultLocale);
+            Locale.setDefault(Locale.Category.DISPLAY, displayLocale);
+            Locale.setDefault(Locale.Category.FORMAT, formatLocale);
+        }
     }
 }

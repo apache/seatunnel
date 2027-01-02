@@ -486,6 +486,8 @@ source {
 **排除 `drop.column` 时的数据处理方式。** 对于被保留的 **NOT NULL** 列，写入 `NULL` 会被 sink 拒绝，因此对一个源端已不再供数的
 NOT NULL 列排除 `drop.column` 会在 sink 端失败。
 
+> **注意**：DDL 标识符匹配以及 schema change 事件名称匹配均使用 `Locale.ROOT`，因此行为不依赖 JVM 默认区域设置（例如土耳其语或阿塞拜疆语），无需进行任何配置迁移。
+
 ### 支持以兼容 debezium 的格式发送到 kafka
 
 > 必须与 kafka 连接器 sink 配合使用，详情请参阅 [兼容 debezium 格式](../formats/cdc-compatible-debezium-json.md)
