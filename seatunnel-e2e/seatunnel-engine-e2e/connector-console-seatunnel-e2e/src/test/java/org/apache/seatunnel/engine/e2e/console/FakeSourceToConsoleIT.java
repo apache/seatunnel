@@ -40,7 +40,7 @@ public class FakeSourceToConsoleIT extends SeaTunnelEngineContainer {
         List<String> variables = new ArrayList<>();
         variables.add("date=2026-07-13");
         variables.add("cols=\"addr1,addr2\"");
-        variables.add("required_cols=[date,id,name,addr1]");
+        variables.add("required_cols=[\"date\",\"id\",\"name\",\"addr1\"]");
         Container.ExecResult execResult = null;
         try {
             execResult =

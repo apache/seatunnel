@@ -91,6 +91,7 @@ public class JdbcMysqlJsonParamIT extends TestSuiteBase implements TestResource 
                             + ");\n",
                     "INSERT INTO ratings(user_id, movie_id, rating, unix_time) VALUES"
                             + "(1, 1, 4.0, 964982703),"
+                            + "(1, 1, 3.0, 964987503),"
                             + "(1, 3, 4.0, 964981247);");
 
     private static final String MYSQL_DRIVER_URL =
@@ -125,6 +126,11 @@ public class JdbcMysqlJsonParamIT extends TestSuiteBase implements TestResource 
                 container.copyFileToContainer(
                         MountableFile.forClasspathResource("jdbc_mysql_plugin_json_params.conf"),
                         "/tmp/jdbc_mysql_plugin_json_params.conf");
+
+                container.copyFileToContainer(
+                        MountableFile.forClasspathResource(
+                                "jdbc_mysql_json_params_with_default_value.conf"),
+                        "/tmp/jdbc_mysql_json_params_with_default_value.conf");
 
                 Assertions.assertEquals(
                         0,
@@ -185,7 +191,7 @@ public class JdbcMysqlJsonParamIT extends TestSuiteBase implements TestResource 
         variables.add(
                 "-i mysql_props='{"
                         + "\"useSSL\":\"false\","
-                        + "\"allowPublicKeyRetrieval\":\"true\""
+                        + "\"allowPublicKeyRetrieval\":true"
                         + "}'");
 
         variables.add("-i mysql_password=" + MYSQL_PASSWORD);
@@ -195,19 +201,21 @@ public class JdbcMysqlJsonParamIT extends TestSuiteBase implements TestResource 
                         + "'{\"table_path\":\"json_test.ml_*\",\"use_regex\":\"true\"}',"
                         + "'{\"table_path\":\"json_test.ratings\"}'"
                         + "]");
-        variables.add("-i read_cols=[\"movie_id\",\"unix_time\"]");
+        // Shell strips unquoted double quotes; escape them as \" or wrap the value in single
+        // quotes.
+        variables.add("-i read_cols=[\\\"movie_id\\\",\\\"unix_time\\\"]");
 
         variables.add(
-                "-i assert_filed_rules=["
+                "-i assert_field_rules=["
                         + "'{"
                         + "\"field_name\":\"movie_id\","
                         + "\"field_type\":\"bigint\","
-                        + "\"field_value\":['{\"rule_type\":\"NOT_NULL\"}']"
+                        + "\"field_value\":[{\"rule_type\":\"NOT_NULL\"}]"
                         + "}',"
                         + "'{"
                         + "\"field_name\":\"unix_time\","
                         + "\"field_type\":\"bigint\","
-                        + "\"field_value\":['{\"rule_type\":\"NOT_NULL\"}']"
+                        + "\"field_value\":[{\"rule_type\":\"NOT_NULL\"}]"
                         + "}'"
                         + "]");
 
@@ -235,7 +243,7 @@ public class JdbcMysqlJsonParamIT extends TestSuiteBase implements TestResource 
                         + "'");
         variables.add("-i mysql_password=" + MYSQL_PASSWORD);
         variables.add(
-                "-i table_filter='{\"plugin_input\":\"mysql_source\",\"plugin_output\":\"table_filter\",\"include_fields\":[movie_id,unix_time]}'");
+                "-i table_filter='{\"plugin_input\":\"mysql_source\",\"plugin_output\":\"table_filter\",\"include_fields\":[\"movie_id\",\"unix_time\"]}'");
 
         Container.ExecResult result =
                 container.executeBaseCommand(variables.toArray(new String[0]));
@@ -245,6 +253,25 @@ public class JdbcMysqlJsonParamIT extends TestSuiteBase implements TestResource 
                 result.getExitCode(),
                 "json param for plugin node from -i variables not supported:\n"
                         + result.getStderr());
+    }
+
+    @TestTemplate
+    public void testJsonDefaultValue(TestContainer container)
+            throws IOException, InterruptedException {
+        List<String> variables = new ArrayList<>();
+        variables.add("-c /tmp/jdbc_mysql_json_params_with_default_value.conf");
+        variables.add("-i mysql_host=" + MYSQL_HOST);
+        variables.add("-i mysql_port=3306");
+        variables.add("-i mysql_db=" + MYSQL_DATABASE);
+        variables.add("-i mysql_password=" + MYSQL_PASSWORD);
+
+        Container.ExecResult result =
+                container.executeBaseCommand(variables.toArray(new String[0]));
+
+        Assertions.assertEquals(
+                0,
+                result.getExitCode(),
+                " json or array from default values assertion failed:\n" + result.getStderr());
     }
 
     private void initMysqlData() throws Exception {
