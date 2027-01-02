@@ -42,7 +42,6 @@ import org.apache.seatunnel.connectors.doris.rest.models.RespContent;
 import org.apache.seatunnel.connectors.doris.schema.SchemaChangeManager;
 import org.apache.seatunnel.connectors.doris.serialize.DorisSerializer;
 import org.apache.seatunnel.connectors.doris.serialize.SeaTunnelRowSerializerFactory;
-import org.apache.seatunnel.connectors.doris.sink.LoadStatus;
 import org.apache.seatunnel.connectors.doris.sink.committer.DorisCommitInfo;
 import org.apache.seatunnel.connectors.doris.util.HttpUtil;
 import org.apache.seatunnel.connectors.doris.util.UnsupportedTypeConverterUtils;
@@ -54,7 +53,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -77,8 +75,6 @@ public class DorisSinkWriter
                 SupportMultiTableSinkWriter<Void>,
                 SupportSchemaEvolutionSinkWriter {
     private static final int INITIAL_DELAY = 200;
-    private static final List<String> DORIS_SUCCESS_STATUS =
-            new ArrayList<>(Arrays.asList(LoadStatus.SUCCESS, LoadStatus.PUBLISH_TIMEOUT));
     private long lastCheckpointId;
     private DorisStreamLoad dorisStreamLoad;
     private DorisStreamLoad controlStreamLoad;
@@ -483,7 +479,6 @@ public class DorisSinkWriter
 
     private RespContent flush() throws IOException {
         checkLoadException();
-        // disable exception checker before stop load.
         checkState(dorisStreamLoad != null);
         RespContent respContent;
         try {
@@ -494,7 +489,7 @@ public class DorisSinkWriter
             }
             throw e;
         }
-        if (respContent != null && !DORIS_SUCCESS_STATUS.contains(respContent.getStatus())) {
+        if (respContent != null && !DorisStreamLoad.isSuccessful(respContent)) {
             String errMsg =
                     String.format(
                             "stream load error: %s, see more in %s",

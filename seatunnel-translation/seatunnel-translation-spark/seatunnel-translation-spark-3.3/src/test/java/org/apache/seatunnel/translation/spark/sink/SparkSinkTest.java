@@ -34,6 +34,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.translation.spark.execution.MultiTableManager;
+import org.apache.seatunnel.translation.spark.serialization.InternalRowConverter;
 import org.apache.seatunnel.translation.spark.sink.write.SeaTunnelSparkDataWriter;
 import org.apache.seatunnel.translation.spark.sink.write.SeaTunnelSparkDataWriterFactory;
 import org.apache.seatunnel.translation.spark.sink.write.SeaTunnelSparkWriterCommitMessage;
@@ -624,6 +625,60 @@ public class SparkSinkTest {
                 RuntimeException.class, () -> failingCommitterFactory.createWriter(0, 0L));
         Assertions.assertEquals(1, committerFailureWriterClosed.get());
         Assertions.assertEquals(1, committerFailureCollectorClosed.get());
+    }
+
+    @Test
+    public void testFailedAttemptDoesNotFlushPendingRows() throws Exception {
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(
+                        "test",
+                        "test",
+                        "test",
+                        "test",
+                        new SeaTunnelRowType(
+                                new String[] {"id"}, new SeaTunnelDataType[] {BasicType.INT_TYPE}));
+        List<SeaTunnelRow> pending = new ArrayList<>();
+        List<SeaTunnelRow> flushed = new ArrayList<>();
+        SinkWriter<SeaTunnelRow, Void, Void> sink =
+                new SeaTunnelSinkWithBufferWriter() {
+                    @Override
+                    public void write(SeaTunnelRow row) {
+                        if (!pending.isEmpty()) {
+                            throw new IllegalStateException("second write failed");
+                        }
+                        pending.add(row);
+                    }
+
+                    @Override
+                    public Optional<Void> prepareCommit() {
+                        flushed.addAll(pending);
+                        return Optional.empty();
+                    }
+
+                    @Override
+                    public void close() {
+                        // Like non-2PC Doris, closing this sink publishes buffered rows.
+                        flushed.addAll(pending);
+                    }
+                };
+        SeaTunnelSparkDataWriter<Void, Void> dataWriter =
+                new SeaTunnelSparkDataWriter<>(
+                        sink,
+                        null,
+                        new MultiTableManager(new CatalogTable[] {table}),
+                        1L,
+                        new DefaultSinkWriterContext(0, 1, event -> {}));
+        InternalRowConverter converter = new InternalRowConverter(table.getSeaTunnelRowType());
+        SeaTunnelRow first = new SeaTunnelRow(new Object[] {1});
+        dataWriter.write(converter.convert(first));
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () -> dataWriter.write(converter.convert(new SeaTunnelRow(new Object[] {2}))));
+        Assertions.assertEquals(Collections.singletonList(first), pending);
+
+        dataWriter.abort();
+        dataWriter.close();
+        Assertions.assertTrue(flushed.isEmpty(), "Failed task wrote pending rows");
     }
 
     @Test

@@ -76,6 +76,7 @@ import static org.awaitility.Awaitility.await;
 @Slf4j
 public class DorisIT extends AbstractDorisIT {
     private static final String UNIQUE_TABLE = "doris_e2e_unique_table";
+    private static final String CAST_ERROR_SINK_TABLE = "doris_e2e_cast_error_sink_table";
     private static final String DUPLICATE_TABLE = "doris_duplicate_table";
     private static final String sourceDB = "e2e_source";
     private static final String sinkDB = "e2e_sink";
@@ -329,6 +330,40 @@ public class DorisIT extends AbstractDorisIT {
         Container.ExecResult execResult1 = container.executeJob("/doris_source_no_schema.conf");
         Assertions.assertEquals(0, execResult1.getExitCode());
         checkSinkData();
+    }
+
+    @TestTemplate
+    public void testDorisCastError(TestContainer container) throws SQLException {
+        initializeJdbcTable();
+        try {
+            try (Statement statement = conn.createStatement()) {
+                statement.execute(createTypeCastErrorSinkTableForTest(sinkDB));
+            }
+            batchInsertUniqueTableData();
+            assertCastErrorTerminates(container, "/doris_source_and_sink_with_cast_error.conf");
+            assertCastErrorTerminates(
+                    container, "/doris_source_and_sink_with_cast_error_2pc_true.conf");
+        } finally {
+            dropTable(sinkDB, CAST_ERROR_SINK_TABLE);
+            try (Statement statement = conn.createStatement()) {
+                statement.execute(String.format("TRUNCATE TABLE %s.%s", sourceDB, UNIQUE_TABLE));
+            }
+        }
+    }
+
+    private void assertCastErrorTerminates(TestContainer container, String config) {
+        // A rejected upload must unblock the writer even when all record buffers are in use.
+        Container.ExecResult result =
+                Assertions.assertTimeoutPreemptively(
+                        Duration.ofMinutes(3), () -> container.executeJob(config), config);
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertNotEquals(0, result.getExitCode(), config);
+        Assertions.assertTrue(
+                output.contains("can not cast from origin type"),
+                () -> "Expected a Doris cast error for " + config + ": " + output);
+        Assertions.assertFalse(
+                output.contains("Attempted read from closed stream"),
+                () -> "Stream Load response read twice for " + config + ": " + output);
     }
 
     /**
@@ -858,6 +893,49 @@ public class DorisIT extends AbstractDorisIT {
                         + "\"replication_allocation\" = \"tag.location.default: 1\""
                         + ");";
         return String.format(createTableSql, db, UNIQUE_TABLE);
+    }
+
+    private String createTypeCastErrorSinkTableForTest(String db) {
+        // The source MAP<VARCHAR, STRING> cannot be loaded into a BITMAP column.
+        String createTableSql =
+                "create table if not exists `%s`.`%s`(\n"
+                        + "F_ID bigint null,\n"
+                        + "F_INT int null,\n"
+                        + "F_BIGINT bigint null,\n"
+                        + "F_TINYINT tinyint null,\n"
+                        + "F_SMALLINT smallint null,\n"
+                        + "F_DECIMAL decimal(18,6) null,\n"
+                        + "F_LARGEINT largeint null,\n"
+                        + "F_BOOLEAN boolean null,\n"
+                        + "F_DOUBLE double null,\n"
+                        + "F_FLOAT float null,\n"
+                        + "F_CHAR char null,\n"
+                        + "F_VARCHAR_11 ARRAY<int>,\n"
+                        + "F_STRING string null,\n"
+                        + "F_DATETIME_P datetime(6),\n"
+                        + "F_DATETIME datetime,\n"
+                        + "F_DATE date,\n"
+                        + "MAP_VARCHAR_BOOLEAN map<varchar(200),boolean>,\n"
+                        + "MAP_CHAR_TINYINT MAP<CHAR, TINYINT>,\n"
+                        + "MAP_STRING_SMALLINT MAP<STRING, SMALLINT>,\n"
+                        + "MAP_INT_INT MAP<INT, INT>,\n"
+                        + "MAP_TINYINT_BIGINT MAP<TINYINT, BIGINT>,\n"
+                        + "MAP_SMALLINT_LARGEINT MAP<SMALLINT, LARGEINT>,\n"
+                        + "MAP_BIGINT_FLOAT MAP<BIGINT, FLOAT>,\n"
+                        + "MAP_LARGEINT_DOUBLE MAP<LARGEINT, DOUBLE>,\n"
+                        + "MAP_STRING_DECIMAL MAP<STRING, DECIMAL(10,2)>,\n"
+                        + "MAP_DECIMAL_DATE MAP<DECIMAL(10,2), DATE>,\n"
+                        + "MAP_DATE_DATETIME MAP<DATE, DATETIME>,\n"
+                        + "MAP_DATETIME_CHAR MAP<DATETIME, CHAR(20)>,\n"
+                        + "MAP_CHAR_VARCHAR MAP<CHAR(20), VARCHAR(255)>,\n"
+                        + "MAP_VARCHAR_STRING bitmap NOT NULL\n"
+                        + ")\n"
+                        + "UNIQUE KEY(`F_ID`)\n"
+                        + "DISTRIBUTED BY HASH(`F_ID`) BUCKETS 1\n"
+                        + "properties(\n"
+                        + "\"replication_allocation\" = \"tag.location.default: 1\""
+                        + ");";
+        return String.format(createTableSql, db, CAST_ERROR_SINK_TABLE);
     }
 
     private String createDuplicateTableForTest(String db) {
