@@ -39,11 +39,14 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Types;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.TimeZone;
 
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
@@ -216,6 +219,52 @@ public class PostgresJdbcRowConverterTest {
         converter.toExternal(
                 tableSchema, null, new SeaTunnelRow(new Object[] {1, expected}), statement);
         verify(statement).setObject(2, expected);
+    }
+
+    @Test
+    public void testTimestampWriteKeepsDstGapValue() throws SQLException {
+        TimeZone defaultZone = TimeZone.getDefault();
+        TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"));
+        try {
+            TableSchema tableSchema =
+                    createTableSchema(
+                            "timestamp_col", LocalTimeType.LOCAL_DATE_TIME_TYPE, "timestamp");
+            PreparedStatement statement = mock(PreparedStatement.class);
+            converter.toExternal(
+                    tableSchema,
+                    null,
+                    new SeaTunnelRow(new Object[] {1, LocalDateTime.parse("2026-03-08T02:30:00")}),
+                    statement);
+            verify(statement).setObject(2, "2026-03-08 02:30:00", Types.OTHER);
+        } finally {
+            TimeZone.setDefault(defaultZone);
+        }
+    }
+
+    @Test
+    public void testTimestampTextFormat() {
+        String[][] cases = {
+            {"2026-01-15T10:20:30.123456", "2026-01-15 10:20:30.123456"},
+            {"2026-06-01T12:34:56.1", "2026-06-01 12:34:56.1"},
+            {"2026-06-01T12:34:56.123456789", "2026-06-01 12:34:56.123457"},
+            {"2026-06-01T12:34:56.0000005", "2026-06-01 12:34:56.000001"},
+            {"2026-06-01T12:34:56.0000004", "2026-06-01 12:34:56"},
+            {"2026-12-31T23:59:59.9999995", "2027-01-01 00:00:00"},
+            {"1582-10-10T12:00:00", "1582-10-10 12:00:00"},
+            {"0999-01-01T00:00:00", "0999-01-01 00:00:00"},
+            {"0001-01-01T00:00:00", "0001-01-01 00:00:00"},
+            {"0000-02-29T00:00:00", "0001-02-29 00:00:00 BC"},
+            {"-0044-03-15T12:00:00", "0045-03-15 12:00:00 BC"},
+            {"+10000-01-01T00:00:00", "10000-01-01 00:00:00"}
+        };
+        for (String[] c : cases) {
+            Assertions.assertEquals(
+                    c[1], PostgresTimestampFormatter.formatMicros(LocalDateTime.parse(c[0])), c[0]);
+        }
+        Assertions.assertEquals(
+                "2026-06-01 12:34:56.123456789",
+                PostgresTimestampFormatter.format(
+                        LocalDateTime.parse("2026-06-01T12:34:56.123456789")));
     }
 
     @Test

@@ -22,6 +22,12 @@ MySQL `DATETIME` 映射为 SeaTunnel `TIMESTAMP`（`LocalDateTime`）。MySQL JD
 
 从受 [#13024](https://github.com/apache/seatunnel/issues/13024) 影响的版本升级时，请移除为补偿 `DATETIME` 写入偏移而手动添加的小时偏移。已经写入的数据不会自动修复；修正或重新加载之前，请先与原始数据进行比较。
 
+## PostgreSQL 时间值
+
+PostgreSQL `timestamp` 映射为 SeaTunnel `TIMESTAMP`（`LocalDateTime`）。PostgreSQL JDBC Sink 无论使用插入方式还是 `use_copy_statement`，都会根据值本身的字段生成 `timestamp` 文本写入，因此 Worker JVM 的时区不会改变写入的值。共用 PostgreSQL 转换器的方言（HighGo、OpenGauss、CockroachDB 和 Amazon Aurora DSQL）同样适用。PostgreSQL `timestamptz` 映射为 `TIMESTAMP_TZ`，仍按时间点处理。
+
+从受 [#14113](https://github.com/apache/seatunnel/issues/14113) 影响的版本升级时请注意：落在 Worker JVM 时区夏令时跳变区间内的值会按跳变长度（通常为一小时）向后偏移，1582-10-05 至 1582-10-14 之间的值会被写成晚 10 天的值。已经写入的数据不会自动修复；修正或重新加载之前，请先与原始数据进行比较。
+
 ## GoldenDB
 
 使用 GoldenDB 驱动以及兼容 MySQL 的 JDBC 方言和 catalog 时，请显式设置 `dialect = "GoldenDB"`，并配置与驱动匹配的驱动类和 URL，例如：
