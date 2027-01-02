@@ -84,6 +84,39 @@ describe('Node monitoring', () => {
       })
   })
 
+  it('keeps an equals sign in the worker key when only the value changes', () => {
+    cy.intercept('GET', '**/system-monitoring-information', [
+      {
+        host: 'fixed',
+        port: '5801',
+        isMaster: 'false',
+        'load.process': '10%',
+        uuid: 'worker-1',
+        localMember: true,
+        tags: { 'zone=region': 'prod' }
+      }
+    ]).as('localWorker')
+    cy.intercept('POST', '**/update-local-member-tags', {
+      status: 'success',
+      message: 'update node tags done.'
+    }).as('updateTags')
+    cy.visit('/#/operations')
+    cy.wait(['@localWorker', '@resources'])
+    cy.contains('td', 'fixed:5801').parent().contains('button', 'Details').click()
+    cy.contains('button', 'Edit Tags').click()
+    cy.get('input[aria-label="Tag key"]').should('have.value', 'zone=region')
+    cy.get('input[aria-label="Tag value"]').should('have.value', 'prod').clear()
+    cy.get('input[aria-label="Tag value"]').type('dev')
+    cy.contains('button', 'Update Tags').click()
+    cy.contains('button', 'Confirm').click()
+    cy.wait('@updateTags')
+      .its('request.body')
+      .should('deep.equal', {
+        uuid: 'worker-1',
+        tags: { 'zone=region': 'dev' }
+      })
+  })
+
   it('clears previous slots on an unavailable snapshot and recovers', () => {
     cy.visit('/#/operations')
     cy.wait(['@monitoring', '@resources'])
