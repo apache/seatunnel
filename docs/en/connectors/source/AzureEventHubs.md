@@ -148,6 +148,61 @@ source {
 }
 ```
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it consumes JSON events from an Azure Event Hub and prints every event to the SeaTunnel log. This is a STREAMING job — stop it with Ctrl+C.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-azure-event-hubs
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/eventhubs-to-console.conf`:
+
+```hocon
+env {
+  parallelism = 2
+  job.mode = "STREAMING"
+  checkpoint.interval = 10000
+}
+
+source {
+  AzureEventHubs {
+    connection_string = "Endpoint=sb://my-namespace.servicebus.windows.net/;SharedAccessKeyName=listen;SharedAccessKey=..."
+    event_hub_name = "events"
+    consumer_group = "$Default"
+    start_mode = earliest
+    format = json
+    schema = {
+      fields {
+        event_id = string
+        event_type = string
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/eventhubs-to-console.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and every row is printed above it.
+
 ## Changelog
 
 <ChangeLog />

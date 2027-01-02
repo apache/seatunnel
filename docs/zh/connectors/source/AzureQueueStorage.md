@@ -159,6 +159,59 @@ source {
 }
 ```
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：从 Azure Queue Storage 队列读取 JSON 消息，并把每条消息打印到 SeaTunnel 日志。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-azure-queue-storage
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/azurequeue-to-console.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  AzureQueueStorage {
+    queue_name = "events"
+    authentication_type = connection_string
+    connection_string = "DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=...;EndpointSuffix=core.windows.net"
+    format = json
+    schema = {
+      fields {
+        event_id = string
+        event_type = string
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/azurequeue-to-console.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印相关数据。
+
 ## 变更日志
 
 <ChangeLog />

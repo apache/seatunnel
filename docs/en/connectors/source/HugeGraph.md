@@ -245,6 +245,61 @@ Notes:
 - `filter` is not supported with `parallelism > 1`; keep `parallelism = 1` to use a server-side filter, or drop the filter to read in parallel.
 - Tune `split_size`: a smaller value yields more, smaller shards (finer load balancing, more requests); a larger value yields fewer, bigger shards. The minimum is `1048576` (1 MiB); smaller values are rejected to avoid splitting the keyspace into an excessive number of shards.
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it reads all vertices of the `person` label from HugeGraph and prints every vertex to the SeaTunnel log.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-hugegraph
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/hugegraph-to-console.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  HugeGraph {
+    host = "localhost"
+    port = 8080
+    graph_name = "hugegraph"
+    label = "person"
+    label_type = "VERTEX"
+    page_size = 1000
+    schema = {
+      fields = {
+        name = "string"
+        age = "int"
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/hugegraph-to-console.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and every row is printed above it.
+
 ## Changelog
 
 <ChangeLog />

@@ -52,4 +52,59 @@ The connector uses `POST /v3/memories/add/` with `Authorization: Token`,
 self-hosted OSS endpoints, event polling, and a generic Mem0-compatible
 protocol are outside Phase 1.
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates five rows with FakeSource and sends each row's `messages` array to the Mem0 Platform V3 add API. The API key is passed at run time with `-i`.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-mem0
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-mem0.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        user_id = string
+        messages = "array<string>"
+      }
+    }
+  }
+}
+
+sink {
+  Mem0 {
+    api_key = "${MEM0_API_KEY}"
+    messages_field = "messages"
+    user_id_field = "user_id"
+    api_base_url = "https://api.mem0.ai"
+  }
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-mem0.conf -m local -i MEM0_API_KEY=m0-xxx
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and every row is printed above it.
+
 <ChangeLog />

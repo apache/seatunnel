@@ -176,6 +176,56 @@ source {
 - 不支持精确一次语义；重跑作业会重新读取数据。
 - 嵌套 MESSAGE 字段以 JSON 字符串输出，不展开为嵌套行。
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：读取一个 Google Ads 客户账户的 `campaign` 资源，并把每个广告系列打印到 SeaTunnel 日志。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-google-ads
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/googleads-to-console.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  GoogleAds {
+    developer_token = "your_developer_token"
+    client_id = "your_client_id"
+    client_secret = "your_client_secret"
+    refresh_token = "your_refresh_token"
+    customer_id = "1234567890"
+    resource = "campaign"
+    fields = ["campaign.id", "campaign.name", "campaign.status", "metrics.clicks", "metrics.impressions"]
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/googleads-to-console.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印相关数据。
+
 ## Changelog
 
 <ChangeLog />

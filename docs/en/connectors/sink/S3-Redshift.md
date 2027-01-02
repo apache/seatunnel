@@ -273,6 +273,68 @@ For orc file format
 
 ```
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates five rows with FakeSource, writes them as CSV to S3, and then runs a Redshift `COPY` to load the file into the target table. The `${path}` placeholder in `execute_sql` is replaced by the connector — keep it as-is.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-s3-redshift
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-redshift.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        name = string
+        age = int
+      }
+    }
+  }
+}
+
+sink {
+  S3-Redshift {
+    jdbc_url = "jdbc:redshift://your-cluster.region.redshift.amazonaws.com:5439/your_database"
+    jdbc_user = "your_user"
+    jdbc_password = "your_password"
+    execute_sql = "COPY target_table FROM 's3://your-bucket${path}' IAM_ROLE 'arn:aws:iam::123456789012:role/redshift-s3-role' REGION 'your region' format as csv;"
+    bucket = "s3a://your-bucket"
+    path = "/seatunnel/output"
+    fs.s3a.endpoint = "https://s3.amazonaws.com"
+    fs.s3a.aws.credentials.provider = "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"
+    access_key = "your-access-key"
+    secret_key = "your-secret-key"
+    file_format_type = "csv"
+  }
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-redshift.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and every row is printed above it.
+
 ## Changelog
 
 <ChangeLog />

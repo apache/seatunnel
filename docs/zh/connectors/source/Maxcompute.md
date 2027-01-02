@@ -229,6 +229,54 @@ source {
 }
 ```
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：读取一张 ODPS 表，并把每一行数据打印到 SeaTunnel 日志。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-maxcompute
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/maxcompute-to-console.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Maxcompute {
+    accessId = "<your access id>"
+    accesskey = "<your access key>"
+    endpoint = "http://service.odps.aliyun.com/api"
+    project = "<your project>"
+    table_name = "<your table name>"
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/maxcompute-to-console.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印相关数据。
+
 ## 变更日志
 
 <ChangeLog />

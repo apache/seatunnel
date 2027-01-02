@@ -50,4 +50,59 @@ sink {
 接口、事件轮询以及通用 Mem0 兼容协议不属于第一阶段范围。
 
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：用 FakeSource 生成 5 行数据，并把每行的 `messages` 数组发送到 Mem0 Platform V3 的 add API。API 密钥在运行时通过 `-i` 传入。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-mem0
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/fake-to-mem0.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        user_id = string
+        messages = "array<string>"
+      }
+    }
+  }
+}
+
+sink {
+  Mem0 {
+    api_key = "${MEM0_API_KEY}"
+    messages_field = "messages"
+    user_id_field = "user_id"
+    api_base_url = "https://api.mem0.ai"
+  }
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-mem0.conf -m local -i MEM0_API_KEY=m0-xxx
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印相关数据。
+
 <ChangeLog />

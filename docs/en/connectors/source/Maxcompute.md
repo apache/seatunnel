@@ -240,6 +240,54 @@ source {
 }
 ```
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it reads one ODPS table and prints every row to the SeaTunnel log.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-maxcompute
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/maxcompute-to-console.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Maxcompute {
+    accessId = "<your access id>"
+    accesskey = "<your access key>"
+    endpoint = "http://service.odps.aliyun.com/api"
+    project = "<your project>"
+    table_name = "<your table name>"
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/maxcompute-to-console.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and every row is printed above it.
+
 ## Changelog
 
 <ChangeLog />
