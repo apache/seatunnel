@@ -76,6 +76,18 @@ import {
   vertexSeriesId
 } from './detail-live-metrics'
 
+/** Reads an additive epoch-millisecond field; older servers send '' or nothing. */
+const epochMillis = (value?: number | '') => (typeof value === 'number' ? value : undefined)
+
+const MAX_ARCHIVE_REFRESHES = 3
+
+/** Parses the legacy zone-less wall clock string, keeping the old fallback behavior. */
+const parseLegacy = (value?: string) => {
+  if (!value) return undefined
+  const parsed = parse(value, 'yyyy-MM-dd HH:mm:ss', new Date()).getTime()
+  return Number.isNaN(parsed) ? undefined : parsed
+}
+
 export default defineComponent({
   setup() {
     const { t } = useI18n()
@@ -93,9 +105,19 @@ export default defineComponent({
     let fetchTimer: NodeJS.Timeout
     let statusLessSeen = false
     let lastRefreshError = ''
-    const fetch = async () => {
+    let disposed = false
+    const fetch = async (archiveRefresh = 0) => {
       try {
         const res = await getJobInfo(jobId)
+        if (disposed) return
+        // An archive refresh must not replace a terminal job with a stale live response.
+        if (
+          archiveRefresh > 0 &&
+          (res.found === false || !res.jobStatus || !isTerminalState(res.jobStatus))
+        ) {
+          scheduleArchiveRefresh(archiveRefresh)
+          return
+        }
         if (res.found === false) {
           missing.value = true
           loadError.value = ''
@@ -124,20 +146,37 @@ export default defineComponent({
         loadError.value = ''
         Object.assign(job, res)
         clearInterval(timer)
-        const d = parse(res.createTime, 'yyyy-MM-dd HH:mm:ss', new Date())
-        duration.value = getRemainTime(Math.abs(Date.now() - d.getTime()))
+        // Prefer the server's epoch milliseconds: createTime is a zone-less wall clock string,
+        // so parsing it in a browser with another time zone yields a wrong duration.
+        const createdAt = epochMillis(res.createTimeMillis) ?? parseLegacy(res.createTime)
+        // A finished job keeps the instant it actually ended. Measuring from the browser clock
+        // instead makes a reopened job report a longer duration every day it stays closed.
+        const finishedAt = epochMillis(res.finishTimeMillis) ?? parseLegacy(res.finishTime)
         if (isTerminalState(job.jobStatus)) {
           clearTimeout(fetchTimer)
           pinStore.clear()
+          duration.value =
+            createdAt !== undefined && finishedAt !== undefined
+              ? getRemainTime(Math.abs(finishedAt - createdAt))
+              : ''
+          if (finishedAt === undefined) scheduleArchiveRefresh(archiveRefresh)
           return
         }
+        if (createdAt !== undefined) {
+          duration.value = getRemainTime(Math.abs(Date.now() - createdAt))
+        }
         fetchTimer = setTimeout(fetch, 5000)
-        if (isRunningState(job.jobStatus)) {
+        if (isRunningState(job.jobStatus) && createdAt !== undefined) {
           timer = setInterval(() => {
-            duration.value = getRemainTime(Math.abs(Date.now() - d.getTime()))
+            duration.value = getRemainTime(Math.abs(Date.now() - createdAt))
           }, 1000)
         }
       } catch (e) {
+        if (disposed) return
+        if (archiveRefresh > 0) {
+          scheduleArchiveRefresh(archiveRefresh)
+          return
+        }
         const error = e instanceof Error ? e.message : String(e)
         clearInterval(timer)
         clearTimeout(fetchTimer)
@@ -155,6 +194,13 @@ export default defineComponent({
       }
     }
 
+    // Keep the last terminal response visible while waiting for its recorded finish time.
+    const scheduleArchiveRefresh = (attempts: number) => {
+      if (attempts < MAX_ARCHIVE_REFRESHES) {
+        fetchTimer = setTimeout(() => void fetch(attempts + 1), 5000)
+      }
+    }
+
     fetch()
 
     const select = ref('Overview')
@@ -165,6 +211,7 @@ export default defineComponent({
 
     // Clear the timer when the component is uninstalled
     onUnmounted(() => {
+      disposed = true
       clearInterval(timer)
       clearTimeout(fetchTimer)
       clearInterval(realtimeTimer)
@@ -649,7 +696,9 @@ export default defineComponent({
           <NDivider class="job-detail-meta-divider" vertical />
           <div class="job-detail-meta-item">
             <span>{t('detail.duration')}:</span>
-            <span class="font-bold">{duration.value}</span>
+            <span class="font-bold" data-testid="job-duration">
+              {duration.value}
+            </span>
           </div>
         </div>
         <div class="tab-wrap relative">

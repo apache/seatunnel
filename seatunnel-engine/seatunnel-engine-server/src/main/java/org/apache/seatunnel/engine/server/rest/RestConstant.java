@@ -48,6 +48,12 @@ public class RestConstant {
 
     public static final String FINISH_TIME = "finishTime";
 
+    public static final String CREATE_TIME_MILLIS = "createTimeMillis";
+
+    public static final String START_TIME_MILLIS = "startTimeMillis";
+
+    public static final String FINISH_TIME_MILLIS = "finishTimeMillis";
+
     public static final String ENV_OPTIONS = "envOptions";
 
     public static final String JOB_DAG = "jobDag";
