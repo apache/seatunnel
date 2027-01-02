@@ -51,7 +51,7 @@ public class EngineStateStoreLogicalMetricExports extends AbstractCollector {
         GaugeMetricFamily runningJobMetricsActivePartitionKeys =
                 new GaugeMetricFamily(
                         "engine_state_store_running_job_metrics_active_partition_keys",
-                        "Active partition-key count stored in engine_runningJobMetrics",
+                        "Number of non-empty top-level PipelineLocation keys stored in engine_runningJobMetrics",
                         commonLabelNames);
         GaugeMetricFamily checkpointMonitorJobs =
                 new GaugeMetricFamily(

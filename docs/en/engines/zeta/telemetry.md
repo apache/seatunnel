@@ -150,7 +150,7 @@ master only. The metric names remain backend-neutral, while the current implemen
 | MetricName                                               | Type    | Labels                                      | DESCRIPTION                                                           |
 |----------------------------------------------------------|---------|---------------------------------------------|-----------------------------------------------------------------------|
 | engine_state_store_running_job_metrics_task_contexts     | Gauge   | **backend**, state store backend.           | Total task metric contexts currently stored in `engine_runningJobMetrics`. |
-| engine_state_store_running_job_metrics_active_partition_keys | Gauge | **backend**, state store backend.           | Active top-level partition buckets currently stored in `engine_runningJobMetrics`. |
+| engine_state_store_running_job_metrics_active_partition_keys | Gauge | **backend**, state store backend.           | Number of non-empty top-level `PipelineLocation` keys in `engine_runningJobMetrics`. |
 | engine_state_store_checkpoint_monitor_jobs               | Gauge   | **backend**, state store backend.           | Job count currently tracked in `engine_checkpoint_monitor`.          |
 | engine_state_store_checkpoint_monitor_in_progress_checkpoints | Gauge | **backend**, state store backend.       | In-progress checkpoint count currently tracked in `engine_checkpoint_monitor`. |
 | engine_state_store_checkpoint_monitor_retained_history_entries | Gauge | **backend**, state store backend.     | Retained checkpoint history entries currently tracked in `engine_checkpoint_monitor`. |
@@ -223,13 +223,14 @@ These metrics are exported by the active master only; scraping a worker node's e
 
 ### Report Metrics Operation
 
-Metrics snapshot writes and deletions attempt at most 10 conditional updates per bucket. If contention
-persists, the operation fails with `Failed to update metrics partition ... after 10 concurrent
-modifications`. A failed worker report is logged and counted in
+Metrics snapshot writes and deletions run one server-side entry processor per pipeline on the
+`engine_runningJobMetrics` map, which is keyed by pipeline location; there is no per-bucket conflict
+retry loop, so the `Failed to update metrics partition ... after 10 concurrent modifications` error
+no longer exists. A failed worker report is logged and counted in
 `report_metrics_operation_total{result="failure"}`; subsequent scheduled reports can retry while
 the task context is retained. Pending pipeline cleanup retains its record when metrics deletion
-fails. This limit bounds conflict retries, not network latency: individual Hazelcast invocations
-still use their configured timeouts. The metrics format and checkpoint/savepoint state are unchanged.
+fails. Individual Hazelcast invocations use their configured timeouts. The metrics format and
+checkpoint/savepoint state are unchanged.
 
 | MetricName                                        | Type    | Labels                                                                                              | DESCRIPTION                                                                                                      |
 |---------------------------------------------------|---------|-----------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------|

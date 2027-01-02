@@ -32,7 +32,6 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
 import org.apache.seatunnel.engine.server.checkpoint.CompletedCheckpoint;
-import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobHistoryService.JobState;
@@ -53,6 +52,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
@@ -80,12 +80,12 @@ class EngineStateStoreLogicalMetricExportsTest {
         await().atMost(10, TimeUnit.SECONDS)
                 .untilAsserted(() -> Assertions.assertTrue(server.isCoordinatorActive()));
 
-        seedRunningJobMetrics();
+        seedRunningJobMetrics(server);
         seedCheckpointMonitor(server);
         seedFinishedJobStores();
         seedConnectorJarRefCounters();
 
-        // Logical counters are updated asynchronously by Hazelcast entry listeners.
+        // Wait for the state stores that update counts asynchronously.
         await().atMost(10, TimeUnit.SECONDS)
                 .untilAsserted(
                         () -> {
@@ -203,16 +203,12 @@ class EngineStateStoreLogicalMetricExportsTest {
                         });
     }
 
-    private void seedRunningJobMetrics() {
-        IMap<Long, HashMap<TaskLocation, SeaTunnelMetricsContext>> metricsMap =
-                instance.getMap(EngineStateStoreNames.RUNNING_JOB_METRICS);
-        HashMap<TaskLocation, SeaTunnelMetricsContext> partitionZero = new HashMap<>();
-        partitionZero.put(new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 0, 0), metricCtx());
-        partitionZero.put(new TaskLocation(new TaskGroupLocation(1L, 1, 2L), 0, 0), metricCtx());
-        HashMap<TaskLocation, SeaTunnelMetricsContext> partitionOne = new HashMap<>();
-        partitionOne.put(new TaskLocation(new TaskGroupLocation(2L, 1, 1L), 0, 0), metricCtx());
-        metricsMap.put(0L, partitionZero);
-        metricsMap.put(1L, partitionOne);
+    private void seedRunningJobMetrics(SeaTunnelServer server) {
+        Map<TaskLocation, SeaTunnelMetricsContext> metrics = new HashMap<>();
+        metrics.put(new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 0, 0), metricCtx());
+        metrics.put(new TaskLocation(new TaskGroupLocation(1L, 1, 2L), 0, 0), metricCtx());
+        metrics.put(new TaskLocation(new TaskGroupLocation(2L, 1, 1L), 0, 0), metricCtx());
+        server.updateMetrics(metrics);
     }
 
     private void seedCheckpointMonitor(SeaTunnelServer server) {
