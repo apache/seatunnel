@@ -52,6 +52,7 @@ import org.junit.jupiter.api.TestTemplate;
 import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.shaded.com.github.dockerjava.core.command.ExecStartResultCallback;
 import org.testcontainers.utility.MountableFile;
 
@@ -135,6 +136,10 @@ public class LocalFileIT extends TestSuiteBase {
                         "/text/e2e.txt",
                         "/seatunnel/read/text/name=tyrantlucifer/hobby=coding/e2e.txt",
                         container);
+
+                container.copyFileToContainer(
+                        Transferable.of("k\u00031\u00032\u00033\u0002other\u00034\u00035\n"),
+                        "/seatunnel/read/map_array/data.txt");
 
                 Path txtZip =
                         convertToZipFile(
@@ -412,6 +417,18 @@ public class LocalFileIT extends TestSuiteBase {
         helper.execute("/csv/csv_with_header_to_assert.conf");
         helper.execute("/csv/default_values_to_assert.conf");
         helper.execute("/csv/breakline_csv_to_assert.conf");
+    }
+
+    @TestTemplate
+    public void testLocalFileMapArray(TestContainer container)
+            throws IOException, InterruptedException {
+        for (String format : Arrays.asList("text", "csv")) {
+            Container.ExecResult result =
+                    container.executeJob(
+                            "/text/local_file_map_array_to_assert.conf",
+                            Arrays.asList("format=" + format));
+            Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
+        }
     }
 
     @TestTemplate

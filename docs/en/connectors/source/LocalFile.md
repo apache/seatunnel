@@ -171,6 +171,8 @@ If you assign file type to `json`, `excel`, or `xml`, you must specify the schem
 
 For `text` and `csv`, the schema is optional. Without a schema, the connector reads each input line into a single `content` field of type string; `read_columns` is not supported in this mode. Configure a schema when you need typed fields or column mapping.
 
+For a top-level `map<string, array<int>>` field in `text` or `csv`, the default separator between map entries is `0x02`. Within each entry, the first `0x03` separates the key from the array and subsequent `0x03` bytes separate its elements. For example, the bytes `6B 03 31 03 32 03 33` decode to `{"k": [1, 2, 3]}`.
+
 If you assign data schema, you should also assign the option `field_delimiter` too except CSV file type
 
 you should assign schema and delimiter as the following:

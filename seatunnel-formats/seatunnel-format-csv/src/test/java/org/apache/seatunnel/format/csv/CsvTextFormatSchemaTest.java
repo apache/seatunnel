@@ -56,6 +56,7 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
@@ -251,6 +252,29 @@ public class CsvTextFormatSchemaTest {
         row = new SeaTunnelRow(new Object[] {timestamp});
         assertEquals(
                 "2022-09-24 22:45:00.000123", new String(csvSerializationSchema.serialize(row)));
+    }
+
+    @Test
+    void testMapWithArrayValuesRoundTrip() throws IOException {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"v"},
+                        new SeaTunnelDataType<?>[] {
+                            new MapType<>(BasicType.STRING_TYPE, ArrayType.INT_ARRAY_TYPE)
+                        });
+        Map<String, Integer[]> values = new LinkedHashMap<>();
+        values.put("k", new Integer[] {1, 2, 3});
+        values.put("other", new Integer[] {4, 5});
+        CsvSerializationSchema serializer =
+                CsvSerializationSchema.builder().seaTunnelRowType(rowType).delimiter(",").build();
+        CsvDeserializationSchema deserializer =
+                CsvDeserializationSchema.builder().seaTunnelRowType(rowType).delimiter(",").build();
+
+        byte[] data = serializer.serialize(new SeaTunnelRow(new Object[] {values}));
+        Map<?, ?> actual = (Map<?, ?>) deserializer.deserialize(data).getField(0);
+        assertEquals(values.keySet(), actual.keySet());
+        Assertions.assertArrayEquals(values.get("k"), (Integer[]) actual.get("k"));
+        Assertions.assertArrayEquals(values.get("other"), (Integer[]) actual.get("other"));
     }
 
     @Test
