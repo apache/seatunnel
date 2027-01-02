@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.ipc.channel;
 
+import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline.CallbackAdmission;
+
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -27,29 +29,31 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class IpcChannelHandlerContext {
     private final IpcChannelHandler handler;
     private final IpcChannelPipeline pipeline;
-    private final boolean endpoint;
+    private final CallbackAdmission admission;
     private final IpcChannelHandlerContext previous;
     private IpcChannelHandlerContext next;
     private final AtomicBoolean notified = new AtomicBoolean();
 
     /** Head sentinel. Only real handlers participate in event delivery. */
-    IpcChannelHandlerContext(IpcChannelPipeline pipeline) {
+    IpcChannelHandlerContext(IpcChannelPipeline pipeline, CallbackAdmission admission) {
         this.handler = null;
-        this.endpoint = false;
+        this.admission = admission;
         this.pipeline = pipeline;
         this.previous = null;
     }
 
     private IpcChannelHandlerContext(
-            IpcChannelHandler handler, IpcChannelHandlerContext previous, boolean endpoint) {
-        this.endpoint = endpoint;
+            IpcChannelHandler handler,
+            IpcChannelHandlerContext previous,
+            CallbackAdmission admission) {
+        this.admission = admission;
         this.handler = handler;
         this.pipeline = previous.pipeline;
         this.previous = previous;
     }
 
-    IpcChannelHandlerContext append(IpcChannelHandler handler, boolean endpoint) {
-        next = new IpcChannelHandlerContext(handler, this, endpoint);
+    IpcChannelHandlerContext append(IpcChannelHandler handler, CallbackAdmission admission) {
+        next = new IpcChannelHandlerContext(handler, this, admission);
         return next;
     }
 
@@ -108,21 +112,11 @@ public final class IpcChannelHandlerContext {
         throw new IOException("No IPC transport for outbound message");
     }
 
-    private boolean tryEnter() {
-        return endpoint ? pipeline.tryEnter() : !isInactive();
-    }
-
-    private void leave() {
-        if (endpoint) {
-            pipeline.leave();
-        }
-    }
-
     // Return false only when dispatch should search for another handler. Type selection can
     // itself close the channel. The volatile read after selection decides whether dispatch or
     // stop won. If dispatch wins, the in-flight count protects the handler through its return.
     private <IN> boolean read(IpcInboundHandler<IN> receiver, Object message) throws Exception {
-        if (!tryEnter()) {
+        if (!admission.tryEnter()) {
             return true;
         }
         try {
@@ -136,12 +130,12 @@ public final class IpcChannelHandlerContext {
             receiver.channelRead(this, type.cast(message));
             return true;
         } finally {
-            leave();
+            admission.leave();
         }
     }
 
     private <OUT> boolean write(IpcOutboundHandler<OUT> sender, Object message) throws Exception {
-        if (!tryEnter()) {
+        if (!admission.tryEnter()) {
             throw new IOException("IPC channel is not active");
         }
         try {
@@ -155,17 +149,17 @@ public final class IpcChannelHandlerContext {
             sender.write(this, type.cast(message));
             return true;
         } finally {
-            leave();
+            admission.leave();
         }
     }
 
     /** Forwards activation to the next handler before the transport starts reading. */
     public void fireChannelActive() {
-        if (next != null && next.tryEnter()) {
+        if (next != null && next.admission.tryEnter()) {
             try {
                 next.handler.channelActive(next);
             } finally {
-                next.leave();
+                next.admission.leave();
             }
         }
     }

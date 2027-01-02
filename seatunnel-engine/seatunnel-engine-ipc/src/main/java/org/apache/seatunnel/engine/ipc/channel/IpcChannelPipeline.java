@@ -28,26 +28,29 @@ import java.util.function.Consumer;
  * adjacent handler. The chain is immutable once published to the reader and dispatch threads.
  */
 public final class IpcChannelPipeline {
+    private enum RegistrationPhase {
+        TRANSPORT,
+        ENDPOINT,
+        FROZEN
+    }
+
     private final Consumer<Throwable> closeChannel;
+    private final CallbackLifecycle lifecycle = new CallbackLifecycle();
+    // A blocked decoder may need its stream closed to return. Only endpoint callbacks pin
+    // resources.
+    private final CallbackAdmission transportAdmission = lifecycle::isActive;
     private final IpcChannelHandlerContext head;
     private IpcChannelHandlerContext tail;
-    private boolean initialized;
-    private boolean installingEndpoint;
-    // The same monitor orders admission against stop. No handler, owner or stream operation
-    // runs while holding it. The volatile flag also lets a handler observe a concurrent stop.
-    private final Object lifecycle = new Object();
-    private int inFlight;
-    private Runnable deferredClose;
-    private volatile boolean inactive;
+    private RegistrationPhase phase = RegistrationPhase.TRANSPORT;
 
     private IpcChannelPipeline(Consumer<Throwable> close) {
         closeChannel = close;
-        head = new IpcChannelHandlerContext(this);
+        head = new IpcChannelHandlerContext(this, transportAdmission);
         tail = head;
     }
 
     boolean isInactive() {
-        return inactive;
+        return !lifecycle.isActive();
     }
 
     void close(Throwable cause) {
@@ -84,10 +87,10 @@ public final class IpcChannelPipeline {
                 new IpcChannelPipeline(Objects.requireNonNull(close, "close"));
         try {
             transport.initChannel(pipeline);
-            pipeline.installingEndpoint = true;
+            pipeline.phase = RegistrationPhase.ENDPOINT;
             endpoint.initChannel(pipeline);
         } finally {
-            pipeline.initialized = true;
+            pipeline.phase = RegistrationPhase.FROZEN;
         }
         return pipeline;
     }
@@ -100,8 +103,8 @@ public final class IpcChannelPipeline {
      * @throws IllegalStateException if the pipeline has already been published
      */
     public IpcChannelPipeline addLast(IpcChannelHandler handler) {
-        checkInitializing();
-        tail = tail.append(Objects.requireNonNull(handler), installingEndpoint);
+        CallbackAdmission admission = currentAdmission();
+        tail = tail.append(Objects.requireNonNull(handler), admission);
         return this;
     }
 
@@ -115,9 +118,17 @@ public final class IpcChannelPipeline {
         return addLast((IpcChannelHandler) handler);
     }
 
-    private void checkInitializing() {
-        if (initialized) {
-            throw new IllegalStateException("IPC pipeline is already initialized");
+    /** Bind the policy once when linking a handler. Dispatch never inspects registration state. */
+    private CallbackAdmission currentAdmission() {
+        switch (phase) {
+            case TRANSPORT:
+                return transportAdmission;
+            case ENDPOINT:
+                return lifecycle;
+            case FROZEN:
+                throw new IllegalStateException("IPC pipeline is already initialized");
+            default:
+                throw new AssertionError(phase);
         }
     }
 
@@ -150,35 +161,9 @@ public final class IpcChannelPipeline {
         head.fireChannelActive();
     }
 
-    /** Pin the endpoint resources before invoking user code, including type selection. */
-    boolean tryEnter() {
-        synchronized (lifecycle) {
-            if (inactive) {
-                return false;
-            }
-            inFlight++;
-            return true;
-        }
-    }
-
-    /** The last callback claims any pending teardown, including when it called close itself. */
-    void leave() {
-        Runnable finish;
-        synchronized (lifecycle) {
-            if (--inFlight != 0 || deferredClose == null) {
-                return;
-            }
-            finish = deferredClose;
-            deferredClose = null;
-        }
-        finish.run();
-    }
-
     /** Reject buffered input and replies from in-flight handlers before notifying the owner. */
     public void stopAdmission() {
-        synchronized (lifecycle) {
-            inactive = true;
-        }
+        lifecycle.stopAdmission();
     }
 
     /** Propagate the first close cause once all admitted callbacks have returned. */
@@ -194,23 +179,76 @@ public final class IpcChannelPipeline {
      * @param closeStreams physical cleanup to run even if a handler fails
      */
     public void fireChannelInactive(Throwable cause, Runnable closeStreams) {
-        Runnable finish =
+        lifecycle.closeWhenIdle(
                 () -> {
                     try {
                         head.fireChannelInactive(cause);
                     } finally {
                         closeStreams.run();
                     }
-                };
-        synchronized (lifecycle) {
-            inactive = true;
-            if (inFlight != 0) {
-                if (deferredClose == null) {
-                    deferredClose = finish;
-                }
-                return;
-            }
+                });
+    }
+
+    /** Every successful entry has one matching leave, including type mismatches and failures. */
+    @FunctionalInterface
+    interface CallbackAdmission {
+        boolean tryEnter();
+
+        default void leave() {}
+    }
+
+    /**
+     * One monitor orders endpoint admission, stop and the last callback's return. The transport
+     * only observes the stop flag. No user code or stream operation runs under this monitor.
+     */
+    private static final class CallbackLifecycle implements CallbackAdmission {
+        private volatile boolean inactive;
+        private int inFlight;
+        private Runnable deferredClose;
+
+        boolean isActive() {
+            return !inactive;
         }
-        finish.run();
+
+        @Override
+        public synchronized boolean tryEnter() {
+            if (inactive) {
+                return false;
+            }
+            inFlight++;
+            return true;
+        }
+
+        synchronized void stopAdmission() {
+            inactive = true;
+        }
+
+        @Override
+        public void leave() {
+            Runnable finish;
+            synchronized (this) {
+                if (--inFlight != 0 || deferredClose == null) {
+                    return;
+                }
+                finish = deferredClose;
+                deferredClose = null;
+            }
+            finish.run();
+        }
+
+        // The owner can unblock the very last callback during notification. In that case this
+        // thread runs the teardown. Otherwise the last callback claims it, even on self-close.
+        void closeWhenIdle(Runnable finish) {
+            synchronized (this) {
+                inactive = true;
+                if (inFlight != 0) {
+                    if (deferredClose == null) {
+                        deferredClose = finish;
+                    }
+                    return;
+                }
+            }
+            finish.run();
+        }
     }
 }

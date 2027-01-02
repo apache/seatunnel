@@ -911,6 +911,122 @@ class IpcChannelTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void registrationFreezesEvenIfInitializationFails(boolean fail) {
+        AtomicReference<IpcChannelPipeline> captured = new AtomicReference<>();
+        IpcChannelHandler handler = new IpcChannelHandler() {};
+        IpcChannelInitializer endpoint =
+                pipeline -> {
+                    captured.set(pipeline.addLast(handler));
+                    if (fail) {
+                        throw new IllegalArgumentException("failed to install endpoint");
+                    }
+                };
+        if (fail) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> IpcChannelPipeline.initialize(cause -> {}, endpoint));
+        } else {
+            IpcChannelPipeline.initialize(cause -> {}, endpoint);
+        }
+        assertThrows(IllegalStateException.class, () -> captured.get().addLast(handler));
+    }
+
+    @Test
+    void closeInOutboundTypeSelectionSkipsWriteAndDefersTeardown() {
+        List<String> events = new ArrayList<>();
+        AtomicReference<IpcChannelPipeline> installed = new AtomicReference<>();
+        IOException stop = new IOException("closed during selection");
+        IpcOutboundHandler<Integer> sender =
+                new IpcOutboundHandler<Integer>() {
+                    @Override
+                    public Class<Integer> outboundType() {
+                        events.add("select");
+                        installed.get().fireChannelInactive(stop);
+                        events.add("return");
+                        return Integer.class;
+                    }
+
+                    @Override
+                    public void write(IpcChannelHandlerContext ctx, Integer value) {
+                        events.add("write");
+                    }
+
+                    @Override
+                    public void channelInactive(IpcChannelHandlerContext ctx, Throwable cause) {
+                        assertSame(stop, cause);
+                        events.add("inactive");
+                    }
+                };
+        // The one-initializer overload treats all handlers as endpoints.
+        IpcChannelPipeline pipeline =
+                IpcChannelPipeline.initialize(cause -> {}, p -> p.addLast(sender));
+        installed.set(pipeline);
+        assertThrows(IOException.class, () -> pipeline.write(1));
+        assertEquals(List.of("select", "return", "inactive"), events);
+    }
+
+    @Test
+    void lastCallbackReturningDuringOwnerNotificationCannotTearDownEarly() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CompletableFuture<Void> resume = new CompletableFuture<>();
+        CompletableFuture<Void> returned = new CompletableFuture<>();
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
+        IpcOutboundHandler<Integer> sender =
+                new IpcOutboundHandler<Integer>() {
+                    @Override
+                    public Class<Integer> outboundType() {
+                        return Integer.class;
+                    }
+
+                    @Override
+                    public void write(IpcChannelHandlerContext ctx, Integer value) {
+                        entered.countDown();
+                        resume.join();
+                        events.add("return");
+                    }
+
+                    @Override
+                    public void channelInactive(IpcChannelHandlerContext ctx, Throwable cause) {
+                        events.add("inactive");
+                    }
+                };
+        ExecutorService caller = Executors.newSingleThreadExecutor();
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                IpcChannel channel =
+                        new IpcChannel(
+                                input,
+                                OutputStream.nullOutputStream(),
+                                SETTINGS,
+                                cause -> {
+                                    events.add("owner");
+                                    resume.complete(null);
+                                    returned.orTimeout(5, TimeUnit.SECONDS).join();
+                                    events.add("notified");
+                                })) {
+            channel.start(pipeline -> pipeline.addLast(sender));
+            Future<?> write =
+                    caller.submit(
+                            () -> {
+                                try {
+                                    channel.write(1);
+                                    return null;
+                                } finally {
+                                    returned.complete(null);
+                                }
+                            });
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            channel.close();
+            write.get(5, TimeUnit.SECONDS);
+            assertEquals(List.of("owner", "return", "notified", "inactive"), events);
+        } finally {
+            resume.complete(null);
+            caller.shutdownNow();
+        }
+    }
+
     private enum ClosePoint {
         TYPE_SELECTION,
         IN_READ,
