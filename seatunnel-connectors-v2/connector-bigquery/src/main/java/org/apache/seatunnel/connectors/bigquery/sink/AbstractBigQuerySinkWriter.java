@@ -36,12 +36,14 @@ import org.apache.seatunnel.connectors.bigquery.sink.committer.BigQueryCommitInf
 import org.apache.seatunnel.connectors.bigquery.sink.writer.BigQueryWriter;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 import com.google.api.core.ApiFuture;
 import com.google.cloud.bigquery.storage.v1.AppendRowsResponse;
 import com.google.cloud.bigquery.storage.v1.BigQueryWriteClient;
 import com.google.cloud.bigquery.storage.v1.Exceptions;
 import com.google.cloud.bigquery.storage.v1.Exceptions.SchemaMismatchedException;
+import io.grpc.Status;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.concurrent.TimeUnit;
@@ -60,6 +62,12 @@ public abstract class AbstractBigQuerySinkWriter
             TimeUnit.MINUTES.toMillis(5);
     private static final long SCHEMA_PROPAGATION_INITIAL_RETRY_DELAY_MILLIS = 1_000L;
     private static final long SCHEMA_PROPAGATION_MAX_RETRY_DELAY_MILLIS = 10_000L;
+    // What a row costs in an AppendRows request beyond SeaTunnelRow#getBytesSize, at most: a tag
+    // and a ten-byte varint for each field, and the two CDC pseudo columns of a streaming row.
+    private static final int FIELD_OVERHEAD_BYTES = 12;
+    private static final int CHANGE_COLUMNS_OVERHEAD_BYTES = 80;
+    // How the Storage Write API client words its refusal of a request over its size limit.
+    private static final String REQUEST_TOO_LARGE_DESCRIPTION = "MessageSize is too large";
 
     protected final ReadonlyConfig config;
     protected BigQuerySerializer serializer;
@@ -73,7 +81,10 @@ public abstract class AbstractBigQuerySinkWriter
     private boolean ownsClient;
 
     protected final int batchSize;
+    private final long batchMaxBytes;
     protected JSONArray buffer = new JSONArray();
+    // Estimated size of the rows in the buffer, see estimateRowBytes().
+    protected long bufferedBytes;
     private BigQuerySchemaChangeManager schemaChangeManager;
     private boolean storageSchemaPropagationPending;
 
@@ -97,6 +108,7 @@ public abstract class AbstractBigQuerySinkWriter
             BigQueryWriteClient client) {
         this.config = readOnlyConfig;
         this.batchSize = readOnlyConfig.get(BigQuerySinkOptions.BATCH_SIZE);
+        this.batchMaxBytes = readOnlyConfig.get(BigQuerySinkOptions.BATCH_MAX_BYTES);
         this.streamWriter = streamWriter;
         this.serializer = serializer;
         this.tableSchema = tableSchema;
@@ -136,12 +148,46 @@ public abstract class AbstractBigQuerySinkWriter
     /** Opens the stream this writer appends to, using {@link #client}. */
     protected abstract BigQueryWriter openStreamWriter();
 
+    /**
+     * Adds a row to the buffer and sends the buffer once it holds {@code batch_size} rows or {@code
+     * batch_max_bytes} estimated bytes. A row that would take the buffer over the byte limit is
+     * added after the rows before it are sent, so only a single row larger than the limit is sent
+     * above it.
+     *
+     * @param element row to buffer
+     * @param includeChangeType whether the BigQuery CDC pseudo columns are written with the row
+     */
+    protected void bufferRow(SeaTunnelRow element, boolean includeChangeType) {
+        JSONObject row = serializer.convert(element, includeChangeType);
+        long rowBytes = estimateRowBytes(element, includeChangeType);
+        if (buffer.length() > 0 && bufferedBytes + rowBytes > batchMaxBytes) {
+            flush();
+        }
+        buffer.put(row);
+        bufferedBytes += rowBytes;
+        if (buffer.length() >= batchSize || bufferedBytes >= batchMaxBytes) {
+            flush();
+        }
+    }
+
+    /**
+     * Estimates what a row adds to an AppendRows request. The real size is known only after the
+     * client has encoded the request. The estimate counts a string by its characters, so text
+     * outside ASCII can take up to three times as many bytes as estimated.
+     */
+    private static long estimateRowBytes(SeaTunnelRow element, boolean includeChangeType) {
+        long bytes = element.getBytesSize() + (long) element.getArity() * FIELD_OVERHEAD_BYTES;
+        return includeChangeType ? bytes + CHANGE_COLUMNS_OVERHEAD_BYTES : bytes;
+    }
+
     protected void flush() {
         if (buffer.length() == 0) return;
         ensureStreamWriter();
 
         JSONArray dataToSend = buffer;
+        long bytesToSend = bufferedBytes;
         buffer = new JSONArray();
+        bufferedBytes = 0;
 
         try {
             appendRows(dataToSend);
@@ -150,11 +196,53 @@ public abstract class AbstractBigQuerySinkWriter
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             buffer = dataToSend;
+            bufferedBytes = bytesToSend;
             throw new BigQueryConnectorException(BigQueryConnectorErrorCode.APPEND_ROWS_FAILED, e);
         } catch (Exception e) {
             buffer = dataToSend;
-            throw new BigQueryConnectorException(BigQueryConnectorErrorCode.APPEND_ROWS_FAILED, e);
+            bufferedBytes = bytesToSend;
+            throw appendFailure(e, dataToSend.length());
         }
+    }
+
+    /**
+     * Wraps the failure of an append. When the client refused the request for its size, the message
+     * names the options that bound a batch, because sending the same rows again cannot succeed.
+     *
+     * @param cause failure of the append
+     * @param rowCount number of rows in the request
+     * @return the exception to throw
+     */
+    protected BigQueryConnectorException appendFailure(Exception cause, int rowCount) {
+        if (!isRequestTooLarge(cause)) {
+            return new BigQueryConnectorException(
+                    BigQueryConnectorErrorCode.APPEND_ROWS_FAILED, cause);
+        }
+        String message =
+                rowCount == 1
+                        ? String.format(
+                                "A single row is larger than the BigQuery AppendRows request "
+                                        + "size limit and cannot be written to %s.",
+                                streamWriter.getStreamName())
+                        : String.format(
+                                "A batch of %d rows for %s is larger than the BigQuery "
+                                        + "AppendRows request size limit. Lower %s (now %d) or "
+                                        + "%s (now %d).",
+                                rowCount,
+                                streamWriter.getStreamName(),
+                                BigQuerySinkOptions.BATCH_MAX_BYTES.key(),
+                                batchMaxBytes,
+                                BigQuerySinkOptions.BATCH_SIZE.key(),
+                                batchSize);
+        return new BigQueryConnectorException(
+                BigQueryConnectorErrorCode.APPEND_ROWS_FAILED, message, cause);
+    }
+
+    private static boolean isRequestTooLarge(Throwable throwable) {
+        Status status = Status.fromThrowable(throwable);
+        return status.getCode() == Status.Code.INVALID_ARGUMENT
+                && status.getDescription() != null
+                && status.getDescription().contains(REQUEST_TOO_LARGE_DESCRIPTION);
     }
 
     /**

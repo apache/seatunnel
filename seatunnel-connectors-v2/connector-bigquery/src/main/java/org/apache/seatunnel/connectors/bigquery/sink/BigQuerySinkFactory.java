@@ -74,6 +74,9 @@ public class BigQuerySinkFactory implements TableSinkFactory {
                         BigQuerySinkOptions.BATCH_SIZE,
                         Conditions.greaterThan(BigQuerySinkOptions.BATCH_SIZE, 0))
                 .optional(
+                        BigQuerySinkOptions.BATCH_MAX_BYTES,
+                        Conditions.greaterThan(BigQuerySinkOptions.BATCH_MAX_BYTES, 0L))
+                .optional(
                         BigQuerySinkOptions.SERVICE_ACCOUNT_KEY_PATH,
                         BigQuerySinkOptions.SERVICE_ACCOUNT_KEY_JSON,
                         BigQuerySinkOptions.SEQUENCE_NUMBER_COLUMN,

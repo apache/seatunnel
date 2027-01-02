@@ -53,11 +53,7 @@ public class BigQuerySinkStreamWriter extends AbstractBigQuerySinkWriter {
 
     @Override
     public void write(SeaTunnelRow element) {
-        buffer.put(serializer.convert(element, true));
-
-        if (buffer.length() >= batchSize) {
-            flush();
-        }
+        bufferRow(element, true);
     }
 
     @Override

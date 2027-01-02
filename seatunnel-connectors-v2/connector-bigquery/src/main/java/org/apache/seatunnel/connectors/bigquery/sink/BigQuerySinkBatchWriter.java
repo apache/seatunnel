@@ -90,7 +90,9 @@ public class BigQuerySinkBatchWriter extends AbstractBigQuerySinkWriter {
         ensureStreamWriter();
 
         JSONArray dataToSend = buffer;
+        long bytesToSend = bufferedBytes;
         buffer = new JSONArray();
+        bufferedBytes = 0;
 
         try {
             AppendRowsResponse response = appendRows(dataToSend);
@@ -110,6 +112,7 @@ public class BigQuerySinkBatchWriter extends AbstractBigQuerySinkWriter {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             buffer = dataToSend;
+            bufferedBytes = bytesToSend;
             throw new BigQueryConnectorException(BigQueryConnectorErrorCode.APPEND_ROWS_FAILED, e);
         } catch (Exception e) {
             if (isAlreadyExists(e)) {
@@ -117,7 +120,8 @@ public class BigQuerySinkBatchWriter extends AbstractBigQuerySinkWriter {
                 return;
             }
             buffer = dataToSend;
-            throw new BigQueryConnectorException(BigQueryConnectorErrorCode.APPEND_ROWS_FAILED, e);
+            bufferedBytes = bytesToSend;
+            throw appendFailure(e, dataToSend.length());
         }
     }
 
@@ -151,11 +155,7 @@ public class BigQuerySinkBatchWriter extends AbstractBigQuerySinkWriter {
 
     @Override
     public void write(SeaTunnelRow element) {
-        buffer.put(serializer.convert(element, false));
-
-        if (buffer.length() >= batchSize) {
-            flush();
-        }
+        bufferRow(element, false);
     }
 
     @Override

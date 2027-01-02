@@ -43,6 +43,7 @@ Sink connector for Google Cloud BigQuery using the Storage Write API for high-pe
 | schema_evolution_enabled    | boolean | No       | false   | Whether to apply `ADD COLUMN` schema change events to the target BigQuery table                             |
 | schema_evolution_relax_not_null | boolean | No    | false   | Whether to add non-null source columns as `NULLABLE` BigQuery fields during schema evolution                |
 | batch_size                  | int     | No       | 1000    | Number of rows to batch before sending to BigQuery                                                          |
+| batch_max_bytes             | long    | No       | 5242880 | Estimated size in bytes of the rows to batch before sending to BigQuery. A batch is sent when it reaches `batch_size` rows or this size, whichever comes first. See below. |
 | emulator_host               | string  | No       | -       | BigQuery emulator REST host, such as `localhost:9050`. This option is intended for tests only.               |
 | emulator_grpc_host          | string  | No       | -       | BigQuery emulator Storage Write API host, such as `localhost:9060`. Falls back to `emulator_host`. Tests only. |
 | universe_domain             | string  | No       | -       | The Google Cloud Universe Domain, such as `s3nsapis.fr` for S3NS sovereign cloud.                           |
@@ -87,6 +88,14 @@ Before the synchronization task starts, controls how existing data on the target
 ### custom_sql [String]
 
 When `data_save_mode` is set to `CUSTOM_PROCESSING`, the SQL statement specified here will be executed before row writing begins.
+
+### batch_max_bytes [long]
+
+BigQuery rejects an AppendRows request larger than 20 MB, so a batch is also bounded by size. The sink sends a batch when it holds `batch_size` rows or when the estimated size of its rows reaches `batch_max_bytes`, whichever comes first. A single row larger than `batch_max_bytes` is sent in a request of its own.
+
+The size is an estimate, because the real request size is known only after the client has encoded the rows. A string is counted by its characters, so text outside ASCII can take up to three times the estimated bytes. The default of 5 MB leaves room for that. If a job still fails with `MessageSize is too large`, lower `batch_max_bytes`.
+
+For tables with small rows, `batch_size` can be raised to send fewer and larger requests. `batch_max_bytes` still bounds each request.
 
 ### Schema Evolution
 

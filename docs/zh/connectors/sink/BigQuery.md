@@ -42,6 +42,7 @@ import ChangeLog from '../changelog/connector-bigquery.md';
 | schema_evolution_enabled    | boolean | 否      | false   | 是否将 `ADD COLUMN` Schema 变更事件应用到目标 BigQuery 表                                                        |
 | schema_evolution_relax_not_null | boolean | 否   | false   | Schema 演进时是否将源端非空列创建为 BigQuery `NULLABLE` 字段                                                     |
 | batch_size                  | int     | 否      | 1000    | 发送到 BigQuery 之前批量处理的行数                                                                               |
+| batch_max_bytes             | long    | 否      | 5242880 | 发送到 BigQuery 之前批量处理的行的估算字节数。批次达到 `batch_size` 行或该大小时即发送，以先到者为准。详见下文。 |
 | emulator_host               | string  | 否      | -       | BigQuery emulator REST 地址，例如 `localhost:9050`。该参数仅用于测试。                                           |
 | emulator_grpc_host          | string  | 否      | -       | BigQuery emulator Storage Write API 地址，例如 `localhost:9060`；默认回退到 `emulator_host`。仅用于测试。          |
 | universe_domain             | string  | 否      | -       | Google Cloud 宇宙域/环境域名，例如主权云 S3NS 环境配置为 `s3nsapis.fr`。                                          |
@@ -86,6 +87,14 @@ import ChangeLog from '../changelog/connector-bigquery.md';
 ### custom_sql [String]
 
 当 `data_save_mode` 被设置为 `CUSTOM_PROCESSING` 时，此参数中填写的自定义 SQL 语句将在数据开始写入前被执行。
+
+### batch_max_bytes [long]
+
+BigQuery 会拒绝超过 20 MB 的 AppendRows 请求，因此批次还受大小限制。当批次达到 `batch_size` 行，或其中各行的估算大小达到 `batch_max_bytes` 时（以先到者为准），Sink 就会发送该批次。单行超过 `batch_max_bytes` 时，该行单独作为一个请求发送。
+
+该大小为估算值，因为只有在客户端对行编码之后才能知道请求的实际大小。字符串按字符数计算，因此非 ASCII 文本实际占用的字节数最多可达估算值的三倍。默认值 5 MB 已为此留出余量。如果作业仍然因 `MessageSize is too large` 失败，请调小 `batch_max_bytes`。
+
+对于行较小的表，可以调大 `batch_size` 以发送更少、更大的请求，`batch_max_bytes` 仍会限制每个请求的大小。
 
 ### Schema 演进
 

@@ -19,7 +19,9 @@ package org.apache.seatunnel.connectors.bigquery.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.sink.MultiTableResourceManager;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.bigquery.client.BigQueryClientFactory;
+import org.apache.seatunnel.connectors.bigquery.convert.BigQuerySerializer;
 import org.apache.seatunnel.connectors.bigquery.exception.BigQueryConnectorException;
 import org.apache.seatunnel.connectors.bigquery.option.BigQuerySinkOptions;
 import org.apache.seatunnel.connectors.bigquery.sink.committer.BigQueryCommitInfo;
@@ -29,6 +31,7 @@ import org.apache.seatunnel.connectors.bigquery.sink.writer.BigQueryWriter;
 import org.apache.seatunnel.connectors.bigquery.sink.writer.TableSchemaUtil;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -54,6 +57,7 @@ import com.google.cloud.bigquery.storage.v1.WriteStream;
 import com.google.protobuf.Any;
 import com.google.rpc.Code;
 import com.google.rpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.protobuf.StatusProto;
 
 import java.io.IOException;
@@ -65,7 +69,9 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -161,6 +167,80 @@ class BigQuerySinkBatchWriterTest {
         assertEquals(0, streamWriter.closeCount);
         assertEquals(1, sinkWriter.buffer.length());
         assertSame(streamWriter, sinkWriter.streamWriter);
+    }
+
+    @Test
+    void testBatchIsSentBeforeItsEstimatedBytesExceedTheLimit() {
+        TestingBigQueryWriter streamWriter = acceptingWriter();
+        // A row of one 300-character string is estimated at 312 bytes.
+        BigQuerySinkBatchWriter sinkWriter =
+                new BigQuerySinkBatchWriter(byteLimit(1000L), streamWriter, anyRowSerializer());
+
+        for (int i = 0; i < 3; i++) {
+            sinkWriter.write(rowOfChars(300));
+        }
+        assertEquals(0, streamWriter.appendCount);
+
+        sinkWriter.write(rowOfChars(300));
+
+        assertEquals(1, streamWriter.appendCount);
+        assertEquals(3, streamWriter.successfulRowCount);
+        assertEquals(1, sinkWriter.buffer.length());
+    }
+
+    @Test
+    void testRowLargerThanTheByteLimitIsSentAlone() {
+        TestingBigQueryWriter streamWriter = acceptingWriter();
+        BigQuerySinkBatchWriter sinkWriter =
+                new BigQuerySinkBatchWriter(byteLimit(100L), streamWriter, anyRowSerializer());
+
+        sinkWriter.write(rowOfChars(300));
+        sinkWriter.write(rowOfChars(300));
+
+        assertEquals(2, streamWriter.appendCount);
+        assertEquals(2, streamWriter.successfulRowCount);
+        assertEquals(0, sinkWriter.buffer.length());
+    }
+
+    @Test
+    void testStreamingRowCountsItsChangeColumns() {
+        TestingBigQueryWriter streamWriter = acceptingWriter();
+        // The two rows fit the limit as plain rows (624 bytes) but not as change rows (784).
+        BigQuerySinkStreamWriter sinkWriter =
+                new BigQuerySinkStreamWriter(
+                        byteLimit(700L), streamWriter, anyRowSerializer(), null, null);
+
+        sinkWriter.write(rowOfChars(300));
+        sinkWriter.write(rowOfChars(300));
+
+        assertEquals(1, streamWriter.appendCount);
+        assertEquals(1, streamWriter.successfulRowCount);
+        assertEquals(1, sinkWriter.buffer.length());
+    }
+
+    @Test
+    void testRequestRefusedForItsSizeNamesTheBatchOptions() {
+        TestingBigQueryWriter streamWriter =
+                new TestingBigQueryWriter(
+                        ApiFutures.immediateFailedFuture(
+                                new StatusRuntimeException(
+                                        io.grpc.Status.INVALID_ARGUMENT.withDescription(
+                                                "MessageSize is too large. Max allow: 20971520"
+                                                        + " Actual: 25010916"))));
+        BigQuerySinkBatchWriter sinkWriter = createSinkWriter(streamWriter);
+        sinkWriter.buffer.put("row-1");
+        sinkWriter.buffer.put("row-2");
+
+        BigQueryConnectorException exception =
+                assertThrows(BigQueryConnectorException.class, sinkWriter::flush);
+
+        assertTrue(
+                exception.getMessage().contains(BigQuerySinkOptions.BATCH_MAX_BYTES.key()),
+                exception.getMessage());
+        assertTrue(
+                exception.getMessage().contains(BigQuerySinkOptions.BATCH_SIZE.key()),
+                exception.getMessage());
+        assertEquals(2, sinkWriter.buffer.length());
     }
 
     @Test
@@ -450,6 +530,27 @@ class BigQuerySinkBatchWriterTest {
     private static BigQuerySinkBatchWriter createSinkWriter(BigQueryWriter streamWriter) {
         return new BigQuerySinkBatchWriter(
                 ReadonlyConfig.fromMap(Collections.emptyMap()), streamWriter, null);
+    }
+
+    private static ReadonlyConfig byteLimit(long batchMaxBytes) {
+        return ReadonlyConfig.fromMap(
+                Collections.singletonMap(BigQuerySinkOptions.BATCH_MAX_BYTES.key(), batchMaxBytes));
+    }
+
+    private static TestingBigQueryWriter acceptingWriter() {
+        return new TestingBigQueryWriter(
+                ApiFutures.immediateFuture(AppendRowsResponse.getDefaultInstance()));
+    }
+
+    private static BigQuerySerializer anyRowSerializer() {
+        BigQuerySerializer serializer = mock(BigQuerySerializer.class);
+        when(serializer.convert(any(SeaTunnelRow.class), anyBoolean()))
+                .thenReturn(new JSONObject());
+        return serializer;
+    }
+
+    private static SeaTunnelRow rowOfChars(int length) {
+        return new SeaTunnelRow(new Object[] {new String(new char[length]).replace('\0', 'x')});
     }
 
     private static AppendRowsResponse errorResponse(Code code) {
