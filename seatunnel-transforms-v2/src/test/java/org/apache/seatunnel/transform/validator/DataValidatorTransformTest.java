@@ -27,16 +27,54 @@ import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class DataValidatorTransformTest {
+
+    private static DataValidatorTransform validatorForIdColumn(List<Map<String, String>> rules) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable("catalog", "db", null, "source", rowType);
+        ReadonlyConfig config = ReadonlyConfig.fromMap(ImmutableMap.of("field_rules", rules));
+        return new DataValidatorTransform(config, table);
+    }
+
+    @Test
+    void shouldPassThroughRowsWhenAllConfiguredFieldsAreMissing() {
+        DataValidatorTransform transform =
+                validatorForIdColumn(
+                        List.of(ImmutableMap.of("field_name", "missing", "rule_type", "NOT_NULL")));
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1});
+
+        assertSame(row, transform.map(row));
+    }
+
+    @Test
+    void shouldStillValidatePresentFieldsWhenAnotherFieldIsMissing() {
+        DataValidatorTransform transform =
+                validatorForIdColumn(
+                        List.of(
+                                ImmutableMap.of("field_name", "missing", "rule_type", "NOT_NULL"),
+                                ImmutableMap.of("field_name", "id", "rule_type", "NOT_NULL")));
+        SeaTunnelRow valid = new SeaTunnelRow(new Object[] {1});
+        SeaTunnelRow invalid = new SeaTunnelRow(new Object[] {null});
+
+        assertSame(valid, transform.map(valid));
+        assertThrows(TransformException.class, () -> transform.map(invalid));
+    }
 
     private static ReadonlyConfig routeToTableConfig(String errorTableName) {
         return ReadonlyConfig.fromMap(

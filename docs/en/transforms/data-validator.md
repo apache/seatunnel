@@ -53,7 +53,9 @@ field_rules = [
 ]
 ```
 
-Every entry must contain a nonblank `field_name` and either a `rule_type` or a non-empty `rules` list; otherwise job submission fails with a validation error. Rules for a field that is not present in the input schema are skipped with a warning, and unknown rule types are ignored with a warning.
+Every entry must contain a nonblank `field_name` and either a `rule_type` or a non-empty `rules` list. Otherwise, job submission fails with a validation error. DataValidator ignores unknown rule types with a warning.
+
+If a named field is absent from the input schema, DataValidator logs a warning during initialization and skips that field's rules. It still validates the other fields, even when `row_error_handle_way` is `FAIL`. If all configured fields are absent, rows pass through unchanged.
 
 The supported rule types:
 
