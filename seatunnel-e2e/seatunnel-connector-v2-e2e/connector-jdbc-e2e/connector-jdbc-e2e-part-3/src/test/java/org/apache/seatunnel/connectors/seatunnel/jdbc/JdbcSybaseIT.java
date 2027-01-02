@@ -24,20 +24,30 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
+import org.apache.seatunnel.e2e.common.container.EngineType;
+import org.apache.seatunnel.e2e.common.container.TestContainer;
+import org.apache.seatunnel.e2e.common.junit.DisabledOnContainer;
 
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.TestTemplate;
+import org.testcontainers.containers.Container;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.DockerLoggerFactory;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,17 +61,20 @@ public class JdbcSybaseIT extends AbstractJdbcIT {
     private static final String SYBASE_CONTAINER_HOST = "sybase";
     private static final String SYBASE_SOURCE = "source_table";
     private static final String SYBASE_SINK = "sink_table";
+    private static final String SYBASE_CHANGELOG_TABLE = "dbo.changelog_table";
     private static final String SYBASE_DATABASE = "master";
     private static final String SYBASE_SCHEMA = "dbo";
     private static final int SYBASE_CONTAINER_PORT = 5000;
     private static final String SYBASE_URL =
             "jdbc:jtds:sybase://" + AbstractJdbcIT.HOST + ":%s/" + SYBASE_DATABASE;
     private static final String DRIVER_CLASS = "net.sourceforge.jtds.jdbc.Driver";
+    private static final String SOURCE_AND_SINK_CONFIG = "/jdbc_sybase_source_and_sink.conf";
     private static final List<String> CONFIG_FILE =
             Lists.newArrayList(
                     "/jdbc_sybase_source_and_assert.conf",
                     "/jdbc_sybase_source_table_path_and_assert.conf",
-                    "/jdbc_sybase_source_table_list_and_assert.conf");
+                    "/jdbc_sybase_source_table_list_and_assert.conf",
+                    SOURCE_AND_SINK_CONFIG);
 
     private static final String CREATE_SQL =
             "CREATE TABLE %s (\n"
@@ -85,6 +98,16 @@ public class JdbcSybaseIT extends AbstractJdbcIT {
                     + ")";
 
     private static final String SINK_CREATE_SQL = CREATE_SQL;
+
+    private static final String CHANGELOG_CREATE_SQL =
+            "CREATE TABLE "
+                    + SYBASE_CHANGELOG_TABLE
+                    + " (\n"
+                    + "\tID int NOT NULL PRIMARY KEY,\n"
+                    + "\tNAME varchar(50) NULL,\n"
+                    + "\tAMOUNT decimal(10,2) NULL,\n"
+                    + "\tUPDATED_AT datetime NULL\n"
+                    + ")";
 
     private String username;
     private String password;
@@ -229,6 +252,112 @@ public class JdbcSybaseIT extends AbstractJdbcIT {
             connection.commit();
         } catch (SQLException e) {
             throw new SeaTunnelRuntimeException(JdbcITErrorCode.CLEAR_TABLE_FAILED, e);
+        }
+    }
+
+    @Override
+    protected void createNeededTables() {
+        super.createNeededTables();
+        try {
+            executeSql(CHANGELOG_CREATE_SQL);
+        } catch (SQLException e) {
+            throw new SeaTunnelRuntimeException(JdbcITErrorCode.CREATE_TABLE_FAILED, e);
+        }
+    }
+
+    @Override
+    void checkResult(String executeKey, TestContainer container, Container.ExecResult execResult) {
+        if (executeKey.startsWith(SOURCE_AND_SINK_CONFIG)) {
+            defaultCompare(executeKey, jdbcCase.getTestData().getKey(), "INT_TEST");
+        }
+    }
+
+    @TestTemplate
+    public void testSinkUpsertExistingAndNewKeys(TestContainer container)
+            throws IOException, InterruptedException, SQLException {
+        assertChangelogTable(
+                container,
+                "/jdbc_sybase_sink_upsert.conf",
+                Arrays.asList(
+                        updatedRow(),
+                        Arrays.asList(2, "two", new BigDecimal("20.75"), null),
+                        insertedRow()));
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason = "Spark engine will lose the row kind of record")
+    public void testSinkChangelogWithQueryBasedUpsert(TestContainer container)
+            throws IOException, InterruptedException, SQLException {
+        assertChangelogTable(
+                container,
+                "/jdbc_sybase_sink_changelog_upsert.conf",
+                Arrays.asList(updatedRow(), insertedRow()));
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.SPARK},
+            disabledReason = "Spark engine will lose the row kind of record")
+    public void testSinkChangelogWithoutUpsert(TestContainer container)
+            throws IOException, InterruptedException, SQLException {
+        assertChangelogTable(
+                container,
+                "/jdbc_sybase_sink_changelog.conf",
+                Arrays.asList(updatedRow(), insertedRow()));
+    }
+
+    private void assertChangelogTable(
+            TestContainer container, String configFile, List<List<Object>> expected)
+            throws IOException, InterruptedException, SQLException {
+        executeSql(
+                "DELETE FROM " + SYBASE_CHANGELOG_TABLE,
+                "INSERT INTO " + SYBASE_CHANGELOG_TABLE + " VALUES (1, 'one', 10.50, NULL)",
+                "INSERT INTO " + SYBASE_CHANGELOG_TABLE + " VALUES (2, 'two', 20.75, NULL)");
+        Container.ExecResult execResult = container.executeJob(configFile);
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+        Assertions.assertEquals(expected, readChangelogTable());
+    }
+
+    private static List<Object> updatedRow() {
+        return Arrays.asList(
+                1, "one-v2", null, Timestamp.valueOf(LocalDateTime.of(2026, 1, 2, 3, 4, 5)));
+    }
+
+    private static List<Object> insertedRow() {
+        return Arrays.asList(3, null, new BigDecimal("30.25"), null);
+    }
+
+    private List<List<Object>> readChangelogTable() throws SQLException {
+        List<List<Object>> rows = new ArrayList<>();
+        try (Statement statement = connection.createStatement();
+                ResultSet resultSet =
+                        statement.executeQuery(
+                                "SELECT ID, NAME, AMOUNT, UPDATED_AT FROM "
+                                        + SYBASE_CHANGELOG_TABLE
+                                        + " ORDER BY ID")) {
+            while (resultSet.next()) {
+                rows.add(
+                        Arrays.asList(
+                                resultSet.getInt("ID"),
+                                resultSet.getString("NAME"),
+                                resultSet.getBigDecimal("AMOUNT"),
+                                resultSet.getTimestamp("UPDATED_AT")));
+            }
+        }
+        connection.commit();
+        return rows;
+    }
+
+    private void executeSql(String... sqls) throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            for (String sql : sqls) {
+                statement.execute(sql);
+            }
+            connection.commit();
         }
     }
 }

@@ -29,7 +29,7 @@ import java.time.LocalTime;
 import java.util.Optional;
 
 /**
- * Row converter for the source-only Sybase ASE dialect (jTDS driver).
+ * Row converter for the Sybase ASE dialect (jTDS driver).
  *
  * <p>jTDS is a JDBC 3 driver: it has no typed {@code getObject(int, LocalDateTime.class)} and it
  * applies a supplied {@code Calendar} when building the {@link Timestamp}. Wall-clock values

@@ -75,6 +75,27 @@ class SybaseDialectTest {
     }
 
     @Test
+    void testSinkStatements() {
+        SybaseDialect dialect = new SybaseDialect();
+        String[] fields = {"ID", "NAME"};
+        String[] keys = {"ID"};
+        Assertions.assertEquals(
+                "INSERT INTO \"master\".\"dbo\".\"t\" (\"ID\", \"NAME\") VALUES (:ID, :NAME)",
+                dialect.getInsertIntoStatement("master", "dbo.t", fields));
+        Assertions.assertEquals(
+                "UPDATE \"master\".\"dbo\".\"t\" SET \"NAME\" = :NAME WHERE \"ID\" = :ID",
+                dialect.getUpdateStatement("master", "dbo.t", fields, keys, false));
+        Assertions.assertEquals(
+                "DELETE FROM \"master\".\"dbo\".\"t\" WHERE \"ID\" = :ID",
+                dialect.getDeleteStatement("master", "dbo.t", keys));
+        Assertions.assertEquals(
+                "SELECT 1 FROM \"master\".\"dbo\".\"t\" WHERE \"ID\" = :ID",
+                dialect.getRowExistsStatement("master", "dbo.t", keys));
+        Assertions.assertFalse(
+                dialect.getUpsertStatement("master", "dbo.t", fields, keys).isPresent());
+    }
+
+    @Test
     void testTypeMapping() {
         Assertions.assertEquals(BasicType.BOOLEAN_TYPE, convert("BIT").getDataType());
         Assertions.assertEquals(BasicType.SHORT_TYPE, convert("TINYINT").getDataType());

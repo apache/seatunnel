@@ -30,8 +30,8 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseI
 import com.google.auto.service.AutoService;
 
 /**
- * Maps Sybase ASE column types to SeaTunnel types. Source-only in V1, so {@link #reconvert} exists
- * only to satisfy the {@link TypeConverter} contract and is not exercised by a sink.
+ * Maps Sybase ASE column types to SeaTunnel types. The sink writes to existing tables only, so
+ * {@link #reconvert} exists only to satisfy the {@link TypeConverter} contract.
  */
 @AutoService(TypeConverter.class)
 public class SybaseTypeConverter implements TypeConverter<BasicTypeDefine> {
