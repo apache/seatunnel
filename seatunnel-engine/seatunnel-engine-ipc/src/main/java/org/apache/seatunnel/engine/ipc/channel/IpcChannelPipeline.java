@@ -36,9 +36,9 @@ public final class IpcChannelPipeline {
 
     private final Consumer<Throwable> closeChannel;
     private final CallbackLifecycle lifecycle = new CallbackLifecycle();
-    // A blocked decoder may need its stream closed to return. Only endpoint callbacks pin
-    // resources.
+    /** Blocking stream operations must allow shutdown to close the streams that unblock them. */
     private final CallbackAdmission transportAdmission = lifecycle::isActive;
+
     private final IpcChannelHandlerContext head;
     private IpcChannelHandlerContext tail;
     private RegistrationPhase phase = RegistrationPhase.TRANSPORT;
@@ -187,68 +187,5 @@ public final class IpcChannelPipeline {
                         closeStreams.run();
                     }
                 });
-    }
-
-    /** Every successful entry has one matching leave, including type mismatches and failures. */
-    @FunctionalInterface
-    interface CallbackAdmission {
-        boolean tryEnter();
-
-        default void leave() {}
-    }
-
-    /**
-     * One monitor orders endpoint admission, stop and the last callback's return. The transport
-     * only observes the stop flag. No user code or stream operation runs under this monitor.
-     */
-    private static final class CallbackLifecycle implements CallbackAdmission {
-        private volatile boolean inactive;
-        private int inFlight;
-        private Runnable deferredClose;
-
-        boolean isActive() {
-            return !inactive;
-        }
-
-        @Override
-        public synchronized boolean tryEnter() {
-            if (inactive) {
-                return false;
-            }
-            inFlight++;
-            return true;
-        }
-
-        synchronized void stopAdmission() {
-            inactive = true;
-        }
-
-        @Override
-        public void leave() {
-            Runnable finish;
-            synchronized (this) {
-                if (--inFlight != 0 || deferredClose == null) {
-                    return;
-                }
-                finish = deferredClose;
-                deferredClose = null;
-            }
-            finish.run();
-        }
-
-        // The owner can unblock the very last callback during notification. In that case this
-        // thread runs the teardown. Otherwise the last callback claims it, even on self-close.
-        void closeWhenIdle(Runnable finish) {
-            synchronized (this) {
-                inactive = true;
-                if (inFlight != 0) {
-                    if (deferredClose == null) {
-                        deferredClose = finish;
-                    }
-                    return;
-                }
-            }
-            finish.run();
-        }
     }
 }

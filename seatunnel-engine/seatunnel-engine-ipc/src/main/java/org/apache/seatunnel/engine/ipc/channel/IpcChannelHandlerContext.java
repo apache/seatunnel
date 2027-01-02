@@ -17,8 +17,6 @@
 
 package org.apache.seatunnel.engine.ipc.channel;
 
-import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline.CallbackAdmission;
-
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
