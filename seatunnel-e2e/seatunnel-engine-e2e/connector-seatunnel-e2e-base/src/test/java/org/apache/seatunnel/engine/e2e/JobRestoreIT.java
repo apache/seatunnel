@@ -22,7 +22,10 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.Container;
 
-import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.apache.seatunnel.e2e.common.util.ContainerUtil.PROJECT_ROOT_PATH;
 
@@ -39,10 +42,25 @@ public class JobRestoreIT extends SeaTunnelEngineContainer {
 
     /** When testing job recovery, is it successful to reapply for resources */
     @Test
-    public void testJobRestoreApplyResources() throws IOException, InterruptedException {
-        Container.ExecResult execResult =
-                executeJob(server, "/restore-job/restore_job_apply_resources.conf");
-        Assertions.assertEquals(1, execResult.getExitCode());
-        Assertions.assertFalse(server.getLogs().contains("NoEnoughResourceException"));
+    public void testJobRestoreApplyResources() throws Exception {
+        ExecutorService caller =
+                Executors.newSingleThreadExecutor(
+                        runnable -> {
+                            Thread thread = new Thread(runnable, "restore-job-test-caller");
+                            thread.setDaemon(true);
+                            return thread;
+                        });
+        Future<Container.ExecResult> execution =
+                caller.submit(
+                        () -> executeJob(server, "/restore-job/restore_job_apply_resources.conf"));
+        try {
+            // A restore failure must finish cancellation rather than leave the CLI parked forever.
+            Container.ExecResult execResult = execution.get(240, TimeUnit.SECONDS);
+            Assertions.assertEquals(1, execResult.getExitCode());
+            Assertions.assertFalse(server.getLogs().contains("NoEnoughResourceException"));
+        } finally {
+            execution.cancel(true);
+            caller.shutdownNow();
+        }
     }
 }
