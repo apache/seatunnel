@@ -673,13 +673,6 @@ def validate_hocon(config_str: str) -> str:
 
 # ─── Dry-run validation ───
 
-# Exit codes that mean the shell never ran the launcher, so the engine cannot
-# have evaluated the config: 2 is a shell syntax error, 126 is "found but not
-# executable" and 127 is "not found". None of these can be an engine verdict,
-# and the engine's own starter reports a rejected config as 1.
-_LAUNCHER_STARTUP_EXIT_CODES = frozenset({2, 126, 127})
-
-
 def _find_seatunnel_sh() -> str | None:
     """Locate seatunnel.sh script."""
     from . import get_seatunnel_home
@@ -691,6 +684,69 @@ def _find_seatunnel_sh() -> str | None:
     return None
 
 
+def _check_verdict(proc: subprocess.CompletedProcess[str]) -> str:
+    """Read the static ConfigValidationResult. Exit 1 alone can also mean JVM startup failed."""
+    from .memory import redact_credentials
+
+    stdout = ""
+    try:
+        result = json.loads(proc.stdout)
+    except (ValueError, RecursionError):
+        result = None
+        # A JVM startup error can be plain text. Do not echo a partial JSON object.
+        raw = proc.stdout.strip()
+        if not re.match(r"^(?:\[\s*)?\{", raw):
+            stdout = raw
+
+    if (
+        isinstance(result, dict)
+        and result.get("schemaVersion") == "1.0"
+        and result.get("phase") == "static"
+    ):
+        errors = result.get("errors")
+        if proc.returncode == 0 and result.get("valid") is True and errors == []:
+            return "PASS"
+        if proc.returncode == 1 and result.get("valid") is False and isinstance(errors, list):
+            messages = []
+            for error in errors:
+                # The v1 starter writes unavailable fields as explicit JSON nulls.
+                if not isinstance(error, dict) or not all(
+                    key in error and (error[key] is None or isinstance(error[key], str))
+                    for key in ("location", "plugin", "optionPath", "ruleCategory")
+                ):
+                    break
+                message = error.get("message")
+                if not isinstance(message, str) or not message.strip():
+                    break
+                messages.append(message.strip())
+            else:
+                # The starter substitutes this placeholder for a missing exception message.
+                if any(message != "Validation failed" for message in messages):
+                    return "FAIL: " + "\n".join(messages)
+    if isinstance(result, dict):
+        for key in ("error", "message"):
+            message = result.get(key)
+            if isinstance(message, str) and message.strip():
+                stdout = message.strip()
+                break
+
+    # A notice on stderr can accompany the actual error on stdout. Redact before
+    # trimming so the key identifying a credential cannot be cut off first.
+    stderr = redact_credentials(proc.stderr.strip())
+    stdout = redact_credentials(stdout)
+    limit = 500
+    if stderr and stdout and stderr != stdout:
+        # Keep both tails and let a short stream give the other more room.
+        reserved = min(len(stdout), limit // 2)
+        stderr = stderr[-(limit - reserved - 1):]
+        stdout = stdout[-(limit - len(stderr) - 1):]
+        diagnostic = f"{stderr}\n{stdout}"
+    else:
+        diagnostic = (stderr or stdout)[-limit:]
+    reason = f"ERROR: no usable --check JSON result (exit {proc.returncode})"
+    return f"{reason}: {diagnostic}" if diagnostic else reason
+
+
 def _engine_rejection(dryrun: dict) -> str | None:
     """Return the engine's own error when `--check` rejected the config.
 
@@ -698,7 +754,7 @@ def _engine_rejection(dryrun: dict) -> str | None:
 
       ``None``                  no engine on this host, nothing was checked
       ``"PASS"``                the engine loaded the config
-      ``"FAIL: <stderr>"``      the engine rejected the config
+      ``"FAIL: <message>"``     the engine rejected the config
       ``"TIMEOUT (30s)"`` /
       ``"ERROR: <exc>"``        the check could not be completed
 
@@ -775,7 +831,7 @@ def dry_run_config(config_str: str) -> dict:
                 )
                 return result
 
-            cmd = [interpreter, sh_path, "--check", "--config", tmp_path]
+            cmd = [interpreter, sh_path, "--check", "--format", "json", "--config", tmp_path]
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
@@ -783,29 +839,14 @@ def dry_run_config(config_str: str) -> dict:
                 timeout=30,
             )
 
-            stderr = proc.stderr.strip() or proc.stdout.strip()
-            if proc.returncode == 0:
-                result["phase2_check"] = "PASS"
-            elif proc.returncode in _LAUNCHER_STARTUP_EXIT_CODES:
-                # The shell could not run the launcher (2 syntax error, 126 not
-                # executable, 127 not found), so the engine never evaluated the
-                # config. Only an engine verdict may be reported as FAIL:
-                # `_engine_rejection` routes that into a rewrite, and rewriting a
-                # config the engine never saw is the wrong answer to a broken
-                # install.
-                result["phase2_check"] = f"ERROR: could not run {sh_path}: {stderr[-500:]}"
+            verdict = _check_verdict(proc)
+            result["phase2_check"] = verdict
+            if verdict != "PASS":
+                status = "FAILED" if verdict.startswith("FAIL:") else "INCOMPLETE"
                 result["summary"] = (
-                    f"Dry-run INCOMPLETE (engine --check did not run)\n"
+                    f"Dry-run {status} (engine --check)\n"
                     f"Local: {local_result}\n"
-                    f"Engine: {result['phase2_check']}"
-                )
-                return result
-            else:
-                result["phase2_check"] = f"FAIL: {stderr[-500:]}"
-                result["summary"] = (
-                    f"Dry-run FAILED (engine --check)\n"
-                    f"Local: {local_result}\n"
-                    f"Engine: {result['phase2_check']}"
+                    f"Engine: {verdict}"
                 )
                 return result
         except subprocess.TimeoutExpired:
