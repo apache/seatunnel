@@ -66,6 +66,7 @@ import org.junitpioneer.jupiter.SetEnvironmentVariable;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.logging.ILogger;
@@ -88,6 +89,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -758,6 +760,41 @@ public class CoordinatorServiceTest {
         return SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
     }
 
+    /**
+     * Boots a single-node cluster on a free port. The member list names the port explicitly: a
+     * port-less member is expanded to the whole port range by the joiner, and the claim rounds
+     * against the other, closed ports of the range make the join of a lone member stall until
+     * {@code hazelcast.max.join.seconds} on some machines. With the explicit port the only
+     * candidate is the member itself, so the join is immediate.
+     */
+    private HazelcastInstanceImpl createHazelcastInstanceOnFreePort(String clusterName) {
+        int port = TestUtils.getAvailablePort();
+        Config hazelcastConfig =
+                Config.loadFromString(
+                        "hazelcast:\n"
+                                + "  cluster-name: "
+                                + clusterName
+                                + "\n"
+                                + "  network:\n"
+                                + "    join:\n"
+                                + "      tcp-ip:\n"
+                                + "        enabled: true\n"
+                                + "        member-list:\n"
+                                + "          - 127.0.0.1:"
+                                + port
+                                + "\n"
+                                + "    port:\n"
+                                + "      auto-increment: false\n"
+                                + "      port: "
+                                + port
+                                + "\n"
+                                + "  properties:\n"
+                                + "    hazelcast.logging.type: log4j2\n");
+        SeaTunnelConfig seaTunnelConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        seaTunnelConfig.setHazelcastConfig(hazelcastConfig);
+        return SeaTunnelServerStarter.createHazelcastInstance(seaTunnelConfig);
+    }
+
     private CoordinatorService newMockCoordinatorService(SeaTunnelServer server) {
         return newMockCoordinatorService(server, new EngineConfig());
     }
@@ -1424,7 +1461,11 @@ public class CoordinatorServiceTest {
                     pendingJobQueue.putStarted.await(20, TimeUnit.SECONDS),
                     "submission did not reach pending queue insertion");
 
-            coordinatorService.clearCoordinatorService();
+            // The pending-queue insertion is fenced by the coordinator generation, so a step-down
+            // can no longer interrupt it halfway: it either completed before the generation bump or
+            // is rejected before it starts. Interrupt the inserting admission the same way the
+            // step-down executor shutdown did and assert the same propagation.
+            pendingJobQueue.interruptInsertion();
 
             await().atMost(20, TimeUnit.SECONDS)
                     .untilAsserted(
@@ -1436,6 +1477,527 @@ public class CoordinatorServiceTest {
                     instance.getMap(Constant.IMAP_RUNNING_JOB_STATE).get(jobId),
                     "an interrupted submission must not advance the job to PENDING");
         } finally {
+            instance.shutdown();
+        }
+    }
+
+    /**
+     * A step-down can land between the pending-queue publication of an admission and the completion
+     * of the submission response. It completes the caller-facing future exceptionally, but the
+     * admission itself already succeeded, so the persisted {@code JobInfo} must survive: that
+     * record is what the next active master restores the job from. Keying the rollback on the
+     * submission future lost exactly that record.
+     *
+     * <p>Publication is fenced by the coordinator generation, so this window is produced by a
+     * post-publication gate instead of by blocking inside the queue insertion, which would now also
+     * block the generation transition itself.
+     */
+    @Test
+    void testStepDownAfterPendingPublicationKeepsDurableJobInfoForRestore() throws Exception {
+        String clusterName =
+                TestUtils.getClusterName(
+                        "CoordinatorServiceTest_testStepDownAfterPendingPublicationKeepsDurableJobInfoForRestore");
+        HazelcastInstanceImpl instance =
+                SeaTunnelServerStarter.createHazelcastInstance(clusterName);
+        CountDownLatch published = new CountDownLatch(1);
+        CountDownLatch resumeResponse = new CountDownLatch(1);
+        try {
+            SeaTunnelServer server =
+                    instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            CoordinatorService coordinatorService = server.getCoordinatorService();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertTrue(coordinatorService.isCoordinatorActive()));
+
+            long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+            // A stream job: it must not reach a terminal state on its own, otherwise the terminal
+            // zombie cleanup would remove the very record this test asserts on.
+            LogicalDag logicalDag =
+                    TestUtils.createTestLogicalPlan(
+                            "stream_fake_to_console.conf",
+                            "step_down_after_pending_publication",
+                            jobId);
+            JobImmutableInformation jobImmutableInformation =
+                    new JobImmutableInformation(
+                            jobId,
+                            "Test",
+                            instance.getSerializationService(),
+                            logicalDag,
+                            Collections.emptyList(),
+                            Collections.emptyList());
+            Data data = instance.getSerializationService().toData(jobImmutableInformation);
+
+            CoordinatorService.admissionPostPublicationGate =
+                    pausedJobId -> {
+                        published.countDown();
+                        // clearCoordinatorService() interrupts this executor through
+                        // shutdownNow(). Keep the admission pinned across those interrupts so the
+                        // response is still pending when the step-down runs.
+                        boolean interrupted = false;
+                        while (true) {
+                            try {
+                                Assertions.assertTrue(
+                                        resumeResponse.await(60, TimeUnit.SECONDS),
+                                        "the test must resume the pinned response");
+                                break;
+                            } catch (InterruptedException e) {
+                                interrupted = true;
+                            }
+                        }
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    };
+
+            PassiveCompletableFuture<Void> submitFuture =
+                    coordinatorService.submitJob(
+                            jobId, data, jobImmutableInformation.isStartWithSavePoint());
+            Assertions.assertTrue(
+                    published.await(60, TimeUnit.SECONDS),
+                    "the submission must publish its JobMaster");
+
+            JobMaster publishedMaster = coordinatorService.getJobMaster(jobId);
+            Assertions.assertNotNull(
+                    publishedMaster,
+                    "the published JobMaster must be visible while the response is still pending");
+
+            // Step down while the admission is between publication and response completion.
+            coordinatorService.clearCoordinatorService();
+
+            await().atMost(20, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertTrue(
+                                            submitFuture.isCompletedExceptionally(),
+                                            "the step-down must fail the pending submission response"));
+            Assertions.assertTrue(
+                    instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).containsKey(jobId),
+                    "a step-down after the pending publication must keep the persisted job info, "
+                            + "it is the record the next active master restores the job from");
+
+            // Let the stale admission finish its bookkeeping: it must drop only the local queue
+            // entry of the generation that stepped down.
+            resumeResponse.countDown();
+
+            // The next activation on this node must discover and restore the job from that record.
+            await().atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                JobMaster restoredMaster = coordinatorService.getJobMaster(jobId);
+                                Assertions.assertNotNull(
+                                        restoredMaster,
+                                        "the next active master must restore the job from the "
+                                                + "persisted job info");
+                                Assertions.assertNotSame(
+                                        publishedMaster,
+                                        restoredMaster,
+                                        "the restored job must be driven by a new JobMaster, not "
+                                                + "by the one created by the stepped-down "
+                                                + "coordinator");
+                            });
+        } finally {
+            CoordinatorService.admissionPostPublicationGate = null;
+            resumeResponse.countDown();
+            Thread.interrupted();
+            instance.shutdown();
+        }
+    }
+
+    /**
+     * A step-down can land after an admission persisted its {@code JobInfo} and initialized its
+     * {@code JobMaster}, but before the coordinator-generation check publishes that master. The
+     * next active master restores the job from that very record while the stale admission is still
+     * running; the stale generation must then not delete the successor's recovery point.
+     */
+    @Test
+    void testStepDownAfterInitBeforePublicationKeepsDurableJobInfoForRestore() throws Exception {
+        String clusterName =
+                TestUtils.getClusterName(
+                        "CoordinatorServiceTest_testStepDownAfterInitBeforePublicationKeepsDurableJobInfoForRestore");
+        HazelcastInstanceImpl instance =
+                SeaTunnelServerStarter.createHazelcastInstance(clusterName);
+        CountDownLatch admissionParked = new CountDownLatch(1);
+        CountDownLatch resumeAdmission = new CountDownLatch(1);
+        try {
+            SeaTunnelServer server =
+                    instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            CoordinatorService coordinatorService = server.getCoordinatorService();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertTrue(coordinatorService.isCoordinatorActive()));
+
+            long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+            // A stream job: it must not reach a terminal state on its own, otherwise the terminal
+            // zombie cleanup would remove the very record this test asserts on.
+            LogicalDag logicalDag =
+                    TestUtils.createTestLogicalPlan(
+                            "stream_fake_to_console.conf",
+                            "step_down_after_init_before_publication",
+                            jobId);
+            JobImmutableInformation jobImmutableInformation =
+                    new JobImmutableInformation(
+                            jobId,
+                            "Test",
+                            instance.getSerializationService(),
+                            logicalDag,
+                            Collections.emptyList(),
+                            Collections.emptyList());
+            Data data = instance.getSerializationService().toData(jobImmutableInformation);
+
+            CoordinatorService.admissionPauseGate =
+                    pausedJobId -> {
+                        admissionParked.countDown();
+                        // clearCoordinatorService() interrupts this executor through shutdownNow().
+                        // Keep the admission pinned across that interrupt so the stale cleanup runs
+                        // after the successor restored the job, not during the step-down.
+                        boolean interrupted = false;
+                        while (true) {
+                            try {
+                                Assertions.assertTrue(
+                                        resumeAdmission.await(60, TimeUnit.SECONDS),
+                                        "the test must resume the pinned admission");
+                                break;
+                            } catch (InterruptedException e) {
+                                interrupted = true;
+                            }
+                        }
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    };
+
+            PassiveCompletableFuture<Void> submitFuture =
+                    coordinatorService.submitJob(
+                            jobId, data, jobImmutableInformation.isStartWithSavePoint());
+            Assertions.assertTrue(
+                    admissionParked.await(60, TimeUnit.SECONDS),
+                    "the admission must reach the post-init, pre-publication window");
+            Assertions.assertTrue(
+                    instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).containsKey(jobId),
+                    "the admission must persist its job info before the publication window");
+            Assertions.assertNull(
+                    coordinatorService.getJobMaster(jobId),
+                    "the admission must not be published while it is pinned before the generation"
+                            + " check");
+
+            // Step down while the stale admission is still pinned, then let the next activation
+            // restore the job from the persisted record.
+            coordinatorService.clearCoordinatorService();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertNotNull(
+                                            coordinatorService.getJobMaster(jobId),
+                                            "the next active master must restore the job from the"
+                                                    + " persisted job info"));
+            JobMaster restoredMaster = coordinatorService.getJobMaster(jobId);
+
+            // Resume the stale admission: it must detect the lost generation, fail the submission
+            // and keep the durable record the successor is now running from.
+            resumeAdmission.countDown();
+            await().atMost(20, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertTrue(
+                                            submitFuture.isCompletedExceptionally(),
+                                            "the stale generation must fail the submission"));
+            Assertions.assertTrue(
+                    instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).containsKey(jobId),
+                    "a stale generation must not roll back takeover-visible durable metadata, it"
+                            + " is the record the active master restores the job from");
+            Assertions.assertSame(
+                    restoredMaster,
+                    coordinatorService.getJobMaster(jobId),
+                    "the successor's restored JobMaster must survive the stale rollback");
+
+            // The recovery point must stay stable after the stale rollback: the successor's
+            // JobMaster and the durable record it was restored from are both still there.
+            await().during(3, TimeUnit.SECONDS)
+                    .atMost(6, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(
+                                        instance.getMap(Constant.IMAP_RUNNING_JOB_INFO)
+                                                .containsKey(jobId),
+                                        "the durable job info must stay available for the next"
+                                                + " active master");
+                                Assertions.assertSame(
+                                        restoredMaster,
+                                        coordinatorService.getJobMaster(jobId),
+                                        "the successor's JobMaster must stay in charge");
+                            });
+        } finally {
+            CoordinatorService.admissionPauseGate = null;
+            resumeAdmission.countDown();
+            Thread.interrupted();
+            instance.shutdown();
+        }
+    }
+
+    /**
+     * A step-down can land after an admission read the still-current coordinator generation but
+     * before it inserted its {@code PendingJobInfo}. The next activation restores the job from its
+     * persisted {@code JobInfo} and inserts a fresh entry for the same job id, so a stale admission
+     * that resumes later must not insert: {@code PeekBlockingQueue.put} replaces the job id index
+     * unconditionally, which would overwrite the restored entry's queue index and hide the
+     * successor's JobMaster from {@code getJobMaster()}.
+     */
+    @Test
+    void testStaleAdmissionCannotPublishAfterSuccessorRestored() throws Exception {
+        String clusterName =
+                TestUtils.getClusterName(
+                        "CoordinatorServiceTest_testStaleAdmissionCannotPublishAfterSuccessorRestored");
+        HazelcastInstanceImpl instance =
+                SeaTunnelServerStarter.createHazelcastInstance(clusterName);
+        CountDownLatch publicationParked = new CountDownLatch(1);
+        CountDownLatch resumePublication = new CountDownLatch(1);
+        try {
+            SeaTunnelServer server =
+                    instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            CoordinatorService coordinatorService = server.getCoordinatorService();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertTrue(coordinatorService.isCoordinatorActive()));
+            RecordingPendingJobQueue pendingJobQueue = new RecordingPendingJobQueue();
+            ReflectionUtils.setField(coordinatorService, "pendingJobQueue", pendingJobQueue);
+
+            long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+            // A stream job: it must not reach a terminal state on its own, otherwise the terminal
+            // zombie cleanup would remove the very record this test asserts on.
+            LogicalDag logicalDag =
+                    TestUtils.createTestLogicalPlan(
+                            "stream_fake_to_console.conf",
+                            "stale_publication_after_successor_restore",
+                            jobId);
+            JobImmutableInformation jobImmutableInformation =
+                    new JobImmutableInformation(
+                            jobId,
+                            "Test",
+                            instance.getSerializationService(),
+                            logicalDag,
+                            Collections.emptyList(),
+                            Collections.emptyList());
+            Data data = instance.getSerializationService().toData(jobImmutableInformation);
+
+            CoordinatorService.admissionPublicationGate =
+                    pausedJobId -> {
+                        publicationParked.countDown();
+                        // clearCoordinatorService() interrupts this executor through
+                        // shutdownNow(). Keep the admission pinned across those interrupts so the
+                        // step-down and the successor restore complete before it resumes.
+                        boolean interrupted = false;
+                        while (true) {
+                            try {
+                                Assertions.assertTrue(
+                                        resumePublication.await(60, TimeUnit.SECONDS),
+                                        "the test must resume the stale publication");
+                                break;
+                            } catch (InterruptedException e) {
+                                interrupted = true;
+                            }
+                        }
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                    };
+
+            PassiveCompletableFuture<Void> submitFuture =
+                    coordinatorService.submitJob(
+                            jobId, data, jobImmutableInformation.isStartWithSavePoint());
+            Assertions.assertTrue(
+                    publicationParked.await(60, TimeUnit.SECONDS),
+                    "the admission must reach the publication window after reading a still-current"
+                            + " generation");
+            Assertions.assertEquals(
+                    0,
+                    pendingJobQueue.publicationAttempts(jobId),
+                    "the pinned admission must not have inserted into the pending queue");
+            Assertions.assertNull(
+                    coordinatorService.getJobMaster(jobId),
+                    "the pinned admission must not be visible through getJobMaster");
+
+            // Step down while the stale admission is pinned, then let the next activation restore
+            // the job from the persisted record and publish its own pending entry.
+            coordinatorService.clearCoordinatorService();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertNotNull(
+                                            coordinatorService.getJobMaster(jobId),
+                                            "the next active master must restore the job from the"
+                                                    + " persisted job info"));
+            JobMaster restoredMaster = coordinatorService.getJobMaster(jobId);
+            int successorPublications = pendingJobQueue.publicationAttempts(jobId);
+            Assertions.assertTrue(
+                    successorPublications >= 1,
+                    "the successor restore must have published its own pending entry");
+
+            // Resume the stale admission: it read a still-current generation before the step-down,
+            // so only the re-read under the coordinator-generation fence stops it from overwriting
+            // the successor's queue index.
+            resumePublication.countDown();
+            await().during(2, TimeUnit.SECONDS)
+                    .atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        successorPublications,
+                                        pendingJobQueue.publicationAttempts(jobId),
+                                        "the stale generation must not publish into the"
+                                                + " successor's pending queue");
+                                Assertions.assertSame(
+                                        restoredMaster,
+                                        coordinatorService.getJobMaster(jobId),
+                                        "the successor must stay the visible job owner");
+                            });
+            Assertions.assertTrue(
+                    submitFuture.isCompletedExceptionally(),
+                    "the stale admission must fail its submission response");
+            Assertions.assertTrue(
+                    instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).containsKey(jobId),
+                    "the stale generation must keep the durable job info the successor restores"
+                            + " from");
+        } finally {
+            CoordinatorService.admissionPublicationGate = null;
+            resumePublication.countDown();
+            Thread.interrupted();
+            instance.shutdown();
+        }
+    }
+
+    /**
+     * The new master accepts submissions before its post-switch restore finishes, so a client retry
+     * of a job id whose JobMaster the restore has not published yet finds no running job and a free
+     * claim. Without the deferral the retry is admitted, the restore then builds a second JobMaster
+     * for the same id, and both state machines drive the job. The admission has to wait for the
+     * restore without blocking a coordinator thread, and then defer to the restored JobMaster
+     * instead of admitting the job again.
+     */
+    @Test
+    void testSubmissionDuringMasterSwitchRestoreDefersToRestoredJob() throws Exception {
+        String clusterName =
+                TestUtils.getClusterName(
+                        "CoordinatorServiceTest_testSubmissionDuringMasterSwitchRestoreDefersToRestoredJob");
+        HazelcastInstanceImpl instance = createHazelcastInstanceOnFreePort(clusterName);
+        CountDownLatch restoreLatch = new CountDownLatch(1);
+        try {
+            SeaTunnelServer server =
+                    instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            CoordinatorService coordinatorService = server.getCoordinatorService();
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertTrue(coordinatorService.isCoordinatorActive()));
+            RecordingPendingJobQueue pendingJobQueue = new RecordingPendingJobQueue();
+            ReflectionUtils.setField(coordinatorService, "pendingJobQueue", pendingJobQueue);
+
+            long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+            // A stream job: it must not reach a terminal state on its own, otherwise the terminal
+            // zombie cleanup would remove the durable record this test relies on.
+            LogicalDag logicalDag =
+                    TestUtils.createTestLogicalPlan(
+                            "stream_fake_to_console.conf", "submission_during_restore", jobId);
+            JobImmutableInformation jobImmutableInformation =
+                    new JobImmutableInformation(
+                            jobId,
+                            "Test",
+                            instance.getSerializationService(),
+                            logicalDag,
+                            Collections.emptyList(),
+                            Collections.emptyList());
+            Data data = instance.getSerializationService().toData(jobImmutableInformation);
+
+            // The first submission is admitted and published normally; it leaves behind the
+            // durable JobInfo the next active master restores the job from.
+            coordinatorService.submitJob(
+                    jobId, data, jobImmutableInformation.isStartWithSavePoint());
+            await().atMost(60, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> Assertions.assertNotNull(coordinatorService.getJobMaster(jobId)));
+            JobMaster restoredMaster = coordinatorService.getJobMaster(jobId);
+            int publicationsBeforeRetry = pendingJobQueue.publicationAttempts(jobId);
+
+            // Simulate the new master right after the switch: the durable record exists, the
+            // JobMaster is not visible yet and the restore is still running.
+            Field mapField = CoordinatorService.class.getDeclaredField("runningJobMasterMap");
+            mapField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            Map<Long, JobMaster> runningJobMasterMap =
+                    (Map<Long, JobMaster>) mapField.get(coordinatorService);
+            runningJobMasterMap.remove(jobId);
+            pendingJobQueue.removeById(jobId);
+            Assertions.assertNull(coordinatorService.getJobMaster(jobId));
+            Assertions.assertTrue(
+                    instance.getMap(Constant.IMAP_RUNNING_JOB_INFO).containsKey(jobId));
+
+            CompletableFuture<Void> delayedRestore =
+                    CompletableFuture.runAsync(
+                            () -> {
+                                try {
+                                    restoreLatch.await(60, TimeUnit.SECONDS);
+                                } catch (InterruptedException e) {
+                                    Thread.currentThread().interrupt();
+                                }
+                            });
+            Field futureField =
+                    CoordinatorService.class.getDeclaredField(
+                            "restoreAllJobFromMasterNodeSwitchFuture");
+            futureField.setAccessible(true);
+            futureField.set(coordinatorService, new PassiveCompletableFuture<>(delayedRestore));
+
+            // The retry must neither be admitted nor publish a JobMaster while the restore runs.
+            PassiveCompletableFuture<Void> retryFuture =
+                    coordinatorService.submitJob(jobId, data, false);
+            await().during(2, TimeUnit.SECONDS)
+                    .atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertFalse(
+                                        retryFuture.isDone(),
+                                        "the retry must wait for the restore");
+                                Assertions.assertEquals(
+                                        publicationsBeforeRetry,
+                                        pendingJobQueue.publicationAttempts(jobId),
+                                        "the retry must not publish a JobMaster while the restore"
+                                                + " is running");
+                                Assertions.assertNull(
+                                        coordinatorService.getJobMaster(jobId),
+                                        "the retry must not become visible before the restore");
+                            });
+
+            // The restore makes the job's JobMaster visible and finishes: the retry defers to it
+            // and resolves like a submission of a job that is already running.
+            runningJobMasterMap.put(jobId, restoredMaster);
+            restoreLatch.countDown();
+            await().atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertTrue(retryFuture.isDone());
+                                Assertions.assertFalse(
+                                        retryFuture.isCompletedExceptionally(),
+                                        "the retry must resolve normally once the restored"
+                                                + " JobMaster is visible");
+                                Assertions.assertEquals(
+                                        publicationsBeforeRetry,
+                                        pendingJobQueue.publicationAttempts(jobId),
+                                        "the retry must not publish a second JobMaster after the"
+                                                + " restore");
+                                Assertions.assertSame(
+                                        restoredMaster,
+                                        coordinatorService.getJobMaster(jobId),
+                                        "the restored JobMaster must stay the only owner");
+                            });
+            Field claimsField = CoordinatorService.class.getDeclaredField("submittingJobFutures");
+            claimsField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            Map<Long, CompletableFuture<Void>> submittingJobFutures =
+                    (Map<Long, CompletableFuture<Void>>) claimsField.get(coordinatorService);
+            Assertions.assertFalse(
+                    submittingJobFutures.containsKey(jobId), "the claim must be released");
+        } finally {
+            restoreLatch.countDown();
             instance.shutdown();
         }
     }
@@ -2176,6 +2738,7 @@ public class CoordinatorServiceTest {
     private static class InterruptiblePendingJobQueue extends PeekBlockingQueue<PendingJobInfo> {
         private final CountDownLatch putStarted = new CountDownLatch(1);
         private final CountDownLatch releasePut = new CountDownLatch(1);
+        private volatile Thread insertingThread;
 
         private InterruptiblePendingJobQueue() {
             super(PendingJobInfo::getJobId);
@@ -2183,6 +2746,7 @@ public class CoordinatorServiceTest {
 
         @Override
         public void put(PendingJobInfo element) throws InterruptedException {
+            insertingThread = Thread.currentThread();
             putStarted.countDown();
             try {
                 releasePut.await();
@@ -2190,6 +2754,38 @@ public class CoordinatorServiceTest {
                 Thread.currentThread().interrupt();
             }
             super.put(element);
+        }
+
+        private void interruptInsertion() {
+            Thread thread = insertingThread;
+            Assertions.assertNotNull(thread, "the pending queue insertion must have started");
+            thread.interrupt();
+        }
+    }
+
+    /**
+     * Records every pending-queue publication attempt per job id, so a regression test can assert
+     * that a stale admission never inserts after the successor restored the job and that the
+     * successor's own insertion is the only one for that job id.
+     */
+    private static class RecordingPendingJobQueue extends PeekBlockingQueue<PendingJobInfo> {
+        private final Map<Long, AtomicInteger> publications = new ConcurrentHashMap<>();
+
+        private RecordingPendingJobQueue() {
+            super(PendingJobInfo::getJobId);
+        }
+
+        @Override
+        public void put(PendingJobInfo element) throws InterruptedException {
+            publications
+                    .computeIfAbsent(element.getJobId(), ignored -> new AtomicInteger())
+                    .incrementAndGet();
+            super.put(element);
+        }
+
+        private int publicationAttempts(Long jobId) {
+            AtomicInteger attempts = publications.get(jobId);
+            return attempts == null ? 0 : attempts.get();
         }
     }
 
