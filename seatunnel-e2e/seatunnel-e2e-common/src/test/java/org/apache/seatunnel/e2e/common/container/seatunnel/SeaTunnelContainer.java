@@ -90,6 +90,7 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
     public static final String CLIENT_JVM_OPTION_PROPERTY =
             "seatunnel.e2e.seatunnel.client.jvm.option";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final Pattern G1_REFINEMENT_THREAD = Pattern.compile("G1 Refine#[0-9]+");
     private static final String REST_STOP_JOB_PATH = "/stop-job";
     private static final String REST_CHECKPOINT_OVERVIEW_PATH = "/jobs/checkpoints";
     // Must stay a full JDK image: ContainerUtil inspects the running server with jps/jstack/jmap
@@ -654,9 +655,19 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
 
     private List<String> removeSystemThread(List<String> beforeThreads, List<String> afterThreads)
             throws IOException {
-        afterThreads.removeIf(SeaTunnelContainer::isSystemThread);
+        return removeSystemThread(beforeThreads, afterThreads, getThreadClassLoader());
+    }
+
+    /** Filters the two thread snapshots used by the post-job leak check without querying Docker. */
+    List<String> removeSystemThread(
+            List<String> beforeThreads,
+            List<String> afterThreads,
+            Map<String, String> threadAndClassLoader) {
+        // Only jstack includes native G1 workers. A matching name in the class-loader
+        // snapshot belongs to a Java thread and must still pass the normal leak checks.
+        afterThreads.removeIf(
+                name -> isSystemThread(name) || G1_REFINEMENT_THREAD.matcher(name).matches());
         afterThreads.removeIf(beforeThreads::contains);
-        Map<String, String> threadAndClassLoader = getThreadClassLoader();
         List<String> notSystemClassLoaderThread =
                 threadAndClassLoader.entrySet().stream()
                         .filter(
