@@ -46,6 +46,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -55,6 +56,59 @@ import static org.mockito.Mockito.when;
  * closed idle source reader.
  */
 class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
+
+    @Test
+    void shouldLeaveNeverDeployedPipelineForNormalSchedulingOnMasterRestore() {
+        JobMaster jobMaster = mock(JobMaster.class);
+        PhysicalVertex coordinator = mockPhysicalVertex(ExecutionState.CREATED);
+        PhysicalVertex reader = mockPhysicalVertex(ExecutionState.CREATED);
+
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        try {
+            SubPlan subPlan =
+                    newSubPlan(
+                            executorService,
+                            Collections.singletonList(reader),
+                            Collections.singletonList(coordinator));
+            subPlan.setJobMaster(jobMaster);
+
+            subPlan.restorePipelineState();
+
+            Assertions.assertEquals(PipelineStatus.CREATED, subPlan.getPipelineState());
+            verify(coordinator, never()).restoreExecutionState();
+            verify(reader, never()).restoreExecutionState();
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldCancelCreatedPipelineWithPersistedSlotOwnershipOnMasterRestore() {
+        JobMaster jobMaster = mock(JobMaster.class);
+        PhysicalVertex coordinator = mockPhysicalVertex(ExecutionState.CREATED);
+        PhysicalVertex reader = mockPhysicalVertex(ExecutionState.CREATED);
+
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        try {
+            SubPlan subPlan =
+                    newSubPlan(
+                            executorService,
+                            Collections.singletonList(reader),
+                            Collections.singletonList(coordinator));
+            subPlan.setJobMaster(jobMaster);
+            when(jobMaster.hasOwnedSlotProfiles(subPlan.getPipelineLocation())).thenReturn(true);
+
+            subPlan.restorePipelineState();
+
+            Assertions.assertEquals(PipelineStatus.CANCELING, subPlan.getPipelineState());
+            verify(coordinator).restoreExecutionState();
+            verify(reader).restoreExecutionState();
+            verify(coordinator).cancel();
+            verify(reader).cancel();
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
 
     @Test
     void shouldKeepCheckpointCoordinatorStartedWithFinishedIdlePhysicalTask() {

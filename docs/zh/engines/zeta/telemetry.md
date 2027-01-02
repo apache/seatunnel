@@ -337,3 +337,65 @@ scrape_configs:
 - 将 `Seatunnel Cluster` 监控仪表板 JSON 导入到 Grafana 中。
 
 监控[效果图](../../../images/grafana.png)
+
+### 固定 slot 容量与作业状态
+
+启用监控后，当前 Active Master 提供以下 Gauge 指标，标签为 `cluster`。
+
+| 指标 | 含义 |
+| --- | --- |
+| `seatunnel_cluster_slots_total` | 所有已注册 Worker 的固定 slot 总数 |
+| `seatunnel_cluster_slots_assigned` | 已分配的固定 slot 数 |
+| `seatunnel_cluster_slots_unassigned` | 未分配的固定 slot 数 |
+
+同一次采集使用同一组 Worker 心跳快照，总数等于已分配数加未分配数。该快照可能滞后于实时分配，且不按 Worker 标签过滤。
+固定 slot 集群尚无 Worker 注册时，三个指标均为零。动态或混合模式没有固定容量上限，因此省略这三个指标。备用 Master 和 Worker 也不输出这些指标。
+
+按作业采集状态会增加时间序列数量和历史查询开销，默认关闭。要在切主后继续采集，请在每个候选 Master 上配置以下选项。
+
+```yaml
+seatunnel:
+  engine:
+    telemetry:
+      metric:
+        enabled: true
+        job-status-enabled: true
+```
+
+| Gauge 指标 | 标签 | 含义 |
+| --- | --- | --- |
+| `seatunnel_job_status` | `cluster`、`job_id`、`job_name` | 本次提交的状态码 |
+| `seatunnel_job_submit_time_seconds` | `cluster`、`job_id`、`job_name` | 以秒为单位的提交时间戳（Unix 时间） |
+| `seatunnel_job_terminal_metrics_truncated` | `cluster` | 候选终态记录超过 1000 条时为 1，否则为 0 |
+
+状态码独立于 Java 枚举的声明顺序。
+
+| 状态码 | 状态 | 状态码 | 状态 |
+| --- | --- | --- | --- |
+| 0 | 未知或 `UNKNOWABLE` | 1 | `INITIALIZING` |
+| 2 | `CREATED` | 3 | `PENDING` |
+| 4 | `SCHEDULED` | 5 | `RUNNING` |
+| 6 | `FAILING` | 7 | `FAILED` |
+| 8 | `DOING_SAVEPOINT` | 9 | `SAVEPOINT_DONE` |
+| 10 | `CANCELING` | 11 | `CANCELED` |
+| 12 | `FINISHED` | | |
+
+Prometheus 和 OpenMetrics 使用相同的采集器。切主后，由新 Active Master 根据当前协调器状态和保留的历史记录重新生成指标。采集器不缓存结果。
+同一作业 ID 只输出一次，运行状态优先于等待和历史状态。仅包含最近五分钟结束且仍有记录的终态作业，每次最多输出 1000 条。
+协调器持有的终态记录优先，且计入同一上限。历史记录按作业 ID 升序选取，无法保证包含最近结束的全部作业。实时 ID 与历史 ID 重叠时，截断标志可能保守地报告溢出。
+
+分页限制返回量，数据所在节点仍需扫描历史记录。查询只返回选中的 ID 和六个状态字段，省略嵌套任务状态与错误详情。
+选择 ID 和读取字段分两次进行，记录在此期间可能变化或过期。原有 `job_count`、REST 历史记录和 `history-job-expire-minutes` 的行为保持不变。
+
+使用 `seatunnel_job_status == 7` 识别近期失败的提交，同时监控 `seatunnel_job_terminal_metrics_truncated == 1`。
+终态序列消失可能由五分钟窗口到期、历史清理或分页变化引起，不能据此判断作业已恢复。
+
+作业名称只用于展示。若要仅对逻辑作业的当前提交告警，提交端需维护当前作业 ID。例如，提交端自行提供
+`seatunnel_current_job{cluster, job_id, job_name}=1` 时，可使用以下 PromQL。
+
+```promql
+(seatunnel_job_status == 7)
+and on (cluster, job_id, job_name) (seatunnel_current_job == 1)
+```
+
+请按业务恢复策略更新这份映射，例如确认新提交已经运行后再切换 ID。仅凭同名作业中最新可见的提交无法可靠识别当前执行。

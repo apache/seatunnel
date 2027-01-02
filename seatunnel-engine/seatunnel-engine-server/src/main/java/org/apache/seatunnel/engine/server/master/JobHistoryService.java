@@ -45,6 +45,8 @@ import com.hazelcast.core.HazelcastInstanceNotActiveException;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.map.IMap;
 import com.hazelcast.map.listener.EntryExpiredListener;
+import com.hazelcast.projection.Projections;
+import com.hazelcast.query.Predicates;
 import com.hazelcast.spi.impl.NodeEngine;
 import lombok.AllArgsConstructor;
 import lombok.Data;
@@ -56,6 +58,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -273,6 +276,117 @@ public class JobHistoryService implements AutoCloseable {
                             status.add(jobStatusData);
                         });
         return status;
+    }
+
+    /**
+     * Reads live jobs and one bounded page of recent terminal records for opt-in telemetry.
+     *
+     * <p>The predicate filters on owners and paging bounds returned records, not the history scan
+     * on owners. Running state wins over pending/history during dispatch and same-ID restore. No
+     * task metrics or DAG records are fetched and the aggregate count path stays unchanged.
+     */
+    public JobStatusMetrics getJobStatusMetrics(
+            long earliestFinishTime, long latestFinishTime, int terminalLimit) {
+        if (terminalLimit <= 0 || terminalLimit == Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "terminalLimit must be positive and below Integer.MAX_VALUE");
+        }
+        Map<Long, JobState> states = new LinkedHashMap<>();
+        getRunningJobStates().forEach(state -> states.put(state.getJobId(), state));
+        getPendingJobStates().forEach(state -> states.putIfAbsent(state.getJobId(), state));
+        // Select comparable Long keys, not full JobState values and their nested task state.
+        // The extra key detects overflow without retrieving another terminal record's payload.
+        Set<Long> terminalIds =
+                finishedJobStateImap.keySet(
+                        Predicates.pagingPredicate(
+                                Predicates.between(
+                                        "finishTime", earliestFinishTime, latestFinishTime),
+                                terminalLimit + 1));
+        List<Long> selectedIds =
+                terminalIds.stream().limit(terminalLimit).collect(Collectors.toList());
+        Map<Long, JobState> terminal = new HashMap<>();
+        if (!selectedIds.isEmpty()) {
+            // project() does not support paging predicates. Select a bounded key page first,
+            // then project only status fields so pipeline/task maps never cross to this master.
+            for (Object[] fields :
+                    finishedJobStateImap.project(
+                            Projections.multiAttribute(
+                                    "jobId",
+                                    "jobName",
+                                    "jobStatus",
+                                    "submitTime",
+                                    "startTime",
+                                    "finishTime"),
+                            Predicates.in("__key", selectedIds.toArray(new Long[0])))) {
+                Long id = (Long) fields[0];
+                terminal.put(
+                        id,
+                        new JobState(
+                                id,
+                                (String) fields[1],
+                                (JobStatus) fields[2],
+                                (Long) fields[3],
+                                (Long) fields[4],
+                                (Long) fields[5],
+                                null,
+                                null));
+            }
+        }
+        // Projections are unordered and records may expire between queries. Preserve key-page
+        // order and let live state win; the final loop also rechecks the terminal time bounds.
+        for (Long id : selectedIds) {
+            JobState state = terminal.get(id);
+            if (state != null) {
+                states.putIfAbsent(id, state);
+            }
+        }
+        List<JobStatusData> jobs = new ArrayList<>();
+        boolean truncated = terminalIds.size() > terminalLimit;
+        int terminalCount = 0;
+        for (JobState state : states.values()) {
+            if (state.getJobStatus() != null && state.getJobStatus().isEndState()) {
+                // Terminal JobMasters can remain coordinator-owned during delayed cleanup.
+                // Apply the same history bounds before emitting them, regardless of source.
+                Long finished = state.getFinishTime();
+                if (finished == null
+                        || finished < earliestFinishTime
+                        || finished > latestFinishTime) {
+                    continue;
+                }
+                if (terminalCount++ >= terminalLimit) {
+                    truncated = true;
+                    continue;
+                }
+            }
+            jobs.add(
+                    new JobStatusData(
+                            state.getJobId(),
+                            state.getJobName(),
+                            state.getJobStatus(),
+                            state.getSubmitTime(),
+                            state.getStartTime(),
+                            state.getFinishTime()));
+        }
+        return new JobStatusMetrics(jobs, truncated);
+    }
+
+    /**
+     * A scrape-local result; never persisted or sent as an engine protocol object. The truncation
+     * flag describes query completeness independently of live-ID deduplication.
+     */
+    @Getter
+    @AllArgsConstructor
+    public static final class JobStatusMetrics {
+        /**
+         * One record per job ID, with live state taking precedence over retained history. Pipeline
+         * and DAG payloads are intentionally excluded from the telemetry result.
+         */
+        private final List<JobStatusData> jobs;
+        /**
+         * True if the terminal page or emitted terminal count overflowed. A partial terminal page
+         * must never be advertised as a complete set of recent outcomes.
+         */
+        private final boolean terminalJobsTruncated;
     }
 
     /** Counts retained states on their owning members without returning full job records. */

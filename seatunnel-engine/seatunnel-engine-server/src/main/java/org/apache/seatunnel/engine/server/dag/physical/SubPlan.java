@@ -687,7 +687,19 @@ public class SubPlan {
 
     /** restore the pipeline state after new Master Node active */
     public synchronized void restorePipelineState() {
-        // if PipelineStatus is less than RUNNING, we need cancel it and reschedule.
+        // A pending pipeline that never started must use the scheduler's pre-applied slots.
+        // Canceling it here would retry the pipeline and replace those reservations before
+        // they are recorded in the ownership map or can be released by pipeline cleanup.
+        if (getPipelineState() == PipelineStatus.CREATED
+                && !jobMaster.hasOwnedSlotProfiles(pipelineLocation)
+                && coordinatorVertexList.stream()
+                        .allMatch(task -> task.getExecutionState() == ExecutionState.CREATED)
+                && physicalVertexList.stream()
+                        .allMatch(task -> task.getExecutionState() == ExecutionState.CREATED)) {
+            // PhysicalPlan.startJob will start this pipeline the same way as a new submission.
+            return;
+        }
+        // For an interrupted deployment, cancel the previous attempt before rescheduling.
         getPhysicalVertexList()
                 .forEach(
                         task -> {

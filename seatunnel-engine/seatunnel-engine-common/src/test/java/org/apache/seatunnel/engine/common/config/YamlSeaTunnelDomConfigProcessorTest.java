@@ -21,7 +21,9 @@ import org.apache.seatunnel.api.metadata.MetadataConfig;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -29,6 +31,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Unit tests for {@link YamlSeaTunnelDomConfigProcessor} focusing on Metadata config parsing. */
 public class YamlSeaTunnelDomConfigProcessorTest {
+
+    /**
+     * Proves the opt-in survives the real YAML parser and omission preserves the old default. A
+     * missing parser branch would otherwise silently ignore the advertised option.
+     */
+    @Test
+    public void testTelemetryJobStatusOptIn() {
+        for (String option : new String[] {"", "        job-status-enabled: true\n"}) {
+            String yaml =
+                    "seatunnel:\n  engine:\n    telemetry:\n      metric:\n        enabled: true\n"
+                            + option;
+            SeaTunnelConfig config =
+                    new YamlSeaTunnelConfigBuilder(
+                                    new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
+                            .build();
+            assertTrue(config.getEngineConfig().getTelemetryConfig().getMetric().isEnabled());
+            assertEquals(
+                    !option.isEmpty(),
+                    config.getEngineConfig().getTelemetryConfig().getMetric().isJobStatusEnabled());
+        }
+    }
 
     @Test
     public void testParseMetadataConfigWithNestedProvider() throws Exception {
