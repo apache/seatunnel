@@ -147,7 +147,8 @@ public class ClassLoaderServiceTest extends AbstractClassLoaderServiceTest {
 
     @Test
     void testLeaseRollsBackSuccessfulAcquisitionsWhenAnotherFails() throws MalformedURLException {
-        ClassLoaderService custom = Mockito.mock(ClassLoaderService.class);
+        ClassLoaderService custom =
+                Mockito.mock(ClassLoaderService.class, Mockito.CALLS_REAL_METHODS);
         List<URL> first = List.of(new URL("file:/first.jar"));
         List<URL> second = List.of(new URL("file:/second.jar"));
         List<URL> missing = List.of(new URL("file:/missing.jar"));
@@ -178,6 +179,7 @@ public class ClassLoaderServiceTest extends AbstractClassLoaderServiceTest {
             Assertions.assertArrayEquals(new Throwable[] {release}, failure.getSuppressed());
             usage.close();
         }
+        Mockito.verify(custom).registerClassLoaderLease(3L);
         Mockito.verify(custom).releaseClassLoader(3L, second);
         Mockito.verify(custom).releaseClassLoader(3L, first);
         Mockito.verify(custom, Mockito.never()).releaseClassLoader(3L, missing);

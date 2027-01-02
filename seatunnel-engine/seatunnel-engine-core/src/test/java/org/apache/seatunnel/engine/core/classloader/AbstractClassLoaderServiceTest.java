@@ -108,6 +108,33 @@ public abstract class AbstractClassLoaderServiceTest {
     }
 
     @Test
+    void testDeploymentHandleResolvesOnlyRequestedClasspaths() throws MalformedURLException {
+        List<URL> source = List.of(new URL("file:/source.jar"), new URL("file:/common.jar"));
+        List<URL> sink = List.of(new URL("file:/sink.jar"));
+        try (ClassLoaderLease lease = classLoaderService.registerClassLoaderLease(3L)) {
+            ClassLoaderHandle handle;
+            try (ClassLoaderLease.Usage usage = lease.beginUsage()) {
+                handle = usage;
+                Assertions.assertEquals(0, classLoaderService.queryClassLoaderCount());
+                ClassLoader loader = handle.getOrResolveClassLoader(source);
+                Assertions.assertNotSame(loader, handle.getOrResolveClassLoader(sink));
+                Assertions.assertSame(
+                        loader,
+                        handle.getOrResolveClassLoader(List.of(source.get(1), source.get(0))));
+                Assertions.assertEquals(
+                        2, classLoaderService.queryClassLoaderReferenceCount(3L, source));
+                Assertions.assertEquals(
+                        1, classLoaderService.queryClassLoaderReferenceCount(3L, sink));
+            }
+            Assertions.assertThrows(
+                    IllegalStateException.class, () -> handle.getOrResolveClassLoader(source));
+            Assertions.assertEquals(
+                    0, classLoaderService.queryClassLoaderReferenceCount(3L, source));
+            Assertions.assertEquals(0, classLoaderService.queryClassLoaderReferenceCount(3L, sink));
+        }
+    }
+
+    @Test
     void testLeaseRetirementAllowsExistingDeploymentToFinish() throws MalformedURLException {
         List<URL> jars = List.of(new URL("file:/connector.jar"));
         ClassLoaderLease lease = ClassLoaderLease.open(classLoaderService, 3L);

@@ -32,13 +32,19 @@ import java.util.Objects;
  * service decides which loaders are shared and how long to cache them.
  */
 public final class ClassLoaderLease implements AutoCloseable {
-    private final ClassLoaderService service;
+    /** Bind a successful acquisition to its matching return before exposing the loader. */
+    @FunctionalInterface
+    interface Acquirer {
+        ClassLoader acquire(long jobId, Collection<URL> jars, Closer releases);
+    }
+
     private final long jobId;
+    private final Acquirer acquirer;
     private boolean closed;
 
-    private ClassLoaderLease(ClassLoaderService service, long jobId) {
-        this.service = Objects.requireNonNull(service, "service");
+    ClassLoaderLease(long jobId, Acquirer acquirer) {
         this.jobId = jobId;
+        this.acquirer = Objects.requireNonNull(acquirer, "acquirer");
     }
 
     /**
@@ -49,7 +55,7 @@ public final class ClassLoaderLease implements AutoCloseable {
      * @return a new job lease
      */
     public static ClassLoaderLease open(ClassLoaderService service, long jobId) {
-        return new ClassLoaderLease(service, jobId);
+        return Objects.requireNonNull(service, "service").registerClassLoaderLease(jobId);
     }
 
     /**
@@ -71,33 +77,21 @@ public final class ClassLoaderLease implements AutoCloseable {
         closed = true;
     }
 
-    /** All successful acquisitions of one deployment, including repeated uses of the same jars. */
-    public final class Usage implements AutoCloseable {
+    /**
+     * Owns one deployment's acquisitions. Pass this as a {@link ClassLoaderHandle} to task
+     * deserialization and keep the close operation with the deployment owner.
+     */
+    public final class Usage implements ClassLoaderHandle, AutoCloseable {
         private Closer releases = Closer.create();
 
         private Usage() {}
 
-        /**
-         * Record each reference before returning the loader to the caller. A later deserialization
-         * failure does not need to reconstruct the list of jars already acquired.
-         *
-         * @param jars task classpath in lookup order
-         * @return the loader selected by the service
-         * @throws IllegalStateException if this usage has already been closed
-         */
+        @Override
         public synchronized ClassLoader getOrResolveClassLoader(Collection<URL> jars) {
             if (releases == null) {
                 throw new IllegalStateException("Classloader usage closed for job " + jobId);
             }
-            List<URL> snapshot = List.copyOf(jars);
-            if (service instanceof DefaultClassLoaderService) {
-                return ((DefaultClassLoaderService) service)
-                        .acquireForLease(jobId, snapshot, releases);
-            }
-            // Preserve the original get/release contract for other service implementations.
-            ClassLoader loader = service.getClassLoader(jobId, snapshot);
-            releases.register(() -> service.releaseClassLoader(jobId, snapshot));
-            return loader;
+            return acquirer.acquire(jobId, List.copyOf(jars), releases);
         }
 
         /**

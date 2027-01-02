@@ -67,11 +67,18 @@ public class DefaultClassLoaderService implements ClassLoaderService {
         return entry.loader;
     }
 
+    /** Register a job whose deployments return references to the exact cached entry acquired. */
+    @Override
+    public ClassLoaderLease registerClassLoaderLease(long jobId) {
+        return new ClassLoaderLease(jobId, this::acquireForLease);
+    }
+
     /**
      * Bind each return to the acquired entry. A late return after a service reset must never
      * decrement the replacement loader under the same key.
      */
-    synchronized ClassLoader acquireForLease(long jobId, Collection<URL> jars, Closer releases) {
+    private synchronized ClassLoader acquireForLease(
+            long jobId, Collection<URL> jars, Closer releases) {
         Entry entry = resolve(jobId, jars);
         releases.register(() -> releaseForLease(entry));
         entry.leaseReferences++;
