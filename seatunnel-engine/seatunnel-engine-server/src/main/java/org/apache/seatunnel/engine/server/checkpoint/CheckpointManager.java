@@ -166,7 +166,20 @@ public class CheckpointManager {
                                     try {
                                         idCounter.start();
                                         PipelineState pipelineState = null;
-                                        if (checkpointConfig.isCheckpointEnable() && isRestoreJob) {
+                                        // Periodic checkpointing and a user-requested savepoint
+                                        // are independent: a BATCH job without
+                                        // 'checkpoint.interval' never checkpoints by itself, but a
+                                        // stop-with-savepoint request is still stored by
+                                        // CheckpointCoordinator#startSavepoint. The restore base
+                                        // must therefore be loaded whenever checkpoint data can
+                                        // exist for this job, not only when periodic checkpoints
+                                        // are enabled; otherwise the stored savepoint is silently
+                                        // ignored and the restored job replays the whole source.
+                                        boolean canRestoreCheckpointData =
+                                                isRestoreJob
+                                                        && (checkpointConfig.isCheckpointEnable()
+                                                                || restoreSourceJobId != null);
+                                        if (canRestoreCheckpointData) {
                                             if (masterFailoverRestore) {
                                                 pipelineState =
                                                         checkpointStorage
