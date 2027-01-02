@@ -164,7 +164,7 @@ UPPER(NAME)
 
 ```LEFT(string, int) -> STRING```
 
-Returns the leftmost number of characters.
+Counts Unicode code points from the left. For example, `LEFT('A😀B', 2)` returns `A😀`.
 
 Example:
 
@@ -174,7 +174,7 @@ LEFT(NAME, 3)
 
 ```RIGHT(string, int) -> STRING```
 
-Returns the rightmost number of characters.
+Counts Unicode code points from the right. For example, `RIGHT('A😀B', 2)` returns `😀B`.
 
 Example:
 

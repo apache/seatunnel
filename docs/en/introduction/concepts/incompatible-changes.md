@@ -49,6 +49,13 @@ This change still requires independently enumerated plans to have a consistent s
 - With `enable_multi_lines = true`, pagination now advances once per complete response. Unknown-total `PageNumber` pagination compares `pageing.batch_size` with the number of rows emitted from the whole response after field extraction, so a full page continues and a short or empty page stops. Cursor pagination uses the last nonblank line's cursor and stops when it is missing, empty or equal to the request cursor. Previously, updating progress per line could stop pagination prematurely. Non-multiline, non-empty responses retain the existing JSON-size calculation.
 - For APIs that return empty intermediate pages, configure a known positive `pageing.total_page_size` in `PageNumber` mode. For unknown-total or cursor pagination, adjust the API to return a non-empty page while more data is available, including a usable next cursor for `Cursor` mode. For multiline responses, set `pageing.batch_size` to the expected number of emitted rows per full response, including rows expanded by field extraction, and ensure the final nonblank line carries the next cursor when using `Cursor` mode.
 
+### SQL transform with Zeta — `LEFT` and `RIGHT` count Unicode code points
+
+Previously these functions counted UTF-16 code units and could split a surrogate pair.
+For example, `LEFT('A😀B', 2)` now returns `A😀`, and `RIGHT('A😀B', 2)` returns `😀B`.
+If a query uses UTF-16 lengths to choose the cut position, adjust the count before upgrading.
+For instance, use a count of 2 instead of 3 to keep the prefix `A😀`.
+
 ### IoTDBv2 sink applies the default batch size
 
 When `batch_size` is omitted, each IoTDBv2 writer now flushes every 1,024 records in both the tree and table models.
