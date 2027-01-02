@@ -47,6 +47,7 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.util.Collections;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -167,6 +168,54 @@ class PhysicalVertexDeployStateTest {
         assertEquals(ExecutionState.FAILED, vertex.getExecutionState());
         deployment.verifyCancellation(111L);
         verify(deployment.ids).newId();
+    }
+
+    @Test
+    void lostReplyWaitsForTheOriginalExecutionToStopBeforeRetry() throws Exception {
+        Deployment deployment = new Deployment();
+        deployment.loseDeploymentReply();
+        deployment.reply(CheckTaskGroupIsExecutingOperation.class, false);
+        deployment.reply(CancelTaskOperation.class, true);
+        PhysicalVertex vertex = deployment.vertex();
+        CompletableFuture<TaskExecutionState> result = vertex.initStateFuture();
+        vertex.startPhysicalVertex();
+        vertex.makeTaskGroupDeploy();
+
+        // The worker still owns preparation. A retry at this location would conflict with it.
+        assertFalse(result.isDone());
+        assertEquals(ExecutionState.FAILING, vertex.getExecutionState());
+        TaskExecutionState stopped =
+                new TaskExecutionState(deployment.location, ExecutionState.CANCELED);
+        assertFalse(vertex.tryUpdateStateByExecutionService(stopped.withExecutionId(222L)));
+        assertFalse(result.isDone());
+        assertTrue(vertex.tryUpdateStateByExecutionService(stopped.withExecutionId(111L)));
+        TaskExecutionState failure = result.get(5, TimeUnit.SECONDS);
+        assertEquals(ExecutionState.FAILED, failure.getExecutionState());
+        assertTrue(failure.getThrowableMsg().contains("OperationTimeoutException"));
+        assertFalse(vertex.tryUpdateStateByExecutionService(stopped.withExecutionId(111L)));
+        deployment.verifyCancellation(111L);
+    }
+
+    @Test
+    void recoveryResumesWithdrawalInsteadOfRedeployingTheTimedOutTask() throws Exception {
+        Deployment deployment = new Deployment();
+        deployment.records.put(deployment.location, ExecutionState.FAILING);
+        deployment.records.put(deployment.key, 111L);
+        deployment.reply(CancelTaskOperation.class, true);
+        PhysicalVertex recovered = deployment.vertex();
+        CompletableFuture<TaskExecutionState> result = recovered.initStateFuture();
+        deployment.reassignSlot();
+        recovered.restoreExecutionState();
+        recovered.cancel();
+
+        deployment.verifyCancellation(111L);
+        assertFalse(result.isDone());
+        assertTrue(
+                recovered.tryUpdateStateByExecutionService(
+                        new TaskExecutionState(deployment.location, ExecutionState.CANCELED)
+                                .withExecutionId(111L)));
+        assertEquals(ExecutionState.FAILED, result.get(5, TimeUnit.SECONDS).getExecutionState());
+        verify(deployment.ids, never()).newId();
     }
 
     @Test

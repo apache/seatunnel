@@ -255,7 +255,10 @@ public class PhysicalVertex {
                             "The task %s is in state %s when init state future",
                             taskFullName, currExecutionState));
         }
-        if (currExecutionState == ExecutionState.CANCELING
+        if (currExecutionState == ExecutionState.FAILING && deploymentId != null) {
+            // Resume withdrawal on the original grant, even if the worker is still preparing.
+            deploymentSlot = jobMaster.getOwnedSlotProfiles(taskGroupLocation);
+        } else if (currExecutionState == ExecutionState.CANCELING
                 || currExecutionState == ExecutionState.RUNNING
                 || currExecutionState == ExecutionState.DEPLOYING) {
             recoverDeployment();
@@ -419,7 +422,9 @@ public class PhysicalVertex {
         } catch (SeaTunnelEngineException probeFailure) {
             timeout.addSuppressed(probeFailure);
         }
-        requestCancellation();
+        // Persist the failure before asking the worker to stop. Acknowledging cancellation
+        // does not mean the original preparation has returned its slot and loader references.
+        makeTaskGroupFailing(timeout);
         return TaskDeployState.failed(timeout);
     }
 
@@ -683,6 +688,10 @@ public class PhysicalVertex {
      * stopped for pipeline restore.
      */
     public synchronized void cancel() {
+        if (currExecutionState == ExecutionState.FAILING) {
+            // Withdrawal is already in progress. SubPlan owns user cancellation precedence.
+            return;
+        }
         if (!getExecutionState().isEndState()) {
             updateTaskState(ExecutionState.CANCELING);
         } else if (!taskFuture.isDone()) {
@@ -692,9 +701,10 @@ public class PhysicalVertex {
         }
     }
 
-    private void noticeTaskExecutionServiceCancel() {
+    /** An accepted cancellation completes asynchronously through the original worker report. */
+    private void stopExecution(ExecutionState terminalState) {
         if (!requestCancellation() && !taskFuture.isDone()) {
-            updateTaskState(ExecutionState.CANCELED);
+            updateTaskState(terminalState);
         }
     }
 
@@ -858,7 +868,7 @@ public class PhysicalVertex {
             return false;
         }
         applyTerminalState(report);
-        return currExecutionState == report.getExecutionState();
+        return currExecutionState.isEndState();
     }
 
     private void applyTerminalState(TaskExecutionState taskExecutionState) {
@@ -869,7 +879,13 @@ public class PhysicalVertex {
                             taskExecutionState.getExecutionState()));
         }
         errorByPhysicalVertex.compareAndSet(null, taskExecutionState.getThrowableMsg());
-        updateTaskState(taskExecutionState.getExecutionState());
+        // After a deployment timeout the worker reports how it stopped. The master's
+        // original failure still determines the outcome and whether the pipeline can retry.
+        if (currExecutionState == ExecutionState.FAILING) {
+            updateTaskState(ExecutionState.FAILED);
+        } else {
+            updateTaskState(taskExecutionState.getExecutionState());
+        }
     }
 
     public synchronized void forceStop() {
@@ -877,7 +893,7 @@ public class PhysicalVertex {
         if (executionState == null || executionState.isEndState()) {
             return;
         }
-        noticeTaskExecutionServiceCancel();
+        requestCancellation();
         if (!taskFuture.isDone()) {
             updateTaskState(ExecutionState.CANCELED);
         }
@@ -934,15 +950,16 @@ public class PhysicalVertex {
                 if (!deployState.isPending()
                         && !deployState.isSuccess()
                         && stillDeploying(requestedId)) {
-                    makeTaskGroupFailing(
-                            new TaskGroupDeployException(deployState.getThrowableMsg()));
+                    // A definitive rejection leaves no worker execution to withdraw.
+                    errorByPhysicalVertex.compareAndSet(null, deployState.getThrowableMsg());
+                    updateTaskState(ExecutionState.FAILED);
                 }
                 break;
             case FAILING:
-                updateTaskState(ExecutionState.FAILED);
+                stopExecution(ExecutionState.FAILED);
                 break;
             case CANCELING:
-                noticeTaskExecutionServiceCancel();
+                stopExecution(ExecutionState.CANCELED);
                 break;
             case FINISHED:
             case CANCELED:

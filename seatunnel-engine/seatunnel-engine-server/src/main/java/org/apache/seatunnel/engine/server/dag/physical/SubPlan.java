@@ -51,6 +51,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 @Data
 @Slf4j
@@ -689,22 +690,16 @@ public class SubPlan {
                                         task.getTaskGroupLocation(), ExecutionState.FINISHED)));
     }
 
-    /** restore the pipeline state after new Master Node active */
+    /** Resumes the pipeline and its original executions after a master switch. */
     public synchronized void restorePipelineState() {
-        // if PipelineStatus is less than RUNNING, we need cancel it and reschedule.
-        getPhysicalVertexList()
-                .forEach(
-                        task -> {
-                            task.restoreExecutionState();
-                        });
+        physicalVertexList.forEach(PhysicalVertex::restoreExecutionState);
+        coordinatorVertexList.forEach(PhysicalVertex::restoreExecutionState);
 
-        getCoordinatorVertexList()
-                .forEach(
-                        task -> {
-                            task.restoreExecutionState();
-                        });
-
-        if (getPipelineState().ordinal() < PipelineStatus.RUNNING.ordinal()) {
+        if (getPipelineState() == PipelineStatus.DEPLOYING
+                && !cancelRequested
+                && hasDeploymentFailure()) {
+            updatePipelineState(PipelineStatus.FAILING);
+        } else if (getPipelineState().ordinal() < PipelineStatus.RUNNING.ordinal()) {
             updatePipelineState(PipelineStatus.CANCELING);
         } else if (PipelineStatus.RUNNING.equals(getPipelineState())) {
             jobMaster
@@ -714,6 +709,16 @@ public class SubPlan {
                             isCheckpointCoordinatorAlreadyStarted());
         }
         startSubPlanStateProcess();
+    }
+
+    /**
+     * The worker can acknowledge a timed-out execution before or after the new master resumes it.
+     */
+    private boolean hasDeploymentFailure() {
+        return Stream.concat(physicalVertexList.stream(), coordinatorVertexList.stream())
+                .map(PhysicalVertex::getExecutionState)
+                .anyMatch(
+                        state -> state == ExecutionState.FAILING || state == ExecutionState.FAILED);
     }
 
     /**

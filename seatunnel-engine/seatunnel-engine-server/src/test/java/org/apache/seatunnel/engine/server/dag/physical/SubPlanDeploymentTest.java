@@ -23,6 +23,8 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import com.hazelcast.map.IMap;
 
@@ -106,6 +108,19 @@ class SubPlanDeploymentTest {
         when(task.getExecutionState()).thenReturn(ExecutionState.RUNNING);
         subPlan.confirmDeployment();
         assertEquals(PipelineStatus.DEPLOYING, state.get());
+    }
+
+    @ParameterizedTest
+    @EnumSource(
+            value = ExecutionState.class,
+            names = {"FAILING", "FAILED"})
+    void recoveryPreservesDeploymentFailureOnEitherSideOfTheWorkerReport(ExecutionState failure) {
+        AtomicReference<PipelineStatus> state = new AtomicReference<>(PipelineStatus.DEPLOYING);
+        PhysicalVertex task = vertexIn(failure);
+        SubPlan pipeline =
+                subPlanIn(state, Collections.singletonList(task), Collections.emptyList());
+        pipeline.restorePipelineState();
+        assertEquals(PipelineStatus.FAILING, state.get());
     }
 
     @Test
