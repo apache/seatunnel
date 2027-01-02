@@ -28,19 +28,33 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
+/**
+ * Terminal job state owned by one initialization. Keep the deployment values alongside the ordinary
+ * state keys because locations alone cannot identify a deployment after a restore.
+ */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
 public class JobCleanupRecord implements IdentifiedDataSerializable {
+
+    private static final int EXECUTION_IDS = -2;
 
     private long ownerInitializationTimestamp;
     private JobStatus finalStatus;
     private Set<Object> stateKeys = new LinkedHashSet<>();
     private Set<Object> timestampKeys = new LinkedHashSet<>();
     private long createTimeMillis;
+
+    /**
+     * Values to compare before deleting deployment keys. A delayed cleanup can outlive the
+     * allocation at the same task group location, including after a master switch.
+     */
+    private final Map<String, Long> executionIds = new LinkedHashMap<>();
 
     @Override
     public int getFactoryId() {
@@ -56,6 +70,16 @@ public class JobCleanupRecord implements IdentifiedDataSerializable {
     public void writeData(ObjectDataOutput out) throws IOException {
         out.writeLong(ownerInitializationTimestamp);
         out.writeString(finalStatus == null ? null : finalStatus.name());
+        // Preserve the legacy field order when no deployments were recorded. The state key count
+        // could only be non-negative or -1, leaving -2 available for an execution snapshot.
+        if (!executionIds.isEmpty()) {
+            out.writeInt(EXECUTION_IDS);
+            out.writeInt(executionIds.size());
+            for (Map.Entry<String, Long> entry : executionIds.entrySet()) {
+                out.writeString(entry.getKey());
+                out.writeLong(entry.getValue());
+            }
+        }
         writeSet(out, stateKeys);
         writeSet(out, timestampKeys);
         out.writeLong(createTimeMillis);
@@ -66,8 +90,20 @@ public class JobCleanupRecord implements IdentifiedDataSerializable {
         ownerInitializationTimestamp = in.readLong();
         String statusName = in.readString();
         finalStatus = statusName == null ? null : JobStatus.valueOf(statusName);
-        stateKeys = readSet(in);
-        timestampKeys = readSet(in);
+        executionIds.clear();
+        int stateKeyCount = in.readInt();
+        if (stateKeyCount == EXECUTION_IDS) {
+            int count = in.readInt();
+            if (count <= 0) {
+                throw new IOException("Invalid execution ID count " + count);
+            }
+            for (int i = 0; i < count; i++) {
+                executionIds.put(in.readString(), in.readLong());
+            }
+            stateKeyCount = in.readInt();
+        }
+        stateKeys = readSet(in, stateKeyCount);
+        timestampKeys = readSet(in, in.readInt());
         createTimeMillis = in.readLong();
     }
 
@@ -82,8 +118,7 @@ public class JobCleanupRecord implements IdentifiedDataSerializable {
         }
     }
 
-    private Set<Object> readSet(ObjectDataInput in) throws IOException {
-        int size = in.readInt();
+    private Set<Object> readSet(ObjectDataInput in, int size) throws IOException {
         if (size < 0) {
             return null;
         }

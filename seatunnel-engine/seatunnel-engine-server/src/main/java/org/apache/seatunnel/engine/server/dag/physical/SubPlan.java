@@ -239,7 +239,11 @@ public class SubPlan {
                                 task.getTaskFullName(),
                                 executionState.getExecutionState());
                         // We need not handle t, Because we will not return t from PhysicalVertex
-                        if (ExecutionState.CANCELED.equals(executionState.getExecutionState())) {
+                        if (ExecutionState.FINISHED.equals(executionState.getExecutionState())) {
+                            // A short task can finish before the master confirms a pending deploy.
+                            confirmDeployment();
+                        } else if (ExecutionState.CANCELED.equals(
+                                executionState.getExecutionState())) {
                             canceledTaskNum.incrementAndGet();
                         } else if (ExecutionState.FAILED.equals(
                                 executionState.getExecutionState())) {
@@ -855,9 +859,7 @@ public class SubPlan {
                                 task.makeTaskGroupDeploy();
                             }
                         });
-                if (areAllVerticesRunningOrFinished(coordinatorVertexList, physicalVertexList)) {
-                    updatePipelineState(PipelineStatus.RUNNING);
-                }
+                confirmDeployment();
                 break;
             case RUNNING:
                 break;
@@ -903,6 +905,21 @@ public class SubPlan {
     public void makePipelineFailing(Throwable e) {
         errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(e));
         updatePipelineState(PipelineStatus.FAILING);
+    }
+
+    /**
+     * Promotes the pipeline once all its vertices have started or finished. A delayed worker
+     * confirmation may repeat this check after cancellation or restore. Serialize it with the
+     * pipeline state machine and ignore a pipeline that has already left deployment.
+     */
+    synchronized void confirmDeployment() {
+        if (isRunning
+                && !cancelRequested
+                && getPipelineState() == PipelineStatus.DEPLOYING
+                && areAllVerticesRunningOrFinished(coordinatorVertexList, physicalVertexList)
+                && runningJobStateIMap.get(pipelineLocation) == PipelineStatus.DEPLOYING) {
+            updatePipelineState(PipelineStatus.RUNNING);
+        }
     }
 
     static boolean areAllVerticesRunningOrFinished(

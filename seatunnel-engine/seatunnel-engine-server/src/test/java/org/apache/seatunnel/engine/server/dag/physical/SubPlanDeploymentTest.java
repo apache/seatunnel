@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -77,6 +78,34 @@ class SubPlanDeploymentTest {
 
         assertTrue(PipelineStatus.RUNNING.equals(state.get()));
         assertTrue(PipelineStatus.RUNNING.equals(subPlan.getPipelineState()));
+    }
+
+    @Test
+    void onlyAnActiveDeploymentCanBeConfirmedAfterAPendingReply() {
+        AtomicReference<PipelineStatus> state = new AtomicReference<>(PipelineStatus.DEPLOYING);
+        PhysicalVertex task = vertexIn(ExecutionState.DEPLOYING);
+        SubPlan subPlan =
+                subPlanIn(state, Collections.singletonList(task), Collections.emptyList());
+        subPlan.startSubPlanStateProcess();
+        assertEquals(PipelineStatus.DEPLOYING, state.get());
+
+        when(task.getExecutionState()).thenReturn(ExecutionState.RUNNING);
+        subPlan.confirmDeployment();
+        subPlan.confirmDeployment();
+        assertEquals(PipelineStatus.RUNNING, state.get());
+    }
+
+    @Test
+    void pendingReplyCannotReviveACancelingPipeline() {
+        AtomicReference<PipelineStatus> state = new AtomicReference<>(PipelineStatus.DEPLOYING);
+        PhysicalVertex task = vertexIn(ExecutionState.DEPLOYING);
+        SubPlan subPlan =
+                subPlanIn(state, Collections.singletonList(task), Collections.emptyList());
+        subPlan.startSubPlanStateProcess();
+        subPlan.markCancelRequested();
+        when(task.getExecutionState()).thenReturn(ExecutionState.RUNNING);
+        subPlan.confirmDeployment();
+        assertEquals(PipelineStatus.DEPLOYING, state.get());
     }
 
     @Test
