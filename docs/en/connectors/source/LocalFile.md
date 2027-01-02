@@ -61,7 +61,7 @@ For bounded Zeta jobs, restore resumes pending file splits after readers registe
 | file_format_type           | string  | conditionally yes | -                         |
 | read_columns               | list    | no       | -                                    |
 | read_partitions | list | no | - |
-| delimiter/field_delimiter  | string  | no       | \001                                 |
+| delimiter/field_delimiter  | string  | no       | \001 for text; , for csv |
 | row_delimiter              | string  | no       | \n                                   |
 | parse_partition_from_path  | boolean | no       | true                                 |
 | date_format                | string  | no       | yyyy-MM-dd                           |
@@ -261,11 +261,11 @@ schemas and record filters retain their existing behavior and disable automatic 
 
 **delimiter** parameter will deprecate after version 2.3.5, please use **field_delimiter** instead.
 
-Only need to be configured when file_format is text.
+Only need to be configured when file_format is text or csv.
 
 Field delimiter, used to tell connector how to slice and dice fields.
 
-default `\001`, the same as hive's default delimiter
+When unset, defaults to `\001` for text and `,` for csv; `\001` is hive's default delimiter
 
 ### row_delimiter [string]
 

@@ -50,7 +50,7 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 
 | Mysql 数据类型                                                                                  |                                                                 SeaTunnel 数据类型                                                             |
 |---------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
-| BIT(1)<br/>TINYINT(1)                                                                       | BOOLEAN                                                                                                                                         |
+| BIT(1)<br/>TINYINT(1)                                                                       | `int_type_narrowing` 为 `true`（默认）时为 BOOLEAN；否则 `BIT(1)` 为 BYTES，`TINYINT(1)` 为 BYTE                                                  |
 | TINYINT                                                                                     | BYTE                                                                                                                                            |
 | TINYINT UNSIGNED<br/>SMALLINT                                                               | SMALLINT                                                                                                                                        |
 | SMALLINT UNSIGNED<br/>MEDIUMINT<br/>MEDIUMINT UNSIGNED<br/>INT<br/>INTEGER<br/>YEAR         | INT                                                                                                                                             |
@@ -109,13 +109,13 @@ int_type_narrowing = true
 
 | MySQL      | SeaTunnel |
 |------------|-----------|
-| TINYINT(1) | Boolean   |
+| TINYINT(1) | BOOLEAN   |
 
 int_type_narrowing = false
 
 | MySQL      | SeaTunnel |
 |------------|-----------|
-| TINYINT(1) | TINYINT   |
+| TINYINT(1) | BYTE      |
 
 
 ## 并行读取器

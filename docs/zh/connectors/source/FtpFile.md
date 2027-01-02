@@ -61,7 +61,7 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | remote_verification_enabled | boolean | 否    | true                |
 | control_encoding            | string  | 否    | UTF-8               |
 | control_timeout             | int     | 否    | 60000               |
-| delimiter/field_delimiter   | string  | 否    | \001                |
+| delimiter/field_delimiter   | string  | 否    | \001 for text; , for csv |
 | row_delimiter               | string  | 否    | \n                  |
 | read_columns                | list    | 否    | -                   |
 | read_partitions | list | 否 | - |
@@ -344,11 +344,11 @@ FTP 控制连接的字符编码。默认为 `UTF-8`。
 
 **delimiter** 参数将在 2.3.5 版本后弃用，请使用 **field_delimiter** 代替。
 
-仅在文件格式为 text 时需要配置。
+仅在文件格式为 text 或 csv 时需要配置。
 
 字段分隔符，用于告诉连接器如何切分字段。
 
-默认值为 `\001`，与 Hive 的默认分隔符相同。
+未设置时，text 默认为 `\001`，csv 默认为 `,`；`\001` 与 Hive 的默认分隔符相同。
 
 ### parse_partition_from_path [boolean]
 

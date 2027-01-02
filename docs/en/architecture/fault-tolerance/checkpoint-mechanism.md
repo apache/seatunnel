@@ -676,15 +676,17 @@ class GoodSourceReader {
 
 ### 7.2 Monitoring
 
-**Key Metrics**:
-- `checkpoint_duration`: Time from trigger to completion
-- `checkpoint_size`: Size of persisted checkpoint
-- `checkpoint_failure_rate`: Percentage of failed checkpoints
-- `checkpoint_alignment_duration`: Time spent aligning barriers
+**What to Watch**:
+- Checkpoint duration: time from trigger to completion
+- Checkpoint storage size: size of persisted checkpoint data
+- Checkpoint failure rate: percentage of failed checkpoints
+- Barrier alignment time: time spent aligning barriers
+
+The engine does not expose dedicated checkpoint-duration or failure-rate metrics; record counts use the names `SourceReceivedCount`, `SinkWriteCount` and `SinkCommittedCount`, and checkpoint health is observed through the REST API job details and the master logs.
 
 **Alerting**:
-- Alert if `checkpoint_duration` > threshold (e.g., 5 minutes)
-- Alert if `checkpoint_failure_rate` > 10%
+- Alert if checkpoint duration exceeds a threshold (e.g., 5 minutes)
+- Alert if more than 10% of checkpoints fail
 - Alert if no checkpoint completed in 2x interval
 
 ### 7.3 Troubleshooting

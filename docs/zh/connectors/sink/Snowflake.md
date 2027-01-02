@@ -39,9 +39,9 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 |                             Snowflake 数据类型                            | SeaTunnel 数据类型 |
 |-----------------------------------------------------------------------------|--------------------|
 | BOOLEAN                                                                     | BOOLEAN            |
-| TINYINT<br/>SMALLINT<br/>BYTEINT                                            | SHORT              |
+| TINYINT<br/>SMALLINT<br/>BYTEINT                                            | SMALLINT           |
 | INT<br/>INTEGER                                                             | INT                |
-| BIGINT                                                                      | LONG               |
+| BIGINT                                                                      | BIGINT             |
 | DECIMAL<br/>NUMERIC<br/>NUMBER<br/>                                         | DECIMAL(p, s)      |
 | DECIMAL(p, s)（p > 38 时）                                                  | DECIMAL(38, s - (p - 38))（最小为 0） |
 | REAL<br/>FLOAT4                                                             | FLOAT              |

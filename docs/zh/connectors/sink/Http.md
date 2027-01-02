@@ -93,7 +93,7 @@ env {
 }
 
 source {
-  Mysql-CDC {
+  MySQL-CDC {
     url = "jdbc:mysql://127.0.0.1:3306/seatunnel"
     username = "root"
     password = "******"
