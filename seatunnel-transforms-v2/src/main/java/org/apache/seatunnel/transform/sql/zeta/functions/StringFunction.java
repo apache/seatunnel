@@ -151,23 +151,35 @@ public class StringFunction {
         }
         int len = arg.length();
         if (len % 4 != 0) {
-            Map<String, String> params = new HashMap<>();
-            params.put("argument", arg);
-            params.put("operation", ZetaSQLFunction.HEXTORAW);
-            throw new TransformException(CommonErrorCode.ILLEGAL_ARGUMENT, params);
+            throw illegalHexArgument(arg);
         }
         StringBuilder builder = new StringBuilder(len / 4);
         for (int i = 0; i < len; i += 4) {
-            try {
-                builder.append((char) Integer.parseInt(arg.substring(i, i + 4), 16));
-            } catch (NumberFormatException e) {
-                Map<String, String> params = new HashMap<>();
-                params.put("argument", arg);
-                params.put("operation", ZetaSQLFunction.HEXTORAW);
-                throw new TransformException(CommonErrorCode.ILLEGAL_ARGUMENT, params);
+            if (!isHexChunk(arg, i)) {
+                throw illegalHexArgument(arg);
             }
+            builder.append((char) Integer.parseInt(arg.substring(i, i + 4), 16));
         }
         return builder.toString();
+    }
+
+    private static boolean isHexChunk(String arg, int offset) {
+        for (int i = offset; i < offset + 4; i++) {
+            char c = arg.charAt(i);
+            boolean hexDigit =
+                    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hexDigit) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static TransformException illegalHexArgument(String arg) {
+        Map<String, String> params = new HashMap<>();
+        params.put("argument", arg);
+        params.put("operation", ZetaSQLFunction.HEXTORAW);
+        return new TransformException(CommonErrorCode.ILLEGAL_ARGUMENT, params);
     }
 
     public static String rawtohex(List<Object> args) {

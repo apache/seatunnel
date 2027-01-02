@@ -300,6 +300,58 @@ public class StringFunctionTest {
     }
 
     @Test
+    public void testHexToRawRejectsInvalidInputs() {
+        for (String invalidHex :
+                Arrays.asList(
+                        "+001",
+                        "-001",
+                        "+041",
+                        "00+1",
+                        " 001",
+                        "G001",
+                        "+0001",
+                        "0041+041",
+                        "0041-001",
+                        "٠٠٤١",
+                        "００４１")) {
+            List<Object> args = new ArrayList<>();
+            args.add(invalidHex);
+
+            TransformException exception =
+                    Assertions.assertThrows(
+                            TransformException.class, () -> StringFunction.hextoraw(args));
+
+            Assertions.assertEquals(
+                    CommonErrorCode.ILLEGAL_ARGUMENT, exception.getSeaTunnelErrorCode());
+            Assertions.assertEquals(invalidHex, exception.getParams().get("argument"));
+            Assertions.assertEquals("HEXTORAW", exception.getParams().get("operation"));
+        }
+    }
+
+    @Test
+    public void testHexToRawValidHexDigits() {
+        List<Object> args = new ArrayList<>();
+        args.add("0001");
+        Assertions.assertEquals("\u0001", StringFunction.hextoraw(args));
+
+        args.clear();
+        args.add("006a");
+        Assertions.assertEquals("j", StringFunction.hextoraw(args));
+
+        args.clear();
+        args.add("006A");
+        Assertions.assertEquals("j", StringFunction.hextoraw(args));
+
+        args.clear();
+        args.add("00410042");
+        Assertions.assertEquals("AB", StringFunction.hextoraw(args));
+
+        args.clear();
+        args.add("");
+        Assertions.assertEquals("", StringFunction.hextoraw(args));
+    }
+
+    @Test
     public void testToBase64() {
         List<Object> args = new ArrayList<>();
         args.add("SeaTunnel");
