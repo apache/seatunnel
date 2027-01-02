@@ -95,22 +95,44 @@ public class FakeDataRandomUtils {
                 RandomUtils.nextInt(fakeConfig.getSmallintMin(), fakeConfig.getSmallintMax());
     }
 
+    /** Validates the inclusive INT bounds for the rows generated across all effective readers. */
+    public static void validateAutoIncrementIntRange(
+            FakeConfig fakeConfig, String columnName, int effectiveParallelism) {
+        long start = fakeConfig.getAutoIncrementStart();
+        if (start < Integer.MIN_VALUE || start > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    String.format(
+                            "Auto increment start value %d for INT column '%s' is outside the valid range [%d, %d].",
+                            start, columnName, Integer.MIN_VALUE, Integer.MAX_VALUE));
+        }
+        long totalRows = (long) effectiveParallelism * fakeConfig.getRowNum();
+        if (totalRows > 0 && totalRows - 1 > (long) Integer.MAX_VALUE - start) {
+            throw new IllegalArgumentException(
+                    String.format(
+                            "Auto increment range for INT column '%s' starting at %d exceeds the valid maximum %d for %d requested rows.",
+                            columnName, start, Integer.MAX_VALUE, totalRows));
+        }
+    }
+
     public Integer randomInt(Column column) {
         if (fakeConfig.getAutoIncrementEnabled()
                 && IdGeneratorUtils.isPrimaryColumn(fakeConfig, column.getName())) {
-            if (fakeConfig.getAutoIncrementStart()
-                            + ((long) fakeConfig.getParallelism() * fakeConfig.getRowNum())
-                    > Integer.MAX_VALUE) {
+            validateAutoIncrementIntRange(
+                    fakeConfig, column.getName(), fakeConfig.getParallelism());
+            long nextId =
+                    IdGeneratorUtils.getIdGenerator(jobId, fakeConfig, column.getName())
+                            .orElseThrow(
+                                    () ->
+                                            new IllegalArgumentException(
+                                                    "Auto increment is enabled, but no id generator found."))
+                            .getNextId();
+            if (nextId < Integer.MIN_VALUE || nextId > Integer.MAX_VALUE) {
                 throw new IllegalArgumentException(
-                        "The auto increment start value is too large, please check your configuration.");
+                        String.format(
+                                "Auto increment value %d for INT column '%s' is outside the valid range [%d, %d].",
+                                nextId, column.getName(), Integer.MIN_VALUE, Integer.MAX_VALUE));
             }
-            return IdGeneratorUtils.getIdGenerator(jobId, fakeConfig, column.getName())
-                    .orElseThrow(
-                            () ->
-                                    new IllegalArgumentException(
-                                            "Auto increment is enabled, but no id generator found."))
-                    .getNextId()
-                    .intValue();
+            return (int) nextId;
         }
         List<Integer> intTemplate = fakeConfig.getIntTemplate();
         if (!CollectionUtils.isEmpty(intTemplate)) {

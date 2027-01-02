@@ -49,6 +49,69 @@ import java.util.stream.Collectors;
 class FakeSourceSplitEnumeratorTest {
 
     @Test
+    void rejectsIntOverflowWithInheritedParallelism() {
+        MultipleTableFakeSourceConfig sourceConfig =
+                parseFakeSourceConfig(
+                        autoIncrementTable("bounds.int_max", "int", Integer.MAX_VALUE, 1));
+        Assertions.assertEquals(1, sourceConfig.getFakeConfigs().get(0).getParallelism());
+        TestingEnumeratorContext context = twoReaderContext();
+        FakeSourceSplitEnumerator enumerator =
+                new FakeSourceSplitEnumerator(context, sourceConfig, Collections.emptySet());
+
+        IllegalArgumentException exception =
+                Assertions.assertThrows(IllegalArgumentException.class, enumerator::run);
+
+        Assertions.assertTrue(exception.getMessage().contains("'id'"));
+        Assertions.assertTrue(exception.getMessage().contains("2147483647"));
+        Assertions.assertTrue(exception.getMessage().contains("2 requested rows"));
+        Assertions.assertTrue(context.getAllAssignedSplits().isEmpty());
+        Assertions.assertTrue(context.getNoMoreSplitsReaders().isEmpty());
+    }
+
+    @Test
+    void rejectsAllSplitAssignmentsWhenOneTableOverflows() {
+        MultipleTableFakeSourceConfig sourceConfig =
+                parseFakeSourceConfig(
+                        "tables_configs = [{"
+                                + autoIncrementTable("sales.orders", "int", 100, 1)
+                                + "}, {"
+                                + autoIncrementTable("bounds.int_max", "int", Integer.MAX_VALUE, 1)
+                                + "}]");
+        TestingEnumeratorContext context = twoReaderContext();
+        FakeSourceSplitEnumerator enumerator =
+                new FakeSourceSplitEnumerator(context, sourceConfig, Collections.emptySet());
+
+        Assertions.assertThrows(IllegalArgumentException.class, enumerator::run);
+
+        Assertions.assertTrue(context.getAllAssignedSplits().isEmpty());
+    }
+
+    @Test
+    void acceptsInclusiveIntUpperBound() throws Exception {
+        TestingEnumeratorContext context = planAutoIncrementSplits("int", Integer.MAX_VALUE - 1, 1);
+
+        Assertions.assertEquals(2, context.getAllAssignedSplits().size());
+        Assertions.assertEquals(1, context.assignedSplitsByReader.get(0).size());
+        Assertions.assertEquals(1, context.assignedSplitsByReader.get(1).size());
+    }
+
+    @Test
+    void acceptsBigintStartAboveIntUpperBound() throws Exception {
+        TestingEnumeratorContext context =
+                planAutoIncrementSplits("bigint", (long) Integer.MAX_VALUE + 1, 1);
+
+        Assertions.assertEquals(2, context.getAllAssignedSplits().size());
+    }
+
+    @Test
+    void acceptsZeroRowsAtIntUpperBound() throws Exception {
+        TestingEnumeratorContext context = planAutoIncrementSplits("int", Integer.MAX_VALUE, 0);
+
+        Assertions.assertTrue(context.getAllAssignedSplits().isEmpty());
+        Assertions.assertEquals(context.registeredReaders(), context.getNoMoreSplitsReaders());
+    }
+
+    @Test
     void signalNoMoreSplitsAfterRestoreWhenNoPendingSplits() throws Exception {
         MultipleTableFakeSourceConfig sourceConfig = loadSingleTableFakeSourceConfig();
 
@@ -133,6 +196,34 @@ class FakeSourceSplitEnumeratorTest {
                 new HashSet<>(Arrays.asList(0, 1)),
                 context.getNoMoreSplitsReaders(),
                 "Expected signalNoMoreSplits for late registered readers");
+    }
+
+    private static TestingEnumeratorContext planAutoIncrementSplits(
+            String type, long start, int rowNum) throws Exception {
+        MultipleTableFakeSourceConfig sourceConfig =
+                parseFakeSourceConfig(autoIncrementTable("bounds.ids", type, start, rowNum));
+        TestingEnumeratorContext context = twoReaderContext();
+        new FakeSourceSplitEnumerator(context, sourceConfig, Collections.emptySet()).run();
+        return context;
+    }
+
+    private static TestingEnumeratorContext twoReaderContext() {
+        return new TestingEnumeratorContext(2, new HashSet<>(Arrays.asList(0, 1)));
+    }
+
+    private static MultipleTableFakeSourceConfig parseFakeSourceConfig(String config) {
+        return new MultipleTableFakeSourceConfig(
+                ReadonlyConfig.fromConfig(ConfigFactory.parseString(config)));
+    }
+
+    private static String autoIncrementTable(String table, String type, long start, int rowNum) {
+        return String.format(
+                "row.num = %d\n"
+                        + "auto.increment.enabled = true\n"
+                        + "auto.increment.start = %d\n"
+                        + "schema { table = \"%s\", fields { id = %s }, "
+                        + "primaryKey { name = pk, columnNames = [id] } }",
+                rowNum, start, table, type);
     }
 
     private static MultipleTableFakeSourceConfig loadSingleTableFakeSourceConfig()

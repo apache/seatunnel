@@ -22,11 +22,13 @@ import org.apache.seatunnel.e2e.common.container.TestContainer;
 import org.apache.seatunnel.e2e.common.container.TestContainerId;
 import org.apache.seatunnel.e2e.common.junit.ReuseTestContainers;
 
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
 
 import java.io.IOException;
+import java.time.Duration;
 
 @ReuseTestContainers(TestContainerId.SEATUNNEL)
 public class FakeIT extends TestSuiteBase {
@@ -64,5 +66,34 @@ public class FakeIT extends TestSuiteBase {
             throws IOException, InterruptedException {
         Container.ExecResult result = container.executeJob("/fake_to_assert_auto_increment.conf");
         Assertions.assertEquals(0, result.getExitCode(), result.getStdout() + result.getStderr());
+    }
+
+    @TestTemplate
+    public void testAutoIncrementIntRejectsInheritedParallelismOverflow(TestContainer container)
+            throws IOException, InterruptedException {
+        String previousServerLogs = container.getServerLogs();
+        Container.ExecResult result =
+                container.executeJob(
+                        "/fake_to_console_auto_increment_inherited_parallelism_overflow.conf");
+        Assertions.assertNotEquals(
+                0, result.getExitCode(), result.getStdout() + result.getStderr());
+
+        Awaitility.await()
+                .atMost(Duration.ofSeconds(10))
+                .untilAsserted(
+                        () -> {
+                            String logs =
+                                    DirtyDataCollectionIT.currentExecutionLogs(
+                                            result, previousServerLogs, container.getServerLogs());
+                            Assertions.assertTrue(
+                                    logs.contains(
+                                            "Auto increment range for INT column 'id' starting at 2147483647 exceeds the valid maximum 2147483647 for 2 requested rows."),
+                                    logs);
+                            Assertions.assertFalse(logs.contains("SeaTunnelRow#kind="), logs);
+                            Assertions.assertFalse(
+                                    logs.contains(
+                                            "SeaTunnelRow#tableId=bounds.int_max_inherited_parallelism"),
+                                    logs);
+                        });
     }
 }
