@@ -144,6 +144,39 @@ public class PostgresJdbcRowConverterTest {
     }
 
     @Test
+    public void testReadUsesCurrentSplitSchema() throws SQLException {
+        TableSchema textSchema = createTableSchema("value", BasicType.STRING_TYPE, "text");
+        TableSchema longSchema = createTableSchema("value", BasicType.LONG_TYPE, "int8");
+        ResultSet text = mock(ResultSet.class);
+        setupMockResultSet(text, "int4", "text", 1, "forty-two");
+        when(text.getString(2)).thenReturn("forty-two");
+        ResultSet number = mock(ResultSet.class);
+        setupMockResultSet(number, "int4", "int8", 2, 42L);
+        when(number.getLong(2)).thenReturn(42L);
+
+        Assertions.assertEquals("forty-two", converter.toInternal(text, textSchema).getField(1));
+        Assertions.assertEquals(42L, converter.toInternal(number, longSchema).getField(1));
+        Assertions.assertEquals("forty-two", converter.toInternal(text, textSchema).getField(1));
+    }
+
+    @Test
+    public void testWriteUsesCurrentSourceTypeForSameFieldName() throws SQLException {
+        TableSchema textSchema = createTableSchema("value", BasicType.STRING_TYPE, "text");
+        TableSchema networkSchema = createTableSchema("value", BasicType.STRING_TYPE, "inet");
+        PreparedStatement text = mock(PreparedStatement.class);
+        PreparedStatement network = mock(PreparedStatement.class);
+        SeaTunnelRow row = new SeaTunnelRow(new Object[] {1, "192.0.2.1"});
+
+        converter.toExternal(textSchema, null, row, text);
+        converter.toExternal(networkSchema, null, row, network);
+        verify(text).setString(2, "192.0.2.1");
+        ArgumentCaptor<PGobject> value = ArgumentCaptor.forClass(PGobject.class);
+        verify(network).setObject(eq(2), value.capture());
+        Assertions.assertEquals("inet", value.getValue().getType());
+        Assertions.assertEquals("192.0.2.1", value.getValue().getValue());
+    }
+
+    @Test
     public void testToInternalWithTimestampTzFromPGobject() throws SQLException {
         ResultSet rs = mock(ResultSet.class);
         TableSchema tableSchema =

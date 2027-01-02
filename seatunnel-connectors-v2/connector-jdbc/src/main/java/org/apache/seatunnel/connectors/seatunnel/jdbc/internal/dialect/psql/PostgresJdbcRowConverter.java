@@ -85,6 +85,8 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
      */
     private final Set<Integer> loggedNumericSpecialValueColumns = ConcurrentHashMap.newKeySet();
 
+    private transient volatile PhysicalSchema lastPhysicalSchema;
+
     public PostgresJdbcRowConverter() {
         this(false);
     }
@@ -129,7 +131,7 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
 
     @Override
     public SeaTunnelRow toInternal(ResultSet rs, TableSchema tableSchema) throws SQLException {
-        SeaTunnelRowType typeInfo = tableSchema.toPhysicalRowDataType();
+        SeaTunnelRowType typeInfo = physicalSchema(tableSchema).rowType;
         Object[] fields = new Object[typeInfo.getTotalFields()];
         for (int fieldIndex = 0; fieldIndex < typeInfo.getTotalFields(); fieldIndex++) {
             SeaTunnelDataType<?> seaTunnelDataType = typeInfo.getFieldType(fieldIndex);
@@ -320,12 +322,9 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
             SeaTunnelRow row,
             PreparedStatement statement)
             throws SQLException {
-        SeaTunnelRowType rowType = tableSchema.toPhysicalRowDataType();
-        String[] sourceTypes =
-                tableSchema.getColumns().stream()
-                        .filter(Column::isPhysical)
-                        .map(Column::getSourceType)
-                        .toArray(String[]::new);
+        PhysicalSchema physicalSchema = physicalSchema(tableSchema);
+        SeaTunnelRowType rowType = physicalSchema.rowType;
+        String[] sourceTypes = physicalSchema.sourceTypes;
         for (int fieldIndex = 0; fieldIndex < rowType.getTotalFields(); fieldIndex++) {
             try {
                 SeaTunnelDataType<?> seaTunnelDataType = rowType.getFieldType(fieldIndex);
@@ -459,6 +458,32 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
             }
         }
         return statement;
+    }
+
+    /** Reuses metadata for consecutive rows while allowing a converter to change tables. */
+    private PhysicalSchema physicalSchema(TableSchema tableSchema) {
+        PhysicalSchema cached = lastPhysicalSchema;
+        if (cached == null || cached.tableSchema != tableSchema) {
+            cached = new PhysicalSchema(tableSchema);
+            lastPhysicalSchema = cached;
+        }
+        return cached;
+    }
+
+    private static final class PhysicalSchema {
+        private final TableSchema tableSchema;
+        private final SeaTunnelRowType rowType;
+        private final String[] sourceTypes;
+
+        private PhysicalSchema(TableSchema tableSchema) {
+            this.tableSchema = tableSchema;
+            this.rowType = tableSchema.toPhysicalRowDataType();
+            this.sourceTypes =
+                    tableSchema.getColumns().stream()
+                            .filter(Column::isPhysical)
+                            .map(Column::getSourceType)
+                            .toArray(String[]::new);
+        }
     }
 
     @Nullable private String resolveSourceType(
