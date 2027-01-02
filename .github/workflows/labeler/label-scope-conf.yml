@@ -267,6 +267,16 @@ mailchimp:
               - '!seatunnel-connectors-v2/connector-http/connector-http-!(mailchimp)/**'
               - '!seatunnel-e2e/seatunnel-connector-v2-e2e/connector-!(mailchimp)-e2e/**'
 
+quickbooks:
+  - all:
+      - changed-files:
+          - any-glob-to-any-file:
+              - seatunnel-connectors-v2/connector-http/connector-http-quickbooks/**
+              - seatunnel-e2e/seatunnel-connector-v2-e2e/connector-quickbooks-e2e/**
+          - all-globs-to-all-files:
+              - '!seatunnel-connectors-v2/connector-http/connector-http-!(quickbooks)/**'
+              - '!seatunnel-e2e/seatunnel-connector-v2-e2e/connector-!(quickbooks)-e2e/**'
+
 freshdesk:
   - all:
       - changed-files:
