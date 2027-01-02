@@ -362,6 +362,8 @@ PDF 特有的解析行为如下：
 
 如果需要读取大 Excel 文件，可以设置 `excel_engine = EasyExcel` 使用流式读取。
 
+两种引擎都会在选中的工作表列之后追加路径分区字段。例如，设置 `read_columns = ["id"]` 读取 `region=east/input.xlsx` 时，默认输出 `[id, region]`。设置 `parse_partition_from_path = false` 后仅输出 `[id]`。
+
 ### excel_use_header_line [boolean]
 
 仅用于 `file_format_type` 为 `excel` 的源。默认值为 `false`，因此即使设置了 `skip_header_row_number`，Excel 仍按列位置读取。

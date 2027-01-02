@@ -364,6 +364,8 @@ The default Excel reading engine is POI. POI keeps the historical read behavior,
 
 You can set `excel_engine = EasyExcel` to use streaming reads for large Excel files.
 
+Both engines append path partition fields after the selected worksheet columns. For example, reading `region=east/input.xlsx` with `read_columns = ["id"]` returns `[id, region]` by default. Set `parse_partition_from_path = false` to return only `[id]`.
+
 ### excel_use_header_line [boolean]
 
 Only used when `file_format_type` is `excel`. The default is `false`, so Excel columns are read by position even when `skip_header_row_number` is set.

@@ -33,6 +33,9 @@ import org.apache.seatunnel.connectors.seatunnel.file.source.reader.ExcelReadStr
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import lombok.Getter;
 
@@ -43,6 +46,7 @@ import java.math.BigDecimal;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -268,6 +272,57 @@ public class ExcelReadStrategyTest {
         Assertions.assertEquals(2, row.getArity());
         Assertions.assertEquals("Cosmos", row.getField(0));
         Assertions.assertEquals(333, row.getField(1));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"EasyExcel,true", "EasyExcel,false", "POI,true", "POI,false"})
+    void testPathPartitionsAfterProjectedColumns(
+            String engine, boolean parsePartitions, @TempDir Path root)
+            throws IOException, URISyntaxException {
+        Path directory = Files.createDirectories(root.resolve("region=east/day=01"));
+        URL excelFile = getClass().getResource("/excel/test_read_excel_date_string.xlsx");
+        URL conf = getClass().getResource("/excel/test_read_excel_data_string.conf");
+        Assertions.assertNotNull(excelFile);
+        Assertions.assertNotNull(conf);
+        Path firstFile = Files.copy(Paths.get(excelFile.toURI()), directory.resolve("input.xlsx"));
+        Config config =
+                ConfigFactory.parseString(
+                                "excel_engine = "
+                                        + engine
+                                        + "\nparse_partition_from_path = "
+                                        + parsePartitions
+                                        + "\nread_columns = [c_string, c_int]")
+                        .withFallback(ConfigFactory.parseFile(new File(conf.toURI())));
+        try (ExcelReadStrategy strategy = new ExcelReadStrategy()) {
+            strategy.setPluginConfig(config);
+            strategy.init(new LocalConf(FS_DEFAULT_NAME_DEFAULT));
+            String path = strategy.getFileNamesByPath(root.toString()).get(0);
+            strategy.setCatalogTable(CatalogTableUtil.buildWithConfig(config));
+            TestCollector collector = new TestCollector();
+            strategy.read(path, "t", collector);
+
+            // A second file can list the same partition keys in a different order.
+            Path secondDirectory = Files.createDirectories(root.resolve("day=02/region=west"));
+            Path secondFile = Files.copy(firstFile, secondDirectory.resolve("input.xlsx"));
+            strategy.read(secondFile.toString(), "t", collector);
+
+            Assertions.assertArrayEquals(
+                    parsePartitions
+                            ? new String[] {"c_string", "c_int", "region", "day"}
+                            : new String[] {"c_string", "c_int"},
+                    strategy.getActualSeaTunnelRowTypeInfo().getFieldNames());
+            Assertions.assertEquals(2, collector.getRows().size());
+            Assertions.assertArrayEquals(
+                    parsePartitions
+                            ? new Object[] {"Cosmos", 333, "east", "01"}
+                            : new Object[] {"Cosmos", 333},
+                    collector.getRows().get(0).getFields());
+            Assertions.assertArrayEquals(
+                    parsePartitions
+                            ? new Object[] {"Cosmos", 333, "west", "02"}
+                            : new Object[] {"Cosmos", 333},
+                    collector.getRows().get(1).getFields());
+        }
     }
 
     @Test
