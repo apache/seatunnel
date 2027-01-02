@@ -75,6 +75,12 @@ Used to control the default retry times when a job fails. The default value is 3
 
 This counter accumulates for the life of the pipeline; an intermediate successful recovery does not reset it. For example, with `job.retry.times = 5`: if the pipeline fails, retries, and recovers on attempt #3, then later fails again, only 2 retries remain (attempts #4 and #5) before the job is marked permanently failed — the budget does not refresh back to 5. The one exception is an active-master failover in a Zeta cluster, which rebuilds the pipeline execution plan (and its retry counter) from scratch.
 
+If a pipeline recovery attempt cannot allocate enough worker slots, it does not deploy tasks using slots from the previous execution. Resource-allocation failures consume this retry budget; ensure that replacement workers can become available within the configured retry period.
+
+If the engine cannot confirm that the previous slots were released, the recovery attempt fails before the engine requests any replacement slots. A job canceled during the retry interval, slot release, or slot allocation remains canceled.
+
+After a Master switch, the pipeline can use the slots reserved by the scheduler without consuming a retry only if the pipeline, all physical tasks, and all coordinator tasks are in the `CREATED` state.
+
 ### job.retry.interval.seconds
 
 Used to control the default retry interval when a job fails. The default value is 3 seconds, and it only works in the Zeta engine.
