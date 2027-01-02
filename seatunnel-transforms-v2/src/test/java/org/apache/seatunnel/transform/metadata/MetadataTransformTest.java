@@ -146,6 +146,50 @@ public class MetadataTransformTest {
     }
 
     @Test
+    void shouldRejectDuplicateAliasForTableThenRowKind() {
+        assertDuplicateAliasRejected("Table", "RowKind");
+    }
+
+    @Test
+    void shouldRejectDuplicateAliasForRowKindThenTable() {
+        assertDuplicateAliasRejected("RowKind", "Table");
+    }
+
+    private void assertDuplicateAliasRejected(String first, String second) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put(first, "origin");
+        fields.put(second, "origin");
+        ReadonlyConfig config =
+                ReadonlyConfig.fromMap(Collections.singletonMap("metadata_fields", fields));
+
+        TransformException error =
+                Assertions.assertThrows(
+                        TransformException.class,
+                        () -> new MetadataTransform(config, catalogTable));
+        Assertions.assertTrue(error.getMessage().contains("origin"), error.getMessage());
+    }
+
+    @Test
+    void shouldPreserveCaseSensitiveAliasesAndProjectionOrder() {
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("Table", "origin");
+        fields.put("RowKind", "Origin");
+        MetadataTransform transform =
+                new MetadataTransform(
+                        ReadonlyConfig.fromMap(Collections.singletonMap("metadata_fields", fields)),
+                        catalogTable);
+        transform.initRowContainerGenerator();
+
+        Column[] columns = transform.getOutputColumns();
+        Assertions.assertEquals("origin", columns[0].getName());
+        Assertions.assertEquals("Origin", columns[1].getName());
+        SeaTunnelRow output = transform.map(inputRow);
+        Assertions.assertEquals(values.length + 2, output.getArity());
+        Assertions.assertEquals("default", output.getField(values.length));
+        Assertions.assertEquals("+I", output.getField(values.length + 1));
+    }
+
+    @Test
     void testMetadataTransform() {
         Map<String, String> metadataMapping = new LinkedHashMap<>();
         metadataMapping.put("Database", "database");

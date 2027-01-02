@@ -36,8 +36,10 @@ import lombok.NonNull;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.apache.seatunnel.api.table.type.MetadataUtil.isMetadataField;
 
@@ -70,8 +72,9 @@ public class MetadataTransform extends MultipleFieldOutputTransform {
      * @param fields mapping from logical metadata key to physical output name
      */
     private void initOutputFields(CatalogTable inputCatalogTable, Map<String, String> fields) {
-        List<String> sourceTableFiledNames =
+        List<String> inputFieldNames =
                 Arrays.asList(inputCatalogTable.getTableSchema().getFieldNames());
+        Set<String> outputFieldNames = new HashSet<>(inputFieldNames);
         this.metadataSchema = inputCatalogTable.getMetadataSchema();
         List<String> fieldNames = new ArrayList<>();
         for (Map.Entry<String, String> field : fields.entrySet()) {
@@ -80,8 +83,13 @@ public class MetadataTransform extends MultipleFieldOutputTransform {
                 throw TransformCommonError.cannotFindMetadataFieldError(getPluginName(), srcField);
             }
             String targetField = field.getValue();
-            if (sourceTableFiledNames.contains(targetField)) {
-                throw TransformCommonError.metadataMappingFieldExists(getPluginName(), srcField);
+            if (!outputFieldNames.add(targetField)) {
+                if (inputFieldNames.contains(targetField)) {
+                    throw TransformCommonError.metadataMappingFieldExists(
+                            getPluginName(), srcField);
+                }
+                throw TransformCommonError.validationFailed(
+                        "Duplicate output alias '" + targetField + "' in metadata_fields");
             }
             fieldNames.add(field.getKey());
         }

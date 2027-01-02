@@ -43,6 +43,16 @@ public class TestMetadataIT extends TestSuiteBase {
         Assertions.assertEquals(0, execResult.getExitCode());
     }
 
+    @TestTemplate
+    public void testDuplicateMetadataAliases(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult execResult =
+                container.executeJob("/metadata/metadata_duplicate_alias.conf");
+        String output = execResult.getStdout() + execResult.getStderr();
+        Assertions.assertNotEquals(0, execResult.getExitCode(), output);
+        Assertions.assertTrue(output.contains("Duplicate output alias 'origin'"), output);
+    }
+
     /** A transform configured only through {@code table_transform} entries must be accepted. */
     @TestTemplate
     public void testMetadataTableTransformOnly(TestContainer container)
