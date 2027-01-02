@@ -17,8 +17,16 @@
 
 package org.apache.seatunnel.e2e.connector.pulsar;
 
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.pulsar.config.PulsarClientConfig;
+import org.apache.seatunnel.connectors.seatunnel.pulsar.exception.PulsarConnectorErrorCode;
+import org.apache.seatunnel.connectors.seatunnel.pulsar.exception.PulsarConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.pulsar.sink.PulsarSinkCommitter;
+import org.apache.seatunnel.connectors.seatunnel.pulsar.sink.PulsarSinkWriter;
 import org.apache.seatunnel.connectors.seatunnel.pulsar.state.PulsarCommitInfo;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
@@ -45,7 +53,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -55,6 +65,9 @@ import java.util.concurrent.TimeUnit;
  * and stay visible once, and one that is still open must be committed. One the broker aborted at
  * the transaction timeout is skipped as well and its rows stay invisible, because the broker
  * answers for it exactly as for a committed one.
+ *
+ * <p>The committer cannot save the rows of a timed-out transaction, so {@link PulsarSinkWriter} has
+ * to keep such a transaction out of a checkpoint: it fails the checkpoint instead.
  */
 public class PulsarRestoreCommitIT extends TestSuiteBase implements TestResource {
 
@@ -150,6 +163,58 @@ public class PulsarRestoreCommitIT extends TestSuiteBase implements TestResource
         // The broker answers as for a committed transaction, so the two cannot be told apart.
         committer.commit(checkpoint);
         Assertions.assertEquals(Collections.emptyList(), visibleRows(topic));
+    }
+
+    @Test
+    public void testWriterFailsTheCheckpointWhenItsTransactionTimedOut() throws Exception {
+        String topic = "writer-timed-out";
+        PulsarSinkWriter writer = newExactlyOnceWriter(topic, SHORT_TRANSACTION_TIMEOUT_SECONDS);
+        try {
+            writer.write(new SeaTunnelRow(new Object[] {"row-0"}));
+            writer.write(new SeaTunnelRow(new Object[] {"row-1"}));
+            // While the transaction is open a checkpoint gets it as its commit info.
+            TxnID txnID = writer.prepareCommit().get().getTxnID();
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .until(() -> admin.topics().getStats(topic).getMsgInCounter() >= 2);
+            awaitForgottenByBroker(txnID);
+            // The client notices the timeout on a timer of its own, a moment after the broker.
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .pollInterval(200, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertThrows(
+                                            PulsarConnectorException.class, writer::prepareCommit));
+            PulsarConnectorException failure =
+                    Assertions.assertThrows(PulsarConnectorException.class, writer::prepareCommit);
+            Assertions.assertEquals(
+                    PulsarConnectorErrorCode.TRANSACTION_NOT_OPEN, failure.getSeaTunnelErrorCode());
+            Assertions.assertTrue(
+                    failure.getMessage().contains(txnID.toString()), failure.getMessage());
+            // The broker dropped both rows: a checkpoint completed here would have lost them.
+            Assertions.assertEquals(Collections.emptyList(), visibleRows(topic));
+        } finally {
+            writer.close();
+        }
+    }
+
+    private PulsarSinkWriter newExactlyOnceWriter(String topic, int timeoutSeconds) {
+        Map<String, Object> options = new HashMap<>();
+        options.put("topic", topic);
+        options.put("format", "json");
+        options.put("semantics", "EXACTLY_ONCE");
+        options.put("transaction_timeout", timeoutSeconds);
+        return new PulsarSinkWriter(
+                null,
+                PulsarClientConfig.builder()
+                        .serviceUrl(pulsarContainer.getPulsarBrokerUrl())
+                        .build(),
+                new SeaTunnelRowType(
+                        new String[] {"name"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE}),
+                ReadonlyConfig.fromMap(options),
+                Collections.emptyList());
     }
 
     /** Writes rows in a new transaction and leaves it open, as a writer does at a checkpoint. */
