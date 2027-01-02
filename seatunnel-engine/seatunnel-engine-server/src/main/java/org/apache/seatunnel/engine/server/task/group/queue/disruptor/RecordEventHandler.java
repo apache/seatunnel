@@ -64,7 +64,12 @@ public class RecordEventHandler implements EventHandler<RecordEvent> {
     @Override
     public void onEvent(RecordEvent recordEvent, long sequence, boolean endOfBatch)
             throws Exception {
-        handleRecord(recordEvent.getRecord(), collector);
+        try {
+            handleRecord(recordEvent.getRecord(), collector);
+        } finally {
+            // The ring reuses this slot. Release the payload even if the queue stays idle.
+            recordEvent.setRecord(null);
+        }
     }
 
     private void handleRecord(Record<?> record, Collector<Record<?>> collector) throws Exception {

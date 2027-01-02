@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.client.job.JobClient;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
@@ -35,6 +36,8 @@ import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
@@ -89,7 +92,7 @@ import java.util.stream.Stream;
  * enable tracing on a cluster whose operator disabled it. Reading the job-level {@code
  * sample_interval} is equally load bearing: the engine default samples 1 of 100000 rows, so if the
  * per-job override regressed the bounded job in {@link
- * #testPerJobSampleIntervalOverridesEngineRate()} describes a few hundred rows, far below the
+ * #testPerJobSampleIntervalOverridesEngineRate(QueueType)} reads only three rows, far below the
  * engine default of one sample per 100000 rows, and would produce no file at all. The whole path is
  * also configuration sensitive in a way unit tests cannot see: the tasks read the engine
  * configuration from {@code seatunnel.yaml} themselves ({@code TaskExecutionService}), so only an
@@ -112,11 +115,11 @@ import java.util.stream.Stream;
  * of staying silent. If the engine gate is dropped, {@link
  * #testJobSwitchAloneDoesNotWriteTraceFiles()} writes a directory although {@code
  * stain-trace-enabled} is false. If the per-job {@code sample_interval} is ignored, {@link
- * #testPerJobSampleIntervalOverridesEngineRate()} sees no trace file for its bounded job, because
- * the engine default would sample none of its rows. If the payload is lost across the queue, the
- * file is missing {@code SINK_WRITE_DONE} (or all events) and the per-span stage assertions fail.
- * If the file layout, scope name, trace id format or job id attribute changes, the analyzer/trace
- * UI would no longer find the data and the assertions on the parsed lines fail.
+ * #testPerJobSampleIntervalOverridesEngineRate(QueueType)} sees no trace file for its bounded job,
+ * because the engine default would sample none of its rows. If the payload is lost across the
+ * queue, the file is missing {@code SINK_WRITE_DONE} (or all events) and the per-span stage
+ * assertions fail. If the file layout, scope name, trace id format or job id attribute changes, the
+ * analyzer/trace UI would no longer find the data and the assertions on the parsed lines fail.
  */
 @Slf4j
 public class StainTraceFileIT {
@@ -128,7 +131,7 @@ public class StainTraceFileIT {
     /** The same pipeline without the task-level stain_trace block. */
     private static final String PLAIN_JOB_CONF = "stain-trace/stream_fake_to_console_plain.conf";
 
-    /** A bounded few-hundred-row pipeline with the task-level stain_trace block. */
+    /** A three-row pipeline with the task-level stain_trace block. */
     private static final String BOUNDED_TRACE_JOB_CONF =
             "stain-trace/bounded_fake_to_console_stain_trace.conf";
 
@@ -259,8 +262,10 @@ public class StainTraceFileIT {
         }
     }
 
-    @Test
-    public void testPerJobSampleIntervalOverridesEngineRate() throws Exception {
+    // Exercise both queues with a finite input so all sampled rows reach the sink before cleanup.
+    @ParameterizedTest
+    @EnumSource(QueueType.class)
+    public void testPerJobSampleIntervalOverridesEngineRate(QueueType queueType) throws Exception {
         Path traceRoot = Files.createTempDirectory("seatunnel-stain-trace-sample-override-");
         // The engine samples 1 of every 100000 rows; this bounded job reads only three rows, so a
         // trace file can only appear when its task-level sample_interval = 1 is applied.
@@ -270,6 +275,7 @@ public class StainTraceFileIT {
         ClientJobProxy job = null;
         try {
             SeaTunnelConfig config = newSeaTunnelConfig("StainTraceFileIT_sample_override");
+            config.getEngineConfig().setQueueType(queueType);
             node = SeaTunnelServerStarter.createHazelcastInstance(config);
             engineClient = new SeaTunnelClient(newClientConfig(config));
             Common.setDeployMode(DeployMode.CLIENT);
@@ -483,16 +489,15 @@ public class StainTraceFileIT {
             }
             // Stages are collected per span: a source-only span and an unrelated sink-only span
             // must not satisfy the queue-crossing contract together.
-            if (spanStages.contains("SOURCE_EMIT") && spanStages.contains("SINK_WRITE_DONE")) {
+            if (spanStages.containsAll(
+                    Arrays.asList("SOURCE_EMIT", "QUEUE_IN", "QUEUE_OUT", "SINK_WRITE_DONE"))) {
                 sourceAndSinkOnOneSpan = true;
             }
         }
 
         Assertions.assertTrue(
                 sourceAndSinkOnOneSpan,
-                "At least one span must connect the source and the sink, which proves the payload"
-                        + " survived the engine queue, but no single trace carried both"
-                        + " SOURCE_EMIT and SINK_WRITE_DONE: "
+                "Expected a span with SOURCE_EMIT, QUEUE_IN, QUEUE_OUT and SINK_WRITE_DONE: "
                         + lines);
     }
 
