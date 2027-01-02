@@ -63,6 +63,7 @@ class IpcChannelTest extends AbstractIpcChannelTest {
         assertEquals(64 * 1024 * 1024, defaults.maxMessageBytes);
         assertEquals(defaults.maxMessageBytes, defaults.maxQueuedBytes);
         assertEquals(4, defaults.maxPending);
+        assertEquals(1, defaults.maxInterleavedFrames);
         assertEquals(TrafficClass.NORMAL, defaults.trafficClass(PRIORITY));
 
         // Set the smaller message limit first. Only the final combination needs to be valid.
@@ -102,6 +103,7 @@ class IpcChannelTest extends AbstractIpcChannelTest {
                         IpcSettings.builder().segmentBytes(0),
                         IpcSettings.builder().maxMessageBytes(1),
                         IpcSettings.builder().maxPending(0),
+                        IpcSettings.builder().maxInterleavedFrames(0),
                         IpcSettings.builder().maxQueuedBytes(0))) {
             assertThrows(IllegalArgumentException.class, invalid::build);
         }
@@ -209,7 +211,8 @@ class IpcChannelTest extends AbstractIpcChannelTest {
             thread.join(TimeUnit.SECONDS.toMillis(5));
             assertFalse(thread.isAlive());
             assertEquals(List.of(2L), delivered);
-            assertEquals(1, input.available());
+            // Neither the continuation marker nor the final payload byte should be consumed.
+            assertEquals(2, input.available());
         }
     }
 

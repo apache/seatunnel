@@ -102,14 +102,16 @@ final class IpcWriter<K> implements AutoCloseable {
         }
     }
 
+    /** Bound each interruption even if producers keep filling the scheduler during writes. */
     private void writeBoundary(EncodedFrame<K> current) throws IOException {
-        EncodedFrame<K> frame = pollInterleaved(current);
-        if (frame == null) {
-            output.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
-        } else {
-            // A priority frame always fits one segment, so it cannot yield another boundary.
+        for (int count = 0; count < profile.maxInterleavedFrames; count++) {
+            EncodedFrame<K> frame = pollInterleaved(current);
+            if (frame == null) {
+                break;
+            }
             writeFrame(frame, true);
         }
+        output.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
     }
 
     private void writeFrame(EncodedFrame<K> frame, boolean interleaved) throws IOException {
@@ -120,11 +122,9 @@ final class IpcWriter<K> implements AutoCloseable {
                 profileWritten = true;
             }
             if (interleaved) {
-                // Only the writer decides whether the selected frame is legal on this wire.
-                if (!frame.isPriority()
-                        || !profile.isPriority(frame.header().type)
-                        || frame.header().length > profile.segmentBytes) {
-                    throw new IOException("Invalid interleaved IPC frame");
+                // Scheduling selects the class. The wire forbids a nested segment boundary.
+                if (frame.header().length > profile.segmentBytes) {
+                    throw new IOException("Interleaved IPC payload exceeds one segment");
                 }
                 output.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
             }

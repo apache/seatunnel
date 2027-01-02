@@ -21,8 +21,8 @@ package org.apache.seatunnel.engine.ipc.flow;
 public enum TrafficClass {
     /**
      * The default scheduler writes these frames in enqueue order. Concurrent callers may finish
-     * encoding in a different order than they started. A priority frame may follow each non-final
-     * segment.
+     * encoding in a different order than they started. Custom schedulers may insert normal frames
+     * between segments if the entire payload fits in one segment.
      */
     NORMAL,
     /** Fits in a single segment and can pass a normal frame at an insertion point. */

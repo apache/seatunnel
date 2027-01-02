@@ -24,8 +24,8 @@ import java.util.function.IntPredicate;
 
 /**
  * Immutable limits for a single connection. Each direction starts with a framing profile. Peers
- * must agree on segment size and priority types or the reader closes the channel before delivering
- * a frame. Message limits and outbound budgets can differ between peers.
+ * must agree on segment size, interleaving limit and priority types before delivering a frame.
+ * Message limits and outbound budgets can differ between peers.
  *
  * <p>With the default budget policy each traffic class has its own slots and bytes. Custom pools
  * replace these local quotas without changing wire limits. A reservation lasts from encoding until
@@ -34,12 +34,16 @@ import java.util.function.IntPredicate;
  */
 public final class IpcSettings {
     /**
-     * Payload bytes per segment (default 64 KiB). A normal frame can be interrupted by a priority
-     * frame after each non-final segment. Smaller segments provide more opportunities to interrupt
-     * a long transfer. This value also caps each priority payload and the default priority byte
-     * budget. Both peers must use the same positive value.
+     * Payload bytes per segment (default 64 KiB). This also limits the size of each priority
+     * payload and each frame inserted between segments. Both peers must use the same value.
      */
     public final int segmentBytes;
+
+    /**
+     * Maximum frames a scheduler can insert after each non-final segment (default one). Both peers
+     * must agree on this limit. Each inserted frame must fit in one segment.
+     */
+    public final int maxInterleavedFrames;
 
     /**
      * Maximum logical payload length in bytes for a normal frame (default 64 MiB). Applies to both
@@ -59,7 +63,7 @@ public final class IpcSettings {
      * Total buffer capacity in bytes for normal frames being encoded, queued or written. Defaults
      * to the final maxMessageBytes value and must be at least that large. Each transferred slice
      * charges its entire backing array, so a valid payload can exceed this budget. Priority frames
-     * use a separate budget of one segment.
+     * use a separate budget of one segment per insertion, up to the number of pending slots.
      */
     public final int maxQueuedBytes;
 
@@ -77,38 +81,27 @@ public final class IpcSettings {
         return new Builder();
     }
 
-    /**
-     * Creates an immutable channel configuration. Prefer {@link #builder()} to distinguish the
-     * frame count from the byte limits at the call site.
-     *
-     * @param segmentBytes segment size shared by both peers
-     * @param maxMessageBytes payload limit, at least one segment
-     * @param maxPending frame slots reserved for each outbound traffic class
-     * @param maxQueuedBytes normal outbound capacity, at least one maximum-sized payload
-     * @param priorityTypes selects the wire types allowed to interrupt a segmented transfer
-     * @throws IllegalArgumentException if a limit is nonpositive or the byte limits conflict
-     * @throws NullPointerException if the classifier is null
-     */
-    public IpcSettings(
-            int segmentBytes,
-            int maxMessageBytes,
-            int maxPending,
-            int maxQueuedBytes,
-            IntPredicate priorityTypes) {
+    private IpcSettings(Builder builder) {
+        segmentBytes = builder.segmentBytes;
+        maxMessageBytes = builder.maxMessageBytes;
+        maxPending = builder.maxPending;
+        maxQueuedBytes = builder.queueCapacity();
+        maxInterleavedFrames = builder.maxInterleavedFrames;
         if (segmentBytes <= 0
                 || segmentBytes > maxMessageBytes
                 || maxMessageBytes > maxQueuedBytes
-                || maxPending <= 0) {
+                || maxPending <= 0
+                || maxInterleavedFrames <= 0) {
             throw new IllegalArgumentException(
-                    "Expected 0 < segmentBytes <= maxMessageBytes <= maxQueuedBytes and maxPending > 0");
+                    "Expected 0 < segmentBytes <= maxMessageBytes <= maxQueuedBytes"
+                            + " and positive maxPending and maxInterleavedFrames");
         }
-        this.segmentBytes = segmentBytes;
-        this.maxMessageBytes = maxMessageBytes;
-        this.maxPending = maxPending;
-        this.maxQueuedBytes = maxQueuedBytes;
-        Objects.requireNonNull(priorityTypes, "priorityTypes");
         for (int type = 0; type < classes.length; type++) {
-            classes[type] = priorityTypes.test(type) ? TrafficClass.PRIORITY : TrafficClass.NORMAL;
+            if (builder.priorityTypes.test(type)) {
+                classes[type] = TrafficClass.PRIORITY;
+            } else {
+                classes[type] = TrafficClass.NORMAL;
+            }
         }
     }
 
@@ -130,20 +123,33 @@ public final class IpcSettings {
         private int segmentBytes = 64 * 1024;
         private int maxMessageBytes = 64 * 1024 * 1024;
         private int maxPending = 4;
+        private int maxInterleavedFrames = 1;
         private Integer maxQueuedBytes;
         private IntPredicate priorityTypes = type -> false;
 
         private Builder() {}
 
         /**
-         * Sets the segment size (default 64 KiB). This controls priority insertion points and the
-         * default priority byte budget. Both peers must expect a marker at the same offset.
+         * Sets the segment size (default 64 KiB). This controls insertion points and the default
+         * priority byte budget. Both peers must expect a marker at the same offset.
          *
          * @param segmentBytes bytes per segment and maximum size of a priority payload
          * @return this builder
          */
         public Builder segmentBytes(int segmentBytes) {
             this.segmentBytes = segmentBytes;
+            return this;
+        }
+
+        /**
+         * Bounds the number of single-segment frames between consecutive segments. Once the limit
+         * is reached, the writer resumes the interrupted payload even if more frames wait.
+         *
+         * @param maxInterleavedFrames positive limit shared with the peer (default one)
+         * @return this builder
+         */
+        public Builder maxInterleavedFrames(int maxInterleavedFrames) {
+            this.maxInterleavedFrames = maxInterleavedFrames;
             return this;
         }
 
@@ -174,7 +180,7 @@ public final class IpcSettings {
         /**
          * Sets the normal outbound buffer budget. If omitted, the budget follows the message limit
          * at build time. A slice may fit the message limit but retain more than the budget allows.
-         * The default policy gives priority traffic a separate one-segment allowance.
+         * The default policy gives priority traffic a separate allowance.
          *
          * @param maxQueuedBytes capacity for at least one maximum-sized normal payload
          * @return this builder
@@ -185,10 +191,10 @@ public final class IpcSettings {
         }
 
         /**
-         * Selects the single-segment types that can interrupt a normal transfer and, by default,
-         * use reserved slots and bytes. By default all types are normal. Each build evaluates the
-         * predicate once for every unsigned type byte. Peers compare the resulting classifications
-         * before delivery, so even a difference for an unused type fails the connection.
+         * Selects the single-segment types that the default scheduler may insert between segments.
+         * These types have reserved slots and bytes by default. Each build evaluates the predicate
+         * once for every unsigned type byte. Peers compare the resulting classifications before
+         * delivery, so even a difference for an unused type fails the connection.
          *
          * @param priorityTypes predicate over wire types from 0 through 255
          * @return this builder
@@ -207,12 +213,14 @@ public final class IpcSettings {
          *     limit or the normal queue cannot hold a maximum-sized payload
          */
         public IpcSettings build() {
-            return new IpcSettings(
-                    segmentBytes,
-                    maxMessageBytes,
-                    maxPending,
-                    maxQueuedBytes == null ? maxMessageBytes : maxQueuedBytes,
-                    priorityTypes);
+            return new IpcSettings(this);
+        }
+
+        private int queueCapacity() {
+            if (maxQueuedBytes == null) {
+                return maxMessageBytes;
+            }
+            return maxQueuedBytes;
         }
     }
 }

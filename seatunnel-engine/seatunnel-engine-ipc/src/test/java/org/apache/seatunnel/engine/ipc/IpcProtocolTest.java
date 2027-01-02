@@ -40,6 +40,7 @@ import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -166,19 +167,51 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
                                 .build());
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         profile.writeTo(new DataOutputStream(bytes));
-        byte[] expected = ByteBuffer.allocate(40).putInt(0x53544601).putInt(65536).array();
-        expected[8] = 1;
-        expected[10] = 2;
-        expected[39] = (byte) 128;
+        byte[] expected =
+                ByteBuffer.allocate(44).putInt(0x53544602).putInt(65536).putInt(1).array();
+        expected[12] = 1;
+        expected[14] = 2;
+        expected[43] = (byte) 128;
         assertArrayEquals(expected, bytes.toByteArray());
         DataInputStream truncated =
                 new DataInputStream(new ByteArrayInputStream(expected, 0, expected.length - 1));
         assertThrows(EOFException.class, () -> profile.verify(truncated));
-        // Reject the old STIP magic immediately, even if no more bytes arrive.
-        DataInputStream old =
-                new DataInputStream(new ByteArrayInputStream(new byte[] {0x53, 0x54, 0x49, 0x50}));
-        IOException legacy = assertThrows(IOException.class, () -> profile.verify(old));
-        assertFalse(legacy instanceof EOFException);
+        // Reject both the header-only stream and version 1 without waiting for further bytes.
+        for (int marker : new int[] {0x53544950, 0x53544601}) {
+            byte[] prefix = ByteBuffer.allocate(4).putInt(marker).array();
+            DataInputStream old = new DataInputStream(new ByteArrayInputStream(prefix));
+            IOException legacy = assertThrows(IOException.class, () -> profile.verify(old));
+            assertFalse(legacy instanceof EOFException);
+        }
+    }
+
+    @Test
+    void differingInterleavingLimitsFailBeforeReadingTheBitmap() throws IOException {
+        IpcSettings sender = IpcSettings.builder().maxInterleavedFrames(2).build();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        new IpcFramingProfile(sender).writeTo(new DataOutputStream(bytes));
+        DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
+        IpcFramingProfile receiver = new IpcFramingProfile(IpcSettings.builder().build());
+        assertThrows(IOException.class, () -> receiver.verify(input));
+        assertEquals(32, input.available());
+    }
+
+    @Test
+    void excessInsertionFailsBeforeReadingItsHeader() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream output = new DataOutputStream(bytes);
+        output.write(new byte[SEGMENT]);
+        output.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
+        new IpcFrameHeader(2, NORMAL, 0).writeTo(output);
+        output.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
+        new IpcFrameHeader(3, PRIORITY, 0).writeTo(output);
+        ByteArrayInputStream input = wire(SEGMENT + 1, bytes.toByteArray());
+        List<Long> delivered = new ArrayList<>();
+        Throwable failure =
+                read(input, ignored -> null, (ctx, frame) -> delivered.add(frame.header.id));
+        assertInstanceOf(IOException.class, failure);
+        assertEquals(List.of(2L), delivered);
+        assertEquals(18, input.available());
     }
 
     @Test
@@ -250,7 +283,7 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
         OVERSIZED,
         OVERSIZED_PRIORITY,
         INVALID_MARKER,
-        INTERLEAVED_NORMAL,
+        OVERSIZED_INTERLEAVED_NORMAL,
         NESTED_SEGMENTS,
         TRUNCATED,
         BAD_MAGIC,
@@ -269,11 +302,14 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
         wire.write(new byte[SEGMENT]);
         if (fault == Fault.INVALID_MARKER) {
             wire.writeByte(99);
-        } else if (fault == Fault.INTERLEAVED_NORMAL || fault == Fault.NESTED_SEGMENTS) {
+        } else if (fault == Fault.OVERSIZED_INTERLEAVED_NORMAL || fault == Fault.NESTED_SEGMENTS) {
             wire.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
-            // A normal frame cannot interrupt. A priority frame cannot itself span segments.
-            boolean normal = fault == Fault.INTERLEAVED_NORMAL;
-            new IpcFrameHeader(2, normal ? NORMAL : PRIORITY, normal ? 0 : 17).writeTo(wire);
+            // Neither traffic class may introduce another segment boundary.
+            int insertedType = PRIORITY;
+            if (fault == Fault.OVERSIZED_INTERLEAVED_NORMAL) {
+                insertedType = NORMAL;
+            }
+            new IpcFrameHeader(2, insertedType, SEGMENT + 1).writeTo(wire);
         } else {
             wire.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
         }

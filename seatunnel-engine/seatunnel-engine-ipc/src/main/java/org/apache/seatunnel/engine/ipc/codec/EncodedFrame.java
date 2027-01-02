@@ -119,7 +119,7 @@ public final class EncodedFrame<K> implements SchedulableFrame<K> {
      *
      * @param output stream owned by the connection writer
      * @param segmentBytes wire segment size shared with the encoder
-     * @param boundary writes a continuation marker or one interleaved priority frame
+     * @param boundary writes any inserted frames followed by a continuation marker
      */
     public void writeSegments(
             DataOutputStream output, int segmentBytes, SegmentBoundary<K> boundary)

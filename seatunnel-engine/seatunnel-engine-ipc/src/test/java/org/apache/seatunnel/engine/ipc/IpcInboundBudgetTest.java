@@ -129,7 +129,8 @@ class IpcInboundBudgetTest extends AbstractIpcChannelTest {
         ByteArrayInputStream input = interleaved(new byte[] {7});
         Throwable cause = read(input, type -> shared, NO_DELIVERY);
         assertBudgetRejected(Reason.SLOTS_EXHAUSTED, cause);
-        assertEquals(2, input.available());
+        // The inserted payload, continuation marker and outer tail must remain unread.
+        assertEquals(3, input.available());
         assertRestored(shared, SEGMENT + 1);
     }
 
@@ -141,7 +142,7 @@ class IpcInboundBudgetTest extends AbstractIpcChannelTest {
         IpcBudget control = new IpcBudget(1, 1);
         ByteArrayInputStream input = interleaved(new byte[] {7});
         if (truncate) {
-            input = new ByteArrayInputStream(input.readNBytes(input.available() - 2));
+            input = new ByteArrayInputStream(input.readNBytes(input.available() - 3));
         }
         IOException failure = new IOException("priority handler failed");
         Throwable cause =

@@ -120,10 +120,11 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
         try (WriterFixture writer =
                 new WriterFixture(bytes, new IpcFramingProfile(SETTINGS), scheduler)) {
             OutboundFrame<?> large =
-                    new OutboundFrame<>(1, NORMAL, "A", out -> out.write(new byte[64]));
-            OutboundFrame<?> empty = new OutboundFrame<>(2, NORMAL, "B", out -> {});
+                    new OutboundFrame<>(1, NORMAL, "A", out -> out.write(new byte[2 * SEGMENT]));
+            OutboundFrame<?> oversized =
+                    new OutboundFrame<>(2, NORMAL, "B", out -> out.write(new byte[2 * SEGMENT]));
             writer.pipeline.write(large);
-            writer.pipeline.write(empty);
+            writer.pipeline.write(oversized);
             writer.pipeline.fireChannelActive();
             assertInstanceOf(IOException.class, await(writer.disconnected));
             DataInputStream wire =
@@ -133,7 +134,7 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
             assertEquals(SEGMENT, wire.available());
             // The disconnected manual pipeline is still open for a full-capacity probe.
             writer.pipeline.write(large);
-            writer.pipeline.write(empty);
+            writer.pipeline.write(oversized);
         }
     }
 

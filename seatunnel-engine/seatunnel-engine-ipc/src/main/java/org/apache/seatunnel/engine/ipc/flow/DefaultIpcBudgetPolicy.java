@@ -23,23 +23,38 @@ import java.util.Objects;
 
 /**
  * Two independent outbound pools per connection. Each class has its own pending slots. Normal
- * frames share the configured queue capacity and priority frames share one segment of bytes. There
- * is no additional inbound pool. Endpoints retaining payloads must bound their own queues.
+ * frames share the configured queue capacity. Priority traffic can fill one segment per allowed
+ * insertion, bounded by the available slots and the byte semaphore's integer capacity. There is no
+ * additional inbound pool. Endpoints retaining payloads must bound their own queues.
  */
 public final class DefaultIpcBudgetPolicy implements IpcBudgetPolicy {
     private final IpcSettings settings;
     private final IpcBudget normal;
     private final IpcBudget priority;
 
-    /** @param settings immutable limits and traffic classification for this connection */
+    /**
+     * @param settings immutable limits and traffic classification for this connection
+     * @throws IllegalArgumentException if the priority budget exceeds the byte semaphore's range
+     */
     public DefaultIpcBudgetPolicy(IpcSettings settings) {
         this.settings = Objects.requireNonNull(settings, "settings");
         normal = new IpcBudget(settings.maxPending, settings.maxQueuedBytes);
-        priority = new IpcBudget(settings.maxPending, settings.segmentBytes);
+        int frames = Math.min(settings.maxPending, settings.maxInterleavedFrames);
+        try {
+            priority =
+                    new IpcBudget(
+                            settings.maxPending, Math.multiplyExact(settings.segmentBytes, frames));
+        } catch (ArithmeticException overflow) {
+            throw new IllegalArgumentException(
+                    "IPC priority budget exceeds Integer.MAX_VALUE bytes", overflow);
+        }
     }
 
     @Override
     public IpcBudget outboundBudget(int type) {
-        return settings.trafficClass(type) == TrafficClass.PRIORITY ? priority : normal;
+        if (settings.trafficClass(type) == TrafficClass.PRIORITY) {
+            return priority;
+        }
+        return normal;
     }
 }

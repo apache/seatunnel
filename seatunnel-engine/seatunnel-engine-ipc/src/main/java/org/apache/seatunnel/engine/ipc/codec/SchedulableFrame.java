@@ -32,6 +32,6 @@ public interface SchedulableFrame<K> {
     /** @return the sender's local key, or null if no key was supplied */
     K orderingKey();
 
-    /** @return whether this frame fits in one segment and may pass an ordinary transfer */
+    /** @return whether the configured wire type belongs to the priority class */
     boolean isPriority();
 }

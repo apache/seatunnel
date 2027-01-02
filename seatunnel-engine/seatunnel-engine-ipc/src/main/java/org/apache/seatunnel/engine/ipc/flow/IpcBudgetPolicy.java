@@ -68,8 +68,8 @@ public interface IpcBudgetPolicy {
      * Called on the reader after validating the header and before allocating any payload bytes.
      * This may overlap outbound lookups. Return promptly without waiting for capacity. The reader
      * reserves one slot and the declared payload length, including for a single-segment frame. An
-     * inserted priority frame needs its own reservation while the outer frame is charged. Use
-     * separate pools if a full data pool must still allow control traffic or replies.
+     * inserted frame needs its own reservation while the outer frame is charged. Use separate pools
+     * if a full data pool must still allow control traffic or replies.
      *
      * <p>Rejection terminates the connection: unread payload bytes cannot be interpreted as the
      * next header. Use application-level flow control to prevent this limit being reached during

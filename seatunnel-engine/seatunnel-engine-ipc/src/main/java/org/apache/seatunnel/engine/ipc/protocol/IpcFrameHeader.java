@@ -39,7 +39,7 @@ public final class IpcFrameHeader {
 
     /** Another segment of the current frame follows immediately. */
     public static final int CONTINUE_PAYLOAD = 0;
-    /** A complete priority frame precedes the next segment. */
+    /** A complete single-segment frame follows this marker. */
     public static final int INTERLEAVED_FRAME = 1;
 
     /** Positive identifier supplied by the sender. No correlation table is maintained here. */

@@ -28,29 +28,39 @@ import java.util.Arrays;
 import java.util.Objects;
 
 /**
- * Fixed prefix sent once per direction, immediately before the first frame. The marker and segment
- * size are big-endian integers followed by 32 bytes. Type t occupies bit (t % 8) of byte (t / 8),
- * with the least significant bit first. Queue and message limits remain local.
+ * A 44-byte prefix precedes the first frame in each direction. The marker, segment size and
+ * insertion limit are big-endian integers followed by a 32-byte priority bitmap. Type t occupies
+ * bit (t % 8) of byte (t / 8), least significant bit first. Queue and message limits remain local.
+ *
+ * <p>Version 2 ends every non-final segment with zero or more complete single-segment frames, each
+ * introduced by {@link IpcFrameHeader#INTERLEAVED_FRAME}, then exactly one {@link
+ * IpcFrameHeader#CONTINUE_PAYLOAD}. A final segment has no marker.
  *
  * <p>The marker differs from the STIP frame magic so a peer using the old header-only stream fails
  * on the first four bytes. Both endpoints must upgrade together. Neither waits for a reply before
  * sending, so a unidirectional channel also works.
  */
 public final class IpcFramingProfile {
-    private static final int MARKER = 0x53544601; // STF, version 1
+    private static final int MARKER = 0x53544602; // STF, version 2
     private static final int TYPE_BYTES = 256 / Byte.SIZE;
 
-    /** Number of payload bytes between possible priority insertions. */
+    private final byte[] priorityTypes = new byte[TYPE_BYTES];
+
+    /** Number of payload bytes between insertion points. */
     public final int segmentBytes;
 
-    private final byte[] priorityTypes = new byte[TYPE_BYTES];
+    /** Maximum frames to insert at each boundary before resuming the current payload. */
+    public final int maxInterleavedFrames;
 
     /** Snapshot the encoder's unsigned type classifications for the wire and the decoder. */
     public IpcFramingProfile(IpcSettings settings) {
         segmentBytes = settings.segmentBytes;
+        maxInterleavedFrames = settings.maxInterleavedFrames;
         for (int type = 0; type < 256; type++) {
             if (settings.trafficClass(type) == TrafficClass.PRIORITY) {
-                priorityTypes[type / Byte.SIZE] |= 1 << (type % Byte.SIZE);
+                int byteIndex = type / Byte.SIZE;
+                int bitMask = 1 << (type % Byte.SIZE);
+                priorityTypes[byteIndex] |= bitMask;
             }
         }
     }
@@ -58,13 +68,15 @@ public final class IpcFramingProfile {
     /** Test an unsigned frame type against the exact bitmap verified on this connection. */
     public boolean isPriority(int type) {
         Objects.checkIndex(type, TYPE_BYTES * Byte.SIZE);
-        return (priorityTypes[type / Byte.SIZE] & (1 << (type % Byte.SIZE))) != 0;
+        int byteIndex = type / Byte.SIZE;
+        int bitMask = 1 << (type % Byte.SIZE);
+        return (priorityTypes[byteIndex] & bitMask) != 0;
     }
 
     /** Write the complete prefix in one operation on the channel writer. */
     public void writeTo(DataOutput output) throws IOException {
-        ByteBuffer bytes = ByteBuffer.allocate(2 * Integer.BYTES + TYPE_BYTES);
-        bytes.putInt(MARKER).putInt(segmentBytes).put(priorityTypes);
+        ByteBuffer bytes = ByteBuffer.allocate(3 * Integer.BYTES + TYPE_BYTES);
+        bytes.putInt(MARKER).putInt(segmentBytes).putInt(maxInterleavedFrames).put(priorityTypes);
         output.write(bytes.array());
     }
 
@@ -83,6 +95,14 @@ public final class IpcFramingProfile {
                             + segmentBytes
                             + ", peer="
                             + peerSegmentBytes);
+        }
+        int peerLimit = input.readInt();
+        if (peerLimit != maxInterleavedFrames) {
+            throw new IOException(
+                    "IPC interleaving limit mismatch: local="
+                            + maxInterleavedFrames
+                            + ", peer="
+                            + peerLimit);
         }
         byte[] peerTypes = new byte[TYPE_BYTES];
         input.readFully(peerTypes);

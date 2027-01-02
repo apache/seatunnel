@@ -36,7 +36,7 @@ import java.util.function.IntFunction;
 
 /**
  * Reassembles one frame on the channel reader. At most one ordinary message and one single-segment
- * priority message are being decoded at a time. The reader delivers each complete frame before
+ * inserted message are being decoded at a time. The reader delivers each complete frame before
  * reading another, so it cannot accumulate a backlog of decoded payloads.
  */
 public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream> {
@@ -86,26 +86,35 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
         readFrame(ctx, input, header);
     }
 
-    // The reader owns the reservation from the first allocation until dispatch returns. A nested
-    // priority frame has its own scope, so its failure also unwinds the interrupted data frame.
+    /**
+     * Reserves payload capacity before allocation and releases it when dispatch returns unless the
+     * handler takes ownership. Each inserted frame has its own reservation. A failed nested read
+     * also unwinds the interrupted frame.
+     *
+     * @param ctx dispatches the buffered frame to the next handler
+     * @param input positioned at the first payload byte
+     * @param header validated header of an outer or inserted frame
+     * @throws Exception if admission, reading or dispatch fails
+     */
     private void readFrame(
             IpcChannelHandlerContext ctx, DataInputStream input, IpcFrameHeader header)
             throws Exception {
         IpcBudget pool = inboundBudget.apply(header.type).orElse(null);
         try (IpcInboundReservation reservation =
                 IpcInboundReservation.acquire(pool, header.length)) {
-            IpcPayload payload =
-                    header.length <= profile.segmentBytes
-                            ? IpcPayload.takeOwnership(readSegment(input, header.length))
-                            : readSegments(ctx, input, header.length);
+            IpcPayload payload = readPayload(ctx, input, header.length);
             if (payload != null) {
                 ctx.fireChannelRead(InboundFrame.buffered(header, payload, reservation));
             }
         }
     }
 
-    private IpcPayload readSegments(
+    /** Returns null if an inserted frame closes the channel before reassembly completes. */
+    private IpcPayload readPayload(
             IpcChannelHandlerContext ctx, DataInputStream input, int remaining) throws Exception {
+        if (remaining <= profile.segmentBytes) {
+            return IpcPayload.takeOwnership(readSegment(input, remaining));
+        }
         // Allocate only as segments arrive. A short control frame can be delivered before the
         // remainder of the large frame has arrived or been allocated.
         List<byte[]> segments = new ArrayList<>();
@@ -115,8 +124,7 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
             remaining -= length;
             if (remaining > 0) {
                 readBoundary(ctx, input);
-                // A priority handler can close the channel synchronously. Some streams still
-                // return buffered bytes after close, so EOF cannot signal that we must stop.
+                // A handler may close the channel even if the stream has buffered bytes left.
                 if (ctx.isInactive()) {
                     return null;
                 }
@@ -131,20 +139,24 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
         return bytes;
     }
 
+    /** Read complete insertions until the explicit continuation marker or a synchronous close. */
     private void readBoundary(IpcChannelHandlerContext ctx, DataInputStream input)
             throws Exception {
-        int marker = input.readUnsignedByte();
-        if (marker == IpcFrameHeader.CONTINUE_PAYLOAD) {
-            return;
+        int inserted = 0;
+        while (!ctx.isInactive()) {
+            int marker = input.readUnsignedByte();
+            if (marker == IpcFrameHeader.CONTINUE_PAYLOAD) {
+                return;
+            }
+            if (marker != IpcFrameHeader.INTERLEAVED_FRAME) {
+                throw new IOException("Invalid IPC segment marker " + marker);
+            }
+            if (inserted == profile.maxInterleavedFrames) {
+                throw new IOException("IPC interleaving limit exceeded: " + inserted);
+            }
+            // Check the size before admission so the inserted frame cannot itself yield.
+            readFrame(ctx, input, IpcFrameHeader.readFrom(input, profile.segmentBytes));
+            inserted++;
         }
-        if (marker != IpcFrameHeader.INTERLEAVED_FRAME) {
-            throw new IOException("Invalid IPC segment marker " + marker);
-        }
-        // Validate the one-segment limit before admission. The nested read cannot itself yield.
-        IpcFrameHeader header = IpcFrameHeader.readFrom(input, profile.segmentBytes);
-        if (!profile.isPriority(header.type)) {
-            throw new IOException("Unexpected interleaved IPC type " + header.type);
-        }
-        readFrame(ctx, input, header);
     }
 }

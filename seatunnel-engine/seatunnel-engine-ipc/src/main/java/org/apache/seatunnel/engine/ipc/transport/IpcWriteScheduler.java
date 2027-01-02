@@ -63,12 +63,14 @@ public interface IpcWriteScheduler<K> {
     SchedulableFrame<K> poll();
 
     /**
-     * Optionally remove one priority frame between two payload segments. Returning null resumes the
-     * current frame immediately. A normal frame cannot be inserted even when it fits in one
-     * segment. An invalid selection terminates the connection before the marker is written.
+     * Remove one frame to insert between payload segments. The writer repeats this call until it
+     * reaches the configured limit or receives null. The default scheduler selects only priority
+     * frames. A custom scheduler may also select a normal frame that fits in one segment and
+     * respects its ordering constraints. A longer frame terminates the connection before the
+     * insertion marker is written.
      *
      * @param current interrupted frame, already removed by {@link #poll()} and owned by the writer
-     * @return one queued priority frame, or null to continue
+     * @return one queued single-segment frame, or null to resume the current payload
      */
     SchedulableFrame<K> pollInterleaved(SchedulableFrame<K> current);
 

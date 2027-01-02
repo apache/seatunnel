@@ -71,6 +71,7 @@ abstract class AbstractIpcTest {
         data.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
         new IpcFrameHeader(2, PRIORITY, priority.length).writeTo(data);
         data.write(priority);
+        data.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
         data.writeByte(9);
         return wire(SEGMENT + 1, bytes.toByteArray());
     }
