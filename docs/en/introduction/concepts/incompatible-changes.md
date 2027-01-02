@@ -16,6 +16,12 @@ Finish batch jobs before upgrading. If an older checkpoint omitted active splits
 full read and reconcile the results with the sink. A full read alone cannot recover historical
 changes to rows that have since been updated or deleted. See [Tablestore recovery](../../connectors/source/Tablestore.md#recovery).
 
+### Zeta SQL DATEADD and TIMESTAMPADD on DATE values
+
+With a `DATE` input and a literal `'HOUR'`, `'MINUTE'`, `'SECOND'` or `'MILLISECOND'` unit, both functions previously returned the original date. They now return a `TIMESTAMP` calculated from midnight. Units supplied by columns or computed expressions retain their previous behavior.
+
+Update downstream schemas that expect a `DATE`. Zeta rejects mixed `TIMESTAMP` and `DATE` branches in `CASE` and `IF`. If the result must be a date, use `CAST(DATEADD(d, 25, 'HOUR') AS DATE)` in the affected branch. For `2024-02-28`, the cast returns `2024-02-29`.
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.

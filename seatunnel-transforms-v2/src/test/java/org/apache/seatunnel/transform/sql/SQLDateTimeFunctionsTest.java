@@ -94,6 +94,90 @@ public class SQLDateTimeFunctionsTest {
     }
 
     @Test
+    public void testDateAddWithLiteralTimeUnits() {
+        SeaTunnelRowType input =
+                new SeaTunnelRowType(
+                        new String[] {"dt", "ts", "n"},
+                        new SeaTunnelDataType[] {
+                            LocalTimeType.LOCAL_DATE_TYPE,
+                            LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                            BasicType.INT_TYPE
+                        });
+        String query =
+                "select DATEADD(dt, n, 'HOUR') as h, TIMESTAMPADD(dt, 90, ('minute')) as m,"
+                        + " DATEADD(dt, 1, 'SECOND') as s, TIMESTAMPADD(dt, 1, 'MILLISECOND') as ms,"
+                        + " DATEADD(dt, 1, 'DAY') as day_ctl, DATEADD(ts, n, 'HOUR') as ts_ctl from dual";
+        SQLTransform transform =
+                new SQLTransform(
+                        ReadonlyConfig.fromMap(Collections.singletonMap("query", query)),
+                        CatalogTableUtil.getCatalogTable("test", input));
+        LocalDate date = LocalDate.of(2024, 2, 28);
+        LocalDateTime nextDay = LocalDateTime.of(2024, 2, 29, 1, 0);
+        try {
+            SeaTunnelRowType output = transform.getProducedCatalogTable().getSeaTunnelRowType();
+            Assertions.assertArrayEquals(
+                    new SeaTunnelDataType<?>[] {
+                        LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                        LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                        LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                        LocalTimeType.LOCAL_DATE_TIME_TYPE,
+                        LocalTimeType.LOCAL_DATE_TYPE,
+                        LocalTimeType.LOCAL_DATE_TIME_TYPE
+                    },
+                    output.getFieldTypes());
+            SeaTunnelRow row = new SeaTunnelRow(new Object[] {date, date.atStartOfDay(), 25});
+            Assertions.assertArrayEquals(
+                    new Object[] {
+                        nextDay,
+                        date.atTime(1, 30),
+                        date.atTime(0, 0, 1),
+                        date.atTime(0, 0, 0, 1_000_000),
+                        date.plusDays(1),
+                        nextDay
+                    },
+                    transform.transformRow(row).get(0).getFields());
+            SeaTunnelRow nulls = new SeaTunnelRow(new Object[] {null, null, 25});
+            Assertions.assertArrayEquals(
+                    new Object[6], transform.transformRow(nulls).get(0).getFields());
+        } finally {
+            transform.close();
+        }
+    }
+
+    @Test
+    public void testDateAddKeepsDateForDynamicUnits() {
+        SeaTunnelRowType input =
+                new SeaTunnelRowType(
+                        new String[] {"dt", "u"},
+                        new SeaTunnelDataType[] {
+                            LocalTimeType.LOCAL_DATE_TYPE, BasicType.STRING_TYPE
+                        });
+        String query =
+                "select DATEADD(dt, 1, u) as a, TIMESTAMPADD(dt, 1, LOWER(u)) as b from dual";
+        SQLTransform transform =
+                new SQLTransform(
+                        ReadonlyConfig.fromMap(Collections.singletonMap("query", query)),
+                        CatalogTableUtil.getCatalogTable("test", input));
+        LocalDate date = LocalDate.of(2024, 2, 28);
+        try {
+            Assertions.assertArrayEquals(
+                    new SeaTunnelDataType<?>[] {
+                        LocalTimeType.LOCAL_DATE_TYPE, LocalTimeType.LOCAL_DATE_TYPE
+                    },
+                    transform.getProducedCatalogTable().getSeaTunnelRowType().getFieldTypes());
+            for (String unit : new String[] {"HOUR", "DAY", null}) {
+                SeaTunnelRow row = new SeaTunnelRow(new Object[] {date, unit});
+                LocalDate expected = "HOUR".equals(unit) ? date : date.plusDays(1);
+                Assertions.assertArrayEquals(
+                        new Object[] {expected, expected},
+                        transform.transformRow(row).get(0).getFields());
+            }
+        } finally {
+            transform.close();
+        }
+    }
+
+    @Test
     public void testDateDiffDays() {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(

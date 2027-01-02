@@ -546,12 +546,27 @@ public class ZetaSQLType {
                                     "unsupported datetime format type");
                     }
                 }
+            case ZetaSQLFunction.DATEADD:
+            case ZetaSQLFunction.TIMESTAMPADD:
+                ExpressionList<?> parameters = function.getParameters();
+                SeaTunnelDataType<?> inputType = getExpressionType(parameters.get(0));
+                if (LocalTimeType.LOCAL_DATE_TYPE.equals(inputType) && parameters.size() == 3) {
+                    Expression unit = parameters.get(2);
+                    while (unit instanceof Parenthesis) {
+                        unit = ((Parenthesis) unit).getExpression();
+                    }
+                    if (unit instanceof StringValue
+                            && ZetaSQLFunction.dateAddTimeUnit(
+                                            ((StringValue) unit).getNotExcapedValue())
+                                    != null) {
+                        return LocalTimeType.LOCAL_DATE_TIME_TYPE;
+                    }
+                }
+                return inputType;
                 // These functions all return the type of their first argument. CEIL/FLOOR/TRUNC are
                 // documented that way as well; declaring INT/DOUBLE for them would truncate BIGINT
                 // and DECIMAL results.
             case ZetaSQLFunction.ABS:
-            case ZetaSQLFunction.DATEADD:
-            case ZetaSQLFunction.TIMESTAMPADD:
             case ZetaSQLFunction.ROUND:
             case ZetaSQLFunction.CEIL:
             case ZetaSQLFunction.CEILING:

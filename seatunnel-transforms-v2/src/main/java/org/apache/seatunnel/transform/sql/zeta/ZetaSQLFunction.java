@@ -74,6 +74,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -233,6 +234,13 @@ public class ZetaSQLFunction {
 
     public static final String VECTOR_REDUCE = "VECTOR_REDUCE";
     public static final String VECTOR_NORMALIZE = "VECTOR_NORMALIZE";
+
+    private static final Map<String, ChronoUnit> DATE_ADD_TIME_UNITS =
+            Map.of(
+                    "HOUR", ChronoUnit.HOURS,
+                    "MINUTE", ChronoUnit.MINUTES,
+                    "SECOND", ChronoUnit.SECONDS,
+                    "MILLISECOND", ChronoUnit.MILLIS);
 
     private final SeaTunnelRowType inputRowType;
 
@@ -486,6 +494,10 @@ public class ZetaSQLFunction {
         return elseExpression == null ? null : computeForValue(elseExpression, inputFields);
     }
 
+    static ChronoUnit dateAddTimeUnit(String unit) {
+        return DATE_ADD_TIME_UNITS.get(unit.toUpperCase(Locale.ROOT));
+    }
+
     public Object executeFunctionExpr(
             String functionName, List<Object> args, Expression expression) {
         SeaTunnelDataType<?> targetType = zetaSQLType.getExpressionType(expression);
@@ -636,6 +648,14 @@ public class ZetaSQLFunction {
                 return DateTimeFunction.currentTimestamp();
             case DATEADD:
             case TIMESTAMPADD:
+                // Only promote when the unit was known during type inference.
+                if (args.get(0) instanceof LocalDate
+                        && targetType.getSqlType() == SqlType.TIMESTAMP) {
+                    ChronoUnit unit = dateAddTimeUnit((String) args.get(2));
+                    return ((LocalDate) args.get(0))
+                            .atStartOfDay()
+                            .plus(((Number) args.get(1)).longValue(), unit);
+                }
                 return DateTimeFunction.dateadd(args);
             case DATEDIFF:
                 return DateTimeFunction.datediff(args);

@@ -779,13 +779,13 @@ CURRENT_TIMESTAMP
 
 ### DATEADD / TIMESTAMPADD
 
-```DATEADD | TIMESTAMPADD(dateAndTime, addIntLong, datetimeFieldString) -> type(dateAndTime)```
+```DATEADD | TIMESTAMPADD(dateAndTime, addIntLong, datetimeFieldString) -> type(dateAndTime) or TIMESTAMP```
 
-Adds units to a date-time value. The datetimeFieldString indicates the unit. Use negative values to subtract units. addIntLong may be a long value when manipulating milliseconds, microseconds, or nanoseconds otherwise its range is restricted to int. This method returns a value with the same type as specified value if unit is compatible with this value. If specified field is a HOUR, MINUTE, SECOND, MILLISECOND, etc and value is a DATE value DATEADD returns combined TIMESTAMP. Fields DAY, MONTH, YEAR, WEEK, etc are not allowed for TIME values.
+Adds the specified number of units to a date or time. Use a negative number to subtract units. The default unit is `DAY`. The millisecond count can be a `long`. For `TIME` values, use only time units.
 
-Example:
+In Zeta SQL, both functions return a `TIMESTAMP` when the input is a `DATE` and the unit is the string literal `'HOUR'`, `'MINUTE'`, `'SECOND'` or `'MILLISECOND'` (case-insensitive). The calculation starts at midnight. For example, if `created` is the date `2024-02-28`, `DATEADD(created, 25, 'HOUR')` returns `2024-02-29 01:00:00`.
 
-DATEADD(CREATED, 1, 'MONTH')
+Calendar units such as `'MONTH'` preserve the input type. If a column or a computed expression supplies the unit, the output type also stays the same as the input type. For a `DATE` input, a sub-day unit supplied this way leaves the date unchanged.
 
 ### DATEDIFF
 
