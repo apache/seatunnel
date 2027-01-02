@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.rest.service;
 
+import org.apache.seatunnel.engine.server.MemberVersionCheck;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -181,8 +183,18 @@ public class BaseServiceHealthMetricsTest {
         futures.put(address(5801), future("isMaster=false, host=127.0.0.1, port=5801"));
         futures.put(address(5802), future(null));
         Map<Address, Member> members = new LinkedHashMap<>();
-        members.put(address(5801), member(localUuid, true, Collections.singletonMap("zone", "a")));
-        members.put(address(5802), member(remoteUuid, false, Collections.emptyMap()));
+        members.put(
+                address(5801),
+                member(
+                        localUuid,
+                        true,
+                        Map.of("zone", "a", MemberVersionCheck.VERSION_ATTRIBUTE, "3.2.0")));
+        members.put(
+                address(5802),
+                member(
+                        remoteUuid,
+                        false,
+                        Collections.singletonMap(MemberVersionCheck.VERSION_ATTRIBUTE, "3.2.1")));
 
         JsonArray values = new TestService().collectHealthMetrics(futures, members);
 
@@ -192,7 +204,10 @@ public class BaseServiceHealthMetricsTest {
         Assertions.assertEquals(localUuid, local.get("uuid").asString());
         Assertions.assertTrue(local.get("localMember").asBoolean());
         Assertions.assertEquals("a", local.get("tags").asObject().get("zone").asString());
+        Assertions.assertEquals("3.2.0", local.get("version").asString());
+        Assertions.assertEquals(1, local.get("tags").asObject().size());
         JsonObject remote = values.get(1).asObject();
+        Assertions.assertEquals("3.2.1", remote.get("version").asString());
         assertTimeoutEntry(remote, "127.0.0.1", 5802);
         Assertions.assertEquals(remoteUuid, remote.get("uuid").asString());
         Assertions.assertFalse(remote.get("localMember").asBoolean());
@@ -212,5 +227,6 @@ public class BaseServiceHealthMetricsTest {
         Assertions.assertNull(entry.get("uuid"));
         Assertions.assertNull(entry.get("localMember"));
         Assertions.assertNull(entry.get("tags"));
+        Assertions.assertNull(entry.get("version"));
     }
 }
