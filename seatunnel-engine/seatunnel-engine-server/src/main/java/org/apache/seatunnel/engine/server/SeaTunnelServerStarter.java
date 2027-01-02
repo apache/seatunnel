@@ -17,9 +17,12 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.env.EnvironmentUtil;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.telemetry.metrics.ExportsInstanceInitializer;
@@ -64,6 +67,24 @@ public class SeaTunnelServerStarter {
             @NonNull SeaTunnelConfig seaTunnelConfig,
             String customInstanceName,
             @NonNull ResourceManagerFactory resourceManagerFactory) {
+        return createHazelcastInstance(
+                seaTunnelConfig,
+                customInstanceName,
+                resourceManagerFactory,
+                EnvironmentUtil.getVersion().getProjectVersion());
+    }
+
+    /**
+     * Creates a member that reports the given SeaTunnel version to the cluster.
+     *
+     * @param memberVersion version to report, or null to report none
+     */
+    @VisibleForTesting
+    static HazelcastInstanceImpl createHazelcastInstance(
+            @NonNull SeaTunnelConfig seaTunnelConfig,
+            String customInstanceName,
+            @NonNull ResourceManagerFactory resourceManagerFactory,
+            String memberVersion) {
         // set the default async executor for Hazelcast InvocationFuture
         ConcurrencyUtil.setDefaultAsyncExecutor(CompletableFuture.EXECUTOR);
 
@@ -80,7 +101,9 @@ public class SeaTunnelServerStarter {
                                         seaTunnelConfig.getHazelcastConfig(),
                                         instanceName,
                                         new SeaTunnelNodeContext(
-                                                seaTunnelConfig, resourceManagerFactory)))
+                                                seaTunnelConfig,
+                                                resourceManagerFactory,
+                                                memberVersion)))
                         .getOriginal();
         // init telemetry instance
         if (condition) {

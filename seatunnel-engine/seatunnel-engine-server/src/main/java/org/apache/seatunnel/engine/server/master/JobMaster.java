@@ -1118,6 +1118,10 @@ public class JobMaster {
         return resourceManager;
     }
 
+    public boolean isCheckpointEnabled() {
+        return jobCheckpointConfig != null && jobCheckpointConfig.isCheckpointEnable();
+    }
+
     public CheckpointManager getCheckpointManager() {
         return checkpointManager;
     }
@@ -1630,6 +1634,29 @@ public class JobMaster {
             throw new SeaTunnelEngineException(
                     "Can not sync pipeline owned slot profiles with IMap", e);
         }
+    }
+
+    /**
+     * Whether the pipeline was given fewer than {@code needed} slots, or holds a slot on a worker
+     * that is no longer a member of the cluster. A pipeline with no slot record yet is not missing
+     * one.
+     */
+    public boolean isMissingWorker(PipelineLocation pipelineLocation, int needed) {
+        Map<TaskGroupLocation, SlotProfile> owned = ownedSlotProfilesIMap.get(pipelineLocation);
+        if (owned == null) {
+            return false;
+        }
+        if (owned.size() < needed) {
+            return true;
+        }
+        return owned.values().stream()
+                .anyMatch(
+                        slot ->
+                                slot == null
+                                        || nodeEngine
+                                                        .getClusterService()
+                                                        .getMember(slot.getWorker())
+                                                == null);
     }
 
     public SlotProfile getOwnedSlotProfiles(@NonNull TaskGroupLocation taskGroupLocation) {

@@ -668,6 +668,8 @@ older-server fallback.
 
 Each member is asked in parallel and awaited against one shared deadline (`seatunnel.engine.health-metrics-timeout-seconds`, default `3` seconds). A member that does not answer in time is reported as `{"host": "10.0.0.1", "port": 5801, "error": "timeout"}`; members whose request dispatch or response fails are reported with the corresponding `error` marker. Healthy members additionally include `isMaster` and the connection details (`host`, `port`) shown in the example above.
 
+Each member entry, including one with an `error` marker, also has `version`, the SeaTunnel version that member reports. It is missing for a member that reports none.
+
 
 </details>
 

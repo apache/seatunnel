@@ -991,6 +991,8 @@ starting beyond the end of the result set also returns `400`, while a page start
 
 Each member is asked in parallel and awaited against one shared deadline (`seatunnel.engine.health-metrics-timeout-seconds`, default `3` seconds). Every known member entry includes `uuid`, `localMember`, and its current string-valued `tags`, including entries with an `error` marker. A timeout entry also includes `host`, `port`, and `error: "timeout"`; dispatch and response failures carry the corresponding `error` marker. Tags are visible to anyone who can read this endpoint, including the member listener when enabled. Use tags only for non-secret scheduling metadata; never put credentials or tokens in them.
 
+Each member entry, including one with an `error` marker, also has `version`, the SeaTunnel version that member reports. It is missing for a member that reports none.
+
 
 </details>
 
@@ -1461,7 +1463,7 @@ For more information about customize encryption, please refer to the documentati
 
 #### update node tags
 ##### Body
-`/update-tags` keeps the legacy flat `Map` contract: every top-level key is a tag name and every value is that tag's value. String values are recommended; for compatibility, the server converts non-string values to strings (and null to an empty string) rather than rejecting them. Nested objects are converted using Java's map representation, not retained as objects. No key is reserved, so a key literally named `uuid` or `tags` is stored as an ordinary tag instead of being read as a target member or a nested tag map. The request always applies to the REST node that serves it; to target a specific node, send the request to that node's own REST address.
+`/update-tags` keeps the legacy flat `Map` contract: every top-level key is a tag name and every value is that tag's value. String values are recommended; for compatibility, the server converts non-string values to strings (and null to an empty string) rather than rejecting them. Nested objects are converted using Java's map representation, not retained as objects. Both tag update endpoints ignore attempts to set the reserved member attribute `seatunnel.version`. A key literally named `uuid` or `tags` is stored as an ordinary tag instead of being read as a target member or a nested tag map. The request always applies to the REST node that serves it; to target a specific node, send the request to that node's own REST address.
 
 The legacy endpoint also remains available on the Hazelcast member REST listener, which does not inherit Jetty Basic Auth or mutual TLS. Restrict member-port access to trusted clients. Tag updates replace the entire map; concurrent edits may be overwritten.
 
@@ -1586,6 +1588,90 @@ Each error is returned with HTTP status `400`. The shared REST exception filter 
 #### Limitation
 
 The UUID check is local to the node serving the request. When the REST address is a load balancer or reverse proxy that fronts several masters, only the member that happens to serve the request can be updated, and requests for every other member are rejected with the UUID mismatch error. Send the request to the target member's own REST address instead.
+</details>
+
+------------------------------------------------------------------------------------------
+
+### Drain A Worker
+
+<details><summary><code>POST</code><code><b>/drain-worker</b></code><code>Stops placing new slots on a worker and moves its running pipelines to other workers</code><code>(Returns the pipelines that are being moved)</code></summary>
+
+Use it before stopping a worker, for example during a rolling upgrade. The request can be sent to any node; it is carried out by the active master.
+
+- A draining worker receives no new slots until the drain is ended or the worker restarts.
+- Each running pipeline with a task on the worker takes a checkpoint and is then restored from it on the other workers. This restore is not counted against `job.retry.times`.
+- While workers of more than one SeaTunnel version are in the cluster, new slots are placed on workers of the master's version. If there is none, all workers that are not draining are used.
+- The restores run in the background. The worker is drained when `/resource/workers` shows no assigned slot for it.
+- A pipeline that cannot be moved safely stays where it is and is returned with the reason. Fix the cause and send the request again.
+- The master and the worker must both run a release that has this endpoint.
+
+#### If the target worker is lost during the move
+
+- Room on the other workers is checked when the request arrives and again after the checkpoint, right before the pipeline is stopped. If it is gone by then, the pipeline keeps running on the worker; send the request again later.
+- If no worker can take the pipeline after it was stopped, for example because the only worker of the master's version left, the pipeline waits. It asks for slots again every `job.retry.interval.seconds`, these attempts are not counted against `job.retry.times`, and the job stays `RUNNING`. There is no time limit; the master logs a warning about once a minute.
+- A waiting pipeline holds no slot on any worker. It continues from the checkpoint of the drain, returned as `checkpointId`.
+- To let it continue, start a worker that accepts new slots, or end the drain with `"draining": false`, after which it returns to the drained worker.
+- Sending the same request again starts nothing twice. It returns where each pipeline that was moved off the worker stands. This is known to the active master only and is not kept across a master switch.
+- Limits: if the active master changes while a pipeline waits, the new master restores it as after a failure, counted against `job.retry.times`, and the job can fail if there is still no worker. A worker that has crashed but is not yet removed from the cluster can also cost a counted restore before the wait begins.
+
+#### Authentication
+
+`/drain-worker` is available only on the Jetty HTTP listener and uses its configured Basic Auth and TLS settings, like the other REST V2 routes. Basic Auth is off by default; without it, anyone who can reach the HTTP port can drain workers.
+
+#### Body
+
+| Field      | Required | Type    | Description                                                                 |
+|------------|----------|---------|-----------------------------------------------------------------------------|
+| `worker`   | yes      | string  | `host:port` of the worker, as shown in `/resource/workers`.                 |
+| `draining` | no       | boolean | `true` (default) starts the drain. `false` ends it; no pipeline is moved back. |
+
+```json
+{
+  "worker": "192.168.1.12:5802"
+}
+```
+
+#### Responses
+
+```json
+{
+  "worker": "192.168.1.12:5802",
+  "draining": true,
+  "pipelines": [
+    {
+      "jobId": "1798343609229",
+      "pipelineId": 1,
+      "action": "RESTORE_STARTED"
+    },
+    {
+      "jobId": "1798343609311",
+      "pipelineId": 1,
+      "action": "SKIPPED",
+      "reason": "The other workers do not have 3 free slots."
+    }
+  ]
+}
+```
+
+| `action`          | Meaning                                                                                   |
+|-------------------|-------------------------------------------------------------------------------------------|
+| `RESTORE_STARTED` | A checkpoint was requested; the pipeline is restored on other workers when it completes. A checkpoint that fails or times out is handled like any other failed checkpoint: the pipeline is restored, and that restore is counted. |
+| `RESTORING`       | Returned on a repeated request: the pipeline was stopped and is being restored on other workers. |
+| `WAITING_FOR_WORKER` | Returned on a repeated request: the pipeline was stopped and no worker accepts its slots now. See above. |
+| `MOVED`           | Returned on a repeated request: the pipeline is running on other workers. |
+| `SKIPPED`         | The pipeline was left on the worker. `reason` is one of: the pipeline is not `RUNNING`, the job is being cancelled, checkpointing is disabled for the job, or the other workers do not have enough free slots. |
+
+#### Request parameter exception
+
+Each error is returned with HTTP status `400`.
+
+| Condition                                             | `message`                                                                      |
+|-------------------------------------------------------|--------------------------------------------------------------------------------|
+| `worker` is missing or is not a string                | `IllegalArgumentException: "worker" must be the host:port of a worker.`        |
+| `draining` is not a boolean                           | `IllegalArgumentException: "draining" must be true or false.`                  |
+| No cluster member has that address                    | `IllegalArgumentException: No member of this cluster has that address.`        |
+| The member is not a worker, for example a master node | `IllegalArgumentException: No worker is registered at [host]:port`             |
+
 </details>
 
 ------------------------------------------------------------------------------------------

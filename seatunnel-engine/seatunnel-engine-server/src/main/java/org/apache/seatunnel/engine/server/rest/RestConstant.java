@@ -84,6 +84,9 @@ public class RestConstant {
     public static final String PRETTY = "pretty";
 
     // api path start
+    public static final String WORKER = "worker";
+    public static final String DRAINING = "draining";
+
     public static final String REST_URL_OVERVIEW = "/overview";
     public static final String REST_URL_RUNNING_JOBS = "/running-jobs";
 
@@ -108,6 +111,7 @@ public class RestConstant {
     public static final String REST_URL_STOP_JOBS = "/stop-jobs";
     public static final String REST_URL_UPDATE_TAGS = "/update-tags";
     public static final String REST_URL_UPDATE_LOCAL_MEMBER_TAGS = "/update-local-member-tags";
+    public static final String REST_URL_DRAIN_WORKER = "/drain-worker";
     public static final String REST_URL_PENDING_JOBS = "/pending-jobs";
     // Get All Nodes Log
     public static final String REST_URL_LOGS = "/logs";

@@ -36,4 +36,12 @@ public interface SlotService {
     void close();
 
     WorkerProfile getWorkerProfile();
+
+    /**
+     * Stops or resumes handing out slots on this worker. A draining worker keeps the slots it has
+     * assigned and reports {@code seatunnel.draining} with its profile.
+     */
+    void setDraining(boolean draining);
+
+    boolean isDraining();
 }

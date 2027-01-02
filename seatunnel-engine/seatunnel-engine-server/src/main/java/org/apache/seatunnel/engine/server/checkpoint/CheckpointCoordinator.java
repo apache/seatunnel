@@ -70,11 +70,13 @@ import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -966,6 +968,75 @@ public class CheckpointCoordinator {
                 pipelineId,
                 savepointPendingCheckpoint.getCheckpointId());
         return savepointPendingCheckpoint.getCompletableFuture();
+    }
+
+    /**
+     * Takes a checkpoint outside the schedule and returns once it is the latest completed one.
+     *
+     * <p>Used before a planned restore, so that the pipeline replays as little as possible. The
+     * pipeline keeps running; unlike a savepoint this does not end it.
+     *
+     * @throws IllegalStateException if no checkpoint can be taken now
+     * @throws TimeoutException if it is not completed within the checkpoint timeout
+     */
+    public CompletedCheckpoint checkpointNow()
+            throws InterruptedException, ExecutionException, TimeoutException {
+        if (!coordinatorConfig.isCheckpointEnable()) {
+            throw new IllegalStateException("Checkpointing is disabled for this job.");
+        }
+        long deadline = System.currentTimeMillis() + coordinatorConfig.getCheckpointTimeout();
+        // A pipeline is RUNNING slightly before its tasks have reported that they are ready.
+        while (!isAllTaskReady.get() && !shutdown) {
+            waitBefore(deadline, 200);
+        }
+        CompletableFuture<PendingCheckpoint> pendingFuture;
+        synchronized (lock) {
+            while (pendingCounter.get() > 0 && !shutdown) {
+                waitBefore(deadline, 200);
+            }
+            if (shutdown || isCompleted()) {
+                throw new IllegalStateException("The checkpoint coordinator is not running.");
+            }
+            if (!isAllTaskReady.get()) {
+                throw new IllegalStateException("Not all tasks are ready.");
+            }
+            if (schemaChanging.get()) {
+                throw new IllegalStateException("A schema change is in progress.");
+            }
+            pendingFuture = createPendingCheckpoint(Instant.now().toEpochMilli(), CHECKPOINT_TYPE);
+            startTriggerPendingCheckpoint(pendingFuture);
+        }
+        PendingCheckpoint pending = pendingFuture.get(remaining(deadline), TimeUnit.MILLISECONDS);
+        CompletedCheckpoint completed =
+                pending.getCompletableFuture().get(remaining(deadline), TimeUnit.MILLISECONDS);
+        if (completed == null) {
+            throw new IllegalStateException(
+                    "Checkpoint " + pending.getCheckpointId() + " was not completed.");
+        }
+        // The pending checkpoint is acknowledged before it is stored and before the tasks are
+        // told that it completed; it leaves the pending ones after both.
+        while (latestCompletedCheckpoint == null
+                || latestCompletedCheckpoint.getCheckpointId() < completed.getCheckpointId()
+                || pendingCheckpoints.containsKey(completed.getCheckpointId())) {
+            if (shutdown) {
+                throw new IllegalStateException("The checkpoint coordinator is not running.");
+            }
+            waitBefore(deadline, 50);
+        }
+        return completed;
+    }
+
+    private static long remaining(long deadline) throws TimeoutException {
+        long remaining = deadline - System.currentTimeMillis();
+        if (remaining <= 0) {
+            throw new TimeoutException("The checkpoint did not complete in time.");
+        }
+        return remaining;
+    }
+
+    private static void waitBefore(long deadline, long millis)
+            throws InterruptedException, TimeoutException {
+        Thread.sleep(Math.min(millis, remaining(deadline)));
     }
 
     public PassiveCompletableFuture<CheckpointCoordinatorState> startSavepointAndWaitComplete() {

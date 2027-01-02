@@ -92,8 +92,9 @@ public class PhysicalPlan {
      * ResourceUtils} reads an entry for a third pipeline and {@code PendingDiagnosticsCollector}
      * copies the whole map from a REST thread.
      *
-     * <p>The keys are installed once, by the whole-job pre-apply before the job runs, and nothing
-     * removes them, so a restoring pipeline only ever replaces values. That makes the hazard here
+     * <p>The keys are installed once, by the whole-job pre-apply before the job runs. A restoring
+     * pipeline replaces values; only a pipeline that waits for a worker after a planned move
+     * removes its own keys, and its next pre-apply installs them again. That makes the hazard here
      * <em>visibility</em>, not structure: an unsynchronized {@code HashMap} gives a reader on
      * another thread no happens-before guarantee, so it may still observe the future a restore has
      * already replaced. That stale future carries the slot profile the restore released, so the

@@ -17,13 +17,17 @@
 
 package org.apache.seatunnel.engine.server;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.env.EnvironmentUtil;
 import org.apache.seatunnel.engine.server.joiner.LiteNodeDropOutDiscoveryJoiner;
 import org.apache.seatunnel.engine.server.joiner.LiteNodeDropOutMulticastJoiner;
 import org.apache.seatunnel.engine.server.joiner.LiteNodeDropOutTcpIpJoiner;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 
 import com.hazelcast.config.JoinConfig;
+import com.hazelcast.config.MemberAttributeConfig;
 import com.hazelcast.instance.impl.DefaultNodeContext;
 import com.hazelcast.instance.impl.Node;
 import com.hazelcast.internal.cluster.Joiner;
@@ -52,8 +56,33 @@ public class SeaTunnelNodeContext extends DefaultNodeContext {
     public SeaTunnelNodeContext(
             @NonNull SeaTunnelConfig seaTunnelConfig,
             @NonNull ResourceManagerFactory resourceManagerFactory) {
+        this(
+                seaTunnelConfig,
+                resourceManagerFactory,
+                EnvironmentUtil.getVersion().getProjectVersion());
+    }
+
+    /**
+     * Creates a node context whose member reports the given SeaTunnel version to the cluster. The
+     * version is a member attribute, so it has to be in the Hazelcast config before the node is
+     * created.
+     *
+     * @param memberVersion version to report, or null to report none
+     */
+    @VisibleForTesting
+    SeaTunnelNodeContext(
+            @NonNull SeaTunnelConfig seaTunnelConfig,
+            @NonNull ResourceManagerFactory resourceManagerFactory,
+            String memberVersion) {
         this.seaTunnelConfig = seaTunnelConfig;
         this.resourceManagerFactory = resourceManagerFactory;
+        MemberAttributeConfig memberAttributeConfig =
+                seaTunnelConfig.getHazelcastConfig().getMemberAttributeConfig();
+        if (memberVersion == null) {
+            memberAttributeConfig.removeAttribute(MemberVersionCheck.VERSION_ATTRIBUTE);
+        } else {
+            memberAttributeConfig.setAttribute(MemberVersionCheck.VERSION_ATTRIBUTE, memberVersion);
+        }
     }
 
     /**
