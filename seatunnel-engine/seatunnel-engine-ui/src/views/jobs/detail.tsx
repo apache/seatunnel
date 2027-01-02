@@ -323,16 +323,17 @@ export default defineComponent({
     const realtimeConsecutiveErrors = ref(0)
     let realtimeTimer: NodeJS.Timeout
     const fetchRealtime = async () => {
-      if (!isRunningState(job.jobStatus)) return
-      if (select.value !== 'Overview') return
       try {
         const { edges, vertices } = await fetchJobRealtimeMetrics(jobId, realtimeWindowMs)
+        // Job info can report a missing job while the metrics request is in flight.
+        if (missing.value) return
         realtimeEdges.value = edges
         realtimeVertices.value = vertices
         realtimeTick.value++
         realtimeError.value = null
         realtimeConsecutiveErrors.value = 0
       } catch (e) {
+        if (missing.value) return
         realtimeConsecutiveErrors.value++
         realtimeError.value = describeRealtimeFetchError(e)
         if (realtimeConsecutiveErrors.value === 1) {
@@ -340,24 +341,19 @@ export default defineComponent({
         }
       }
     }
-    const startRealtimePolling = () => {
+    watch([missing, () => job.jobStatus, select], ([isMissing, status, tab]) => {
       clearInterval(realtimeTimer)
-      fetchRealtime()
-      realtimeTimer = setInterval(fetchRealtime, REALTIME_POLL_INTERVAL_MS)
-    }
-    const stopRealtimePolling = () => {
-      clearInterval(realtimeTimer)
-    }
-    watch(
-      () => [job.jobStatus, select.value],
-      () => {
-        if (isRunningState(job.jobStatus) && select.value === 'Overview') {
-          startRealtimePolling()
-        } else {
-          stopRealtimePolling()
-        }
+      if (isMissing) {
+        realtimeEdges.value = undefined
+        realtimeVertices.value = undefined
+        realtimeTick.value = 0
+        realtimeError.value = null
+        realtimeConsecutiveErrors.value = 0
+      } else if (isRunningState(status) && tab === 'Overview') {
+        fetchRealtime()
+        realtimeTimer = setInterval(fetchRealtime, REALTIME_POLL_INTERVAL_MS)
       }
-    )
+    })
 
     const realtimeEdgeStats = computed<Record<number, RealtimeEdgePoint>>(() => {
       const stats: Record<number, RealtimeEdgePoint> = {}

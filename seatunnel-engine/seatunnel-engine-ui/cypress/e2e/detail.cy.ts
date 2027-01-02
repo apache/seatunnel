@@ -125,7 +125,7 @@ const assertReadableDrawer = () => {
   })
 }
 
-describe('Job detail vertex drawer', () => {
+describe('Job detail', () => {
   beforeEach(() => {
     cy.intercept('GET', '**/overview', {
       projectVersion: 'test',
@@ -136,8 +136,30 @@ describe('Job detail vertex drawer', () => {
       runningJobs: '1'
     })
     cy.intercept('GET', '**/job-info/**', job).as('jobInfo')
-    cy.intercept('GET', '**/metrics/realtime/jobs/**/edges*', emptyRealtime)
-    cy.intercept('GET', '**/metrics/realtime/jobs/**/vertices*', emptyRealtime)
+    cy.intercept('GET', '**/metrics/realtime/jobs/**/edges*', emptyRealtime).as('edges')
+    cy.intercept('GET', '**/metrics/realtime/jobs/**/vertices*', emptyRealtime).as('vertices')
+  })
+
+  it('stops polling realtime metrics when a running job disappears', () => {
+    cy.clock(0, ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'])
+    cy.visit(`/#/jobs/${job.jobId}`)
+    cy.wait(['@jobInfo', '@edges', '@vertices'])
+
+    cy.intercept('GET', '**/job-info/**', { jobId: job.jobId, found: false }).as('missingJob')
+    cy.tick(5000)
+    cy.wait('@missingJob')
+    cy.contains('Job not found').should('be.visible')
+
+    // Observe new requests in the browser so earlier polls can finish in flight.
+    cy.window().then((win) => {
+      cy.spy(win.XMLHttpRequest.prototype, 'open')
+        .withArgs('GET', Cypress.sinon.match(/\/metrics\/realtime\/jobs\/\d+\/(edges|vertices)/))
+        .as('metricsAfterMissing')
+    })
+    cy.tick(6000)
+    // Let timer-triggered Axios promises drain before checking request starts.
+    cy.then(() => Cypress.Promise.delay(0))
+    cy.get('@metricsAfterMissing').should('not.have.been.called')
   })
 
   for (const { width, vertex } of [

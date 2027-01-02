@@ -43,6 +43,8 @@ Pinned series consume the same Overview realtime response already used by the DA
 
 While Overview is open and the job is running, the page polls both endpoints every 2 seconds. The default window is 3 minutes, capped at 10 minutes. Pinning does not create extra REST traffic: one client still issues the same two requests per poll interval regardless of pin count.
 
+When Job Detail shows **Job not found**, it stops polling both endpoints and clears the chart data. On older servers, the page retries once if the job response omits `jobStatus`.
+
 No chart data is written to disk.
 
 ### Metrics push cadence on workers
