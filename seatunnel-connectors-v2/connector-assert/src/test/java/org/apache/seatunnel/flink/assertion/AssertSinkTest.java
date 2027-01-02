@@ -20,6 +20,8 @@ package org.apache.seatunnel.flink.assertion;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigException;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.ConfigValidator;
+import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
@@ -27,6 +29,7 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.assertion.sink.AssertSink;
+import org.apache.seatunnel.connectors.seatunnel.assertion.sink.AssertSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.assertion.sink.AssertSinkOptions;
 
 import org.junit.jupiter.api.Assertions;
@@ -51,31 +54,23 @@ public class AssertSinkTest {
     }
 
     @Test
-    public void testEmptyRulesRejectedAtRuntime() {
+    public void testEmptyRulesRejectedByFactoryRule() {
         Map<String, Object> config = new HashMap<>();
         config.put(AssertSinkOptions.RULES.key(), Collections.emptyMap());
 
-        ConfigException.BadValue exception =
-                Assertions.assertThrows(
-                        ConfigException.BadValue.class,
-                        () -> new AssertSink(ReadonlyConfig.fromMap(config), createCatalogTable()));
-
-        Assertions.assertTrue(exception.getMessage().contains("Assert rule config is empty"));
+        Assertions.assertThrows(
+                OptionValidationException.class, () -> validateWithFactoryRule(config));
     }
 
     @Test
-    public void testEffectivelyEmptyRulesRejectedAtRuntime() {
+    public void testEffectivelyEmptyRulesRejectedByFactoryRule() {
         Map<String, Object> rules = new HashMap<>();
         rules.put(ConnectorCommonOptions.TABLE_NAMES.key(), Collections.emptyList());
         Map<String, Object> config = new HashMap<>();
         config.put(AssertSinkOptions.RULES.key(), rules);
 
-        ConfigException.BadValue exception =
-                Assertions.assertThrows(
-                        ConfigException.BadValue.class,
-                        () -> new AssertSink(ReadonlyConfig.fromMap(config), createCatalogTable()));
-
-        Assertions.assertTrue(exception.getMessage().contains("Assert rule config is empty"));
+        Assertions.assertThrows(
+                OptionValidationException.class, () -> validateWithFactoryRule(config));
     }
 
     @Test
@@ -90,6 +85,11 @@ public class AssertSinkTest {
 
         Assertions.assertDoesNotThrow(
                 () -> new AssertSink(ReadonlyConfig.fromMap(config), createCatalogTable()));
+    }
+
+    private static void validateWithFactoryRule(Map<String, Object> config) {
+        ConfigValidator.of(ReadonlyConfig.fromMap(config))
+                .validate(new AssertSinkFactory().optionRule());
     }
 
     private CatalogTable createCatalogTable() {
