@@ -24,6 +24,7 @@ import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -49,7 +50,9 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 @Data
@@ -118,6 +121,15 @@ public class SubPlan {
     /** Longest retained cause. Enough for a message and the first frames that matter. */
     private static final int MAX_RESTORE_CAUSE_LENGTH = 2048;
 
+    /**
+     * How long a restore backoff may sleep before re-checking whether the restore was revoked.
+     *
+     * <p>Bounded so a revocation that does not call {@link #cancelPipeline()} (force stop, a
+     * checkpoint error) is noticed quickly instead of after the whole {@code
+     * job.retry.interval.seconds}.
+     */
+    private static final long RESTORE_BACKOFF_POLL_MILLIS = 200L;
+
     private final ExecutorService executorService;
 
     private JobMaster jobMaster;
@@ -127,6 +139,34 @@ public class SubPlan {
     private AtomicInteger pipelineRestoreNum;
 
     private final Object restoreLock = new Object();
+
+    /**
+     * Monotonic timestamp of the moment the pipeline entered its current restore backoff, or 0 when
+     * no backoff has run yet.
+     *
+     * <p>Recorded by the engine itself at the start of {@link #awaitRestoreBackoff()}, so an
+     * observer does not have to sample its own clock after it noticed the restore counter. Such a
+     * sample is late by an unbounded observation latency, which would let a cancel issued after the
+     * backoff had already expired satisfy an assertion that is supposed to prove the cancel
+     * interrupted the backoff.
+     */
+    private final AtomicLong restoreBackoffEntryNanos = new AtomicLong();
+
+    /** @return the monotonic timestamp of the last restore backoff entry, 0 when no backoff ran */
+    public long getRestoreBackoffEntryNanos() {
+        return restoreBackoffEntryNanos.get();
+    }
+
+    /**
+     * Whether this pipeline currently waits out its restore backoff.
+     *
+     * <p>Reads and writes happen only while holding the SubPlan monitor: the waiter sets it before
+     * entering {@link Object#wait()} and clears it after regaining the monitor, and every reader
+     * runs inside synchronized {@link #stateProcess()}. The flag is what tells a re-entrant
+     * stateProcess - a vertex-end callback that lands while the waiter released the monitor - that
+     * a backoff-then-restore cycle is already in flight.
+     */
+    private boolean restoreBackoffInFlight = false;
 
     private volatile PipelineStatus currPipelineStatus;
 
@@ -448,6 +488,31 @@ public class SubPlan {
                 return;
             }
 
+            // A backoff-then-restore cycle has already reset the pipeline to CREATED and owns
+            // its next transition. Vertex callbacks from the previous attempt and plan startup
+            // can still arrive while the waiter has released the monitor; reject their stale
+            // FAILING/FAILED/FINISHED and premature SCHEDULED transitions before they mutate the
+            // map. A cancellation-driven CANCELED transition is authoritative and must still be
+            // processed below. A forced stop during DOING_SAVEPOINT only revokes the restore; the
+            // pipeline must still end with the failure that started it, so an unrequested CANCELED
+            // must not replace the terminal state either.
+            if (restoreBackoffInFlight
+                    && PipelineStatus.CREATED.equals(current)
+                    && (targetState == PipelineStatus.SCHEDULED
+                            || targetState == PipelineStatus.FAILING
+                            || targetState == PipelineStatus.FAILED
+                            || targetState == PipelineStatus.FINISHED
+                            || (targetState == PipelineStatus.CANCELED
+                                    && !cancelRequested
+                                    && !PipelineStatus.CANCELING.equals(current)))) {
+                log.info(
+                        "{} waits out its restore backoff; ignore stale transition from {} to {}",
+                        pipelineFullName,
+                        current,
+                        targetState);
+                return;
+            }
+
             // now do the actual state transition
             // we must update runningJobStateTimestampsIMap first and then can update
             // runningJobStateIMap
@@ -494,6 +559,10 @@ public class SubPlan {
         // failed-task callback and the end-state computation honor this cancel even though
         // the pipeline state has not left RUNNING yet (#12353).
         markCancelRequested();
+        // Wake a restore that is sleeping out its retry backoff in awaitRestoreBackoff(): the
+        // cancellation must not wait for job.retry.interval.seconds to expire, and the woken
+        // restore has to observe cancelRequested instead of deploying another attempt.
+        notifyAll();
         cancelCheckpointCoordinator();
         if (!getPipelineState().isEndState()) {
             updatePipelineState(PipelineStatus.CANCELING);
@@ -522,9 +591,9 @@ public class SubPlan {
         // run must not leak into it (#12353).
         cancelRequested = false;
 
-        coordinatorVertexList.forEach(PhysicalVertex::reset);
+        coordinatorVertexList.forEach(PhysicalVertex::resetForRestore);
 
-        physicalVertexList.forEach(PhysicalVertex::reset);
+        physicalVertexList.forEach(PhysicalVertex::resetForRestore);
     }
 
     private void updateStateTimestamps(@NonNull PipelineStatus targetState) {
@@ -625,8 +694,6 @@ public class SubPlan {
                         "Wait {}s and then restore the pipeline {}",
                         pipelineRestoreIntervalSeconds,
                         getPipelineFullName());
-                Thread.sleep(pipelineRestoreIntervalSeconds * 1000);
-                return true;
             } catch (Throwable e) {
                 if (this.currPipelineStatus.isEndState()) {
                     // restore failed
@@ -636,6 +703,115 @@ public class SubPlan {
                 return true;
             }
         }
+        // The backoff must be waited out holding neither lock. wait() releases the SubPlan
+        // monitor (so cancelPipeline() is not blocked for the whole interval), but restoreLock
+        // would stay held: a stateProcess that re-enters the FAILED/CANCELED case while this
+        // waiter sleeps would then block acquiring restoreLock, while this waiter needs the
+        // SubPlan monitor to return from wait(). That lock-order inversion deadlocked
+        // ClusterFaultToleranceTwoPipelineIT (job stuck RUNNING), so the wait runs outside
+        // restoreLock and re-entrant prepares are refused by restoreBackoffInFlight instead.
+        restoreBackoffInFlight = true;
+        try {
+            awaitRestoreBackoff();
+        } finally {
+            restoreBackoffInFlight = false;
+        }
+        return true;
+    }
+
+    /**
+     * Sleeps out the {@code job.retry.interval.seconds} backoff before a pipeline restore.
+     *
+     * <p>The backoff must not hold the SubPlan monitor: {@link #cancelPipeline()} is {@code
+     * synchronized} on this object and, on the previous straight {@code Thread.sleep} version, a
+     * cancel request issued during the backoff blocked on the monitor for the whole remaining
+     * interval. The blocked cancel could not mark the pipeline as canceled either, so when the
+     * sleep finally ended the restore path allocated fresh slots and deployed another attempt of a
+     * job that the user had already canceled, and only afterwards did the waiting cancel tear that
+     * attempt down.
+     *
+     * <p>{@link Object#wait(long)} is the right primitive here because {@code stateProcess()} (the
+     * only caller) already holds this monitor: waiting releases it for the duration of the pause,
+     * letting the cancel thread run {@link #cancelPipeline()} and update the pipeline state to
+     * {@code CANCELING}. The caller must therefore still hold the SubPlan monitor; {@link
+     * #cancelPipeline()} wakes this wait through {@link Object#notifyAll()} so a cancellation does
+     * not have to wait for the pause to expire, and the wait is bounded anyway so a revocation
+     * coming from a path that does not touch the pipeline monitor (force stop or a checkpoint
+     * error) is noticed within {@link #RESTORE_BACKOFF_POLL_MILLIS}. The caller must NOT hold
+     * {@code restoreLock}: the wait releases only the SubPlan monitor, and holding restoreLock
+     * across it re-introduces a lock-order inversion against the re-entrant stateProcess paths.
+     *
+     * <p>Returns normally whether the pause expired or the restore was revoked; the caller decides
+     * what to do with {@link #isRestoreRevoked()}.
+     */
+    private void awaitRestoreBackoff() {
+        long entryNanos = System.nanoTime();
+        restoreBackoffEntryNanos.set(entryNanos);
+        long deadlineNanos = entryNanos + TimeUnit.SECONDS.toNanos(pipelineRestoreIntervalSeconds);
+        while (!isRestoreRevoked()) {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0) {
+                return;
+            }
+            long waitMillis =
+                    Math.min(
+                            RESTORE_BACKOFF_POLL_MILLIS,
+                            TimeUnit.NANOSECONDS.toMillis(remainingNanos));
+            try {
+                wait(Math.max(1L, waitMillis));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        // The loop falls through only on revocation: expiry and interruption return inside it.
+        // Log what is actually left of the interval, not the configured interval itself.
+        long remainingBackoffSeconds =
+                TimeUnit.NANOSECONDS.toSeconds(Math.max(0L, deadlineNanos - System.nanoTime()));
+        log.info(
+                "Skip the remaining {}s restore backoff of {}, because the restore has been revoked"
+                        + " (cancelRequested={}, needRestore={}, running={})",
+                remainingBackoffSeconds,
+                getPipelineFullName(),
+                cancelRequested,
+                jobMaster.isNeedRestore(),
+                isRunning);
+    }
+
+    /**
+     * Whether a restore that was already authorized must no longer run.
+     *
+     * <p>A cancel request (normal cancel or force stop) sets the job's {@code needRestore} flag to
+     * false before it reaches this pipeline, and a pipeline whose state process was stopped is
+     * already terminal. In all of those cases the revoking path owns the terminal transition, so
+     * the restore must not allocate slots or deploy tasks.
+     */
+    private boolean isRestoreRevoked() {
+        return cancelRequested || !jobMaster.isNeedRestore() || !isRunning;
+    }
+
+    /**
+     * Ends a pipeline whose restore was authorized but revoked during its backoff.
+     *
+     * <p>A forced stop during DOING_SAVEPOINT such as a failed savepoint calls {@link
+     * #forceStopPipeline()} and clears the job's needRestore flag. The reset tasks are cancelled,
+     * but the pipeline itself must still end with the failure that started the restore, so the job
+     * reports FAILED instead of CANCELED. Only an actual job cancellation ends it as CANCELED.
+     *
+     * @param failedState the terminal state the pipeline reached before the restore was prepared
+     * @param failure the pipeline error recorded before the restore reset it
+     */
+    private void abandonRestore(PipelineStatus failedState, String failure) {
+        PipelineStatus endState =
+                JobStatus.CANCELING.equals(jobMaster.getJobStatus())
+                        ? PipelineStatus.CANCELED
+                        : failedState;
+        log.info(
+                "{} no longer needs restore, ending it as {} instead of restarting it",
+                pipelineFullName,
+                endState);
+        errorByPhysicalVertex.compareAndSet(null, failure);
+        updatePipelineState(endState);
     }
 
     /** restore the pipeline when pipeline failed or canceled by error. */
@@ -672,17 +848,8 @@ public class SubPlan {
 
     /** If the job state in CheckpointManager is complete, we need force this pipeline finish */
     private void forcePipelineFinish() {
-        coordinatorVertexList.forEach(
-                coordinator ->
-                        coordinator.updateStateByExecutionService(
-                                new TaskExecutionState(
-                                        coordinator.getTaskGroupLocation(),
-                                        ExecutionState.FINISHED)));
-        physicalVertexList.forEach(
-                task ->
-                        task.updateStateByExecutionService(
-                                new TaskExecutionState(
-                                        task.getTaskGroupLocation(), ExecutionState.FINISHED)));
+        coordinatorVertexList.forEach(PhysicalVertex::finishFromCompletedCheckpoint);
+        physicalVertexList.forEach(PhysicalVertex::finishFromCompletedCheckpoint);
     }
 
     /** restore the pipeline state after new Master Node active */
@@ -877,11 +1044,37 @@ public class SubPlan {
                 break;
             case FAILED:
             case CANCELED:
-                if (checkNeedRestore(state) && prepareRestorePipeline()) {
-                    jobMaster.releasePipelineResource(this);
-                    jobMaster.preApplyResources(this);
-                    restorePipeline();
-                    return;
+                if (restoreBackoffInFlight) {
+                    if (!PipelineStatus.CANCELED.equals(state)) {
+                        log.info(
+                                "{} waits out its restore backoff; skip the stale terminal state {}"
+                                        + " after its transition was rejected",
+                                getPipelineFullName(),
+                                state);
+                        return;
+                    }
+                    // Cancellation became terminal while the restore was waiting: that transition
+                    // is authoritative, so still run the normal terminal cleanup and complete the
+                    // pipeline future instead of leaving it in CANCELED without a consumer.
+                    log.info(
+                            "{} reached CANCELED while its restore backoff was in flight;"
+                                    + " completing terminal bookkeeping",
+                            getPipelineFullName());
+                } else if (checkNeedRestore(state)) {
+                    // Restoring resets the error; keep it in case the restore is abandoned.
+                    String failure = errorByPhysicalVertex.get();
+                    if (prepareRestorePipeline()) {
+                        if (isRestoreRevoked()) {
+                            if (isRunning) {
+                                abandonRestore(state, failure);
+                            }
+                            return;
+                        }
+                        jobMaster.releasePipelineResource(this);
+                        jobMaster.preApplyResources(this);
+                        restorePipeline();
+                        return;
+                    }
                 }
                 subPlanDone(state);
                 stopSubPlanStateProcess();

@@ -22,12 +22,14 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.PipelineExecutionState;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -41,9 +43,12 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -375,6 +380,174 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
         }
     }
 
+    @Test
+    void shouldIgnoreStaleTransitionsWhileRestoreBackoffIsInFlight() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        JobMaster jobMaster = mock(JobMaster.class);
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
+        when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
+        when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
+        when(jobMaster.isNeedRestore()).thenReturn(true);
+
+        SubPlan subPlan =
+                newSubPlan(executorService, Collections.emptyList(), Collections.emptyList(), 5);
+        subPlan.setJobMaster(jobMaster);
+        subPlan.updatePipelineState(PipelineStatus.FAILED);
+        Future<?> restoreTask = executorService.submit(subPlan::startSubPlanStateProcess);
+        try {
+            Awaitility.await()
+                    .atMost(5, TimeUnit.SECONDS)
+                    .until(() -> subPlan.getRestoreBackoffEntryNanos() > 0);
+            Assertions.assertEquals(1, subPlan.getPipelineRestoreNum());
+            Assertions.assertEquals(PipelineStatus.CREATED, subPlan.getPipelineState());
+
+            subPlan.updatePipelineState(PipelineStatus.FAILING);
+            subPlan.updatePipelineState(PipelineStatus.FAILED);
+            subPlan.updatePipelineState(PipelineStatus.FINISHED);
+
+            Assertions.assertEquals(
+                    PipelineStatus.CREATED,
+                    subPlan.getPipelineState(),
+                    "stale transitions from the previous attempt must not overwrite the in-flight"
+                            + " restore");
+            Assertions.assertEquals(
+                    1,
+                    subPlan.getPipelineRestoreNum(),
+                    "the restore must not be prepared twice during its backoff");
+        } finally {
+            subPlan.stopSubPlanStateProcess();
+            restoreTask.cancel(true);
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldDeferStartupSchedulingWhileRestoreBackoffIsInFlight() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        JobMaster jobMaster = mock(JobMaster.class);
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
+        when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
+        when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
+        when(jobMaster.isNeedRestore()).thenReturn(true);
+
+        SubPlan subPlan =
+                newSubPlan(executorService, Collections.emptyList(), Collections.emptyList(), 3600);
+        subPlan.setJobMaster(jobMaster);
+        subPlan.updatePipelineState(PipelineStatus.FAILED);
+        Future<?> restoreTask = executorService.submit(subPlan::startSubPlanStateProcess);
+        try {
+            Awaitility.await()
+                    .atMost(5, TimeUnit.SECONDS)
+                    .until(() -> subPlan.getRestoreBackoffEntryNanos() > 0);
+            Assertions.assertEquals(1, subPlan.getPipelineRestoreNum());
+            Assertions.assertEquals(PipelineStatus.CREATED, subPlan.getPipelineState());
+
+            // PhysicalPlan.stateProcess() starts CREATED pipelines whenever the plan is started
+            // again, such as after a master failover. It must not let that startup race ahead of
+            // the restore waiter that still owns this pipeline.
+            subPlan.startSubPlanStateProcess();
+            Assertions.assertEquals(
+                    PipelineStatus.CREATED,
+                    subPlan.getPipelineState(),
+                    "plan startup must not schedule the pipeline while its restore backoff is in"
+                            + " flight");
+
+            // Keep the backoff parked until the guard assertion is complete, then interrupt the
+            // waiting restore explicitly instead of depending on wall-clock expiry to release it.
+            restoreTask.cancel(true);
+            Awaitility.await()
+                    .atMost(5, TimeUnit.SECONDS)
+                    .until(() -> PipelineStatus.RUNNING.equals(subPlan.getPipelineState()));
+        } finally {
+            subPlan.stopSubPlanStateProcess();
+            restoreTask.cancel(true);
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldAcceptFailureAfterCancelingWhileRestoreBackoffIsInFlight() throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        JobMaster jobMaster = mock(JobMaster.class);
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
+        when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
+        when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
+        when(jobMaster.isNeedRestore()).thenReturn(true);
+
+        SubPlan subPlan =
+                newSubPlan(executorService, Collections.emptyList(), Collections.emptyList(), 5);
+        subPlan.setJobMaster(jobMaster);
+        subPlan.updatePipelineState(PipelineStatus.FAILED);
+        Future<?> restoreTask = executorService.submit(subPlan::startSubPlanStateProcess);
+        try {
+            Awaitility.await()
+                    .atMost(5, TimeUnit.SECONDS)
+                    .until(() -> subPlan.getRestoreBackoffEntryNanos() > 0);
+
+            // A checkpoint error can leave the reset pipeline CANCELING while the restore
+            // backoff is still in flight. The FAILED transition that follows is the terminal
+            // outcome of that cancellation, not a stale transition from the old attempt.
+            subPlan.updatePipelineState(PipelineStatus.CANCELING);
+            subPlan.updatePipelineState(PipelineStatus.FAILED);
+
+            Assertions.assertEquals(
+                    PipelineStatus.FAILED,
+                    subPlan.getPipelineState(),
+                    "a FAILED transition after CANCELING must not be ignored as stale");
+            Assertions.assertEquals(1, subPlan.getPipelineRestoreNum());
+        } finally {
+            subPlan.stopSubPlanStateProcess();
+            restoreTask.cancel(true);
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldFinishTerminalBookkeepingWhenCancellationWinsDuringRestoreBackoff()
+            throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        JobMaster jobMaster = mock(JobMaster.class);
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
+        when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
+        when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
+        when(jobMaster.isNeedRestore()).thenReturn(true);
+        CompletableFuture<Void> checkpointEndFuture = new CompletableFuture<>();
+        checkpointEndFuture.complete(null);
+        when(checkpointManager.listenPipeline(anyInt(), any(PipelineStatus.class)))
+                .thenReturn(checkpointEndFuture);
+
+        SubPlan subPlan =
+                newSubPlan(executorService, Collections.emptyList(), Collections.emptyList(), 5);
+        subPlan.setJobMaster(jobMaster);
+        PassiveCompletableFuture<PipelineExecutionState> pipelineFuture = subPlan.initStateFuture();
+        subPlan.updatePipelineState(PipelineStatus.FAILED);
+        Future<?> restoreTask = executorService.submit(subPlan::startSubPlanStateProcess);
+        try {
+            Awaitility.await()
+                    .atMost(5, TimeUnit.SECONDS)
+                    .until(() -> subPlan.getRestoreBackoffEntryNanos() > 0);
+            Assertions.assertEquals(1, subPlan.getPipelineRestoreNum());
+
+            subPlan.markCancelRequested();
+            subPlan.updatePipelineState(PipelineStatus.CANCELED);
+
+            PipelineExecutionState terminalState = pipelineFuture.get(5, TimeUnit.SECONDS);
+            Assertions.assertEquals(PipelineStatus.CANCELED, terminalState.getPipelineStatus());
+            Assertions.assertEquals(
+                    1,
+                    subPlan.getPipelineRestoreNum(),
+                    "cancellation during the backoff must not prepare another restore");
+            restoreTask.get(5, TimeUnit.SECONDS);
+        } finally {
+            restoreTask.cancel(true);
+            executorService.shutdownNow();
+        }
+    }
+
     /**
      * Seed the field a failing PhysicalVertex would have set. Reflection is used only to stand in
      * for that callback; the behaviour under test is reached through the real method below.
@@ -396,12 +569,22 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
             ExecutorService executorService,
             List<PhysicalVertex> physicalVertexList,
             List<PhysicalVertex> coordinatorVertexList) {
+        return newSubPlan(executorService, physicalVertexList, coordinatorVertexList, 0);
+    }
+
+    private SubPlan newSubPlan(
+            ExecutorService executorService,
+            List<PhysicalVertex> physicalVertexList,
+            List<PhysicalVertex> coordinatorVertexList,
+            int restoreIntervalSeconds) {
         JobConfig jobConfig = new JobConfig();
         jobConfig.setName("test");
-        // prepareRestorePipeline really sleeps for job.retry.interval.seconds, which defaults to
-        // 3. Only the restore test reaches that sleep, but the whole class shares this factory and
-        // no unit test should spend seconds waiting.
-        jobConfig.getEnvOptions().put(EnvCommonOptions.JOB_RETRY_INTERVAL_SECONDS.key(), 0);
+        // Most tests do not exercise the restore backoff; the backoff tests pass a positive
+        // interval explicitly so they can re-enter the state machine while awaitRestoreBackoff
+        // has released the monitor.
+        jobConfig
+                .getEnvOptions()
+                .put(EnvCommonOptions.JOB_RETRY_INTERVAL_SECONDS.key(), restoreIntervalSeconds);
 
         JobImmutableInformation jobImmutableInformation = mock(JobImmutableInformation.class);
         when(jobImmutableInformation.getJobId()).thenReturn(1L);

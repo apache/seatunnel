@@ -121,6 +121,24 @@ public class PhysicalVertex {
 
     private volatile ExecutionState currExecutionState;
 
+    /**
+     * True after this vertex was reset for a pipeline restore and until its new attempt starts. A
+     * terminal notification from the previous attempt can still arrive in that window. Acting on it
+     * would leave the reset vertex terminal and make the restored pipeline unable to deploy this
+     * task group, so those late notifications are ignored until the vertex leaves CREATED. This
+     * remains the fallback for legacy notifications that do not carry an execution id; current
+     * workers identify the deployment via {@link #currentExecutionId}.
+     */
+    private boolean awaitingRestoreDeployment = false;
+
+    /**
+     * The deployment attempt currently being started or running at this vertex. Terminal
+     * notifications carrying a different non-zero id belong to an earlier attempt and must not
+     * change this attempt's state. Zero means that no attempt has been recorded yet (for example
+     * after a master failover), in which case the notification is still accepted.
+     */
+    private long currentExecutionId;
+
     public volatile boolean isRunning = false;
 
     /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
@@ -324,6 +342,14 @@ public class PhysicalVertex {
         TaskGroupImmutableInformation taskGroupImmutableInformation =
                 getTaskGroupImmutableInformation();
         TaskDeployState state = taskGroupConsumer.apply(taskGroupImmutableInformation);
+        // A master-failover re-deploy can keep a task group that is already running on the
+        // worker. In that case the worker reports the still-active execution id, which is
+        // different from the fresh id generated for this deploy request. Use the reported id so
+        // the terminal notification from the running attempt is not mistaken for a stale one.
+        currentExecutionId =
+                state.isSuccess() && state.getExecutionId() != 0L
+                        ? state.getExecutionId()
+                        : taskGroupImmutableInformation.getExecutionId();
         return finishDeployment(state);
     }
 
@@ -428,6 +454,11 @@ public class PhysicalVertex {
                             ExceptionUtil::isOperationNeedRetryException,
                             Constant.OPERATION_RETRY_SLEEP));
             this.currExecutionState = targetState;
+            if (!ExecutionState.CREATED.equals(targetState)) {
+                // The execution-id check below covers the deployed attempt. This CREATED-only
+                // fallback remains for a legacy terminal notification without an execution id.
+                awaitingRestoreDeployment = false;
+            }
             log.info(
                     String.format(
                             "%s turned from state %s to %s.", taskFullName, current, targetState));
@@ -568,19 +599,64 @@ public class PhysicalVertex {
         resetExecutionState();
     }
 
+    /**
+     * Resets this vertex for a retried pipeline attempt and ignores terminal notifications that
+     * belong to the previous attempt until the new attempt is deployed. Reset remains a separate
+     * operation for callers that drive the state machine themselves.
+     */
+    public synchronized void resetForRestore() {
+        resetExecutionState();
+        awaitingRestoreDeployment = true;
+    }
+
     public String getTaskFullName() {
         return taskFullName;
     }
 
-    public void updateStateByExecutionService(TaskExecutionState taskExecutionState) {
+    public synchronized void updateStateByExecutionService(TaskExecutionState taskExecutionState) {
         if (!taskExecutionState.getExecutionState().isEndState()) {
             throw new SeaTunnelEngineException(
                     String.format(
                             "The state must be end state from ExecutionService, can not be %s",
                             taskExecutionState.getExecutionState()));
         }
+        long terminalExecutionId = taskExecutionState.getExecutionId();
+        if (terminalExecutionId != 0
+                && currentExecutionId != 0
+                && terminalExecutionId != currentExecutionId) {
+            log.info(
+                    "{} ignores terminal state {} from superseded execution {}; current execution is {}",
+                    taskFullName,
+                    taskExecutionState.getExecutionState(),
+                    terminalExecutionId,
+                    currentExecutionId);
+            return;
+        }
+        if (awaitingRestoreDeployment && ExecutionState.CREATED.equals(getExecutionState())) {
+            log.info(
+                    "{} awaits the deployment of its restored attempt; ignore late terminal state {} from the previous attempt",
+                    taskFullName,
+                    taskExecutionState.getExecutionState());
+            return;
+        }
         errorByPhysicalVertex.compareAndSet(null, taskExecutionState.getThrowableMsg());
         updateTaskState(taskExecutionState.getExecutionState());
+    }
+
+    @VisibleForTesting
+    void setCurrentExecutionId(long executionId) {
+        this.currentExecutionId = executionId;
+    }
+
+    /**
+     * Publishes FINISHED for a pipeline that the checkpoint manager reports as completed. This is
+     * an authoritative result, not a late notification from a previous attempt, so it must work
+     * even while a reset vertex is still waiting for its restored deployment.
+     */
+    public synchronized void finishFromCompletedCheckpoint() {
+        awaitingRestoreDeployment = false;
+        updateStateByExecutionService(
+                new TaskExecutionState(taskGroupLocation, ExecutionState.FINISHED));
     }
 
     public synchronized void forceStop() {
