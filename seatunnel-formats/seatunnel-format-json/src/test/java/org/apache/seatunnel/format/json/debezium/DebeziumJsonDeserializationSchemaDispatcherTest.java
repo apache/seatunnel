@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -34,6 +35,32 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DebeziumJsonDeserializationSchemaDispatcherTest {
+
+    @Test
+    void testDispatcherUsesEachRowImageSchema() {
+        DebeziumJsonDeserializationSchema reader =
+                new DebeziumJsonDeserializationSchema(
+                        DebeziumJsonSerDeSchemaTest.TIMESTAMP_TABLE, false, true);
+        DebeziumJsonDeserializationSchemaDispatcher dispatcher =
+                new DebeziumJsonDeserializationSchemaDispatcher(
+                        Map.of(TablePath.of("inventory.products"), reader), false, true);
+        String message =
+                "{\"schema\":{\"fields\":["
+                        + "{\"field\":\"before\",\"fields\":[{\"field\":\"v\",\"name\":\"io.debezium.time.MicroTimestamp\"}]},"
+                        + "{\"field\":\"after\",\"fields\":[{\"field\":\"v\",\"name\":\"io.debezium.time.NanoTimestamp\"}]}]},"
+                        + "\"payload\":{\"source\":{\"db\":\"inventory\",\"table\":\"products\"},"
+                        + "\"op\":\"u\",\"before\":{\"v\":-1},\"after\":{\"v\":1}}}";
+        DebeziumJsonSerDeSchemaTest.SimpleCollector collector =
+                new DebeziumJsonSerDeSchemaTest.SimpleCollector();
+        dispatcher.deserialize(message.getBytes(StandardCharsets.UTF_8), collector);
+        assertEquals(2, collector.getList().size());
+        assertEquals(
+                LocalDateTime.parse("1969-12-31T23:59:59.999999"),
+                collector.getList().get(0).getField(0));
+        assertEquals(
+                LocalDateTime.parse("1970-01-01T00:00:00.000000001"),
+                collector.getList().get(1).getField(0));
+    }
 
     @Test
     void testDispatcher() throws IOException {

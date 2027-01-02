@@ -77,22 +77,22 @@ public class DebeziumJsonDeserializationSchemaDispatcher
         }
 
         try {
-            JsonNode payload = getPayload(JsonUtils.readTree(message));
+            JsonNode root = JsonUtils.readTree(message);
+            JsonNode payload = debeziumEnabledSchema ? root.get(DATA_PAYLOAD) : root;
+            JsonNode envelopeSchema = debeziumEnabledSchema ? root.get(SCHEMA) : null;
             JsonNode source = payload.get(SOURCE);
             String database = getNodeValue(source, DATABASE);
             String schema = getNodeValue(source, SCHEMA);
             String table = getNodeValue(source, TABLE);
             TablePath tablePath = TablePath.of(database, schema, table);
-            if (tableDeserializationMap.containsKey(tablePath)) {
-                tableDeserializationMap.get(tablePath).parsePayload(out, payload);
+            DebeziumJsonDeserializationSchema reader = tableDeserializationMap.get(tablePath);
+            if (reader == null && isConnectorCanWithOutDB(source.get(CONNECTOR))) {
+                tablePath = TablePath.of(null, schema, table);
+                reader = tableDeserializationMap.get(tablePath);
+            }
+            if (reader != null) {
+                reader.parsePayload(out, payload, envelopeSchema);
             } else {
-                if (isConnectorCanWithOutDB(source.get(CONNECTOR))) {
-                    tablePath = TablePath.of(null, schema, table);
-                    if (tableDeserializationMap.containsKey(tablePath)) {
-                        tableDeserializationMap.get(tablePath).parsePayload(out, payload);
-                        return;
-                    }
-                }
                 log.debug("Unsupported table path {}, just skip.", tablePath);
             }
 
@@ -106,13 +106,6 @@ public class DebeziumJsonDeserializationSchemaDispatcher
 
     private static String getNodeValue(JsonNode source, String key) {
         return source.has(key) && !source.get(key).isNull() ? source.get(key).asText() : null;
-    }
-
-    private JsonNode getPayload(JsonNode jsonNode) {
-        if (debeziumEnabledSchema) {
-            return jsonNode.get(DATA_PAYLOAD);
-        }
-        return jsonNode;
     }
 
     private boolean isConnectorCanWithOutDB(JsonNode connectorNode) {

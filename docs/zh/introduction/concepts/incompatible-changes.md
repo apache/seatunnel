@@ -23,6 +23,15 @@
 - 移除 `DirtyRecordCollector.init(Config, CatalogTable)` 和 `checkThreshold()`。请实现 `init(Config)`，在收集方法内执行自定义阈值检查，并使用收集方法接收的 `CatalogTable` 获取记录元数据。
 - 移除接收环境配置、Sink 配置和表元数据的六参数 `DefaultSinkWriterContext` 构造方法。请在规划阶段解析收集器，再传入四参数构造方法 `(subtask, parallelism, eventListener, collector)`。策略对象必须可序列化，Worker 资源应延迟创建；规划端和 Worker 的每个实例分别拥有自己的资源，并通过 `close()` 释放。
 
+### Debezium JSON 时间戳的单位与精度
+
+回放同一批消息时，`TIMESTAMP` 的值可能发生变化。SeaTunnel 现在根据字段的逻辑类型解析数值时间戳，并保留微秒和纳秒精度。
+例如，`MicroTimestamp` 字段的值 `1000000` 现在解析为 UTC 时间 `1970-01-01 00:00:01`，此前会被推断为秒，得到 UTC 时间 `1970-01-12 13:46:40`。
+
+对于接近 Unix 纪元的时间戳，请在消息的 schema 中保留字段的逻辑类型，并设置 `debezium_record_include_schema = true`。
+逻辑类型缺失或无法识别时，读取器仍按数字长度推断单位。回放历史数据前，请检查下游存储的时间戳精度、基于时间戳的键和水位线。
+如果下游的键依赖毫秒精度，请在计算键之前显式将时间戳截断到毫秒。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。

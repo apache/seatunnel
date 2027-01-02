@@ -26,6 +26,19 @@ These changes apply to the development dirty-data API introduced by #10502.
 - `DirtyRecordCollector.init(Config, CatalogTable)` and `checkThreshold()` are removed. Implement `init(Config)` and enforce custom thresholds inside collection methods. Use the `CatalogTable` passed to collection methods for row metadata.
 - The six-argument `DefaultSinkWriterContext` constructor accepting environment config, sink config and a catalog table is removed. Resolve the collector during planning and pass it to the four-argument constructor `(subtask, parallelism, eventListener, collector)`. Keep the policy serializable and create worker resources lazily; each planning or worker instance owns its resources and must release them in `close()`.
 
+### Debezium JSON timestamp units and precision
+
+Replaying the same messages can produce different `TIMESTAMP` values. SeaTunnel now uses the
+field's logical type to interpret numeric timestamps and preserves microseconds and nanoseconds.
+For example, `1000000` in a `MicroTimestamp` field now decodes to `1970-01-01 00:00:01` UTC.
+Previously, the reader inferred seconds and returned `1970-01-12 13:46:40` UTC.
+
+For values near the Unix epoch, include the logical type in the message schema and set
+`debezium_record_include_schema = true`. If the logical type is missing or unknown, the reader
+still infers the unit from the length of the number. Before replaying historical data, check
+sink precision, timestamp-based keys and watermarks. If a downstream key requires millisecond
+precision, truncate the timestamp explicitly before computing the key.
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.

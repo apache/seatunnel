@@ -24,7 +24,9 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
+import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.DecimalType;
+import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -35,6 +37,8 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import lombok.Getter;
 
@@ -45,10 +49,12 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.api.table.type.BasicType.BOOLEAN_TYPE;
@@ -76,6 +82,12 @@ public class DebeziumJsonSerDeSchemaTest {
                     new SeaTunnelDataType[] {INT_TYPE, STRING_TYPE, STRING_TYPE, FLOAT_TYPE});
     public static final CatalogTable catalogTables =
             CatalogTableUtil.getCatalogTable("", "", "", "test", SEATUNNEL_ROW_TYPE);
+
+    static final CatalogTable TIMESTAMP_TABLE =
+            CatalogTableUtil.getCatalogTable(
+                    "test",
+                    new SeaTunnelRowType(
+                            new String[] {"v"}, new SeaTunnelDataType[] {LOCAL_DATE_TIME_TYPE}));
 
     public static final CatalogTable oracleTable =
             CatalogTableUtil.getCatalogTable(
@@ -137,6 +149,152 @@ public class DebeziumJsonSerDeSchemaTest {
         assertEquals(RowKind.INSERT, collector.getList().get(0).getRowKind());
         assertEquals(101, collector.getList().get(0).getField(0));
         assertEquals("scooter", collector.getList().get(0).getField(1));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "io.debezium.time.Timestamp, 1000, 1970-01-01T00:00:01",
+        "org.apache.kafka.connect.data.Timestamp, -1, 1969-12-31T23:59:59.999",
+        "io.debezium.time.MicroTimestamp, 1000000, 1970-01-01T00:00:01",
+        "io.debezium.time.MicroTimestamp, -1704153600000000, 1916-01-01T00:00:00",
+        "io.debezium.time.MicroTimestamp, -1, 1969-12-31T23:59:59.999999",
+        "io.debezium.time.MicroTimestamp, 1700000000123456, 2023-11-14T22:13:20.123456",
+        "io.debezium.time.NanoTimestamp, -1, 1969-12-31T23:59:59.999999999",
+        "io.debezium.time.NanoTimestamp, 1700000000123456789, 2023-11-14T22:13:20.123456789",
+        "unknown, 1700000000, 2023-11-14T22:13:20"
+    })
+    void testTimestampLogicalType(String logicalType, long value, LocalDateTime expected) {
+        DebeziumJsonDeserializationSchema reader =
+                new DebeziumJsonDeserializationSchema(TIMESTAMP_TABLE, false, true);
+        SimpleCollector collector = new SimpleCollector();
+        String message =
+                String.format(
+                        "{\"schema\":{\"fields\":[{\"field\":\"after\",\"fields\":["
+                                + "{\"field\":\"v\",\"type\":\"int64\",\"name\":\"%s\"}]}]},"
+                                + "\"payload\":{\"op\":\"c\",\"after\":{\"v\":%d}}}",
+                        logicalType, value);
+        reader.deserialize(message.getBytes(StandardCharsets.UTF_8), collector);
+        assertEquals(expected, collector.getList().get(0).getField(0));
+    }
+
+    @Test
+    void testTimestampSchemaChangesAndMissingSchemaOnSameReader() {
+        DebeziumJsonDeserializationSchema reader =
+                new DebeziumJsonDeserializationSchema(TIMESTAMP_TABLE, false, true);
+        SimpleCollector collector = new SimpleCollector();
+        String schema =
+                "\"schema\":{\"fields\":[{\"field\":\"after\",\"fields\":["
+                        + "{\"field\":\"v\",\"name\":\"io.debezium.time.%s\"}]}]}";
+        // Padding keeps both schemas the same length, even when the input buffer is reused.
+        String millis = String.format(schema, "Timestamp").replace("\"name\":", "\"name\":     ");
+        String micros = String.format(schema, "MicroTimestamp");
+        String nanos = String.format(schema, "NanoTimestamp");
+        String payload = "\"payload\":{\"op\":\"c\",\"after\":{\"v\":1000}}";
+        byte[] buffer = ("{" + millis + "," + payload + "}").getBytes(StandardCharsets.UTF_8);
+        reader.deserialize(buffer, collector);
+        reader.deserialize(
+                ("{" + payload.replace("1000", "2000") + "," + millis + "}")
+                        .getBytes(StandardCharsets.UTF_8),
+                collector);
+        byte[] changed = ("{" + micros + "," + payload + "}").getBytes(StandardCharsets.UTF_8);
+        assertEquals(buffer.length, changed.length);
+        System.arraycopy(changed, 0, buffer, 0, changed.length);
+        reader.deserialize(buffer, collector);
+        reader.deserialize(("{" + payload + "}").getBytes(StandardCharsets.UTF_8), collector);
+        reader.deserialize(
+                ("{\"schema\":null," + payload + "}").getBytes(StandardCharsets.UTF_8), collector);
+        reader.deserialize(buffer, collector);
+        reader.deserialize(
+                ("{" + millis + "," + payload + "}").getBytes(StandardCharsets.UTF_8), collector);
+        reader.deserialize(
+                ("{" + nanos + "," + payload + "}").getBytes(StandardCharsets.UTF_8), collector);
+        reader.deserialize(buffer, collector);
+
+        LocalDateTime epoch = LocalDateTime.of(1970, 1, 1, 0, 0);
+        assertEquals(
+                Arrays.asList(
+                        epoch.plusSeconds(1),
+                        epoch.plusSeconds(2),
+                        epoch.plusNanos(1_000_000),
+                        epoch.plusSeconds(1000),
+                        epoch.plusSeconds(1000),
+                        epoch.plusNanos(1_000_000),
+                        epoch.plusSeconds(1),
+                        epoch.plusNanos(1000),
+                        epoch.plusNanos(1_000_000)),
+                collector.getList().stream()
+                        .map(row -> row.getField(0))
+                        .collect(Collectors.toList()));
+    }
+
+    @Test
+    void testCollectionTimestampUnitsWithRepeatedSchema() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"a", "m"},
+                        new SeaTunnelDataType<?>[] {
+                            ArrayType.of(LOCAL_DATE_TIME_TYPE),
+                            new MapType<>(STRING_TYPE, LOCAL_DATE_TIME_TYPE)
+                        });
+        DebeziumJsonDeserializationSchema reader =
+                new DebeziumJsonDeserializationSchema(
+                        CatalogTableUtil.getCatalogTable("test", rowType), false, true);
+        SimpleCollector collector = new SimpleCollector();
+        String message =
+                "{\"schema\":{\"fields\":[{\"field\":\"after\",\"fields\":["
+                        + "{\"field\":\"a\",\"items\":{\"name\":\"io.debezium.time.MicroTimestamp\"}},"
+                        + "{\"field\":\"m\",\"values\":{\"name\":\"io.debezium.time.NanoTimestamp\"}}]}]},"
+                        + "\"payload\":{\"op\":\"c\",\"after\":{\"a\":[1],\"m\":{\"key\":1}}}}";
+        reader.deserialize(message.getBytes(StandardCharsets.UTF_8), collector);
+        reader.deserialize(message.getBytes(StandardCharsets.UTF_8), collector);
+        reader.deserialize(message.getBytes(StandardCharsets.UTF_16), collector);
+        LocalDateTime epoch = LocalDateTime.of(1970, 1, 1, 0, 0);
+        assertEquals(3, collector.getList().size());
+        for (SeaTunnelRow row : collector.getList()) {
+            assertEquals(List.of(epoch.plusNanos(1000)), row.getField(0));
+            assertEquals(Map.of("key", epoch.plusNanos(1)), row.getField(1));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "1000000, 1970-01-12T13:46:40",
+        "1700000000123, 2023-11-14T22:13:20.123",
+        "1700000000123456, 2023-11-14T22:13:20.123456",
+        "1700000000123456789, 2023-11-14T22:13:20.123456789"
+    })
+    void testSchemaLessTimestampInference(long value, LocalDateTime expected) {
+        DebeziumJsonDeserializationSchema reader =
+                new DebeziumJsonDeserializationSchema(TIMESTAMP_TABLE, false);
+        SimpleCollector collector = new SimpleCollector();
+        String message = "{\"op\":\"c\",\"after\":{\"v\":" + value + "}}";
+        reader.deserialize(message.getBytes(StandardCharsets.UTF_8), collector);
+        assertEquals(expected, collector.getList().get(0).getField(0));
+    }
+
+    @Test
+    void testNestedTimestampFieldsWithSameName() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"v", "nested"},
+                        new SeaTunnelDataType[] {
+                            LOCAL_DATE_TIME_TYPE, TIMESTAMP_TABLE.getSeaTunnelRowType()
+                        });
+        DebeziumJsonDeserializationSchema reader =
+                new DebeziumJsonDeserializationSchema(
+                        CatalogTableUtil.getCatalogTable("test", rowType), false, true);
+        SimpleCollector collector = new SimpleCollector();
+        String message =
+                "{\"payload\":{\"op\":\"r\",\"after\":{\"v\":1,\"nested\":{\"v\":1}}},"
+                        + "\"schema\":{\"fields\":[{\"fields\":["
+                        + "{\"field\":\"nested\",\"fields\":[{\"field\":\"v\",\"name\":\"io.debezium.time.NanoTimestamp\"}]},"
+                        + "{\"field\":\"v\",\"name\":\"io.debezium.time.Timestamp\"}],\"field\":\"after\"}]}}";
+        reader.deserialize(message.getBytes(StandardCharsets.UTF_8), collector);
+        SeaTunnelRow row = collector.getList().get(0);
+        assertEquals(LocalDateTime.parse("1970-01-01T00:00:00.001"), row.getField(0));
+        assertEquals(
+                LocalDateTime.parse("1970-01-01T00:00:00.000000001"),
+                ((SeaTunnelRow) row.getField(1)).getField(0));
     }
 
     @Test

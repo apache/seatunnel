@@ -39,6 +39,21 @@ connector-specific options such as the Kafka source's `debezium_record_include_s
 
 # How To Use
 
+## Numeric TIMESTAMP fields
+
+With `debezium_record_include_schema = true`, SeaTunnel reads the logical type of each numeric
+`TIMESTAMP` field in `before` and `after`. Values are offsets from `1970-01-01 00:00:00` UTC.
+
+| Logical type | Unit |
+| --- | --- |
+| `io.debezium.time.Timestamp` or `org.apache.kafka.connect.data.Timestamp` | Milliseconds |
+| `io.debezium.time.MicroTimestamp` | Microseconds |
+| `io.debezium.time.NanoTimestamp` | Nanoseconds |
+
+For example, a `MicroTimestamp` of `-1` gives `1969-12-31 23:59:59.999999`.
+If the schema is absent or the logical type is unknown, SeaTunnel infers the unit from the
+length of the number. Include the schema to disambiguate small values near the epoch.
+
 ## Kafka Uses example
 
 Debezium provides a unified format for changelog, here is a simple example for an update operation captured from a MySQL products table:

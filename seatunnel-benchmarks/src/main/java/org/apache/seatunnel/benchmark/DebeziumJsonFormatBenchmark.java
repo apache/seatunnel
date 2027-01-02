@@ -17,6 +17,10 @@
 
 package org.apache.seatunnel.benchmark;
 
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ArrayNode;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.node.ObjectNode;
+
 import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
@@ -110,6 +114,10 @@ public class DebeziumJsonFormatBenchmark extends BenchmarkBase {
                     + "\"op\":\"u\",\"ts_ms\":1589361987936,\"transaction\":null}";
 
     private DebeziumJsonDeserializationSchema deserializer;
+    private DebeziumJsonDeserializationSchema wideDeserializer;
+    private byte[][] repeatedSchemaUpdates;
+    private byte[][] alternatingSchemaUpdates;
+    private int wideUpdateIndex;
     private DebeziumJsonSerializationSchema insertSerializer;
     private DebeziumJsonSerializationSchema mergeUpdateSerializer;
     private ReusableRowCollector collector;
@@ -144,6 +152,7 @@ public class DebeziumJsonFormatBenchmark extends BenchmarkBase {
 
         insertEventBytes = INSERT_EVENT_JSON.getBytes(StandardCharsets.UTF_8);
         updateEventBytes = UPDATE_EVENT_JSON.getBytes(StandardCharsets.UTF_8);
+        setUpWideUpdates();
 
         insertRow = newRow(1001L, "seatunnel-order", true, 12.5D, INSERT_AMOUNT, INSERT_TIMESTAMP);
         insertRow.setTableId(tableId);
@@ -167,6 +176,50 @@ public class DebeziumJsonFormatBenchmark extends BenchmarkBase {
         collector.reset();
     }
 
+    private void setUpWideUpdates() {
+        String[] names = new String[64];
+        SeaTunnelDataType<?>[] types = new SeaTunnelDataType<?>[names.length];
+        for (int i = 0; i < names.length - 1; i++) {
+            names[i] = "column_" + i;
+            types[i] = BasicType.INT_TYPE;
+        }
+        names[names.length - 1] = "updated_at";
+        types[types.length - 1] = LocalTimeType.LOCAL_DATE_TIME_TYPE;
+        CatalogTable table =
+                CatalogTableUtil.getCatalogTable(TABLE_NAME, new SeaTunnelRowType(names, types));
+        wideDeserializer = new DebeziumJsonDeserializationSchema(table, false, true);
+
+        // Both workloads alternate the same two payloads. Only the second schema differs.
+        byte[] first = wideUpdate(names, "io.debezium.time.Timestamp", 1001);
+        repeatedSchemaUpdates =
+                new byte[][] {first, wideUpdate(names, "io.debezium.time.Timestamp", 2002)};
+        alternatingSchemaUpdates =
+                new byte[][] {first, wideUpdate(names, "io.debezium.time.MicroTimestamp", 2002)};
+        wideUpdateIndex = 0;
+    }
+
+    private static byte[] wideUpdate(String[] names, String timestampType, int timestamp) {
+        ObjectNode event = JsonNodeFactory.instance.objectNode();
+        ArrayNode images = event.putObject("schema").put("type", "struct").putArray("fields");
+        ObjectNode payload = event.putObject("payload").put("op", "u");
+        String timestampField = names[names.length - 1];
+        for (String image : new String[] {"before", "after"}) {
+            ArrayNode fields =
+                    images.addObject().put("field", image).put("type", "struct").putArray("fields");
+            ObjectNode row = payload.putObject(image);
+            for (int i = 0; i < names.length - 1; i++) {
+                fields.addObject().put("field", names[i]).put("type", "int32");
+                row.put(names[i], 1000 + i);
+            }
+            fields.addObject()
+                    .put("field", timestampField)
+                    .put("type", "int64")
+                    .put("name", timestampType);
+            row.put(timestampField, "before".equals(image) ? timestamp - 1 : timestamp);
+        }
+        return event.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
     /**
      * Deserialize one schema-less Debezium CREATE/INSERT event and consume the single emitted row.
      */
@@ -183,8 +236,30 @@ public class DebeziumJsonFormatBenchmark extends BenchmarkBase {
      */
     @Benchmark
     public SeaTunnelRow deserializeUpdateEvent() {
+        return deserializeUpdate(deserializer, updateEventBytes);
+    }
+
+    /** Decode both 64-column images with a byte-identical schema across successive updates. */
+    @Benchmark
+    public SeaTunnelRow deserializeWideUpdateRepeatedSchema() {
+        return deserializeUpdate(wideDeserializer, nextWideUpdate(repeatedSchemaUpdates));
+    }
+
+    /** Decode the same updates with alternating millisecond and microsecond schemas. */
+    @Benchmark
+    public SeaTunnelRow deserializeWideUpdateAlternatingSchema() {
+        return deserializeUpdate(wideDeserializer, nextWideUpdate(alternatingSchemaUpdates));
+    }
+
+    private byte[] nextWideUpdate(byte[][] updates) {
+        byte[] event = updates[wideUpdateIndex];
+        wideUpdateIndex = (wideUpdateIndex + 1) % updates.length;
+        return event;
+    }
+
+    private SeaTunnelRow deserializeUpdate(DebeziumJsonDeserializationSchema reader, byte[] event) {
         collector.reset();
-        deserializer.deserialize(updateEventBytes, collector);
+        reader.deserialize(event, collector);
         SeaTunnelRow before = collector.row0;
         SeaTunnelRow after = collector.row1;
         return before.getArity() == after.getArity() ? after : before;

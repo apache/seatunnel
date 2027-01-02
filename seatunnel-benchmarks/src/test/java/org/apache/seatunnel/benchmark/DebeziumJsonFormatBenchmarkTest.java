@@ -25,12 +25,39 @@ import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.State;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DebeziumJsonFormatBenchmarkTest {
+
+    @Test
+    void shouldDecodeWideUpdatesWithRepeatedAndAlternatingTimestampUnits() {
+        DebeziumJsonFormatBenchmark benchmark = new DebeziumJsonFormatBenchmark();
+        benchmark.setUp();
+
+        LocalDateTime epoch = LocalDateTime.of(1970, 1, 1, 0, 0);
+        SeaTunnelRow first = benchmark.deserializeWideUpdateRepeatedSchema();
+        assertEquals(RowKind.UPDATE_AFTER, first.getRowKind());
+        assertEquals(64, first.getArity());
+        assertEquals(1062, first.getField(62));
+        assertEquals(epoch.plusNanos(1_001_000_000L), first.getField(63));
+        assertEquals(
+                epoch.plusNanos(2_002_000_000L),
+                benchmark.deserializeWideUpdateRepeatedSchema().getField(63));
+
+        assertEquals(
+                epoch.plusNanos(1_001_000_000L),
+                benchmark.deserializeWideUpdateAlternatingSchema().getField(63));
+        assertEquals(
+                epoch.plusNanos(2_002_000L),
+                benchmark.deserializeWideUpdateAlternatingSchema().getField(63));
+        assertEquals(
+                epoch.plusNanos(1_001_000_000L),
+                benchmark.deserializeWideUpdateAlternatingSchema().getField(63));
+    }
 
     @Test
     void shouldKeepThreadScopedMutableSerializerState() {

@@ -38,6 +38,21 @@ schema 由连接器自己的选项控制（例如 Kafka source 的 `debezium_rec
 
 # 如何使用
 
+## 数值型 TIMESTAMP 字段
+
+当 `debezium_record_include_schema = true` 时，SeaTunnel 根据 `before` 和 `after` 中每个数值型
+`TIMESTAMP` 字段的逻辑类型确定时间单位。字段值表示相对于 `1970-01-01 00:00:00` UTC 的时间偏移量。
+
+| 逻辑类型 | 单位 |
+| --- | --- |
+| `io.debezium.time.Timestamp` 或 `org.apache.kafka.connect.data.Timestamp` | 毫秒 |
+| `io.debezium.time.MicroTimestamp` | 微秒 |
+| `io.debezium.time.NanoTimestamp` | 纳秒 |
+
+例如，`MicroTimestamp` 的值为 `-1` 时，解析结果为 `1969-12-31 23:59:59.999999`。
+如果消息缺少 schema 或字段的逻辑类型未知，SeaTunnel 会根据数值的文本长度推断时间单位。
+对于接近 Unix 纪元起点的较小数值，建议在消息中包含 schema 以明确时间单位。
+
 ## Kafka 使用示例
 
 Debezium 提供了一个统一的变更日志格式，下面是一个 MySQL products 表捕获的变更操作的简单示例
