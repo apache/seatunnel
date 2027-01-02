@@ -140,6 +140,9 @@ public class SubPlan {
      */
     private volatile boolean cancelRequested = false;
 
+    /** A job-level cancellation must survive an in-flight pipeline reset. */
+    private volatile boolean jobCancelRequested;
+
     public volatile boolean isRunning = false;
 
     private Map<TaskGroupLocation, SlotProfile> slotProfiles;
@@ -419,6 +422,11 @@ public class SubPlan {
     }
 
     public synchronized void updatePipelineState(@NonNull PipelineStatus targetState) {
+        updatePipelineState(targetState, true);
+    }
+
+    private synchronized void updatePipelineState(
+            @NonNull PipelineStatus targetState, boolean triggerStateProcess) {
         try {
             PipelineStatus current = (PipelineStatus) runningJobStateIMap.get(pipelineLocation);
             if (current == null) {
@@ -470,9 +478,15 @@ public class SubPlan {
                     String.format(
                             "%s turned from state %s to %s.",
                             pipelineFullName, current, targetState));
-            stateProcess();
+            if (triggerStateProcess) {
+                stateProcess();
+            }
         } catch (Exception e) {
             log.error(ExceptionUtils.getMessage(e));
+            if (!triggerStateProcess) {
+                this.currPipelineStatus = targetState;
+                return;
+            }
             if (!targetState.equals(PipelineStatus.FAILING)) {
                 makePipelineFailing(e);
             }
@@ -486,6 +500,7 @@ public class SubPlan {
      * pipeline as FAILED while the cancel is still in flight (#12353).
      */
     public void markCancelRequested() {
+        this.jobCancelRequested = true;
         this.cancelRequested = true;
     }
 
@@ -493,7 +508,7 @@ public class SubPlan {
         // Record the request before cancelCheckpointCoordinator() can block, so the
         // failed-task callback and the end-state computation honor this cancel even though
         // the pipeline state has not left RUNNING yet (#12353).
-        markCancelRequested();
+        this.cancelRequested = true;
         cancelCheckpointCoordinator();
         if (!getPipelineState().isEndState()) {
             updatePipelineState(PipelineStatus.CANCELING);
@@ -629,11 +644,24 @@ public class SubPlan {
                 return true;
             } catch (Throwable e) {
                 if (this.currPipelineStatus.isEndState()) {
-                    // restore failed
+                    // reset failed before the pipeline left its terminal state
+                    errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(e));
                     return false;
                 }
+                PipelineStatus terminalStatus =
+                        jobCancelRequested ? PipelineStatus.CANCELED : PipelineStatus.FAILED;
+                log.error(
+                        "Restore preparation failed for pipeline {}, ending it as {}.",
+                        pipelineFullName,
+                        terminalStatus,
+                        e);
+                // Register this generation's completion callback before recording the failure,
+                // because initStateFuture() replaces errorByPhysicalVertex.
                 jobMaster.getPhysicalPlan().addPipelineEndCallback(this);
-                return true;
+                errorByPhysicalVertex.compareAndSet(null, ExceptionUtils.getMessage(e));
+                // Publish the terminal state without starting another restore attempt.
+                updatePipelineState(terminalStatus, false);
+                return false;
             }
         }
     }
@@ -883,10 +911,15 @@ public class SubPlan {
                     restorePipeline();
                     return;
                 }
-                subPlanDone(state);
+                PipelineStatus finalStatus = getPipelineState();
+                if (finalStatus == null || !finalStatus.isEndState()) {
+                    finalStatus = state;
+                }
+                subPlanDone(finalStatus);
                 stopSubPlanStateProcess();
                 pipelineFuture.complete(
-                        new PipelineExecutionState(pipelineId, state, errorByPhysicalVertex.get()));
+                        new PipelineExecutionState(
+                                pipelineId, finalStatus, errorByPhysicalVertex.get()));
                 return;
             case FINISHED:
                 subPlanDone(state);

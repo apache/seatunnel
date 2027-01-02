@@ -18,18 +18,32 @@
 package org.apache.seatunnel.engine.server.dag.physical;
 
 import org.apache.seatunnel.api.options.EnvCommonOptions;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
+import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.PipelineExecutionState;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorState;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinatorStatus;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.Mockito;
 
 import com.hazelcast.map.IMap;
 
@@ -44,8 +58,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -371,6 +388,137 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
                     "captured the placeholder instead of the real error: " + causes.get(0));
             Assertions.assertTrue(causes.get(0).startsWith("restore 1: "));
         } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"FAILED, false", "CANCELED, false", "CANCELED, true"})
+    void shouldEndPipelineWithoutPreApplyingResourcesWhenRestorePreparationFails(
+            PipelineStatus expectedStatus, boolean cancelBeforeReset) throws Exception {
+        CheckpointConfig checkpointConfig = new CheckpointConfig();
+        checkpointConfig.setStorage(new CheckpointStorageConfig());
+        TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 0, 0);
+        CheckpointPlan checkpointPlan =
+                CheckpointPlan.builder()
+                        .pipelineId(1)
+                        .pipelineSubtasks(Collections.singleton(taskLocation))
+                        .startingSubtasks(Collections.emptySet())
+                        .build();
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        PhysicalPlan physicalPlan = mock(PhysicalPlan.class);
+        JobMaster jobMaster = mock(JobMaster.class);
+        when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
+        when(jobMaster.getPhysicalPlan()).thenReturn(physicalPlan);
+        when(jobMaster.isNeedRestore()).thenReturn(true);
+        CompletableFuture<Void> listenFuture = new CompletableFuture<>();
+        listenFuture.complete(null);
+        when(checkpointManager.listenPipeline(anyInt(), any())).thenReturn(listenFuture);
+
+        PhysicalVertex vertex = mockPhysicalVertex(ExecutionState.FAILED);
+        when(vertex.initStateFuture())
+                .thenReturn(new PassiveCompletableFuture<>(new CompletableFuture<>()));
+        AtomicReference<PassiveCompletableFuture<PipelineExecutionState>> pipelineFuture =
+                new AtomicReference<>();
+        doAnswer(
+                        invocation -> {
+                            pipelineFuture.set(
+                                    ((SubPlan) invocation.getArgument(0)).initStateFuture());
+                            return null;
+                        })
+                .when(physicalPlan)
+                .addPipelineEndCallback(any(SubPlan.class));
+
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        CheckpointCoordinator checkpointCoordinator = null;
+        try {
+            @SuppressWarnings("unchecked")
+            IMap<Object, Object> realState =
+                    nodeEngine
+                            .getHazelcastInstance()
+                            .getMap("subplan-restore-failure-" + UUID.randomUUID());
+            @SuppressWarnings("unchecked")
+            IMap<Object, Object> state = Mockito.spy(realState);
+            checkpointCoordinator =
+                    new CheckpointCoordinator(
+                            checkpointManager,
+                            mock(CheckpointStorage.class),
+                            checkpointConfig,
+                            1L,
+                            checkpointPlan,
+                            mock(CheckpointIDCounter.class),
+                            null,
+                            executorService,
+                            state,
+                            false,
+                            null);
+            state.put(
+                    checkpointCoordinator.getCheckpointStateImapKey(),
+                    CheckpointCoordinatorStatus.RUNNING);
+            when(checkpointManager.getCheckpointCoordinator(1)).thenReturn(checkpointCoordinator);
+            Mockito.doCallRealMethod().when(checkpointManager).reportedPipelineRunning(1, false);
+
+            SubPlan subPlan =
+                    newSubPlan(
+                            executorService,
+                            Collections.singletonList(vertex),
+                            Collections.emptyList());
+            subPlan.setJobMaster(jobMaster);
+            if (cancelBeforeReset) {
+                doAnswer(
+                                invocation -> {
+                                    when(jobMaster.isNeedRestore()).thenReturn(false);
+                                    subPlan.markCancelRequested();
+                                    return null;
+                                })
+                        .when(jobMaster)
+                        .clearPipelineMetricsForRestore(subPlan.getPipelineLocation());
+            }
+            doAnswer(
+                            invocation -> {
+                                if (expectedStatus == PipelineStatus.CANCELED
+                                        && !cancelBeforeReset) {
+                                    subPlan.markCancelRequested();
+                                }
+                                throw new IllegalStateException("ready-to-close IMap read failed");
+                            })
+                    .when(state)
+                    .get(checkpointCoordinator.getReadyToCloseImapKey());
+
+            subPlan.updatePipelineState(PipelineStatus.FAILED);
+            subPlan.startSubPlanStateProcess();
+
+            Assertions.assertEquals(expectedStatus, subPlan.getPipelineState());
+            Assertions.assertEquals(
+                    expectedStatus,
+                    subPlan.getRunningJobStateIMap().get(subPlan.getPipelineLocation()));
+            Assertions.assertNotNull(
+                    pipelineFuture.get(), "restore failure must register a future");
+            Assertions.assertTrue(pipelineFuture.get().isDone(), "restore failure must end future");
+            PipelineExecutionState result = pipelineFuture.get().get();
+            Assertions.assertEquals(expectedStatus, result.getPipelineStatus());
+            Assertions.assertTrue(
+                    result.getThrowableMsg().contains("readyToCloseStartingTask"),
+                    "restore failure reason was lost: " + result.getThrowableMsg());
+            Assertions.assertTrue(
+                    checkpointCoordinator.waitCheckpointCoordinatorComplete().isDone(),
+                    "coordinator future must complete on restore failure");
+            CheckpointCoordinatorState coordinatorState =
+                    checkpointCoordinator.waitCheckpointCoordinatorComplete().get();
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED,
+                    coordinatorState.getCheckpointCoordinatorStatus());
+            Assertions.assertEquals(
+                    CheckpointCoordinatorStatus.FAILED,
+                    state.get(checkpointCoordinator.getCheckpointStateImapKey()));
+            verify(jobMaster, never()).preApplyResources(subPlan);
+            verify(vertex, never()).startPhysicalVertex();
+            verify(vertex, never()).makeTaskGroupDeploy();
+            verify(jobMaster, atLeastOnce()).releasePipelineResource(subPlan);
+        } finally {
+            if (checkpointCoordinator != null) {
+                checkpointCoordinator.cancelCheckpoint();
+            }
             executorService.shutdownNow();
         }
     }

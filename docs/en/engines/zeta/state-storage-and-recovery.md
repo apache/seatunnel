@@ -143,6 +143,17 @@ default `false` its checkpoint data is deleted on cancellation and the job can n
 restored from a checkpoint. See
 [Checkpoint retention and cleanup](#checkpoint-retention-and-cleanup).
 
+### Restore preparation failure visibility
+
+Before a failed or canceled pipeline is redeployed, the engine resets it and initializes its
+checkpoint coordinator. If restore preparation fails (for example, reading the persisted
+ready-to-close state from the state IMap fails), the pipeline is marked `FAILED` unless cancellation
+has already been requested for the pipeline, in which case it is marked `CANCELED`. The failure is
+recorded on the pipeline and its checkpoint coordinator, and the coordinator remains shut down for
+checkpointing. In either case, the engine does not redeploy the pipeline or let it continue in
+`RUNNING` with checkpointing silently disabled. Fix the underlying state-store problem before
+resubmitting the job.
+
 ### Savepoint path layout
 
 A savepoint is a checkpoint of savepoint type: it is written to the same checkpoint storage
