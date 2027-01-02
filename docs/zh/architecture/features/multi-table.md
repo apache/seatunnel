@@ -34,8 +34,8 @@ SeaTunnel 的多表同步旨在:
 source {
   MySQL-CDC {
     # 捕获数据库中的所有表
-    database-name = "my_db"
-    table-name = ".*" # 正则表达式: 所有表
+    database-names = ["my_db"]
+    table-pattern = ".*" # 正则表达式: 所有表
   }
 }
 
@@ -51,7 +51,7 @@ sink {
 ```hocon
 source {
   MySQL-CDC {
-    table-name = "order_.*|user_.*|product_.*" # 多个表模式
+    table-pattern = "order_.*|user_.*|product_.*" # 多个表模式
   }
 }
 
@@ -121,7 +121,7 @@ SinkIdentifier 的作用是把“写入目标”精确到:
 MultiTableSink 是一个“按表路由 + 可多副本并行写入”的 Sink:
 - 内部维护 **TablePath → SeaTunnelSink** 的映射(每张表一个底层 sink)
 - 通过 **replicaNum** 为每张表创建多个 writer 副本以提升写入吞吐
-- 依赖 catalogTables 提供各表 schema 信息(用于写入/类型转换/DDL 处理)
+- 各表 schema 信息由对应的 `CatalogTable` 在创建底层 sink 时提供(用于写入/类型转换/DDL 处理)
 - 运行时要求底层 `SinkWriter` 支持多表能力（例如实现 `SupportMultiTableSinkWriter`），以提供主键路由信息与多表资源管理能力；不满足该能力的 sink 不适用于 `MultiTableSink`
 
 ### 4.2 写入器: 带副本的多表写入
@@ -388,7 +388,7 @@ replicaNum = ceil(表写入速率 / 单个写入器吞吐量)
 source {
   MySQL-CDC {
     # 包含特定模式
-    table-name = "order_.*|user_.*"
+    table-pattern = "order_.*|user_.*"
   }
 }
 ```
@@ -474,9 +474,9 @@ env {
 **高吞吐表**：
 ```hocon
 # 方案一：为热点表拆分独立作业
-job-1 { source { table-name = "orders" } } # 独立作业
+job-1 { source { table-names = ["my_db.orders"] } } # 独立作业
 
-job-2 { source { table-name = "user_.*|product_.*" } } # 其余表
+job-2 { source { table-pattern = "user_.*|product_.*" } } # 其余表
 ```
 
 **内存优化**：

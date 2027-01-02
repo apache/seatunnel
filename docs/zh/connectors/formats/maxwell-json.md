@@ -64,7 +64,7 @@ MySQL products 表有 4 列（id、name、description 和 weight）。
 
 ```bash
 env {
-    execution.parallelism = 1
+    parallelism = 1
     job.mode = "BATCH"
 }
 

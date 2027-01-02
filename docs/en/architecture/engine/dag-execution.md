@@ -437,7 +437,7 @@ Each PhysicalVertex is assigned a `SlotProfile`:
 
 ```java
 public class SlotProfile {
-    private final long slotID;
+    private final int slotID;
     private final Address workerAddress;
     private final ResourceProfile resourceProfile; // CPU, memory
 }

@@ -31,7 +31,7 @@
 
 ### min-pause
 
-两次连续检查点之间的最小间隔（毫秒）。即使 `checkpoint.interval` 配置得更短，上一个检查点完成后也必须等待该间隔才会触发下一个检查点。设置为 `-1`（默认值）表示不启用最小间隔。仅适用于 Zeta 引擎。它是 `seatunnel.yaml` 中 `seatunnel.engine.checkpoint.min-pause` 的作业级别对应项。
+两次连续检查点之间的最小间隔（毫秒）。即使 `checkpoint.interval` 配置得更短，上一个检查点完成后也必须等待该间隔才会触发下一个检查点。设置为 `-1`（默认值）表示不启用最小间隔。适用于 Zeta 和 Flink 引擎（在 Flink 上映射为 Flink 的 `execution.checkpointing.min-pause`；在 Zeta 上是 `seatunnel.yaml` 中 `seatunnel.engine.checkpoint.min-pause` 的作业级别对应项）。
 
 ### checkpoint.retain-after-job-cancelled
 
@@ -84,7 +84,7 @@
 
 ### savemode.execute.location
 
-此参数用于指定在Zeta引擎中执行作业时SaveMode执行的时机。
+此参数用于指定在Zeta引擎中执行作业时SaveMode执行的位置。
 默认值为`CLUSTER`，这意味着SaveMode在作业提交到集群上之后在集群上执行。
 当值为`CLIENT`时，SaveMode操作在作业提交的过程中执行，使用shell脚本提交作业时，该过程在提交作业的shell进程中执行。使用rest api提交作业时，该过程在http请求的处理线程中执行。
 请尽量使用`CLUSTER`模式，因为当`CLUSTER`模式没有问题时，我们将删除`CLIENT`模式。

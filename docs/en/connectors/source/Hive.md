@@ -62,7 +62,7 @@ Read all the data in a split in a pollNext call. What splits are read will be sa
 | read_columns          | list   | no       | -              | Column projection list. Only the listed columns are read from the source. |
 | null_format           | string | no       | -              | Custom string that represents null values in text tables. When set, it overrides the Hive table's `serialization.null.format` (which itself defaults to `\N`). |
 | parse_partition_from_path | boolean | no   | true           | Whether to append the partition key columns to the projected schema (as STRING) when the schema is built from the Hive metastore. |
-| compress_codec        | string | no       | none           | Compression codec for text tables. `lzo` and `none` are supported. Parquet / ORC auto-detect compression. |
+| compress_codec        | enum   | no       | none           | Compression codec for text tables. `lzo` and `none` are supported. Parquet / ORC auto-detect compression. |
 | common-options        |        | no       | -              | Source plugin common parameters. See [Source Common Options](../common-options/source-common-options.md). |
 
 ### table_name [string]
@@ -134,7 +134,7 @@ The keytab file path of kerberos authentication
 
 The read column list of the data source, user can use it to implement field projection.
 
-### compress_codec [string]
+### compress_codec [enum]
 
 The compress codec of files and the details that supported as the following shown:
 

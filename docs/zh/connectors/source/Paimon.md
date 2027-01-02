@@ -264,7 +264,7 @@ source {
 ###  S3 示例
 ```hocon
 env {
-  execution.parallelism = 1
+  parallelism = 1
   job.mode = "BATCH"
 }
 

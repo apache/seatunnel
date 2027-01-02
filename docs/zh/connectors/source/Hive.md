@@ -64,7 +64,7 @@ import ChangeLog from '../changelog/connector-hive.md';
 | read_columns          | list   | 否   | -       | 列投影列表。仅读取列出的字段。 |
 | null_format           | string | 否   | -       | text 表中表示 null 值的自定义字符串。设置后会覆盖 Hive 表参数 `serialization.null.format`（其默认值为 `\N`）。 |
 | parse_partition_from_path | boolean | 否 | true  | 当 schema 来自 Hive metastore 时，是否把分区键列（STRING 类型）追加到投影 schema 中。 |
-| compress_codec        | string | 否   | none    | text 表的压缩编解码器，支持 `lzo` 和 `none`。Parquet / ORC 会自动识别压缩。 |
+| compress_codec        | enum   | 否   | none    | text 表的压缩编解码器，支持 `lzo` 和 `none`。Parquet / ORC 会自动识别压缩。 |
 | common-options        |        | 否   | -       | Source 插件通用参数，详情请参见 [Source Common Options](../common-options/source-common-options.md)。 |
 
 ### table_name [string]
@@ -136,7 +136,7 @@ Kerberos 认证的 keytab 文件路径
 
 数据源的读取列列表，用户可以使用它来实现字段投影。
 
-### compress_codec [string]
+### compress_codec [enum]
 
 文件的压缩编解码器，支持的详细信息如下所示：
 
