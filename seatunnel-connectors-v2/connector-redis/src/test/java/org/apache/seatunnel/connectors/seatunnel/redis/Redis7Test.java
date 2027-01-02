@@ -34,11 +34,14 @@ import redis.clients.jedis.exceptions.JedisDataException;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 @DisabledOnOs(
@@ -150,23 +153,39 @@ public class Redis7Test extends RedisTemplateTest {
         String user = "seatunnel_denied";
         jedis.aclSetUser(user, "reset", "on", ">named-password", "+select");
         try {
-            assertConnectionCountUnchanged(() -> connectionParameters(user, "wrong").buildJedis());
+            assertNoConnectionLeft(
+                    jedis,
+                    JedisDataException.class,
+                    () -> connectionParameters(user, "wrong").buildJedis());
             RedisParameters parameters = connectionParameters(user, "named-password");
             parameters.setDbNum(-1);
-            assertConnectionCountUnchanged(parameters::buildJedis);
+            assertNoConnectionLeft(jedis, JedisDataException.class, parameters::buildJedis);
             parameters.setDbNum(0);
-            assertConnectionCountUnchanged(parameters::buildRedisClient);
+            assertNoConnectionLeft(jedis, JedisDataException.class, parameters::buildRedisClient);
             jedis.aclSetUser(user, "-select");
-            assertConnectionCountUnchanged(parameters::buildJedis);
+            assertNoConnectionLeft(jedis, JedisDataException.class, parameters::buildJedis);
         } finally {
             jedis.aclDelUser(user);
         }
     }
 
-    private void assertConnectionCountUnchanged(Runnable connect) throws InterruptedException {
-        int connections = jedis.clientList().split("\n").length;
-        Assertions.assertThrows(JedisDataException.class, connect::run);
-        awaitCondition(() -> connections == jedis.clientList().split("\n").length);
+    /**
+     * Compares connection ids, not their number: a connection of an earlier step may still be
+     * closing when the check starts, and the number would then never be reached again.
+     */
+    private static void assertNoConnectionLeft(
+            Jedis admin, Class<? extends Throwable> expectedFailure, Runnable connect)
+            throws InterruptedException {
+        Set<String> before = connectionIds(admin);
+        Assertions.assertThrows(expectedFailure, connect::run);
+        awaitCondition(() -> before.containsAll(connectionIds(admin)));
+    }
+
+    private static Set<String> connectionIds(Jedis admin) {
+        // Every line of CLIENT LIST starts with "id=<number> ".
+        return Arrays.stream(admin.clientList().split("\n"))
+                .map(line -> line.split(" ")[0])
+                .collect(Collectors.toSet());
     }
 
     @Test
@@ -231,15 +250,10 @@ public class Redis7Test extends RedisTemplateTest {
                 assertClusterIdentity(parameters, "seatunnel_cluster");
 
                 parameters.setAuth("wrong-password");
-                int beforeAuthenticationFailure = admin.clientList().split("\n").length;
-                Assertions.assertThrows(JedisDataException.class, parameters::buildJedis);
-                awaitCondition(
-                        () -> beforeAuthenticationFailure == admin.clientList().split("\n").length);
+                assertNoConnectionLeft(admin, JedisDataException.class, parameters::buildJedis);
                 parameters.setAuth("named-password");
                 admin.aclSetUser("seatunnel_cluster", "-info");
-                int connections = admin.clientList().split("\n").length;
-                Assertions.assertThrows(RuntimeException.class, parameters::buildRedisClient);
-                awaitCondition(() -> connections == admin.clientList().split("\n").length);
+                assertNoConnectionLeft(admin, RuntimeException.class, parameters::buildRedisClient);
 
                 admin.aclSetUser("seatunnel_cluster", "nopass");
                 for (String auth : new String[] {null, "", "  "}) {
@@ -258,7 +272,7 @@ public class Redis7Test extends RedisTemplateTest {
         }
     }
 
-    private void awaitCondition(BooleanSupplier condition) throws InterruptedException {
+    private static void awaitCondition(BooleanSupplier condition) throws InterruptedException {
         for (int attempt = 0; attempt < 100; attempt++) {
             if (condition.getAsBoolean()) {
                 return;
