@@ -449,6 +449,55 @@ public class ClickhouseIT extends TestSuiteBase implements TestResource {
 
     @TestTemplate
     @Timeout(180)
+    public void testSourceReadsFloatAndTimestampSortKey(TestContainer testContainer)
+            throws Exception {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE default.source_fraction_sort_key "
+                            + "(id Int32, ratio Float32, ts DateTime64(6)) "
+                            + "ENGINE = MergeTree ORDER BY (ratio, ts)");
+            statement.execute(
+                    "CREATE TABLE default.sink_fraction_sort_key "
+                            + "(id Int32, ratio Float32, ts DateTime64(6)) "
+                            + "ENGINE = MergeTree ORDER BY id");
+            statement.execute(
+                    "INSERT INTO default.source_fraction_sort_key VALUES "
+                            + "(1, 0.1, '2024-01-01 10:00:05'), (2, 0.1, '2024-01-01 10:00:05.4'), "
+                            + "(3, 0.1, '2024-01-01 10:00:05.400001'), "
+                            + "(4, 0.7, '2024-01-01 10:00:05'), (5, 0.7, '2024-01-01 10:00:05.4'), "
+                            + "(6, 0.7, '2024-01-01 10:00:05.999999')");
+
+            Container.ExecResult result =
+                    testContainer.executeJob("/clickhouse_source_fraction_sort_key.conf");
+            Assertions.assertEquals(
+                    0, result.getExitCode(), result.getStdout() + result.getStderr());
+            String[] expected = {
+                "0.1 2024-01-01 10:00:05.000000",
+                "0.1 2024-01-01 10:00:05.400000",
+                "0.1 2024-01-01 10:00:05.400001",
+                "0.7 2024-01-01 10:00:05.000000",
+                "0.7 2024-01-01 10:00:05.400000",
+                "0.7 2024-01-01 10:00:05.999999"
+            };
+            try (ResultSet rows =
+                    statement.executeQuery(
+                            "SELECT id, concat(toString(ratio), ' ', toString(ts)) "
+                                    + "FROM default.sink_fraction_sort_key ORDER BY id")) {
+                for (int i = 0; i < expected.length; i++) {
+                    Assertions.assertTrue(rows.next());
+                    Assertions.assertEquals(i + 1, rows.getInt(1));
+                    Assertions.assertEquals(expected[i], rows.getString(2));
+                }
+                Assertions.assertFalse(rows.next());
+            }
+        } finally {
+            dropTable("default.source_fraction_sort_key");
+            dropTable("default.sink_fraction_sort_key");
+        }
+    }
+
+    @TestTemplate
+    @Timeout(180)
     @DisabledOnContainer(
             value = {},
             type = EngineType.SPARK,
