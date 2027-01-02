@@ -93,6 +93,18 @@ The timeout for checkpoints. If the checkpoint cannot be completed within the ti
 
 The minimum pause (in milliseconds) between consecutive checkpoints. This ensures that checkpoints are not triggered too frequently.
 
+**restore-progress-timeout**
+
+The default `0` uses the job's effective checkpoint interval plus its checkpoint timeout, including job overrides. An explicit server value of at least 10 ms overrides this calculation for every job. Size it for the slowest job before enabling fail-fast. A value shorter than a job's checkpoint cycle can fail a healthy restore.
+
+Initial submission does not start this timer. On recovery, the first window can include the retry delay, slot allocation, deployment and state restore. When tasks become ready a fresh full window starts for the first completed checkpoint. If the tasks are already running after a master switch, only the checkpoint window applies.
+
+Search the master log for `Restore readiness stalled` or `Post-restore checkpoint progress stalled` and match the pipeline and job IDs. Warning mode reports once per restore.
+
+**restore-progress-fail-fast**
+
+Whether to fail a restored pipeline when either restore phase exceeds `restore-progress-timeout`. The default is `false`, which only records a warning with restore diagnostics.
+
 **monitor-history-size**
 
 How many checkpoint history entries the monitor keeps per pipeline for the `/jobs/checkpoints/{jobId}` REST endpoint, between 1 and 4096, defaulting to 32. Values above 256 are accepted but log a warning at master startup, since the cost below is paid on every checkpoint event. Completed and failed checkpoints share the window.
@@ -114,6 +126,8 @@ seatunnel:
             interval: 300000
             timeout: 10000
             min-pause: 5000
+            restore-progress-timeout: 0
+            restore-progress-fail-fast: false
             monitor-history-size: 32
 
 ```

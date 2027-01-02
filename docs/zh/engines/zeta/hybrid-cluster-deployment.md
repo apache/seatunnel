@@ -93,6 +93,18 @@ seatunnel:
 
 连续检查点之间的最小暂停时间(以毫秒为单位)，确保检查点不会频繁触发。
 
+**restore-progress-timeout**
+
+默认值 `0` 使用作业实际的检查点间隔与超时时间之和，包括作业级覆盖值。服务端显式设置不小于 10 毫秒的值时，所有作业统一使用该值。启用快速失败前请按最慢作业设置。若小于作业的检查点周期，正常恢复也可能被判定为失败。
+
+首次提交不启动计时。恢复时，第一个窗口可能包括重试等待、槽位分配、部署及状态恢复。任务就绪后重新开始完整计时，等待首个检查点完成。若主节点切换后任务已在运行，则只等待检查点完成。
+
+请在 Master 日志中搜索 `Restore readiness stalled` 或 `Post-restore checkpoint progress stalled`，并核对 Pipeline 和作业 ID。仅告警模式每次恢复只报告一次。
+
+**restore-progress-fail-fast**
+
+任一恢复阶段超过 `restore-progress-timeout` 时，是否将 Pipeline 置为失败。默认值为 `false`，仅记录恢复诊断告警。
+
 **monitor-history-size**
 
 监控为 `/jobs/checkpoints/{jobId}` REST 接口按 pipeline 保留的 checkpoint 历史条数，取值 1 到 4096，默认 32。超过 256 的值仍然可用，但 master 启动时会打印一条警告——因为下面提到的开销是每次 checkpoint 事件都要付的。已完成和失败的 checkpoint 共用这个窗口。
@@ -114,6 +126,8 @@ seatunnel:
             interval: 300000
             timeout: 10000
             min-pause: 5000
+            restore-progress-timeout: 0
+            restore-progress-fail-fast: false
             monitor-history-size: 32
 ```
 
