@@ -405,6 +405,10 @@ Redis {
 read string type keys and write them to a list (LPUSH)
 
 ```hocon
+env {
+  job.mode = "BATCH"
+}
+
 source {
   Redis {
     host = "redis-e2e"
@@ -431,6 +435,10 @@ sink {
 read string type keys together with their Redis keys
 
 ```hocon
+env {
+  job.mode = "BATCH"
+}
+
 source {
   Redis {
     host = "redis-e2e"
@@ -542,6 +550,10 @@ different Redis key patterns to different target tables or keys.
 **Example 2: Cluster mode with multiple tables**
 
 ```hocon
+env {
+  job.mode = "BATCH"
+}
+
 source {
   Redis {
     mode = CLUSTER
@@ -591,6 +603,10 @@ control how its value maps to a schema column. `single_field_name` is required w
 non-object values such as `string`, `list`, `set`, and `zset`.
 
 ```hocon
+env {
+  job.mode = "BATCH"
+}
+
 source {
   Redis {
     host = "localhost"
