@@ -68,4 +68,10 @@ public class Constant {
     @Deprecated public static final String IMAP_CHECKPOINT_ID = "engine_checkpoint-id-map";
 
     public static final String PROP_FILE = "zeta.version.properties";
+
+    /**
+     * Hazelcast member attribute that carries the configured {@code worker-name} to the master. It
+     * travels with the worker tags, so the master-worker wire format does not change.
+     */
+    public static final String WORKER_NAME_ATTRIBUTE = "seatunnel.worker.name";
 }

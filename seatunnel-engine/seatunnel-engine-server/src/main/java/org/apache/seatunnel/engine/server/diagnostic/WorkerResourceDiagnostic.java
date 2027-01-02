@@ -52,4 +52,13 @@ public class WorkerResourceDiagnostic implements Serializable {
     private Double cpuUsage;
     private Double memUsage;
     private List<Long> runningJobIds;
+
+    /** Name that identifies the worker in worker groups; only set when they are enabled. */
+    private String workerName;
+
+    /**
+     * Worker groups the worker is scheduled in; only set when worker groups are enabled. It is
+     * empty for a worker that reports a name another worker already owns.
+     */
+    private List<String> workerGroups;
 }

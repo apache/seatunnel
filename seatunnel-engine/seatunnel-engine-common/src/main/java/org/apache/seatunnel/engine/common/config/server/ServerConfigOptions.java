@@ -542,6 +542,24 @@ public class ServerConfigOptions {
         // The options for coordinator service end
         /////////////////////////////////////////////////
 
+        /////////////////////////////////////////////////
+        // The options for worker group start
+        public static final Option<Boolean> WORKER_GROUP_ENABLED =
+                Options.key("enabled")
+                        .booleanType()
+                        .defaultValue(false)
+                        .withDescription(
+                                "Whether to enable worker groups. When disabled, jobs are scheduled exactly as without this feature and a job that names a group other than `default` is rejected at submission. The groups themselves are managed through the REST API, not in this file.");
+
+        public static final Option<WorkerGroupConfig> WORKER_GROUP =
+                Options.key("worker-group")
+                        .type(new TypeReference<WorkerGroupConfig>() {})
+                        .defaultValue(new WorkerGroupConfig())
+                        .withDescription(
+                                "The worker group configuration. It is read from the nodes that can become the active master.");
+        // The options for worker group end
+        /////////////////////////////////////////////////
+
     }
 
     /** The options for worker. */
@@ -590,5 +608,12 @@ public class ServerConfigOptions {
                         .defaultValue(1)
                         .withDescription(
                                 "The number of threads in the timer flush worker pool used to inject FlushSignals into the pipeline.");
+
+        public static final Option<String> WORKER_NAME =
+                Options.key("worker-name")
+                        .stringType()
+                        .noDefaultValue()
+                        .withDescription(
+                                "A stable name that identifies this worker in worker groups. When it is not set, the worker is identified by its address in the form `host:port`.");
     }
 }

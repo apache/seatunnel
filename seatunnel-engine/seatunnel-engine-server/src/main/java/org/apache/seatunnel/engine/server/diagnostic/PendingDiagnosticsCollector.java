@@ -25,7 +25,9 @@ import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.group.WorkerGroupManager;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
@@ -36,6 +38,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -54,6 +57,11 @@ public final class PendingDiagnosticsCollector {
     private static final String REASON_RESOURCE_NOT_ENOUGH = "RESOURCE_NOT_ENOUGH";
     private static final String REASON_REQUEST_FAILED = "REQUEST_FAILED";
     private static final String REASON_REQUEST_CANCELLED = "REQUEST_CANCELLED";
+    private static final String REASON_NO_GROUP_MEMBER = "NO_REGISTERED_WORKER_IN_GROUP";
+    private static final String REASON_NO_GROUP_MEMBER_MATCHES_TAG =
+            "NO_GROUP_MEMBER_MATCHES_TAG_FILTER";
+    private static final String REASON_WORKER_GROUPS_UNREADABLE = "WORKER_GROUPS_UNREADABLE";
+    private static final String REASON_WORKER_GROUPS_RECOVERING = "WORKER_GROUPS_RECOVERING";
 
     private PendingDiagnosticsCollector() {}
 
@@ -99,6 +107,7 @@ public final class PendingDiagnosticsCollector {
         updateFailureReason(diagnostic);
         diagnostic.setBlockingJobIds(
                 collectBlockingJobs(resourceManager, jobMaster.getJobId(), tagFilter));
+        applyWorkerGroupDiagnostic(diagnostic, jobMaster, resourceManager);
 
         return diagnostic;
     }
@@ -284,9 +293,26 @@ public final class PendingDiagnosticsCollector {
             if (registerWorker == null) {
                 return snapshot;
             }
+            WorkerGroupManager workerGroupManager = enabledWorkerGroupManager(resourceManager);
+            Map<String, WorkerProfile> nameOwners =
+                    workerGroupManager == null
+                            ? Collections.emptyMap()
+                            : WorkerGroupDiagnosticsCollector.resolveNameOwners(resourceManager);
             List<WorkerResourceDiagnostic> workers =
                     registerWorker.entrySet().stream()
-                            .map(entry -> convertWorker(entry.getKey(), entry.getValue()))
+                            .map(
+                                    entry -> {
+                                        WorkerResourceDiagnostic worker =
+                                                convertWorker(entry.getKey(), entry.getValue());
+                                        if (worker != null && workerGroupManager != null) {
+                                            setWorkerGroups(
+                                                    worker,
+                                                    entry.getValue(),
+                                                    workerGroupManager,
+                                                    nameOwners);
+                                        }
+                                        return worker;
+                                    })
                             .filter(worker -> worker != null)
                             .sorted(Comparator.comparing(WorkerResourceDiagnostic::getAddress))
                             .collect(Collectors.toList());
@@ -296,6 +322,111 @@ public final class PendingDiagnosticsCollector {
             log.warn("Collect worker resource snapshot failed: {}", ExceptionUtils.getMessage(e));
         }
         return snapshot;
+    }
+
+    /**
+     * Returns the worker group manager when worker groups affect scheduling, otherwise null. Group
+     * details are only reported while the feature is enabled, so that responses stay unchanged for
+     * clusters that do not use it.
+     */
+    private static WorkerGroupManager enabledWorkerGroupManager(ResourceManager resourceManager) {
+        if (resourceManager == null) {
+            return null;
+        }
+        WorkerGroupManager workerGroupManager = resourceManager.getWorkerGroupManager();
+        return workerGroupManager != null && workerGroupManager.isEnabled()
+                ? workerGroupManager
+                : null;
+    }
+
+    private static void setWorkerGroups(
+            WorkerResourceDiagnostic diagnostic,
+            WorkerProfile workerProfile,
+            WorkerGroupManager workerGroupManager,
+            Map<String, WorkerProfile> nameOwners) {
+        String workerName = WorkerGroupManager.workerName(workerProfile);
+        diagnostic.setWorkerName(workerName);
+        WorkerProfile owner = nameOwners.get(workerName);
+        boolean ownsName =
+                owner != null
+                        && owner.getAddress() != null
+                        && owner.getAddress().equals(workerProfile.getAddress());
+        diagnostic.setWorkerGroups(
+                ownsName ? workerGroupManager.groupsOf(workerName) : Collections.emptyList());
+    }
+
+    /**
+     * Explains why a job that lacks slots cannot be placed in its worker group right now, and
+     * narrows the blocking jobs to the ones that hold slots on the job's candidate workers.
+     */
+    private static void applyWorkerGroupDiagnostic(
+            PendingJobDiagnostic diagnostic, JobMaster jobMaster, ResourceManager resourceManager) {
+        WorkerGroupManager workerGroupManager = enabledWorkerGroupManager(resourceManager);
+        if (workerGroupManager == null) {
+            return;
+        }
+        String workerGroup = jobMaster.getWorkerGroup();
+        diagnostic.setWorkerGroup(workerGroup);
+        if (!(resourceManager instanceof AbstractResourceManager)) {
+            return;
+        }
+        AbstractResourceManager manager = (AbstractResourceManager) resourceManager;
+        Map<String, String> jobTagFilter = jobTagFilter(jobMaster);
+        Collection<WorkerProfile> groupMembers =
+                manager.filterWorkerByGroupAndTag(workerGroup, null);
+        Collection<WorkerProfile> candidates =
+                manager.filterWorkerByGroupAndTag(workerGroup, jobTagFilter);
+
+        if (diagnostic.getLackingTaskGroups() > 0) {
+            WorkerGroupManager.Status status = workerGroupManager.getStatus();
+            if (status.getState() != WorkerGroupManager.State.READY) {
+                // No job is placed at all, whatever its group and however many members it has.
+                diagnostic.setFailureReason(
+                        status.getState() == WorkerGroupManager.State.UNREADABLE
+                                ? REASON_WORKER_GROUPS_UNREADABLE
+                                : REASON_WORKER_GROUPS_RECOVERING);
+                diagnostic.setFailureMessage(status.getPlacementHoldReason());
+            } else if (groupMembers.isEmpty()) {
+                diagnostic.setFailureReason(REASON_NO_GROUP_MEMBER);
+                diagnostic.setFailureMessage(
+                        String.format(
+                                "No registered worker is a member of worker group '%s'",
+                                workerGroup));
+            } else if (candidates.isEmpty()) {
+                diagnostic.setFailureReason(REASON_NO_GROUP_MEMBER_MATCHES_TAG);
+                diagnostic.setFailureMessage(
+                        String.format(
+                                "Worker group '%s' has %d registered member(s), but none matches tag filter %s",
+                                workerGroup, groupMembers.size(), jobTagFilter));
+            }
+        }
+
+        Set<Long> blocking = new HashSet<>();
+        for (WorkerProfile candidate : candidates) {
+            if (candidate.getAssignedSlots() == null) {
+                continue;
+            }
+            for (SlotProfile slotProfile : candidate.getAssignedSlots()) {
+                if (slotProfile == null) {
+                    continue;
+                }
+                long ownerId = slotProfile.getOwnerJobID();
+                if (ownerId > 0 && ownerId != jobMaster.getJobId()) {
+                    blocking.add(ownerId);
+                }
+            }
+        }
+        diagnostic.setBlockingJobIds(new ArrayList<>(blocking));
+    }
+
+    /** Returns the tag filter of the job, which every pipeline of a job shares. */
+    private static Map<String, String> jobTagFilter(JobMaster jobMaster) {
+        PhysicalPlan plan = jobMaster.getPhysicalPlan();
+        if (plan == null || plan.getPipelineList().isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> tags = plan.getPipelineList().get(0).getTags();
+        return tags == null ? Collections.emptyMap() : tags;
     }
 
     private static WorkerResourceDiagnostic convertWorker(
