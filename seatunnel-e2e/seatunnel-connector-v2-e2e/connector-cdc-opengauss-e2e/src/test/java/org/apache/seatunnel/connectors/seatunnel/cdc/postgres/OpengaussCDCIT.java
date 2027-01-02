@@ -159,6 +159,20 @@ public class OpengaussCDCIT extends TestSuiteBase implements TestResource {
     }
 
     @TestTemplate
+    public void testBlankUrlRejectedAtSubmission(TestContainer container)
+            throws IOException, InterruptedException {
+        // A blank url must be rejected by the factory option rule at job submission, before the
+        // source opens a catalog or a database connection.
+        Container.ExecResult execResult = container.executeJob("/opengausscdc_blank_url.conf");
+        Assertions.assertNotEquals(0, execResult.getExitCode());
+        String stderr = execResult.getStderr();
+        Assertions.assertNotNull(stderr, "stderr should not be null");
+        Assertions.assertTrue(
+                stderr.contains("Option validation failed") && stderr.contains("'url'"),
+                "stderr should report the failed url validation, but was: " + stderr);
+    }
+
+    @TestTemplate
     public void testOpengaussCdcCheckDataE2e(TestContainer container) {
         try {
             CompletableFuture.supplyAsync(
