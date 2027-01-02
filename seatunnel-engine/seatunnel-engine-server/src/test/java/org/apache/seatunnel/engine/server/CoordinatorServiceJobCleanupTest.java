@@ -583,6 +583,70 @@ class CoordinatorServiceJobCleanupTest extends AbstractSeaTunnelServerTest {
                         || getRunningJobMasterMap(coordinatorService).containsKey(jobId));
     }
 
+    @Test
+    void testRestoreOfCancelingJobKeepsCancellationInsteadOfPendingAdmission() throws Exception {
+        CoordinatorService coordinatorService = server.getCoordinatorService();
+        long jobId = System.currentTimeMillis();
+
+        IMap<Long, JobInfo> runningJobInfoIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        IMap<Object, Object> runningJobStateIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_STATE);
+        IMap<Object, Long[]> runningJobStateTimestampsIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_STATE_TIMESTAMPS);
+
+        JobInfo jobInfo =
+                new JobInfo(
+                        100L,
+                        createJobData(
+                                jobId,
+                                false,
+                                "batch_fake_to_console_without_checkpoint_interval.conf"));
+        runningJobInfoIMap.put(jobId, jobInfo);
+        runningJobStateIMap.put(jobId, JobStatus.CANCELING);
+        Long[] jobStateTimestamps = new Long[JobStatus.values().length];
+        jobStateTimestamps[JobStatus.CANCELING.ordinal()] = System.currentTimeMillis();
+        runningJobStateTimestampsIMap.put(jobId, jobStateTimestamps);
+
+        invokeRestoreJobFromMasterActiveSwitch(coordinatorService, jobId, jobInfo);
+
+        Assertions.assertFalse(
+                coordinatorService.getPendingJobQueue().contains(jobId),
+                "a restored CANCELING job must not re-enter the ordinary pending admission queue");
+        // Cancellation is submitted asynchronously and may finish (removing the JobMaster from
+        // the running map) before these assertions run. Only inspect the transient object when it
+        // is still present; the stable completed state is covered by the await below.
+        JobMaster restored = coordinatorService.getJobMaster(jobId);
+        if (restored != null) {
+            Assertions.assertNotEquals(
+                    JobStatus.PENDING,
+                    restored.getJobStatus(),
+                    "the persisted cancellation must not be overwritten with PENDING");
+        }
+        JobStatus restoredState = (JobStatus) runningJobStateIMap.get(jobId);
+        if (restoredState != null) {
+            Assertions.assertNotEquals(
+                    JobStatus.PENDING,
+                    restoredState,
+                    "the persisted cancellation must not be overwritten with PENDING");
+        }
+
+        await().atMost(30, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () -> {
+                            Assertions.assertFalse(
+                                    getRunningJobMasterMap(coordinatorService).containsKey(jobId),
+                                    "the restored cancellation must complete and leave the running map");
+                            Assertions.assertEquals(
+                                    JobStatus.CANCELED,
+                                    coordinatorService
+                                            .getJobHistoryService()
+                                            .getJobDetailState(jobId)
+                                            .getJobStatus(),
+                                    "the restored cancellation must publish the CANCELED history state");
+                        });
+    }
+
     @SuppressWarnings("unchecked")
     private Map<Long, JobMaster> getRunningJobMasterMap(CoordinatorService coordinatorService)
             throws Exception {

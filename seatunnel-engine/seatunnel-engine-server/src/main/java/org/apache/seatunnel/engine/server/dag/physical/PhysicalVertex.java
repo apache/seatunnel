@@ -62,6 +62,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -125,6 +128,12 @@ public class PhysicalVertex {
 
     /** The error throw by physicalVertex, should be set when physicalVertex throw error. */
     private AtomicReference<String> errorByPhysicalVertex = new AtomicReference<>();
+
+    /**
+     * Number of failed worker liveness checks of this vertex, used to report the first failure with
+     * its stack trace and later ones without flooding the log.
+     */
+    private final AtomicInteger workerExecutionQueryFailures = new AtomicInteger();
 
     public PhysicalVertex(
             int subTaskGroupIndex,
@@ -212,42 +221,144 @@ public class PhysicalVertex {
     }
 
     private boolean checkTaskGroupIsExecuting(TaskGroupLocation taskGroupLocation) {
+        return Boolean.TRUE.equals(queryWorkerExecutionActive(taskGroupLocation));
+    }
+
+    /**
+     * Queries whether the execution this vertex retained on its worker is still active there.
+     *
+     * <p>Returns {@link Boolean#FALSE} when the task group is not deployed any more or the worker
+     * running it left the cluster, because a lost worker fences the execution. Returns {@code null}
+     * when the answer could not be obtained: a failed RPC is not proof that user code stopped, so
+     * callers that hand capacity back must keep waiting instead of treating it as terminated.
+     */
+    private Boolean queryWorkerExecutionActive(TaskGroupLocation taskGroupLocation) {
+        return queryWorkerExecutionActive(taskGroupLocation, 0L);
+    }
+
+    /**
+     * Queries the worker execution state with a bounded wait on the RPC.
+     *
+     * @param timeoutMillis maximum time to wait for the answer, or a non-positive value to wait
+     *     without a local deadline
+     */
+    private Boolean queryWorkerExecutionActive(
+            TaskGroupLocation taskGroupLocation, long timeoutMillis) {
         IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
         SlotProfile slotProfile =
                 getOwnedSlotProfilesByTaskGroup(taskGroupLocation, ownedSlotProfilesIMap);
-        if (null != slotProfile) {
-            Address worker = slotProfile.getWorker();
-            List<Address> members =
-                    nodeEngine.getClusterService().getMembers().stream()
-                            .map(Member::getAddress)
-                            .collect(Collectors.toList());
-            if (!members.contains(worker)) {
-                log.warn(
-                        "The node:{} running the taskGroup {} no longer exists, return false.",
-                        worker.toString(),
-                        taskGroupLocation);
-                return false;
-            }
-            InvocationFuture<Object> invoke =
-                    nodeEngine
-                            .getOperationService()
-                            .createInvocationBuilder(
-                                    SeaTunnelServer.SERVICE_NAME,
-                                    new CheckTaskGroupIsExecutingOperation(taskGroupLocation),
-                                    worker)
-                            .invoke();
-            try {
+        if (slotProfile == null) {
+            return Boolean.FALSE;
+        }
+        Address worker = slotProfile.getWorker();
+        List<Address> members =
+                nodeEngine.getClusterService().getMembers().stream()
+                        .map(Member::getAddress)
+                        .collect(Collectors.toList());
+        if (!members.contains(worker)) {
+            log.warn(
+                    "The node:{} running the taskGroup {} no longer exists, return false.",
+                    worker,
+                    taskGroupLocation);
+            return Boolean.FALSE;
+        }
+        InvocationFuture<Object> invoke =
+                nodeEngine
+                        .getOperationService()
+                        .createInvocationBuilder(
+                                SeaTunnelServer.SERVICE_NAME,
+                                new CheckTaskGroupIsExecutingOperation(taskGroupLocation),
+                                worker)
+                        .invoke();
+        try {
+            if (timeoutMillis <= 0L) {
                 return (Boolean) invoke.get();
-            } catch (InterruptedException | ExecutionException e) {
+            }
+            return (Boolean) invoke.get(timeoutMillis, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            // The worker acknowledged the cancel request but did not answer this later check
+            // within the remaining cancel budget. That is not proof that user code stopped, so the
+            // answer stays unknown and the caller must keep waiting / keep the slot owned.
+            invoke.cancel(true);
+            log.error(
+                    String.format(
+                            "CheckTaskGroupIsExecutingOperation %s did not answer within %d ms, the worker execution state is unknown.",
+                            taskGroupLocation, timeoutMillis));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.error(
+                    String.format(
+                            "Execution of CheckTaskGroupIsExecutingOperation %s was interrupted.",
+                            taskGroupLocation),
+                    e);
+        } catch (ExecutionException e) {
+            // The wait polls every few hundred milliseconds, so only the first failure carries its
+            // stack trace; the rest are counted and summarized instead of flooding the log.
+            int failures = workerExecutionQueryFailures.incrementAndGet();
+            if (failures == 1) {
                 log.error(
                         String.format(
-                                "Execution of CheckTaskGroupIsExecutingOperation %s failed, checkTaskGroupIsExecuting return false. ",
+                                "Execution of CheckTaskGroupIsExecutingOperation %s failed, the worker execution state is unknown. ",
                                 taskGroupLocation),
                         e);
+            } else if (failures % 25 == 0) {
+                log.warn(
+                        String.format(
+                                "Execution of CheckTaskGroupIsExecutingOperation %s failed %s times, the worker execution state is still unknown (last error: %s)",
+                                taskGroupLocation, failures, ExceptionUtils.getMessage(e)));
             }
         }
-        return false;
+        return null;
+    }
+
+    /**
+     * Waits until the execution this vertex retained on its worker has terminated, or the worker
+     * running it is gone.
+     *
+     * <p>A cancel request is only an acknowledgment of the request: {@code
+     * TaskExecutionService#cancelTaskGroup} cancels the task futures and schedules {@code
+     * Task#cancel()} asynchronously, while the task group keeps its slot until its execution
+     * context leaves the worker. Handing that slot back to the pool earlier advertises capacity
+     * that the previous execution can still use, so a slow or interrupt-resistant task could keep
+     * writing while replacement work already runs on the "freed" slot.
+     *
+     * @param deadlineNanos {@link System#nanoTime()} based deadline shared by the whole cancel
+     *     operation, so a wall-clock change cannot shorten or stretch the budget
+     * @param pollIntervalMillis delay between two worker checks
+     * @return {@code true} when the worker execution has terminated or its worker is gone, {@code
+     *     false} when the deadline passed while it was still active or the wait was interrupted
+     */
+    public boolean awaitExecutionTerminated(long deadlineNanos, long pollIntervalMillis) {
+        while (true) {
+            long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remainingMillis <= 0) {
+                log.warn(
+                        "{} did not confirm termination on the worker before the cancel deadline, its slot must not be reused.",
+                        taskFullName);
+                return false;
+            }
+            if (Boolean.FALSE.equals(
+                    queryWorkerExecutionActive(taskGroupLocation, remainingMillis))) {
+                return true;
+            }
+            remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remainingMillis <= 0) {
+                log.warn(
+                        "{} did not confirm termination on the worker before the cancel deadline, its slot must not be reused.",
+                        taskFullName);
+                return false;
+            }
+            try {
+                Thread.sleep(Math.min(pollIntervalMillis, remainingMillis));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.warn(
+                        "{} was interrupted while waiting for the worker execution to terminate.",
+                        taskFullName);
+                return false;
+            }
+        }
     }
 
     private SlotProfile getOwnedSlotProfilesByTaskGroup(
@@ -457,10 +568,58 @@ public class PhysicalVertex {
     private void noticeTaskExecutionServiceCancel() {
         // Check whether the node exists, and whether the Task on the node exists. If there is no
         // direct update state
-        if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+        Boolean workerExecutionActive = queryWorkerExecutionActive(taskGroupLocation);
+        if (isExplicitlyNotExecuting(workerExecutionActive)) {
+            // Only an explicit "the task group is not executing" answer allows the vertex to be
+            // published as CANCELED without asking the worker to stop. A null answer means the
+            // liveness check itself failed or was interrupted, which is not proof that user code
+            // stopped: sending the cancel anyway is the only way to make sure the retained
+            // execution ends, and cancelling an already finished task group is a no-op.
             updateTaskState(ExecutionState.CANCELED);
             return;
         }
+        if (sendCancelToWorker()) {
+            // A live member accepted the cancel request, so the terminal callback of the retained
+            // execution is what ends this vertex. Publishing CANCELED here would let the pipeline
+            // restore while the previous execution still runs, and its late terminal callback
+            // would then cancel the freshly restored task group.
+            return;
+        }
+        if (!taskFuture.isDone() && ExecutionState.CANCELING.equals(getExecutionState())) {
+            log.warn(
+                    "{} cancel did not receive a terminal callback before member {} became unavailable, mark task as CANCELED locally.",
+                    taskFullName,
+                    getCurrentExecutionAddress());
+            updateTaskState(ExecutionState.CANCELED);
+        }
+    }
+
+    /**
+     * Whether the worker explicitly reported that the retained task group is not executing.
+     *
+     * <p>An unknown answer is not a negative one: a failed, interrupted or timed-out liveness check
+     * must not be read as "user code stopped", because that would publish CANCELED locally while
+     * the task keeps running and its slot stays owned.
+     */
+    @VisibleForTesting
+    static boolean isExplicitlyNotExecuting(Boolean workerExecutionActive) {
+        return Boolean.FALSE.equals(workerExecutionActive);
+    }
+
+    /**
+     * Asks the worker that runs the retained task group to cancel it.
+     *
+     * <p>The request is retried until the worker accepts it, the task group reports a terminal
+     * state through its callback, or the worker leaves the cluster; the ownership of the slot is
+     * kept until one of those happens. A caller that already published a terminal state locally can
+     * use this to re-send the cancel of a still running execution.
+     *
+     * @return {@code true} when a live cluster member accepted the cancel request, so the terminal
+     *     callback of that execution is still expected; {@code false} when the request could not be
+     *     delivered any more because the execution is already done, has no execution address or its
+     *     worker left the cluster
+     */
+    private boolean sendCancelToWorker() {
         int i = 0;
         // In order not to generate uncontrolled tasks, We will try again until the taskFuture is
         // completed
@@ -482,7 +641,7 @@ public class PhysicalVertex {
                                 executionAddress)
                         .invoke()
                         .get();
-                return;
+                return true;
             } catch (Exception e) {
                 log.warn(
                         String.format(
@@ -496,14 +655,23 @@ public class PhysicalVertex {
             }
             executionAddress = getCurrentExecutionAddress();
         }
+        return false;
+    }
 
-        if (!taskFuture.isDone() && ExecutionState.CANCELING.equals(getExecutionState())) {
-            log.warn(
-                    "{} cancel did not receive a terminal callback before member {} became unavailable, mark task as CANCELED locally.",
-                    taskFullName,
-                    executionAddress);
-            updateTaskState(ExecutionState.CANCELED);
+    /**
+     * Re-sends the cancel request of a worker execution this vertex still retains, without changing
+     * the local vertex state.
+     *
+     * <p>{@link #forceStop()} publishes {@code CANCELED} on the vertex during the first attempt, so
+     * it returns early on every later attempt. A cancellation that could not confirm termination
+     * therefore has to send the cancel again itself; otherwise a worker whose first liveness probe
+     * failed would keep running while the job stayed {@code CANCELING} and kept owning its slots.
+     */
+    public void renewCancelRequest() {
+        if (taskFuture.isDone() || getCurrentExecutionAddress() == null) {
+            return;
         }
+        sendCancelToWorker();
     }
 
     private void updateStateTimestamps(@NonNull ExecutionState targetState) {
