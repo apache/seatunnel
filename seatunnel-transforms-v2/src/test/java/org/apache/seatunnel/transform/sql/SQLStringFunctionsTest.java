@@ -25,6 +25,8 @@ import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.exception.CommonErrorCode;
+import org.apache.seatunnel.transform.exception.TransformCommonErrorCode;
 import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Assertions;
@@ -293,6 +295,34 @@ public class SQLStringFunctionsTest {
         SeaTunnelRow outRow = runSql("select RAWTOHEX(data) as s from dual", rowType, bytes);
 
         Assertions.assertEquals("010a", outRow.getField(0));
+    }
+
+    @Test
+    public void testHextorawWithSignedChunk() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"dummy"}, new SeaTunnelDataType[] {BasicType.INT_TYPE});
+
+        for (String invalidHex : Arrays.asList("+001", "-001", "+041", "0041-001")) {
+            TransformException exception =
+                    Assertions.assertThrows(
+                            TransformException.class,
+                            () ->
+                                    runSql(
+                                            "select HEXTORAW('" + invalidHex + "') as s from dual",
+                                            rowType,
+                                            1));
+
+            Assertions.assertEquals(
+                    TransformCommonErrorCode.EXPRESSION_EXECUTE_ERROR,
+                    exception.getSeaTunnelErrorCode());
+            TransformException cause =
+                    Assertions.assertInstanceOf(TransformException.class, exception.getCause());
+            Assertions.assertEquals(
+                    CommonErrorCode.ILLEGAL_ARGUMENT, cause.getSeaTunnelErrorCode());
+            Assertions.assertEquals(invalidHex, cause.getParams().get("argument"));
+            Assertions.assertEquals("HEXTORAW", cause.getParams().get("operation"));
+        }
     }
 
     @Test
