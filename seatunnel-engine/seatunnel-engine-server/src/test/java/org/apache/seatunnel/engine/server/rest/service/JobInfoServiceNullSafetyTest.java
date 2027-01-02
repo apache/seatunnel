@@ -152,6 +152,41 @@ class JobInfoServiceNullSafetyTest {
                 "3", page.getData().get(1).asObject().getString(RestConstant.JOB_ID, null));
     }
 
+    @Test
+    void shouldKeepFinishedJobPagesStableWhenMapOrderChanges() {
+        List<Object> states =
+                Arrays.asList(
+                        buildJobState(9L, 1000L, 2000L),
+                        buildJobState(10L, 1000L, 2000L),
+                        buildJobState(1L, 1000L, 2001L),
+                        buildJobState(99L, 1000L, null),
+                        buildJobState(100L, 1000L, null));
+        List<Object> reversed = new ArrayList<>(states);
+        Collections.reverse(reversed);
+        when(finishedJobStateMap.values())
+                .thenReturn(reversed)
+                .thenReturn(states)
+                .thenReturn(reversed)
+                .thenReturn(states);
+        when(finishedJobMetricsMap.getOrDefault(any(), any())).thenReturn(JobMetrics.empty());
+
+        List<String> pagedIds = new ArrayList<>();
+        for (int start = 0; start < states.size(); start += 2) {
+            JobInfoService.JobPage page = jobInfoService.getJobsByStateJson("FAILED", start, 2);
+            Assertions.assertEquals(states.size(), page.getTotal());
+            pagedIds.addAll(jobIds(page.getData()));
+        }
+
+        Assertions.assertEquals(Arrays.asList("1", "10", "9", "100", "99"), pagedIds);
+        Assertions.assertEquals(pagedIds, jobIds(jobInfoService.getJobsByStateJson("FAILED")));
+    }
+
+    private List<String> jobIds(JsonArray jobs) {
+        List<String> ids = new ArrayList<>();
+        jobs.forEach(job -> ids.add(job.asObject().getString(RestConstant.JOB_ID, null)));
+        return ids;
+    }
+
     private JobHistoryService.JobState buildJobState(Long jobId, Long startTime, Long finishTime) {
         return new JobHistoryService.JobState(
                 jobId,
