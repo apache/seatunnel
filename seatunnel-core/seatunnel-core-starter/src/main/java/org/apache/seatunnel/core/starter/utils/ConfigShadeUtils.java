@@ -65,7 +65,9 @@ public final class ConfigShadeUtils {
                 "dlf.access-key-id",
                 "dlf.access-key-secret",
                 "consumer_key",
-                "consumer_secret"
+                "consumer_secret",
+                // the FieldEncrypt transform's encryption key; "key" under source/sink is data
+                "transform.key"
             };
 
     private static final Map<String, ConfigShade> CONFIG_SHADES = new HashMap<>();

@@ -63,6 +63,11 @@ public class ConfigBuilder {
     private static final String CONFIG_PATH_SEPARATOR = ".";
     // Treat common option separators as equivalent when matching config paths in logs.
     private static final Pattern CONFIG_OPTION_SEPARATOR_PATTERN = Pattern.compile("[._-]+");
+    private static final String JDBC_URL_PREFIX = "jdbc:";
+    // The user-information part of a URI: everything between "://" and the last "@" before the
+    // path, query or fragment starts, so a raw "@" inside a password is masked too. Applied to
+    // every URI inside a value.
+    private static final Pattern URI_USER_INFO_PATTERN = Pattern.compile("(?<=://)[^/?#\\s]+@");
 
     private ConfigBuilder() {
         // utility class and cannot be instantiated
@@ -162,10 +167,8 @@ public class ConfigBuilder {
                                 } else {
                                     m.put(key, MASKED_VALUE);
                                 }
-                            } else if (value instanceof String
-                                    && ((String) value)
-                                            .regionMatches(true, 0, "jdbc:", 0, "jdbc:".length())) {
-                                m.put(key, MASKED_VALUE);
+                            } else if (value instanceof String) {
+                                m.put(key, maskEmbeddedCredentials((String) value));
                             } else {
                                 if (value instanceof Map<?, ?>) {
                                     m.put(
@@ -185,6 +188,9 @@ public class ConfigBuilder {
                                                                             (Map<String, Object>) v,
                                                                             normalizedSensitiveKeywords,
                                                                             configPath);
+                                                                } else if (v instanceof String) {
+                                                                    return maskEmbeddedCredentials(
+                                                                            (String) v);
                                                                 } else {
                                                                     return v;
                                                                 }
@@ -197,6 +203,19 @@ public class ConfigBuilder {
                             }
                         },
                         LinkedHashMap::putAll);
+    }
+
+    /**
+     * Masks credentials that travel inside a value instead of under a sensitive option. A JDBC URL
+     * is masked as a whole because its query string can carry the password; for any other URI, such
+     * as {@code mongodb://user:password@host:27017/db} or an {@code https://user:token@host} entry
+     * in a host list, only the user information is replaced so the host stays readable.
+     */
+    private static String maskEmbeddedCredentials(String value) {
+        if (value.trim().regionMatches(true, 0, JDBC_URL_PREFIX, 0, JDBC_URL_PREFIX.length())) {
+            return MASKED_VALUE;
+        }
+        return URI_USER_INFO_PATTERN.matcher(value).replaceAll(MASKED_VALUE + "@");
     }
 
     /**

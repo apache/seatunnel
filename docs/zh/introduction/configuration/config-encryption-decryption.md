@@ -21,6 +21,10 @@ Base64编码默认支持加密以下参数：
 当 SeaTunnel 将解析后的配置打印到日志时，也会在嵌套配置路径中对这些参数做脱敏展示。日志脱敏匹配会将
 `.`、`_` 和 `-` 视为等价分隔符，因此 `access.key`、`access_key` 和 `access-key` 可以复用同一条脱敏规则。
 
+日志还会对嵌在参数值内部、而不是写在敏感参数下的凭据做脱敏：JDBC URL 会整体替换，其他 URI 中的用户信息会被替换，
+例如 `mongodb://user:password@host:27017/db` 会打印为 `mongodb://******@host:27017/db`。`FieldEncrypt`
+转换的 `key` 也会在日志中脱敏。这些仅针对日志的规则不会改变 `shade.options` 加密的参数范围。
+
 接下来，将展示如何快速使用 SeaTunnel 自带的 `base64` 加密功能：
 
 1. 在配置文件的环境变量（env）部分新增了选项 `shade.identifier` 和 `shade.options`。`shade.identifier`用于表示您想要使用的加密方法，`shade.options`用于指定您想加解密的参数。在这个示例中，我们在配置文件中添加了 `shade.identifier = base64`，如下所示：
