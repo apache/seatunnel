@@ -218,6 +218,7 @@ const sidebars = {
                         "getting-started/recipes/jdbc-to-jdbc",
                         "getting-started/recipes/file-to-starrocks",
                         "getting-started/recipes/local-file-cleanse-and-encrypt",
+                        "getting-started/recipes/pharmacy-inventory-to-postgresql",
                         "getting-started/recipes/multi-table-cdc"
                     ]
                 },
