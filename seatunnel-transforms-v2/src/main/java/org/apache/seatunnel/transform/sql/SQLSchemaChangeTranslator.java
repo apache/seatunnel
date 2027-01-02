@@ -66,9 +66,82 @@ import java.util.Set;
  * as {@link IllegalArgumentException}; violations of internal invariants as {@link
  * IllegalStateException}.
  */
-final class SQLSchemaChangeTranslator {
+public final class SQLSchemaChangeTranslator {
 
     private SQLSchemaChangeTranslator() {}
+
+    /**
+     * Translates a schema change so that replaying it on the previous Copy output yields the new
+     * output. For example, a column appended to the source must precede any trailing copy columns.
+     *
+     * @param fields Copy destination names mapped to their source names
+     * @return the event to forward, or null if Copy absorbs the change
+     */
+    public static SchemaChangeEvent translateCopy(
+            AlterTableEvent event,
+            TableSchema inputBefore,
+            TableSchema outputBefore,
+            CatalogTable produced,
+            Map<String, String> fields) {
+        List<AlterTableColumnEvent> changes = flatten(event);
+        if (changes.isEmpty()) {
+            // Preserve the event kind so checkpoint restores only refresh runtime state.
+            event.setChangeAfter(produced);
+            return event;
+        }
+        SQLLineageSchema before = SQLLineageSchema.initial(inputBefore);
+        List<SQLOutputSlot> previousSlots = copySlots(outputBefore, fields);
+        Set<Integer> protectedColumns =
+                protectedIdentities(
+                        previousSlots, outputBefore, produced.getPartitionKeys(), before);
+        SQLLineageSchema after = before;
+        for (AlterTableColumnEvent change : changes) {
+            rejectProtectedColumnChange(after, change, protectedColumns);
+            after = after.apply(change);
+        }
+        // A grouped DROP and ADD can reuse a configured name for an unrelated column.
+        // Pairing that column with the old copy would silently change its source.
+        for (String source : fields.values()) {
+            if (before.identityOf(source) != after.identityOf(source)) {
+                throw new IllegalArgumentException(
+                        "Copy source column ["
+                                + source
+                                + "] changed identity in "
+                                + produced.getTableId());
+            }
+        }
+        TableSchema outputAfter = produced.getTableSchema();
+        List<AlterTableColumnEvent> translated =
+                translate(
+                        produced.getTableId(),
+                        previousSlots,
+                        outputBefore,
+                        before,
+                        copySlots(outputAfter, fields),
+                        outputAfter,
+                        after);
+        verifyReplay(outputBefore, outputAfter, translated);
+        return translated.isEmpty()
+                ? null
+                : rebuild(event, produced.getTableId(), translated, produced);
+    }
+
+    /**
+     * Models pass-through columns as a star expansion and copy destinations as named references. A
+     * destination keeps its reference even when a new input column takes the same name, so the
+     * translator can move the existing destination without adding it twice.
+     */
+    private static List<SQLOutputSlot> copySlots(TableSchema output, Map<String, String> fields) {
+        List<SQLOutputSlot> slots = new ArrayList<>();
+        for (String name : output.getFieldNames()) {
+            String source = fields.get(name);
+            slots.add(
+                    source == null
+                            ? SQLOutputSlot.star(0, name, name)
+                            : SQLOutputSlot.reference(1, name, source));
+        }
+        return slots;
+    }
 
     /**
      * Column-level sub-events of a single or composite event; empty for table-level events.
@@ -287,7 +360,8 @@ final class SQLSchemaChangeTranslator {
      * translated event when exactly one results and a composite otherwise. {@code jobId}, {@code
      * statement} and {@code changeAfter} are copied to every event; {@code sourceDialectName} is
      * copied to an add, modify or change only when its column carries a {@code sourceType}, because
-     * JDBC dialects emit that type verbatim for the same dialect and a derived column has none.
+     * JDBC dialects emit that type verbatim for the same dialect. Direct copies retain the native
+     * type, while computed expressions may have none.
      *
      * @param incoming the upstream event
      * @param tableId produced table identifier

@@ -17,8 +17,10 @@
 
 package org.apache.seatunnel.engine.server.task;
 
+import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.Record;
 import org.apache.seatunnel.api.transform.Collector;
+import org.apache.seatunnel.common.utils.SerializationUtils;
 import org.apache.seatunnel.engine.server.task.flow.OneInputFlowLifeCycle;
 
 import java.io.IOException;
@@ -32,14 +34,34 @@ public class SeaTunnelTransformCollector implements Collector<Record<?>> {
         this.outputs = outputs;
     }
 
+    /** Dispatches a transform output and reports downstream I/O errors as task failures. */
     @Override
     public void collect(Record<?> record) {
-        for (OneInputFlowLifeCycle<Record<?>> output : outputs) {
-            try {
-                output.received(record);
-            } catch (IOException e) {
-                throw new TaskRuntimeException(e);
+        try {
+            sendToOutputs(record, outputs);
+        } catch (IOException e) {
+            throw new TaskRuntimeException(e);
+        }
+    }
+
+    /**
+     * Gives each downstream branch an independent schema change event because transforms can
+     * rewrite {@code changeAfter} to describe their own output. Copies are needed only when a
+     * schema change event has multiple outputs.
+     */
+    static void sendToOutputs(Record<?> record, List<OneInputFlowLifeCycle<Record<?>>> outputs)
+            throws IOException {
+        if (outputs.size() > 1 && record.getData() instanceof SchemaChangeEvent) {
+            // Capture the event before any downstream branch updates its schema.
+            ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
+            byte[] snapshot = SerializationUtils.serialize(record);
+            for (OneInputFlowLifeCycle<Record<?>> output : outputs) {
+                output.received(SerializationUtils.deserialize(snapshot, classLoader));
             }
+            return;
+        }
+        for (OneInputFlowLifeCycle<Record<?>> output : outputs) {
+            output.received(record);
         }
     }
 
