@@ -38,6 +38,28 @@ public class JdbcSourceSplit implements SourceSplit {
     private final Object splitStart;
     private final Object splitEnd;
 
+    /** Whether rows equal to {@link #splitEnd} belong to the next split. */
+    private final boolean splitEndExclusive;
+
+    public JdbcSourceSplit(
+            TablePath tablePath,
+            String splitId,
+            String splitQuery,
+            String splitKeyName,
+            SeaTunnelDataType splitKeyType,
+            Object splitStart,
+            Object splitEnd) {
+        this(
+                tablePath,
+                splitId,
+                splitQuery,
+                splitKeyName,
+                splitKeyType,
+                splitStart,
+                splitEnd,
+                false);
+    }
+
     @Override
     public String splitId() {
         return splitId;
