@@ -81,7 +81,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
             subPlan.setCurrPipelineStatus(PipelineStatus.RUNNING);
             subPlan.restorePipelineState();
 
-            verify(checkpointManager).reportedPipelineRunning(1, true);
+            verify(checkpointManager).reportedPipelineRunning(1, true, true);
         } finally {
             executorService.shutdownNow();
         }
@@ -112,7 +112,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
             subPlan.setCurrPipelineStatus(PipelineStatus.RUNNING);
             subPlan.restorePipelineState();
 
-            verify(checkpointManager).reportedPipelineRunning(1, false);
+            verify(checkpointManager).reportedPipelineRunning(1, false, true);
         } finally {
             executorService.shutdownNow();
         }
@@ -140,7 +140,7 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
             subPlan.setCurrPipelineStatus(PipelineStatus.RUNNING);
             subPlan.restorePipelineState();
 
-            verify(checkpointManager).reportedPipelineRunning(1, false);
+            verify(checkpointManager).reportedPipelineRunning(1, false, true);
         } finally {
             executorService.shutdownNow();
         }

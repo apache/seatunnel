@@ -120,7 +120,11 @@ public class CheckpointableSequenceSource
 
     @Override
     public Boundedness getBoundedness() {
-        return Boundedness.UNBOUNDED;
+        // A batch fixture can opt into a finite range so the job finishes on its own; the
+        // historical streaming fixtures keep the unbounded default.
+        return config.get(CheckpointableSequenceSourceFactory.BOUNDED)
+                ? Boundedness.BOUNDED
+                : Boundedness.UNBOUNDED;
     }
 
     private List<CheckpointableSequenceSplit> createInitialSplits() {
