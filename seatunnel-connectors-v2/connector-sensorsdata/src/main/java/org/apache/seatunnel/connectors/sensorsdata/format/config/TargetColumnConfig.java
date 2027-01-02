@@ -47,6 +47,11 @@ public class TargetColumnConfig implements Serializable {
         return target == null ? source : target;
     }
 
+    /**
+     * Returns the value of {@link SensorsDataOptions#TARGET_COLUMNS}, or an empty list if it is not
+     * set. The built-in SensorsData SDK sink does not call this method. It is kept for code outside
+     * this repository that uses the shared format classes.
+     */
     public static List<TargetColumnConfig> of(ReadonlyConfig connectorConfig) {
         if (connectorConfig.getOptional(SensorsDataOptions.TARGET_COLUMNS).isPresent()) {
             return connectorConfig.get(SensorsDataOptions.TARGET_COLUMNS);
