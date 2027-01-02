@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.ipc.transport;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
 import org.apache.seatunnel.engine.ipc.codec.EncodedFrame;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 
 import java.io.Closeable;
 import java.io.DataInputStream;
@@ -45,11 +46,12 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame> {
      *
      * @param input blocking input whose close unblocks a pending read
      * @param output output whose close unblocks a pending write
+     * @param profile framing rules that the writer sends once before the first frame
      */
-    public IpcTransport(InputStream input, OutputStream output) {
+    public IpcTransport(InputStream input, OutputStream output, IpcFramingProfile profile) {
         this.input = new DataInputStream(Objects.requireNonNull(input, "input"));
         this.output = Objects.requireNonNull(output, "output");
-        writer = new IpcWriter(output);
+        writer = new IpcWriter(output, Objects.requireNonNull(profile, "profile"));
     }
 
     @Override

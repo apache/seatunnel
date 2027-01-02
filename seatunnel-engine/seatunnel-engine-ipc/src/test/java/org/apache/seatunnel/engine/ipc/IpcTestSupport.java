@@ -17,12 +17,18 @@
 
 package org.apache.seatunnel.engine.ipc;
 
+import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
+import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
+import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
+import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 
 import org.junit.jupiter.api.function.Executable;
 
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -43,6 +49,21 @@ final class IpcTestSupport {
                     .build();
 
     private IpcTestSupport() {}
+
+    /**
+     * Let tests enqueue before activation and observe writer failures before stopping the
+     * transport.
+     */
+    static IpcChannelPipeline writerPipeline(
+            IpcTransport transport, IpcFramingProfile profile, Consumer<Throwable> disconnected) {
+        return IpcChannelPipeline.initialize(
+                disconnected,
+                handlers ->
+                        handlers.addLast(transport)
+                                .addLast(new IpcFrameDecoder(profile, SETTINGS.maxMessageBytes))
+                                .addLast(new IpcFrameEncoder(SETTINGS)),
+                endpoint -> {});
+    }
 
     static void assertBudgetRejected(Reason expected, Executable submission) {
         // Existing callers can still catch the JDK type without knowing about IPC-specific reasons.

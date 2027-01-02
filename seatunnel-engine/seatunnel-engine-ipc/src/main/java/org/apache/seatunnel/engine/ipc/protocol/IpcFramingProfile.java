@@ -25,6 +25,7 @@ import java.io.DataOutput;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * Fixed prefix sent once per direction, immediately before the first frame. The marker and segment
@@ -44,7 +45,7 @@ public final class IpcFramingProfile {
 
     private final byte[] priorityTypes = new byte[TYPE_BYTES];
 
-    /** Snapshot the same unsigned type classifications used by the encoder and decoder. */
+    /** Snapshot the encoder's unsigned type classifications for the wire and the decoder. */
     public IpcFramingProfile(IpcSettings settings) {
         segmentBytes = settings.segmentBytes;
         for (int type = 0; type < 256; type++) {
@@ -52,6 +53,12 @@ public final class IpcFramingProfile {
                 priorityTypes[type / Byte.SIZE] |= 1 << (type % Byte.SIZE);
             }
         }
+    }
+
+    /** Test an unsigned frame type against the exact bitmap verified on this connection. */
+    public boolean isPriority(int type) {
+        Objects.checkIndex(type, TYPE_BYTES * Byte.SIZE);
+        return (priorityTypes[type / Byte.SIZE] & (1 << (type % Byte.SIZE))) != 0;
     }
 
     /** Write the complete prefix in one operation on the channel writer. */

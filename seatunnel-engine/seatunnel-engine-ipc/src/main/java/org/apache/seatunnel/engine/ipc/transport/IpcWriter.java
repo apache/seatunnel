@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.ipc.transport;
 
 import org.apache.seatunnel.engine.ipc.codec.EncodedFrame;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -32,16 +33,18 @@ import java.util.function.Consumer;
  */
 final class IpcWriter implements AutoCloseable {
     private final DataOutputStream output;
+    private final IpcFramingProfile profile;
     private final ArrayDeque<EncodedFrame> normal = new ArrayDeque<>();
     private final ArrayDeque<EncodedFrame> priority = new ArrayDeque<>();
     // Bound once, outside the per-frame path. Only the drain thread touches the stream.
     private final EncodedFrame.SegmentBoundary boundary = this::writeBoundary;
-    private boolean first = true;
+    private boolean profileWritten;
     private boolean lastWasPriority;
     private boolean closed;
 
-    IpcWriter(OutputStream output) {
+    IpcWriter(OutputStream output, IpcFramingProfile profile) {
         this.output = new DataOutputStream(output);
+        this.profile = profile;
     }
 
     synchronized void enqueue(EncodedFrame frame) throws IOException {
@@ -97,15 +100,15 @@ final class IpcWriter implements AutoCloseable {
 
     private void writeFrame(EncodedFrame frame, boolean interleaved) throws IOException {
         try {
-            // The writer picks the first frame, regardless of submission order or traffic class.
-            if (first) {
-                frame.writeProfileTo(output);
-                first = false;
+            // A silent connection writes nothing. Either traffic class can win the first dequeue.
+            if (!profileWritten) {
+                profile.writeTo(output);
+                profileWritten = true;
             }
             if (interleaved) {
                 output.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
             }
-            frame.writeSegments(output, boundary);
+            frame.writeSegments(output, profile.segmentBytes, boundary);
             output.flush();
         } finally {
             // Includes failures while writing a prefix or marker, before the frame header.

@@ -19,7 +19,6 @@ package org.apache.seatunnel.engine.ipc;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
-import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
@@ -50,6 +49,7 @@ import static org.apache.seatunnel.engine.ipc.IpcTestSupport.PRIORITY;
 import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SEGMENT;
 import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SETTINGS;
 import static org.apache.seatunnel.engine.ipc.IpcTestSupport.assertBudgetRejected;
+import static org.apache.seatunnel.engine.ipc.IpcTestSupport.writerPipeline;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -106,9 +106,42 @@ class IpcBudgetTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {NORMAL, PRIORITY})
+    void failedProfileWriteReleasesTheFirstFrame(int type) throws Exception {
+        IpcFramingProfile profile = new IpcFramingProfile(SETTINGS);
+        int capacity = type == PRIORITY ? SEGMENT : SETTINGS.maxQueuedBytes;
+        OutboundFrame full =
+                new OutboundFrame(1, type, IpcPayload.takeOwnership(new byte[capacity]));
+        IOException failure = new IOException("profile write failed");
+        CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
+        OutputStream failing =
+                new OutputStream() {
+                    @Override
+                    public void write(int value) throws IOException {
+                        throw failure;
+                    }
+                };
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input)) {
+            IpcTransport transport = new IpcTransport(input, failing, profile);
+            IpcChannelPipeline pipeline =
+                    writerPipeline(transport, profile, disconnected::complete);
+            try {
+                pipeline.write(full);
+                pipeline.fireChannelActive();
+                assertSame(failure, disconnected.get(5, TimeUnit.SECONDS));
+                // The drain loop owns the reservation even if it fails before the first header.
+                pipeline.write(full);
+                pipeline.write(new OutboundFrame(2, type, out -> {}));
+            } finally {
+                transport.close(failure);
+            }
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void failedInterleavedWriteReturnsBothReservations(boolean failMarker) throws Exception {
-        IpcFrameEncoder encoder = new IpcFrameEncoder(SETTINGS);
         IOException failure = new IOException("interleaved write failed");
         CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -145,14 +178,10 @@ class IpcBudgetTest {
                 new OutboundFrame(2, PRIORITY, out -> out.write(new byte[SEGMENT]));
         try (PipedInputStream input = new PipedInputStream();
                 PipedOutputStream peer = new PipedOutputStream(input)) {
-            IpcTransport transport = new IpcTransport(input, failing);
+            IpcFramingProfile profile = new IpcFramingProfile(SETTINGS);
+            IpcTransport transport = new IpcTransport(input, failing, profile);
             IpcChannelPipeline pipeline =
-                    IpcChannelPipeline.initialize(
-                            disconnected::complete,
-                            handlers ->
-                                    handlers.addLast(transport)
-                                            .addLast(new IpcFrameDecoder(SETTINGS))
-                                            .addLast(encoder));
+                    writerPipeline(transport, profile, disconnected::complete);
             try {
                 // Hold the writer at the first payload segment. A priority
                 // frame queued before activation would win the very first dequeue instead.
@@ -164,7 +193,7 @@ class IpcBudgetTest {
                 assertSame(failure, disconnected.get(5, TimeUnit.SECONDS));
                 DataInputStream wire =
                         new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
-                new IpcFramingProfile(SETTINGS).verify(wire);
+                profile.verify(wire);
                 assertEquals(1, IpcFrameHeader.readFrom(wire, 64).id);
                 wire.skipBytes(SEGMENT);
                 if (!failMarker) {
@@ -191,7 +220,9 @@ class IpcBudgetTest {
         for (int attempt = 0; attempt < 2; attempt++) {
             IpcTransport transport =
                     new IpcTransport(
-                            new ByteArrayInputStream(new byte[0]), OutputStream.nullOutputStream());
+                            new ByteArrayInputStream(new byte[0]),
+                            OutputStream.nullOutputStream(),
+                            new IpcFramingProfile(SETTINGS));
             IpcChannelPipeline pipeline =
                     IpcChannelPipeline.initialize(
                             cause -> {}, handlers -> handlers.addLast(transport).addLast(encoder));

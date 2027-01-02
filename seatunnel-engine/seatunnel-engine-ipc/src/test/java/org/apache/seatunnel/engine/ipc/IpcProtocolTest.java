@@ -18,16 +18,20 @@
 package org.apache.seatunnel.engine.ipc;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
+import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
+import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -50,6 +54,7 @@ import static org.apache.seatunnel.engine.ipc.IpcTestSupport.NORMAL;
 import static org.apache.seatunnel.engine.ipc.IpcTestSupport.PRIORITY;
 import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SEGMENT;
 import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SETTINGS;
+import static org.apache.seatunnel.engine.ipc.IpcTestSupport.writerPipeline;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -113,6 +118,83 @@ class IpcProtocolTest {
                 assertArrayEquals(payload, delivered.poll(5, TimeUnit.SECONDS));
                 assertArrayEquals(new byte[] {42}, delivered.poll(5, TimeUnit.SECONDS));
             }
+        }
+    }
+
+    @Test
+    void onePrefixPrecedesTheFirstDequeuedFrameEvenWhenPriorityOvertakesData() throws Exception {
+        IpcFramingProfile profile = new IpcFramingProfile(SETTINGS);
+        CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                PipedInputStream pipe = new PipedInputStream();
+                DataInputStream wire = new DataInputStream(pipe)) {
+            IpcTransport transport = new IpcTransport(input, new PipedOutputStream(pipe), profile);
+            IpcChannelPipeline pipeline =
+                    writerPipeline(transport, profile, disconnected::complete);
+            try {
+                // Queue both before activation so scheduling, not a race, determines wire order.
+                pipeline.write(new OutboundFrame(1, NORMAL, out -> out.write(42)));
+                pipeline.write(
+                        new OutboundFrame(2, PRIORITY, IpcPayload.takeOwnership(new byte[] {7})));
+                assertEquals(0, wire.available());
+                pipeline.fireChannelActive();
+                profile.verify(wire);
+                assertEquals(2, IpcFrameHeader.readFrom(wire, SEGMENT).id);
+                assertEquals(7, wire.readUnsignedByte());
+                assertEquals(1, IpcFrameHeader.readFrom(wire, SEGMENT).id);
+                assertEquals(42, wire.readUnsignedByte());
+                assertFalse(disconnected.isDone());
+            } finally {
+                transport.close(new IOException("test complete"));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void inconsistentLocalSegmentSizesFailBeforeTheFrameHeader(boolean priority) throws Exception {
+        // A custom pipeline can accidentally pair a wide encoder with a narrower transport.
+        // Reject incompatible buffer pages and priority payloads that would need two segments.
+        IpcFramingProfile profile =
+                new IpcFramingProfile(
+                        IpcSettings.builder()
+                                .segmentBytes(SEGMENT / 2)
+                                .priorityTypes(type -> type == PRIORITY)
+                                .build());
+        CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input)) {
+            IpcTransport transport = new IpcTransport(input, bytes, profile);
+            IpcChannelPipeline pipeline =
+                    writerPipeline(transport, profile, disconnected::complete);
+            try {
+                byte[] page = new byte[SEGMENT];
+                pipeline.write(
+                        priority
+                                ? new OutboundFrame(1, PRIORITY, IpcPayload.takeOwnership(page))
+                                : new OutboundFrame(1, NORMAL, out -> out.write(page)));
+                pipeline.fireChannelActive();
+                assertInstanceOf(
+                        IllegalArgumentException.class, disconnected.get(5, TimeUnit.SECONDS));
+                DataInputStream wire =
+                        new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
+                profile.verify(wire);
+                assertEquals(-1, wire.read());
+            } finally {
+                transport.close(new IOException("test complete"));
+            }
+        }
+    }
+
+    @Test
+    void decoderUsesTheSameClassificationForEveryUnsignedTypeAsTheEncoder() {
+        IpcSettings settings = IpcSettings.builder().priorityTypes(type -> type % 3 == 0).build();
+        IpcFramingProfile profile = new IpcFramingProfile(settings);
+        for (int type = 0; type < 256; type++) {
+            assertEquals(
+                    settings.trafficClass(type) == TrafficClass.PRIORITY, profile.isPriority(type));
         }
     }
 

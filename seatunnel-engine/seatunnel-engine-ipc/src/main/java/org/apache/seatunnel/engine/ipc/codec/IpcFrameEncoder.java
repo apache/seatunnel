@@ -50,7 +50,8 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame> 
 
     @Override
     public void write(IpcChannelHandlerContext ctx, OutboundFrame message) throws Exception {
-        boolean urgent = settings.trafficClass(message.type) == TrafficClass.PRIORITY;
+        TrafficClass trafficClass = settings.trafficClass(message.type);
+        boolean urgent = trafficClass == TrafficClass.PRIORITY;
         int limit = urgent ? settings.segmentBytes : settings.maxMessageBytes;
         IpcPayload transferred =
                 message.payload instanceof IpcPayload ? (IpcPayload) message.payload : null;
@@ -67,8 +68,14 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame> 
         try {
             EncodedFrame frame =
                     transferred == null
-                            ? EncodedFrame.encode(message, settings, limit, reservation)
-                            : EncodedFrame.transfer(message, settings, transferred, reservation);
+                            ? EncodedFrame.encode(
+                                    message,
+                                    trafficClass,
+                                    limit,
+                                    settings.segmentBytes,
+                                    reservation)
+                            : EncodedFrame.transfer(
+                                    message, trafficClass, transferred, reservation);
             ctx.write(frame);
             submitted = true;
         } finally {

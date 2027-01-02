@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 
@@ -44,6 +45,7 @@ import java.util.function.Consumer;
  */
 public final class IpcChannel implements AutoCloseable {
     private final IpcSettings settings;
+    private final IpcFramingProfile profile;
     private final IpcTransport transport;
     private final Consumer<Throwable> disconnected;
     private volatile IpcChannelPipeline pipeline;
@@ -68,7 +70,9 @@ public final class IpcChannel implements AutoCloseable {
             Consumer<Throwable> disconnected) {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.disconnected = Objects.requireNonNull(disconnected, "disconnected");
-        transport = new IpcTransport(input, output);
+        // Both directions share the wire rules. The writer and decoder track their own prefix.
+        profile = new IpcFramingProfile(settings);
+        transport = new IpcTransport(input, output, profile);
     }
 
     /**
@@ -91,7 +95,9 @@ public final class IpcChannel implements AutoCloseable {
                             this::disconnect,
                             handlers ->
                                     handlers.addLast(transport)
-                                            .addLast(new IpcFrameDecoder(settings))
+                                            .addLast(
+                                                    new IpcFrameDecoder(
+                                                            profile, settings.maxMessageBytes))
                                             .addLast(new IpcFrameEncoder(settings)),
                             endpoint);
             activate(installed);
