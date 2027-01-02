@@ -38,6 +38,7 @@ import com.datastax.oss.protocol.internal.ProtocolConstants;
 import com.datastax.oss.protocol.internal.response.result.ColumnSpec;
 import com.datastax.oss.protocol.internal.response.result.RawType;
 
+import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -129,6 +130,32 @@ class TypeConvertUtilTest {
                                         bool,
                                         TypeCodecs.BOOLEAN.encode(false, ProtocolVersion.DEFAULT)))
                         .getField(0));
+    }
+
+    @Test
+    void decimalColumnAcceptsDecimalAndDoubleFields() {
+        BoundStatement statement = mock(BoundStatement.class, RETURNS_SELF);
+
+        // Has more digits than a double can hold
+        BigDecimal decimal = new BigDecimal("12345678901234567890.1234567890");
+        TypeConvertUtil.reconvertAndInject(statement, 0, DataTypes.DECIMAL, decimal);
+        TypeConvertUtil.reconvertAndInject(statement, 1, DataTypes.DECIMAL, 10.5);
+
+        verify(statement).setBigDecimal(0, decimal);
+        verify(statement).setBigDecimal(1, new BigDecimal("10.5"));
+        verifyNoMoreInteractions(statement);
+    }
+
+    @Test
+    void blobColumnAcceptsBytesAndByteArrayFields() {
+        BoundStatement statement = mock(BoundStatement.class, RETURNS_SELF);
+
+        TypeConvertUtil.reconvertAndInject(statement, 0, DataTypes.BLOB, new byte[] {1, 2});
+        TypeConvertUtil.reconvertAndInject(statement, 1, DataTypes.BLOB, new Byte[] {3, 4});
+
+        verify(statement).setByteBuffer(0, ByteBuffer.wrap(new byte[] {1, 2}));
+        verify(statement).setByteBuffer(1, ByteBuffer.wrap(new byte[] {3, 4}));
+        verifyNoMoreInteractions(statement);
     }
 
     @Test

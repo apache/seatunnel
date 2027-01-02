@@ -342,7 +342,12 @@ public class TypeConvertUtil {
                 statement = statement.setDouble(index, (Double) fileValue);
                 return statement;
             case ProtocolConstants.DataType.DECIMAL:
-                statement = statement.setBigDecimal(index, BigDecimal.valueOf((Double) fileValue));
+                // DECIMAL fields hold a BigDecimal, the Cassandra source reads decimal as a Double.
+                BigDecimal decimal =
+                        fileValue instanceof BigDecimal
+                                ? (BigDecimal) fileValue
+                                : BigDecimal.valueOf((Double) fileValue);
+                statement = statement.setBigDecimal(index, decimal);
                 return statement;
             case ProtocolConstants.DataType.BOOLEAN:
                 statement = statement.setBoolean(index, (Boolean) fileValue);
@@ -362,6 +367,10 @@ public class TypeConvertUtil {
                                         .toInstant());
                 return statement;
             case ProtocolConstants.DataType.BLOB:
+                // BYTES fields hold a byte[], the Cassandra source reads blob as a Byte[].
+                if (fileValue instanceof byte[]) {
+                    return statement.setByteBuffer(index, ByteBuffer.wrap((byte[]) fileValue));
+                }
                 if (fileValue.getClass().equals(Object[].class)) {
                     fileValue = Arrays.stream((Object[]) fileValue).toArray(Byte[]::new);
                 }

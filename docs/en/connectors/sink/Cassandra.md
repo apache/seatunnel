@@ -137,6 +137,8 @@ Sink plugin common parameters. For details, see [Sink Common Options](../common-
   change the write consistency level, adjust the driver default in your cluster/client setup.
 - `batch_type = "UNLOGGED"` is the typical default. Use `LOGGED` for atomic batches when
   correctness outweighs throughput, or `COUNTER` for counter tables.
+- A `decimal` column accepts `DECIMAL` and `DOUBLE` fields. A `blob` column accepts `BYTES` and
+  `ARRAY<TINYINT>` fields.
 
 ## Task Example
 
