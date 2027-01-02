@@ -41,23 +41,10 @@ public final class InboundFrame {
     private final IpcPayload buffer;
     private final IpcInboundReservation reservation;
 
-    /**
-     * Pairs the parsed header with its bounded payload.
-     *
-     * @param header validated wire header
-     * @param payload stream containing exactly the declared bytes
-     */
-    public InboundFrame(IpcFrameHeader header, InputStream payload) {
-        this(header, payload, null, null);
-    }
-
     private InboundFrame(
-            IpcFrameHeader header,
-            InputStream payload,
-            IpcPayload buffer,
-            IpcInboundReservation reservation) {
+            IpcFrameHeader header, IpcPayload buffer, IpcInboundReservation reservation) {
         this.header = header;
-        this.payload = payload;
+        this.payload = buffer.openStream();
         this.buffer = buffer;
         this.reservation = reservation;
     }
@@ -80,16 +67,17 @@ public final class InboundFrame {
         if (header.length != buffer.length()) {
             throw new IllegalArgumentException("IPC payload length does not match its header");
         }
-        return new InboundFrame(header, buffer.openStream(), buffer, reservation);
+        return new InboundFrame(header, buffer, reservation);
     }
 
     /**
-     * Returns the full payload independently of the stream position. All frames from the built-in
-     * decoder are buffered. This accessor does not extend a reservation. A custom handler can also
-     * construct a stream-only frame.
+     * Returns the full payload independently of the stream position. Accessing the buffer does not
+     * extend its reservation.
+     *
+     * @return the buffer used to create this frame, including for an empty payload
      */
     public Optional<IpcPayload> bufferedPayload() {
-        return Optional.ofNullable(buffer);
+        return Optional.of(buffer);
     }
 
     /**

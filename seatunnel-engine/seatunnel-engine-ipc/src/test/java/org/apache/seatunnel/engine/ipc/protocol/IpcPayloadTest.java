@@ -188,6 +188,7 @@ class IpcPayloadTest extends AbstractIpcChannelTest {
                 InboundFrame frame =
                         InboundFrame.buffered(new IpcFrameHeader(1, NORMAL, range.length), slice);
                 assertArrayEquals(range, frame.payload.readAllBytes());
+                assertSame(slice, frame.bufferedPayload().orElseThrow());
                 ByteBuffer views = ByteBuffer.allocate(range.length);
                 for (int i = 0; i < slice.segmentCount(); i++) {
                     ByteBuffer view = slice.segment(i);
