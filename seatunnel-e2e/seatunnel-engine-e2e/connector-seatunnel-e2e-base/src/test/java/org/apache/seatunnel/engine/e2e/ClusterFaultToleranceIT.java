@@ -26,6 +26,7 @@ import org.apache.seatunnel.e2e.sink.inmemory.InMemoryAggregatedCommitter;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.client.job.JobMetricsRunner;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
@@ -39,6 +40,7 @@ import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
@@ -46,6 +48,7 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.shaded.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import com.hazelcast.client.config.ClientConfig;
@@ -59,12 +62,16 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
@@ -83,6 +90,142 @@ public class ClusterFaultToleranceIT {
             "dynamic_test_row_num_per_parallelism";
 
     public static final String DYNAMIC_TEST_PARALLELISM = "dynamic_test_parallelism";
+
+    @Test
+    public void testBatchJobMetricsAfterWorkerDownWithCompletedCheckpoint(@TempDir Path dir)
+            throws Exception {
+        int parallelism = 4;
+        int total = parallelism * CheckpointRowsFactory.ROWS;
+        int committed = parallelism * CheckpointRowsFactory.PREFIX;
+        Path output = dir.resolve("output");
+        Path config = dir.resolve("job.conf");
+        Files.writeString(
+                config,
+                "env { job.mode=BATCH, parallelism="
+                        + parallelism
+                        + ", checkpoint.interval=2000, job.retry.times=1, job.retry.interval.seconds=0 }\n"
+                        + "source { CheckpointRows { row.num="
+                        + CheckpointRowsFactory.ROWS
+                        + ", split.num=1, schema { fields { id=int } } } }\n"
+                        + "sink { LocalFile { path=\""
+                        + output.toUri().getPath()
+                        + "\", file_format_type=csv, is_enable_transaction=true } }\n");
+        SeaTunnelConfig cfg = ConfigProvider.locateAndGetSeaTunnelConfig();
+        String cluster = TestUtils.getClusterName("CheckpointWorkerMetricsIT");
+        cfg.getHazelcastConfig().setClusterName(cluster);
+        cfg.getEngineConfig().getHttpConfig().setEnabled(false);
+        SlotServiceConfig slots = cfg.getEngineConfig().getSlotServiceConfig();
+        slots.setDynamicSlot(false);
+        slots.setSlotNum(10);
+        slots.setAllocateStrategy(AllocateStrategy.SLOT_RATIO);
+        DeployMode original = Common.getDeployMode();
+        HazelcastInstanceImpl master = SeaTunnelServerStarter.createHazelcastInstance(cfg);
+        try {
+            HazelcastInstanceImpl worker = SeaTunnelServerStarter.createHazelcastInstance(cfg);
+            try {
+                SeaTunnelServer server =
+                        master.node.nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
+                Awaitility.await()
+                        .atMost(60, TimeUnit.SECONDS)
+                        .until(
+                                () ->
+                                        server.getCoordinatorService().getResourceManager() != null
+                                                && server.getCoordinatorService()
+                                                        .getResourceManager()
+                                                        .getRegisterWorker()
+                                                        .keySet()
+                                                        .containsAll(
+                                                                List.of(
+                                                                        master.node.address,
+                                                                        worker.node.address)));
+                Common.setDeployMode(DeployMode.CLIENT);
+                ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+                clientConfig.setClusterName(cluster);
+                try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+                    JobConfig job = new JobConfig();
+                    job.setName("checkpoint-worker-metrics");
+                    ClientJobProxy proxy =
+                            client.createExecutionContext(config.toString(), job, cfg).execute();
+                    long id = proxy.getJobId();
+                    Awaitility.await()
+                            .atMost(90, TimeUnit.SECONDS)
+                            .untilAsserted(
+                                    () -> {
+                                        Assertions.assertEquals(
+                                                JobStatus.RUNNING, proxy.getJobStatus());
+                                        CheckpointInfo cp = latestCompletedCheckpoint(master, id);
+                                        Assertions.assertNotNull(cp);
+                                        Assertions.assertTrue(
+                                                cp.getCheckpointType().isGeneralCheckpoint());
+                                        assertCheckpointRows(
+                                                output, parallelism, CheckpointRowsFactory.PREFIX);
+                                    });
+                    SubPlan pipeline =
+                            server.getCoordinatorService()
+                                    .getJobMaster(id)
+                                    .getPhysicalPlan()
+                                    .getPipelineList()
+                                    .get(0);
+                    Assertions.assertEquals(0, pipeline.getPipelineRestoreNum());
+                    log.info(
+                            "Job {}: checkpoint {} committed {} rows before worker shutdown",
+                            id,
+                            latestCompletedCheckpoint(master, id).getCheckpointId(),
+                            committed);
+                    worker.shutdown();
+                    Awaitility.await()
+                            .atMost(120, TimeUnit.SECONDS)
+                            .until(() -> proxy.getJobStatus().isEndState());
+                    Assertions.assertEquals(JobStatus.FINISHED, proxy.getJobStatus());
+                    Assertions.assertEquals(1, pipeline.getPipelineRestoreNum());
+                    assertCheckpointRows(output, parallelism, CheckpointRowsFactory.ROWS);
+                    // Once the coordinator releases the master, the client can only read history.
+                    Awaitility.await()
+                            .atMost(60, TimeUnit.SECONDS)
+                            .until(() -> server.getCoordinatorService().getJobMaster(id) == null);
+                    JobMetricsRunner.JobMetricsSummary history = client.getJobMetricsSummary(id);
+                    log.info(
+                            "Job {}: verified {} output IDs, history read={}, write={}",
+                            id,
+                            total,
+                            history.getSourceReadCount(),
+                            history.getSinkWriteCount());
+                    Assertions.assertEquals(total - committed, history.getSourceReadCount());
+                    Assertions.assertEquals(total - committed, history.getSinkWriteCount());
+                }
+            } finally {
+                if (worker.getLifecycleService().isRunning()) {
+                    worker.shutdown();
+                }
+            }
+        } finally {
+            Common.setDeployMode(original);
+            master.shutdown();
+        }
+    }
+
+    private static void assertCheckpointRows(Path output, int parallelism, int rowsPerSplit)
+            throws IOException {
+        Assertions.assertTrue(Files.isDirectory(output));
+        boolean[] seen = new boolean[parallelism * CheckpointRowsFactory.ROWS];
+        try (Stream<Path> files = Files.list(output)) {
+            for (Path path :
+                    files.filter(p -> p.toString().endsWith(".csv")).collect(Collectors.toList())) {
+                for (String line : Files.readAllLines(path)) {
+                    int id = Integer.parseInt(line);
+                    Assertions.assertTrue(id >= 0 && id < seen.length, "Unexpected ID: " + id);
+                    Assertions.assertFalse(seen[id], "Duplicate ID: " + id);
+                    seen[id] = true;
+                }
+            }
+        }
+        for (int id = 0; id < seen.length; id++) {
+            Assertions.assertEquals(
+                    id % CheckpointRowsFactory.ROWS < rowsPerSplit,
+                    seen[id],
+                    "Unexpected presence for ID: " + id);
+        }
+    }
 
     @Test
     public void testBatchJobRunOkIn2Node() throws Exception {
