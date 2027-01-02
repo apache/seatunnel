@@ -44,6 +44,7 @@ import org.apache.seatunnel.connectors.seatunnel.file.config.HadoopConf;
 import org.apache.seatunnel.connectors.seatunnel.file.exception.FileConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.file.hadoop.HadoopFileSystemProxy;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.commit.FileCommitInfo;
+import org.apache.seatunnel.connectors.seatunnel.file.sink.config.FileSinkColumnIndex;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.config.FileSinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.state.FileSinkState;
 
@@ -64,10 +65,12 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.stream.Collectors;
@@ -87,6 +90,8 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
     protected final CompressFormat compressFormat;
     // Non-final: rebuilt on each applySchemaChange call. Defensive copy in constructor.
     protected List<Integer> sinkColumnsIndexInRow;
+    // Keep the full explicit selection, including fields currently used only for partitioning.
+    private List<String> selectedColumnNames;
     // Tracks which column names to write. Updated on each schema change event.
     protected List<String> sinkColumnNames;
     // Writer-local partition indices: rebuilt on each applySchemaChange so that ADD COLUMN before
@@ -129,6 +134,7 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         // Defensive copies — mutations in applySchemaChange must not affect FileSinkConfig
         // (FileSinkConfig instance is shared across writer instances in multi-writer mode)
         this.sinkColumnsIndexInRow = new ArrayList<>(fileSinkConfig.getSinkColumnsIndexInRow());
+        this.selectedColumnNames = new ArrayList<>(fileSinkConfig.getConfiguredSinkColumns());
         this.sinkColumnNames = new ArrayList<>(fileSinkConfig.getSinkColumnList());
         this.partitionFieldsIndexInRow =
                 fileSinkConfig.getPartitionFieldsIndexInRow() == null
@@ -274,7 +280,8 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         // append new cols at the end of the sink's catalog, but upstream's actual row has new
         // cols at the position upstream put them. Reading changeAfter directly aligns the sink's
         // catalog with the actual row layout.
-        TableSchema previousTableSchema = this.tableSchema;
+        String[] previousFields = seaTunnelRowType.getFieldNames();
+        FileSinkColumnIndex previous = new FileSinkColumnIndex(previousFields);
         if (event.getChangeAfter() != null) {
             this.tableSchema = event.getChangeAfter().getTableSchema();
         } else {
@@ -284,21 +291,36 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         }
         this.seaTunnelRowType = tableSchema.toPhysicalRowDataType();
 
-        // Step 3: update sinkColumnNames to reflect the structural change.
-        if (event instanceof RestoreTableSchemaEvent) {
-            this.sinkColumnNames =
-                    restoreSinkColumnNames(previousTableSchema, tableSchema, sinkColumnNames);
+        FileSinkColumnIndex columns = new FileSinkColumnIndex(seaTunnelRowType.getFieldNames());
+
+        // Step 3: resolve partition keys before updating the output projection. A newly added
+        // exact match can replace a case-insensitive match from the previous schema.
+        List<Integer> partitions = rebuildPartitionFieldsIndex(previous, columns);
+        if (fileSinkConfig.getConfiguredSinkColumns().isEmpty()) {
+            // With no projection the upstream schema already defines the complete output order.
+            this.sinkColumnNames = new ArrayList<>(Arrays.asList(seaTunnelRowType.getFieldNames()));
         } else {
-            updateSinkColumnNames(event);
+            // Bind configured aliases to the previous schema before an ADD can shadow them.
+            selectedColumnNames.replaceAll(
+                    name -> {
+                        Integer index = previous.resolve(name);
+                        return index == null ? name : previousFields[index];
+                    });
+            if (event instanceof RestoreTableSchemaEvent) {
+                selectedColumnNames = restoreSinkColumnNames(previousFields, previous, columns);
+            } else {
+                updateSinkColumnNames(event, previous, columns);
+            }
+            this.sinkColumnNames = new ArrayList<>(selectedColumnNames);
         }
 
-        // Step 4: rebuild sinkColumnsIndexInRow from sinkColumnNames + new seaTunnelRowType.
-        this.sinkColumnsIndexInRow = rebuildSinkColumnsIndex();
-
-        // Step 4b: rebuild partitionFieldsIndexInRow so partition keys read from correct row
-        // positions after ADD/DROP column shifts. Without this, ADD COLUMN before a partition
-        // field causes generatorPartitionDir() to read the wrong field for the partition value.
-        this.partitionFieldsIndexInRow = rebuildPartitionFieldsIndex();
+        // Step 4: project only the columns written to the file, using the new row positions.
+        if (!fileSinkConfig.isPartitionFieldWriteInFile() && !partitions.isEmpty()) {
+            Set<Integer> excluded = new HashSet<>(partitions);
+            sinkColumnNames.removeIf(name -> excluded.contains(columns.resolve(name)));
+        }
+        this.partitionFieldsIndexInRow = partitions;
+        this.sinkColumnsIndexInRow = columns.resolvePresent(sinkColumnNames);
 
         // Step 5: let subclasses invalidate any format-specific cached schema objects.
         onSchemaChanged();
@@ -356,28 +378,28 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         return newRow;
     }
 
-    private void updateSinkColumnNames(SchemaChangeEvent event) {
+    private void updateSinkColumnNames(
+            SchemaChangeEvent event, FileSinkColumnIndex previous, FileSinkColumnIndex columns) {
         if (event instanceof AlterTableAddColumnEvent) {
             AlterTableAddColumnEvent e = (AlterTableAddColumnEvent) event;
             String newCol = e.getColumn().getName();
-            // Case-insensitive duplicate check — CDC sources may send names in any case
-            boolean alreadyPresent =
-                    sinkColumnNames.stream().anyMatch(c -> c.equalsIgnoreCase(newCol));
-            if (!alreadyPresent) {
+            if (columns.positionIn(selectedColumnNames, newCol) < 0) {
                 if (e.isFirst()) {
-                    sinkColumnNames.add(0, newCol);
+                    selectedColumnNames.add(0, newCol);
                 } else if (e.getAfterColumn() != null) {
-                    int pos = indexOfIgnoreCase(sinkColumnNames, e.getAfterColumn());
-                    sinkColumnNames.add(pos >= 0 ? pos + 1 : sinkColumnNames.size(), newCol);
+                    int pos = columns.positionIn(selectedColumnNames, e.getAfterColumn());
+                    selectedColumnNames.add(
+                            pos >= 0 ? pos + 1 : selectedColumnNames.size(), newCol);
                 } else {
-                    sinkColumnNames.add(newCol);
+                    selectedColumnNames.add(newCol);
                 }
             }
         } else if (event instanceof AlterTableDropColumnEvent) {
-            // Case-insensitive removal: CDC sources may send column names in any case
             String toDrop = ((AlterTableDropColumnEvent) event).getColumn();
-            boolean removed = sinkColumnNames.removeIf(c -> c.equalsIgnoreCase(toDrop));
-            if (!removed) {
+            int position = previous.positionIn(selectedColumnNames, toDrop);
+            if (position >= 0) {
+                selectedColumnNames.remove(position);
+            } else {
                 log.warn(
                         "[FileSchemaEvolution] DROP event references unknown column '{}' — ignored",
                         toDrop);
@@ -387,19 +409,19 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
             // AlterTableChangeColumnEvent covers MySQL's CHANGE COLUMN which can rename and
             // reorder in one statement. Both the rename and the position change are applied.
             AlterTableChangeColumnEvent e = (AlterTableChangeColumnEvent) event;
-            int idx = indexOfIgnoreCase(sinkColumnNames, e.getOldColumn());
+            int idx = previous.positionIn(selectedColumnNames, e.getOldColumn());
             if (idx >= 0) {
-                sinkColumnNames.remove(idx);
+                selectedColumnNames.remove(idx);
                 String newName = e.getColumn().getName();
                 if (e.isFirst()) {
-                    sinkColumnNames.add(0, newName);
+                    selectedColumnNames.add(0, newName);
                 } else if (e.getAfterColumn() != null) {
-                    int afterIdx = indexOfIgnoreCase(sinkColumnNames, e.getAfterColumn());
-                    sinkColumnNames.add(
-                            afterIdx >= 0 ? afterIdx + 1 : sinkColumnNames.size(), newName);
+                    int afterIdx = columns.positionIn(selectedColumnNames, e.getAfterColumn());
+                    selectedColumnNames.add(
+                            afterIdx >= 0 ? afterIdx + 1 : selectedColumnNames.size(), newName);
                 } else {
                     // No position change — restore at the same index
-                    sinkColumnNames.add(idx, newName);
+                    selectedColumnNames.add(idx, newName);
                 }
             }
         } else if (event instanceof AlterTableModifyColumnEvent) {
@@ -407,57 +429,40 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
         } else if (event instanceof AlterTableColumnsEvent) {
             // Batch: apply each sub-event in order
             for (AlterTableColumnEvent sub : ((AlterTableColumnsEvent) event).getEvents()) {
-                updateSinkColumnNames(sub);
+                updateSinkColumnNames(sub, previous, columns);
             }
         }
     }
 
-    private static List<String> restoreSinkColumnNames(
-            TableSchema previousSchema,
-            TableSchema restoredSchema,
-            List<String> previousSinkColumnNames) {
-        List<String> previousFields = Arrays.asList(previousSchema.getFieldNames());
-        List<String> restoredFields = Arrays.asList(restoredSchema.getFieldNames());
-        List<String> restoredSinkColumns = new ArrayList<>();
-        for (String restoredField : restoredFields) {
-            boolean previouslySelected =
-                    previousSinkColumnNames.stream()
-                            .anyMatch(column -> column.equalsIgnoreCase(restoredField));
-            boolean newlyAdded =
-                    previousFields.stream()
-                            .noneMatch(column -> column.equalsIgnoreCase(restoredField));
-            if (previouslySelected || newlyAdded) {
-                restoredSinkColumns.add(restoredField);
+    /** Restore selected fields in projection order, keeping new fields in their restored slots. */
+    private List<String> restoreSinkColumnNames(
+            String[] previousFields, FileSinkColumnIndex previous, FileSinkColumnIndex columns) {
+        Set<Integer> known = new HashSet<>();
+        for (String field : previousFields) {
+            Integer index = columns.resolveRetained(field, previous);
+            if (index != null) {
+                known.add(index);
             }
         }
-        return restoredSinkColumns;
-    }
-
-    /** Case-insensitive indexOf for a list of column names. Returns -1 if not found. */
-    private static int indexOfIgnoreCase(List<String> list, String name) {
-        for (int i = 0; i < list.size(); i++) {
-            if (list.get(i).equalsIgnoreCase(name)) {
-                return i;
+        String[] fields = seaTunnelRowType.getFieldNames();
+        List<String> restored = new ArrayList<>();
+        Set<Integer> selected = new HashSet<>();
+        for (String name : selectedColumnNames) {
+            Integer index = columns.resolveRetained(name, previous);
+            if (index != null && known.contains(index)) {
+                selected.add(index);
+                restored.add(fields[index]);
             }
         }
-        return -1;
-    }
-
-    private List<Integer> rebuildSinkColumnsIndex() {
-        String[] fieldNames = seaTunnelRowType.getFieldNames();
-        Map<String, Integer> nameToIndex = new HashMap<>(fieldNames.length);
-        for (int i = 0; i < fieldNames.length; i++) {
-            nameToIndex.put(fieldNames[i].toLowerCase(), i);
-        }
-        List<Integer> newIndex = new ArrayList<>(sinkColumnNames.size());
-        for (String col : sinkColumnNames) {
-            Integer idx = nameToIndex.get(col.toLowerCase());
-            if (idx != null) {
-                newIndex.add(idx);
+        int position = 0;
+        for (int i = 0; i < fields.length; i++) {
+            if (!known.contains(i)) {
+                restored.add(position++, fields[i]);
+            } else if (selected.contains(i)) {
+                position++;
             }
-            // Column not found in new rowType (e.g. just dropped) — skip silently
         }
-        return newIndex;
+        return restored;
     }
 
     /**
@@ -469,19 +474,15 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
      * partition key would corrupt the partition tree, so we fail fast rather than silently writing
      * to the wrong directory.
      */
-    private List<Integer> rebuildPartitionFieldsIndex() {
+    private List<Integer> rebuildPartitionFieldsIndex(
+            FileSinkColumnIndex previous, FileSinkColumnIndex columns) {
         List<String> partitionFieldList = fileSinkConfig.getPartitionFieldList();
         if (partitionFieldList == null || partitionFieldList.isEmpty()) {
             return new ArrayList<>();
         }
-        String[] fieldNames = seaTunnelRowType.getFieldNames();
-        Map<String, Integer> nameToIndex = new HashMap<>(fieldNames.length);
-        for (int i = 0; i < fieldNames.length; i++) {
-            nameToIndex.put(fieldNames[i].toLowerCase(), i);
-        }
         List<Integer> newIndex = new ArrayList<>(partitionFieldList.size());
         for (String col : partitionFieldList) {
-            Integer idx = nameToIndex.get(col.toLowerCase());
+            Integer idx = columns.resolveRetained(col, previous);
             if (idx == null) {
                 throw new IllegalStateException(
                         "Schema evolution: partition column ["
@@ -489,7 +490,7 @@ public abstract class AbstractWriteStrategy<T> implements WriteStrategy<T> {
                                 + "] is missing from the post-ALTER schema. "
                                 + "Dropping or renaming a partition column is not supported. "
                                 + "Available columns: "
-                                + java.util.Arrays.toString(fieldNames));
+                                + Arrays.toString(seaTunnelRowType.getFieldNames()));
             }
             newIndex.add(idx);
         }

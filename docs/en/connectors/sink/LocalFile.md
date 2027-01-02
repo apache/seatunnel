@@ -150,7 +150,9 @@ Whether you need processing partitions.
 
 Only used when `have_partition` is `true`.
 
-Partition data based on selected fields.
+Each partition field must exist in the input schema and, if specified, in `sink_columns`. Column names are matched exactly first. If no exact match exists, a case-insensitive match must be unique. For example, if both `Region` and `region` exist, `REGION` is ambiguous and configuration fails.
+
+The default directory path preserves the names and order in `partition_by`. For example, `partition_by = ["Region"]` writes a row with `Region` set to `US` under `Region=US/`.
 
 A `NULL` value in a partition field is written as the literal text `null` in the partition directory (for example `c_null=null`), not as a missing value.
 
@@ -174,6 +176,10 @@ For example, if you want to write a Hive Data File, Its value should be `false`.
 
 Which columns need be write to file, default value is all of the columns get from `Transform` or `Source`.
 The order of the fields determines the order in which the file is actually written.
+
+With schema evolution enabled, an existing output column keeps its original source when a new column differs only in case. For example, if `Region` in `sink_columns` initially matches `region`, adding a column named `Region` writes both columns.
+
+If a new column becomes the exact match for a partition key, the former partition column returns to its position in `sink_columns`. Without `sink_columns`, the file follows the input column order. This also applies after a schema restore.
 
 ### is_enable_transaction [boolean]
 
