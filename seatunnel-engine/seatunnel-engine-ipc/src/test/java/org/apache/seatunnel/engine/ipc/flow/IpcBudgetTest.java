@@ -320,7 +320,9 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
                             SETTINGS.framingProfile());
             IpcChannelPipeline pipeline =
                     IpcChannelPipeline.initialize(
-                            cause -> {}, handlers -> handlers.addLast(transport).addLast(encoder));
+                            cause -> {},
+                            handlers -> handlers.addLast(transport).addLast(encoder),
+                            endpoint -> {});
             try {
                 IpcPayload slice = IpcPayload.takeOwnership(new byte[32]).slice(0, 16);
                 pipeline.write(normalFrame(1, slice));

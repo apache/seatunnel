@@ -77,21 +77,10 @@ public final class IpcChannelPipeline {
     }
 
     /**
-     * Builds the chain and freezes registration before the first event is delivered.
-     *
-     * @param close callback that closes the owning connection on fatal failure
-     * @param initializer installs common and endpoint-specific steps in read order
-     * @return initialized pipeline for one connection
-     */
-    public static IpcChannelPipeline initialize(
-            Consumer<Throwable> close, IpcChannelInitializer initializer) {
-        return initialize(close, handlers -> {}, initializer);
-    }
-
-    /**
-     * Separates blocking stream operations from endpoint callbacks. A decoder waiting for input may
-     * need stream closure to return, so it cannot hold a reference that delays that closure. The
-     * decoded frames it forwards still go through normal endpoint admission.
+     * Registers transport and endpoint handlers separately, then freezes the chain. Register a
+     * blocking decoder with the transport because it may need stream closure to return. The decoded
+     * frames it forwards still go through normal endpoint admission. Use an empty initializer for a
+     * group with no handlers.
      *
      * @param close requests shutdown of the owning connection
      * @param transport installs the internal transport and codecs

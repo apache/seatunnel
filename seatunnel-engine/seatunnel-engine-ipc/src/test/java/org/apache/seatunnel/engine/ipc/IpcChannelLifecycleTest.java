@@ -27,7 +27,9 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelInitializer;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
+import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
+import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -317,9 +319,9 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
         if (fail) {
             assertThrows(
                     IllegalArgumentException.class,
-                    () -> IpcChannelPipeline.initialize(cause -> {}, endpoint));
+                    () -> IpcChannelPipeline.initialize(cause -> {}, p -> {}, endpoint));
         } else {
-            IpcChannelPipeline.initialize(cause -> {}, endpoint);
+            IpcChannelPipeline.initialize(cause -> {}, p -> {}, endpoint);
         }
         assertThrows(IllegalStateException.class, () -> captured.get().addLast(handler));
     }
@@ -365,8 +367,7 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
                     };
             installed.set(IpcChannelPipeline.initialize(cause -> {}, lifecycle, p -> {}, endpoint));
         } else {
-            // The one-initializer overload treats all handlers as endpoints.
-            installed.set(IpcChannelPipeline.initialize(cause -> {}, endpoint));
+            installed.set(IpcChannelPipeline.initialize(cause -> {}, p -> {}, endpoint));
         }
         assertThrows(IOException.class, () -> installed.get().write(1));
         if (duringAdmission) {
@@ -538,8 +539,9 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
         }
     }
 
-    @Test
-    void blockedDecoderDoesNotDelayPhysicalClose() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void blockedDecoderDoesNotDelayPhysicalClose(boolean standalone) throws Exception {
         CountDownLatch reading = new CountDownLatch(1);
         CompletableFuture<Void> closed = new CompletableFuture<>();
         InputStream input =
@@ -556,11 +558,33 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
                         closed.complete(null);
                     }
                 };
-        try (IpcChannel channel =
-                new IpcChannel(input, OutputStream.nullOutputStream(), SETTINGS, cause -> {})) {
-            channel.start(pipeline -> {});
-            assertTrue(reading.await(5, TimeUnit.SECONDS));
-            channel.close();
+        try {
+            if (standalone) {
+                IpcTransport transport =
+                        new IpcTransport(
+                                input, OutputStream.nullOutputStream(), SETTINGS.framingProfile());
+                IpcChannelPipeline pipeline =
+                        IpcChannelPipeline.initialize(
+                                cause -> {},
+                                p -> p.addLast(transport).addLast(new IpcFrameDecoder(SETTINGS)),
+                                p -> {});
+                IOException cause = new IOException("closed while reading");
+                try {
+                    pipeline.fireChannelActive();
+                    assertTrue(reading.await(5, TimeUnit.SECONDS));
+                } finally {
+                    pipeline.stopAdmission();
+                    transport.stop();
+                    pipeline.fireChannelInactive(cause, () -> transport.close(cause));
+                }
+            } else {
+                try (IpcChannel channel =
+                        new IpcChannel(
+                                input, OutputStream.nullOutputStream(), SETTINGS, cause -> {})) {
+                    channel.start(pipeline -> {});
+                    assertTrue(reading.await(5, TimeUnit.SECONDS));
+                }
+            }
             assertTrue(closed.isDone());
         } finally {
             closed.complete(null);
