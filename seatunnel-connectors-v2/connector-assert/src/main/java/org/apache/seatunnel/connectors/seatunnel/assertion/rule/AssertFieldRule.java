@@ -22,6 +22,8 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import lombok.Data;
 
 import java.io.Serializable;
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.List;
 
 @Data
@@ -33,8 +35,53 @@ public class AssertFieldRule implements Serializable {
     @Data
     public static class AssertRule implements Serializable {
         private AssertRuleType ruleType;
+
+        /**
+         * Legacy double representation used by length/row-count rules and as the compatibility
+         * fallback when a MIN/MAX bound is parsed as an unquoted floating-point number.
+         */
         private Double ruleValue;
+
+        /**
+         * Exact numeric bound populated for integral, BigDecimal, or quoted numeric string inputs.
+         * Null when the bound was parsed as a floating-point Double/Float so MIN/MAX preserves
+         * legacy double comparison semantics.
+         */
+        private BigDecimal exactRuleValue;
+
         private Object equalTo;
+
+        public void setExactRuleValue(BigDecimal exactRuleValue) {
+            this.exactRuleValue = exactRuleValue;
+            this.ruleValue = exactRuleValue == null ? null : exactRuleValue.doubleValue();
+        }
+    }
+
+    /**
+     * Converts supported numeric and numeric-string values to {@link BigDecimal} without
+     * introducing intermediate {@code double} rounding for integral types or strings.
+     */
+    public static BigDecimal toBigDecimal(Object rawValue) {
+        if (rawValue instanceof BigDecimal) {
+            return (BigDecimal) rawValue;
+        }
+        if (rawValue instanceof BigInteger) {
+            return new BigDecimal((BigInteger) rawValue);
+        }
+        if (rawValue instanceof Long
+                || rawValue instanceof Integer
+                || rawValue instanceof Short
+                || rawValue instanceof Byte) {
+            return BigDecimal.valueOf(((Number) rawValue).longValue());
+        }
+        if (rawValue instanceof Double || rawValue instanceof Float) {
+            return BigDecimal.valueOf(((Number) rawValue).doubleValue());
+        }
+        if (rawValue instanceof String) {
+            return new BigDecimal(((String) rawValue).trim());
+        }
+        throw new IllegalArgumentException(
+                String.format("Unsupported numeric value type: %s", rawValue.getClass()));
     }
 
     /**

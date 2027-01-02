@@ -33,9 +33,12 @@ import org.apache.seatunnel.connectors.seatunnel.assertion.rule.AssertRuleParser
 
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -106,6 +109,43 @@ public class AssertRuleParserTest {
         assertEquals(ArrayList.class, cRow.get(0).getClass());
         assertEquals(1, ((List) cRow.get(0)).size());
         assertEquals(1, ((Integer) ((List) cRow.get(0)).get(0)));
+    }
+
+    @Test
+    public void testParseExactBigintRuleValue() {
+        Map<String, Object> bound = new HashMap<>();
+        bound.put("rule_type", "MAX");
+        bound.put("rule_value", 9007199254740993L);
+        Map<String, Object> field = new HashMap<>();
+        field.put("field_name", "id");
+        field.put("field_value", Collections.singletonList(bound));
+
+        List<AssertFieldRule> rules =
+                parser.parseRules(Collections.singletonList(ConfigFactory.parseMap(field)));
+
+        assertEquals(
+                new BigDecimal("9007199254740993"),
+                rules.get(0).getFieldRules().get(0).getExactRuleValue());
+    }
+
+    @Test
+    public void testParseQuotedAndUnquotedDecimalRuleValue() {
+        Config config =
+                ConfigFactory.parseString(
+                        "rules = [{ field_name = id, field_value = ["
+                                + "{ rule_type = MAX, rule_value = \"9007199254740993.0\" },"
+                                + "{ rule_type = MIN, rule_value = 10.5 }"
+                                + "] }]");
+
+        List<AssertFieldRule> rules = parser.parseRules(config.getConfigList("rules"));
+
+        AssertFieldRule.AssertRule quotedRule = rules.get(0).getFieldRules().get(0);
+        assertEquals(
+                0, new BigDecimal("9007199254740993").compareTo(quotedRule.getExactRuleValue()));
+
+        AssertFieldRule.AssertRule unquotedFloatRule = rules.get(0).getFieldRules().get(1);
+        org.junit.jupiter.api.Assertions.assertNull(unquotedFloatRule.getExactRuleValue());
+        assertEquals(10.5, unquotedFloatRule.getRuleValue());
     }
 
     @Test

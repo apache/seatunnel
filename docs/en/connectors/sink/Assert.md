@@ -104,6 +104,8 @@ The following rules are supported for now
 
 The value related to rule type. When the `rule_type` is `MIN`, `MAX`, `MIN_LENGTH`, `MAX_LENGTH`, `MIN_ROW` or `MAX_ROW`, users need to assign a value to the `rule_value`.
 
+For `MIN` and `MAX`, bounds are inclusive. Integer bounds and quoted numeric string bounds (such as `"9007199254740993.0"`) are compared with exact `BigDecimal` precision so 64-bit integers (`bigint` values beyond `2^53`) do not suffer `double` rounding loss. Unquoted decimal literals (such as `9007199254740993.0`) are parsed as `double` by HOCON and retain `double` comparison semantics.
+
 ### equals_to [boolean | numeric | string | ConfigList | ConfigMap]
 
 `equals_to` is used to compare whether the field value is equal to the configured expected value. You can assign values of all types to `equals_to`. These types are detailed [here](../../introduction/concepts/schema-feature.md#what-type-supported-at-now). For instance, if one field is a row with three fields, and the declaration of row type is `{a = array<string>, b = map<string, decimal(30, 2)>, c={c_0 = int, b = string}}`, users can assign the value `[["a", "b"], { k0 = 9999.99, k1 = 111.11 }, [123, "abcd"]]` to `equals_to`.

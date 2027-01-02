@@ -153,12 +153,26 @@ public class AssertExecutor {
                     if (Objects.isNull(value) || !(value instanceof Number)) {
                         return Boolean.FALSE;
                     }
+                    if (valueRule.getExactRuleValue() != null
+                            && !(value instanceof Double)
+                            && !(value instanceof Float)) {
+                        return AssertFieldRule.toBigDecimal(value)
+                                        .compareTo(valueRule.getExactRuleValue())
+                                <= 0;
+                    }
                     return ((Number) value).doubleValue() <= valueRule.getRuleValue();
                 }
             case MIN:
                 {
                     if (Objects.isNull(value) || !(value instanceof Number)) {
                         return Boolean.FALSE;
+                    }
+                    if (valueRule.getExactRuleValue() != null
+                            && !(value instanceof Double)
+                            && !(value instanceof Float)) {
+                        return AssertFieldRule.toBigDecimal(value)
+                                        .compareTo(valueRule.getExactRuleValue())
+                                >= 0;
                     }
                     return ((Number) value).doubleValue() >= valueRule.getRuleValue();
                 }
