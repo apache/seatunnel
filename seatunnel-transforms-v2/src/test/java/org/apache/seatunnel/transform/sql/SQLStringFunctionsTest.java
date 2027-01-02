@@ -562,4 +562,39 @@ public class SQLStringFunctionsTest {
                         "  default  ");
         Assertions.assertEquals("default", row2.getField(0));
     }
+
+    @Test
+    public void testBitLengthAndOctetLengthOnBytesColumn() {
+        SeaTunnelRowType bytesRowType =
+                new SeaTunnelRowType(
+                        new String[] {"data"},
+                        new SeaTunnelDataType[] {PrimitiveByteArrayType.INSTANCE});
+
+        String query = "select BIT_LENGTH(data) as bits, OCTET_LENGTH(data) as octets from dual";
+
+        SeaTunnelRow nonEmpty =
+                runSql(query, bytesRowType, (Object) new byte[] {0, 65, (byte) 255});
+        Assertions.assertEquals(24L, nonEmpty.getField(0));
+        Assertions.assertEquals(3L, nonEmpty.getField(1));
+
+        SeaTunnelRow empty = runSql(query, bytesRowType, (Object) new byte[0]);
+        Assertions.assertEquals(0L, empty.getField(0));
+        Assertions.assertEquals(0L, empty.getField(1));
+
+        SeaTunnelRow nullRow = runSql(query, bytesRowType, (Object) null);
+        Assertions.assertNull(nullRow.getField(0));
+        Assertions.assertNull(nullRow.getField(1));
+
+        SeaTunnelRowType stringRowType =
+                new SeaTunnelRowType(
+                        new String[] {"val_col"}, new SeaTunnelDataType[] {BasicType.STRING_TYPE});
+        SeaTunnelRow castBinary =
+                runSql(
+                        "select BIT_LENGTH(CAST(val_col AS BINARY)) as bits,"
+                                + " OCTET_LENGTH(CAST(val_col AS BINARY)) as octets from dual",
+                        stringRowType,
+                        "ABC");
+        Assertions.assertEquals(24L, castBinary.getField(0));
+        Assertions.assertEquals(3L, castBinary.getField(1));
+    }
 }

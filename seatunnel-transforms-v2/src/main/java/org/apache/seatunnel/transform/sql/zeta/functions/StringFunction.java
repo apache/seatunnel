@@ -64,11 +64,14 @@ public class StringFunction {
     }
 
     public static Long bitLength(List<Object> args) {
-        String arg = (String) args.get(0);
+        Object arg = args.get(0);
         if (arg == null) {
             return null;
         }
-        return arg.getBytes(StandardCharsets.UTF_8).length * 8L;
+        if (arg instanceof byte[]) {
+            return ((byte[]) arg).length * 8L;
+        }
+        return ((String) arg).getBytes(StandardCharsets.UTF_8).length * 8L;
     }
 
     public static Long charLength(List<Object> args) {
@@ -80,11 +83,14 @@ public class StringFunction {
     }
 
     public static Long octetLength(List<Object> args) {
-        String arg = (String) args.get(0);
+        Object arg = args.get(0);
         if (arg == null) {
             return null;
         }
-        return (long) arg.getBytes(StandardCharsets.UTF_8).length;
+        if (arg instanceof byte[]) {
+            return (long) ((byte[]) arg).length;
+        }
+        return (long) ((String) arg).getBytes(StandardCharsets.UTF_8).length;
     }
 
     public static String chr(List<Object> args) {
