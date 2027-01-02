@@ -369,6 +369,8 @@ With `multi_table_sink_replica` above 1 and `is_exactly_once = false`, the sink 
 
 The time in seconds to wait for the database operation used to validate the connection to complete.
 
+If this validation throws a `SQLException` while handling a failed batch, the connection is treated as broken. When `max_retries` permits another attempt, the writer reestablishes the connection and retries the pending batch. The validation timeout does not increase the retry budget.
+
 ### connect_timeout_ms [int]
 
 Connection timeout in milliseconds when establishing the JDBC connection. The default is 24 hours. Set it to `0` to use the driver default (no explicit timeout). Currently this option is only applied by the Hive dialect; other dialects ignore it.
@@ -382,6 +384,8 @@ Socket read timeout in milliseconds after the JDBC connection is established. Th
 The number of retries after a failed JDBC `executeBatch`. In auto-commit mode, transaction conflicts such as PostgreSQL `40P01` keep the existing generic retry behavior. On manual-commit connections, conflicts are retried only when the sink can roll back and replay the complete flush transaction; otherwise they are propagated. When a checkpoint transaction spans multiple flushes, checkpoint recovery replays the complete transaction safely. Exactly-once mode requires this option to be `0`; retrying a failed XA batch can violate transaction guarantees.
 
 A non-XA manual-commit failure at `Connection.commit()` is treated as a system error, even with SQLState class `22` or `23`. The failed writer cannot retry the commit as if it restored the transaction. With checkpointing enabled, any flushed work sharing that transaction is marked unsafe, and other writers on the same queue also refuse to commit until recovery.
+
+With `max_retries = 0`, a failed batch is not retried even if connection validation also fails. Reconnecting does not make a non-XA write exactly-once: if the database applied part of a failed batch, retrying can repeat those writes. Use suitable primary keys/upsert behavior or XA transactions for the required delivery semantics.
 
 ### batch_size [int]
 

@@ -370,6 +370,8 @@ Tip: 如果目标数据库有 SCHEMA 的概念，则表参数必须写成 `xxx.x
 
 用于验证数据库连接的有效性时等待数据库操作完成所需的时间，单位是秒
 
+在处理 batch 写入失败时，如果连接有效性检查抛出 `SQLException`，该连接会被视为失效。当 `max_retries` 允许再次尝试时，writer 会重新建立连接并重试尚未完成的 batch。连接检查超时不会增加重试次数。
+
 ### connect_timeout_ms [int]
 
 建立 JDBC 连接时的连接超时时间，单位毫秒。默认值为 24 小时。设置为 `0` 表示使用驱动默认值（不显式设置超时）。当前该参数仅 Hive 方言生效，其他方言会忽略。
@@ -383,6 +385,8 @@ JDBC 连接建立后的 socket 读取超时时间，单位毫秒。默认值为 
 JDBC `executeBatch` 失败后的重试次数。在自动提交模式下，PostgreSQL `40P01` 等事务冲突保持原有的通用重试行为。在手动提交连接上，只有 sink 能够回滚并完整重放本次 flush 事务时才会重试，否则会直接抛出。当一个 checkpoint 事务跨越多个 flush 时，由 checkpoint 恢复机制安全重放完整事务。Exactly-once 模式要求设置为 `0`，重试失败的 XA batch 可能破坏事务保证。
 
 非 XA 手动提交连接在 `Connection.commit()` 阶段失败时，一律按系统错误处理，即使 SQLState 属于 `22` 或 `23` 类也不能作为行级错误丢弃。失败的 writer 不能通过再次提交来假定事务已恢复。开启 checkpoint 时，该共享事务中已 flush 的数据会被标记为不安全，同队列的其他 writer 也会拒绝提交，直到作业恢复。
+
+当 `max_retries = 0` 时，即使连接有效性检查也失败，失败的 batch 仍不会重试。重新连接不会使非 XA 写入自动具备 exactly-once 语义：如果数据库已经执行了失败 batch 中的部分写入，重试可能重复这些写入。应根据所需的投递语义使用适当的主键/upsert 行为或 XA 事务。
 
 ### batch_size [int]
 
