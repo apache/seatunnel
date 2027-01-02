@@ -98,6 +98,22 @@ class JmsConnectionFactoriesTest {
     }
 
     @Test
+    void qpidReceiveNoWaitIsLocalOnlyUnlessTheUserChangesIt() {
+        assertTrue(qpid(Collections.emptyMap()).isReceiveNoWaitLocalOnly());
+        assertTrue(
+                qpid(Collections.singletonMap("remoteURI", "amqp://127.0.0.1:5672"))
+                        .isReceiveNoWaitLocalOnly());
+        assertFalse(
+                qpid(Collections.singletonMap("receiveNoWaitLocalOnly", "false"))
+                        .isReceiveNoWaitLocalOnly());
+        assertFalse(
+                qpid(Collections.singletonMap(
+                                "remoteURI",
+                                "amqp://127.0.0.1:5672?jms.receiveNoWaitLocalOnly=false"))
+                        .isReceiveNoWaitLocalOnly());
+    }
+
+    @Test
     void unknownPropertyNamesTheKeyButNotTheValue() {
         JmsConnectorException error =
                 assertFactoryError(
@@ -222,6 +238,12 @@ class JmsConnectionFactoriesTest {
         assertEquals(2, factory.calls.size());
         assertEquals("createConnection()", factory.calls.get(0));
         assertEquals("createConnection(reader, " + SECRET + ")", factory.calls.get(1));
+    }
+
+    private static JmsConnectionFactory qpid(Map<String, String> properties) {
+        return (JmsConnectionFactory)
+                JmsConnectionFactories.fromClass(
+                        "org.apache.qpid.jms.JmsConnectionFactory", properties);
     }
 
     private static Map<String, Object> artemisJndi(String key, String value) {

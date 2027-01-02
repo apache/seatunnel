@@ -115,7 +115,7 @@ netty-transport-native-unix-common-4.1.72.Final.jar
 netty-tcnative-classes-2.0.46.Final.jar
 ```
 
-ActiveMQ Classic 和 Qpid JMS 客户端在连接器单元测试中使用内嵌代理测试；ActiveMQ Artemis 客户端还在端到端测试中针对 `apache/activemq-artemis` 容器测试。
+ActiveMQ Classic 和 Qpid JMS 客户端在连接器单元测试中使用内嵌代理测试；ActiveMQ Artemis 和 Qpid JMS 客户端还在端到端测试中针对 `apache/activemq-artemis` 容器测试。
 
 ## 配置项
 
@@ -200,6 +200,7 @@ JMS 消息选择器，由代理执行。不匹配的消息保留在队列中。
 ## 提供方说明
 
 - **ActiveMQ Classic 预取。** 默认 `queuePrefetch` 为 1000 时，已封存的消费者会保留其预取的消息，直到其会话被提交，因此这些消息要等到下一个检查点，并且可能在较晚的消息之后被读取。请设置较低的预取值，例如在 `connection_factory_properties` 中设置 `prefetchPolicy.queuePrefetch = 0`。ActiveMQ Artemis 和 Qpid JMS 在关闭已封存会话的消费者时会归还预取的消息。
+- **Qpid JMS。** 默认情况下，读取器没有已缓冲的消息时，该客户端每次都会向代理发出请求。ActiveMQ Artemis 可能不响应该请求，读取器随后会在 60 秒后失败。因此，当 `connection_factory_class` 为 Qpid JMS 连接工厂时，连接器会设置 `receiveNoWaitLocalOnly = true`。如需更改，请在 `connection_factory_properties` 中设置 `receiveNoWaitLocalOnly`。从 JNDI 获取的连接工厂不会被修改：请在其 URI 中添加 `jms.receiveNoWaitLocalOnly=true`，例如 `amqp://amqp-host:5672?jms.receiveNoWaitLocalOnly=true`。
 - **IBM MQ。** 请使 `max_in_flight_messages` 低于队列管理器的 `MaxUncommittedMsgs`。
 
 ## 示例

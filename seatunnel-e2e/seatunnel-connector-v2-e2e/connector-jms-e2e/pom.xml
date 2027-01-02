@@ -198,6 +198,30 @@
                             <outputDirectory>${project.build.testOutputDirectory}/e2e-dependencies/artemis-jms-client</outputDirectory>
                         </configuration>
                     </execution>
+                    <!-- Qpid JMS 0.61.0 uses the JMS API and Netty jars staged above. -->
+                    <execution>
+                        <id>stage-qpid-jms-client</id>
+                        <goals>
+                            <goal>copy</goal>
+                        </goals>
+                        <phase>process-test-resources</phase>
+                        <configuration>
+                            <skip>false</skip>
+                            <artifactItems>
+                                <artifactItem>
+                                    <groupId>org.apache.qpid</groupId>
+                                    <artifactId>proton-j</artifactId>
+                                    <version>0.33.10</version>
+                                </artifactItem>
+                                <artifactItem>
+                                    <groupId>org.apache.qpid</groupId>
+                                    <artifactId>qpid-jms-client</artifactId>
+                                    <version>0.61.0</version>
+                                </artifactItem>
+                            </artifactItems>
+                            <outputDirectory>${project.build.testOutputDirectory}/e2e-dependencies/qpid-jms-client</outputDirectory>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
         </plugins>
