@@ -28,6 +28,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.config.JoinConfig;
 
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -134,6 +135,30 @@ class SeatunnelApplicationConfigTest {
         assertFalse(original.isRetainAfterJobCancelled());
         actual.getStorage().getStoragePluginConfig().put("namespace", "/different");
         assertEquals("/persistent-checkpoints", options.get("namespace"));
+    }
+
+    @Test
+    void applicationRetentionPreservesYamlMonitorHistorySize() {
+        for (int expectedSize : new int[] {2, 32, 64}) {
+            String yaml =
+                    "seatunnel:\n"
+                            + "  engine:\n"
+                            + "    checkpoint:\n"
+                            + "      monitor-history-size: "
+                            + expectedSize
+                            + "\n";
+            SeaTunnelConfig config =
+                    new YamlSeaTunnelConfigBuilder(
+                                    new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
+                            .build();
+
+            SeatunnelApplicationConfig.configure(config, "test-cluster", null, 1);
+            SeatunnelApplicationConfig.configureCheckpointRetention(config);
+
+            assertEquals(
+                    expectedSize,
+                    config.getEngineConfig().getCheckpointConfig().getMonitorHistorySize());
+        }
     }
 
     @Test
