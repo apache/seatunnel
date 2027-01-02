@@ -17,41 +17,26 @@
 
 package org.apache.seatunnel.engine.ipc;
 
-import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.ipc.channel.IpcFrameHandler;
 import org.apache.seatunnel.engine.ipc.flow.DefaultIpcBudgetPolicy;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
-import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetPolicy;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
-import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
-import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
-import org.apache.seatunnel.engine.ipc.transport.DefaultIpcWriteScheduler;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.IntFunction;
 
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.NORMAL;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.PRIORITY;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SEGMENT;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SETTINGS;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.assertBudgetRejected;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -59,8 +44,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /** Verify admission and ownership against the real reader, including interrupted data frames. */
-@Timeout(15)
-class IpcInboundBudgetTest {
+class IpcInboundBudgetTest extends AbstractIpcChannelTest {
+    private static final IpcFrameHandler NO_DELIVERY = (ctx, frame) -> fail("unexpected delivery");
 
     @ParameterizedTest
     @ValueSource(ints = {1, SEGMENT + 1})
@@ -68,11 +53,10 @@ class IpcInboundBudgetTest {
         IpcBudget pool = new IpcBudget(2, SEGMENT);
         ByteArrayInputStream wire = wire(length, new byte[length]);
         try (IpcBudget.Reservation full = pool.acquire(SEGMENT)) {
-            Throwable failure =
-                    read(wire, type -> pool, (ctx, frame) -> fail("unexpected delivery"));
+            Throwable failure = read(wire, type -> pool, NO_DELIVERY);
             Reason expected =
                     length > SEGMENT ? Reason.RESERVATION_TOO_LARGE : Reason.BYTES_EXHAUSTED;
-            assertEquals(expected, assertInstanceOf(IpcBudgetException.class, failure).getReason());
+            assertBudgetRejected(expected, failure);
             assertEquals(length, wire.available());
         }
     }
@@ -98,7 +82,7 @@ class IpcInboundBudgetTest {
                 read(
                         wire(SETTINGS.maxMessageBytes + 1, new byte[0]),
                         type -> fail("policy invoked for invalid header"),
-                        (ctx, frame) -> fail("invalid frame"));
+                        NO_DELIVERY);
         assertInstanceOf(IOException.class, cause);
     }
 
@@ -106,14 +90,8 @@ class IpcInboundBudgetTest {
     void emptyFrameStillRequiresASlot() throws Exception {
         IpcBudget pool = new IpcBudget(1, SEGMENT);
         try (IpcBudget.Reservation occupied = pool.acquire()) {
-            Throwable cause =
-                    read(
-                            wire(0, new byte[0]),
-                            type -> pool,
-                            (ctx, frame) -> fail("empty frame admitted"));
-            assertEquals(
-                    Reason.SLOTS_EXHAUSTED,
-                    assertInstanceOf(IpcBudgetException.class, cause).getReason());
+            Throwable cause = read(wire(0, new byte[0]), type -> pool, NO_DELIVERY);
+            assertBudgetRejected(Reason.SLOTS_EXHAUSTED, cause);
         }
     }
 
@@ -124,7 +102,7 @@ class IpcInboundBudgetTest {
         List<InboundFrame> delivered = new ArrayList<>();
         Throwable cause =
                 read(
-                        interleaved(),
+                        interleaved(new byte[] {7}),
                         type -> type == PRIORITY ? control : data,
                         (ctx, frame) -> {
                             assertBudgetRejected(Reason.SLOTS_EXHAUSTED, data::acquire);
@@ -148,11 +126,9 @@ class IpcInboundBudgetTest {
     @Test
     void failedNestedAdmissionUnwindsTheOuterReservation() throws Exception {
         IpcBudget shared = new IpcBudget(1, SEGMENT + 1);
-        ByteArrayInputStream input = interleaved();
-        Throwable cause = read(input, type -> shared, (ctx, frame) -> fail("unexpected delivery"));
-        assertEquals(
-                Reason.SLOTS_EXHAUSTED,
-                assertInstanceOf(IpcBudgetException.class, cause).getReason());
+        ByteArrayInputStream input = interleaved(new byte[] {7});
+        Throwable cause = read(input, type -> shared, NO_DELIVERY);
+        assertBudgetRejected(Reason.SLOTS_EXHAUSTED, cause);
         assertEquals(2, input.available());
         assertRestored(shared, SEGMENT + 1);
     }
@@ -163,7 +139,7 @@ class IpcInboundBudgetTest {
             throws Exception {
         IpcBudget data = new IpcBudget(1, SEGMENT + 1);
         IpcBudget control = new IpcBudget(1, 1);
-        ByteArrayInputStream input = interleaved();
+        ByteArrayInputStream input = interleaved(new byte[] {7});
         if (truncate) {
             input = new ByteArrayInputStream(input.readNBytes(input.available() - 2));
         }
@@ -189,7 +165,7 @@ class IpcInboundBudgetTest {
     void truncatedOuterFrameDoesNotReclaimAnOwnedPriorityPayload() throws Exception {
         IpcBudget data = new IpcBudget(1, SEGMENT + 1);
         IpcBudget control = new IpcBudget(1, 1);
-        ByteArrayInputStream input = interleaved();
+        ByteArrayInputStream input = interleaved(new byte[] {7});
         // The priority frame is complete, but the final byte of the ordinary frame is missing.
         ByteArrayInputStream truncated =
                 new ByteArrayInputStream(input.readNBytes(input.available() - 1));
@@ -238,7 +214,7 @@ class IpcInboundBudgetTest {
         AtomicReference<InboundFrame.OwnedPayload> queued = new AtomicReference<>();
         Throwable cause =
                 read(
-                        interleaved(),
+                        interleaved(new byte[] {7}),
                         type -> type == NORMAL ? pool : null,
                         (ctx, frame) -> {
                             if (frame.header.type == PRIORITY) {
@@ -273,47 +249,6 @@ class IpcInboundBudgetTest {
     private static void assertRestored(IpcBudget pool, int bytes) {
         try (IpcBudget.Reservation all = pool.acquire(bytes)) {
             assertBudgetRejected(Reason.SLOTS_EXHAUSTED, pool::acquire);
-        }
-    }
-
-    private static ByteArrayInputStream interleaved() throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        DataOutputStream data = new DataOutputStream(bytes);
-        data.write(new byte[SEGMENT]);
-        data.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
-        new IpcFrameHeader(2, PRIORITY, 1).writeTo(data);
-        data.writeByte(7);
-        data.writeByte(9);
-        return wire(SEGMENT + 1, bytes.toByteArray());
-    }
-
-    private static ByteArrayInputStream wire(int length, byte[] payload) throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        DataOutputStream data = new DataOutputStream(bytes);
-        new IpcFramingProfile(SETTINGS).writeTo(data);
-        new IpcFrameHeader(1, NORMAL, length).writeTo(data);
-        data.write(payload);
-        return new ByteArrayInputStream(bytes.toByteArray());
-    }
-
-    /** End-of-stream after the supplied bytes signals that synchronous dispatch has returned. */
-    private static Throwable read(
-            ByteArrayInputStream wire, IntFunction<IpcBudget> pools, IpcFrameHandler handler)
-            throws Exception {
-        CompletableFuture<Throwable> closed = new CompletableFuture<>();
-        IpcBudgetPolicy policy =
-                new DefaultIpcBudgetPolicy(SETTINGS)
-                        .withInbound(type -> Optional.ofNullable(pools.apply(type)));
-        try (IpcChannel channel =
-                new IpcChannel(
-                        wire,
-                        OutputStream.nullOutputStream(),
-                        SETTINGS,
-                        new DefaultIpcWriteScheduler(),
-                        policy,
-                        closed::complete)) {
-            channel.start(pipeline -> pipeline.addLast(handler));
-            return closed.get(5, TimeUnit.SECONDS);
         }
     }
 }

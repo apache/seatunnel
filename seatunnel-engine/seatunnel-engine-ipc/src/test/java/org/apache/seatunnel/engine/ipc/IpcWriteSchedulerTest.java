@@ -18,9 +18,6 @@
 package org.apache.seatunnel.engine.ipc;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
-import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandler;
-import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
-import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.codec.SchedulableFrame;
 import org.apache.seatunnel.engine.ipc.flow.DefaultIpcBudgetPolicy;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
@@ -28,11 +25,9 @@ import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
-import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 import org.apache.seatunnel.engine.ipc.transport.IpcWriteScheduler;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -40,22 +35,14 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.NORMAL;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.PRIORITY;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SEGMENT;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SETTINGS;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.writerPipeline;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -64,8 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /** Exercise the public scheduler contract through the real codec, writer and segment boundaries. */
-@Timeout(15)
-class IpcWriteSchedulerTest {
+class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void onlyAnIndependentKeyMayPassTheActiveTransfer(boolean transfer) throws Exception {
@@ -91,15 +77,8 @@ class IpcWriteSchedulerTest {
     private static void assertOrder(List<Long> expected, OutboundFrame<?>... frames)
             throws Exception {
         BlockingQueue<Long> received = new ArrayBlockingQueue<>(frames.length);
-        try (PipedInputStream input = new PipedInputStream();
-                IpcChannel channel =
-                        new IpcChannel(
-                                input,
-                                new PipedOutputStream(input),
-                                SETTINGS,
-                                new KeyScheduler(),
-                                new DefaultIpcBudgetPolicy(SETTINGS),
-                                cause -> {})) {
+        try (IpcChannel channel =
+                loopback(new KeyScheduler(), new DefaultIpcBudgetPolicy(SETTINGS), cause -> {})) {
             channel.start(
                     pipeline ->
                             pipeline.addLast(enqueueOnActivation(frames))
@@ -113,26 +92,17 @@ class IpcWriteSchedulerTest {
     @Test
     void incompatibleKeyFailsBeforeSerializationAndNullIsAllowed() throws Exception {
         CompletableFuture<Long> received = new CompletableFuture<>();
-        try (PipedInputStream input = new PipedInputStream();
-                IpcChannel channel =
-                        new IpcChannel(
-                                input,
-                                new PipedOutputStream(input),
-                                SETTINGS,
-                                new KeyScheduler(),
-                                new DefaultIpcBudgetPolicy(SETTINGS),
-                                received::completeExceptionally)) {
-            channel.start(
-                    pipeline ->
-                            pipeline.addLast((ctx, frame) -> received.complete(frame.header.id)));
-            assertThrows(
-                    ClassCastException.class,
-                    () ->
-                            channel.write(
-                                    new OutboundFrame<>(
-                                            1, NORMAL, 42, out -> fail("serializer invoked"))));
-            channel.write(new OutboundFrame<>(2, NORMAL, out -> {}));
-            assertEquals(2L, received.get(5, TimeUnit.SECONDS));
+        try (IpcChannel channel =
+                loopback(
+                        new KeyScheduler(),
+                        new DefaultIpcBudgetPolicy(SETTINGS),
+                        received::completeExceptionally)) {
+            channel.start(onFrame((ctx, frame) -> received.complete(frame.header.id)));
+            OutboundFrame<Integer> wrongKey =
+                    new OutboundFrame<>(1, NORMAL, 42, out -> fail("serializer invoked"));
+            assertThrows(ClassCastException.class, () -> channel.write(wrongKey));
+            channel.write(emptyFrame(2, NORMAL));
+            assertEquals(2L, await(received));
         }
     }
 
@@ -147,31 +117,23 @@ class IpcWriteSchedulerTest {
                     }
                 };
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        CompletableFuture<Throwable> stopped = new CompletableFuture<>();
-        IpcFramingProfile profile = new IpcFramingProfile(SETTINGS);
-        try (PipedInputStream input = new PipedInputStream();
-                PipedOutputStream peer = new PipedOutputStream(input)) {
-            IpcTransport transport = new IpcTransport(input, bytes, profile, scheduler);
-            IpcChannelPipeline pipeline = writerPipeline(transport, profile, stopped::complete);
-            try {
-                OutboundFrame<?> large =
-                        new OutboundFrame<>(1, NORMAL, "A", out -> out.write(new byte[64]));
-                OutboundFrame<?> empty = new OutboundFrame<>(2, NORMAL, "B", out -> {});
-                pipeline.write(large);
-                pipeline.write(empty);
-                pipeline.fireChannelActive();
-                assertInstanceOf(IOException.class, stopped.get(5, TimeUnit.SECONDS));
-                DataInputStream wire =
-                        new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
-                profile.verify(wire);
-                assertEquals(1, IpcFrameHeader.readFrom(wire, 64).id);
-                assertEquals(SEGMENT, wire.available());
-                // The disconnected manual pipeline is still open for a full-capacity probe.
-                pipeline.write(large);
-                pipeline.write(empty);
-            } finally {
-                transport.close(new IOException("test complete"));
-            }
+        try (WriterFixture writer =
+                new WriterFixture(bytes, new IpcFramingProfile(SETTINGS), scheduler)) {
+            OutboundFrame<?> large =
+                    new OutboundFrame<>(1, NORMAL, "A", out -> out.write(new byte[64]));
+            OutboundFrame<?> empty = new OutboundFrame<>(2, NORMAL, "B", out -> {});
+            writer.pipeline.write(large);
+            writer.pipeline.write(empty);
+            writer.pipeline.fireChannelActive();
+            assertInstanceOf(IOException.class, await(writer.disconnected));
+            DataInputStream wire =
+                    new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
+            writer.profile.verify(wire);
+            assertEquals(1, IpcFrameHeader.readFrom(wire, 64).id);
+            assertEquals(SEGMENT, wire.available());
+            // The disconnected manual pipeline is still open for a full-capacity probe.
+            writer.pipeline.write(large);
+            writer.pipeline.write(empty);
         }
     }
 
@@ -196,45 +158,20 @@ class IpcWriteSchedulerTest {
                         throw failed;
                     }
                 };
-        try (PipedInputStream input = new PipedInputStream();
-                PipedOutputStream peer = new PipedOutputStream(input);
-                IpcChannel channel =
-                        new IpcChannel(
-                                input,
-                                new ByteArrayOutputStream(),
-                                SETTINGS,
-                                scheduler,
-                                type -> pool,
-                                disconnected::complete)) {
+        try (IpcChannel channel = loopback(scheduler, type -> pool, disconnected::complete)) {
             IpcPayload body = IpcPayload.takeOwnership(new byte[32]);
-            channel.start(
-                    pipeline ->
-                            pipeline.addLast(
-                                    new IpcChannelHandler() {
-                                        @Override
-                                        public void channelActive(IpcChannelHandlerContext ctx) {
-                                            assertSame(
-                                                    rejected,
-                                                    assertThrows(
-                                                            IllegalStateException.class,
-                                                            () ->
-                                                                    ctx.write(
-                                                                            new OutboundFrame<>(
-                                                                                    1, NORMAL,
-                                                                                    body))));
-                                            assertDoesNotThrow(
-                                                    () ->
-                                                            ctx.write(
-                                                                    new OutboundFrame<>(
-                                                                            2, NORMAL, body)));
-                                            assertDoesNotThrow(
-                                                    () ->
-                                                            ctx.write(
-                                                                    new OutboundFrame<>(
-                                                                            3, NORMAL, body)));
-                                        }
-                                    }));
-            assertSame(failed, disconnected.get(5, TimeUnit.SECONDS));
+            OnActive submit =
+                    ctx -> {
+                        assertSame(
+                                rejected,
+                                assertThrows(
+                                        IllegalStateException.class,
+                                        () -> ctx.write(normalFrame(1, body))));
+                        assertDoesNotThrow(() -> ctx.write(normalFrame(2, body)));
+                        assertDoesNotThrow(() -> ctx.write(normalFrame(3, body)));
+                    };
+            channel.start(pipeline -> pipeline.addLast(submit));
+            assertSame(failed, await(disconnected));
             // Drain must return both slots and every retained byte before owner notification.
             try (IpcBudget.Reservation first = pool.acquire(64);
                     IpcBudget.Reservation second = pool.acquire()) {
@@ -244,15 +181,12 @@ class IpcWriteSchedulerTest {
     }
 
     /** Preload the entire queue before the transport starts its drain thread. */
-    private static IpcChannelHandler enqueueOnActivation(OutboundFrame<?>... frames) {
-        return new IpcChannelHandler() {
-            @Override
-            public void channelActive(IpcChannelHandlerContext ctx) {
-                for (OutboundFrame<?> frame : frames) {
-                    assertDoesNotThrow(() -> ctx.write(frame));
-                }
-                ctx.fireChannelActive();
+    private static OnActive enqueueOnActivation(OutboundFrame<?>... frames) {
+        return ctx -> {
+            for (OutboundFrame<?> frame : frames) {
+                assertDoesNotThrow(() -> ctx.write(frame));
             }
+            ctx.fireChannelActive();
         };
     }
 

@@ -31,7 +31,6 @@ import org.apache.seatunnel.engine.ipc.transport.DefaultIpcWriteScheduler;
 import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -43,23 +42,14 @@ import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.util.Arrays;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.util.List;
 
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.NORMAL;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.PRIORITY;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SEGMENT;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SETTINGS;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.assertBudgetRejected;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.writerPipeline;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@Timeout(15)
-class IpcBudgetTest {
+class IpcBudgetTest extends AbstractIpcChannelTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void separatePoolsCanServeTwoNormalTypesWithoutChangingFraming(boolean transfer)
@@ -72,30 +62,18 @@ class IpcBudgetTest {
         Arrays.fill(body, (byte) 7);
         OutboundFrame.PayloadWriter payload =
                 transfer ? IpcPayload.takeOwnership(body) : out -> out.write(body);
-        try (PipedInputStream input = new PipedInputStream();
-                IpcChannel channel =
-                        new IpcChannel(
-                                input,
-                                new PipedOutputStream(input),
-                                SETTINGS,
+        try (IpcChannel channel =
+                        loopback(
                                 new DefaultIpcWriteScheduler(),
                                 policy,
                                 received::completeExceptionally);
                 IpcBudget.Reservation occupied = busy.acquire()) {
-            channel.start(
-                    pipeline ->
-                            pipeline.addLast(
-                                    (ctx, frame) ->
-                                            received.complete(frame.payload.readAllBytes())));
-            assertBudgetRejected(
-                    Reason.SLOTS_EXHAUSTED,
-                    () -> channel.write(new OutboundFrame<>(1, NORMAL, out -> {})));
+            channel.start(onFrame((ctx, frame) -> received.complete(frame.payload.readAllBytes())));
+            assertWriteRejected(channel, Reason.SLOTS_EXHAUSTED, emptyFrame(1, NORMAL));
             // A bigger pool cannot make a priority frame span two segments.
-            assertThrows(
-                    IOException.class,
-                    () -> channel.write(new OutboundFrame<>(2, PRIORITY, payload)));
+            assertThrows(IOException.class, () -> channel.write(priorityFrame(2, payload)));
             channel.write(new OutboundFrame<>(3, 255, payload));
-            assertArrayEquals(body, received.get(5, TimeUnit.SECONDS));
+            assertArrayEquals(body, await(received));
         }
     }
 
@@ -103,30 +81,16 @@ class IpcBudgetTest {
     void customPolicyChargesBackingArraysAndRollsBackPartialEncoding() throws Exception {
         IpcBudget pool = new IpcBudget(1, SEGMENT);
         IpcPayload slice = IpcPayload.takeOwnership(new byte[2 * SEGMENT]).slice(0, SEGMENT);
-        try (PipedInputStream input = new PipedInputStream();
-                PipedOutputStream peer = new PipedOutputStream(input);
-                IpcChannel channel =
-                        new IpcChannel(
-                                input,
-                                OutputStream.nullOutputStream(),
-                                SETTINGS,
-                                new DefaultIpcWriteScheduler(),
-                                type -> pool,
-                                cause -> {})) {
+        try (IpcChannel channel =
+                loopback(new DefaultIpcWriteScheduler(), type -> pool, cause -> {})) {
             channel.start(pipeline -> {});
-            assertBudgetRejected(
+            assertWriteRejected(channel, Reason.RESERVATION_TOO_LARGE, normalFrame(1, slice));
+            assertWriteRejected(
+                    channel,
                     Reason.RESERVATION_TOO_LARGE,
-                    () -> channel.write(new OutboundFrame<>(1, NORMAL, slice)));
-            assertBudgetRejected(
-                    Reason.RESERVATION_TOO_LARGE,
-                    () ->
-                            channel.write(
-                                    new OutboundFrame<>(
-                                            2, NORMAL, out -> out.write(new byte[SEGMENT + 1]))));
+                    normalFrame(2, out -> out.write(new byte[SEGMENT + 1])));
             try (IpcBudget.Reservation restored = pool.acquire(SEGMENT)) {
-                assertBudgetRejected(
-                        Reason.SLOTS_EXHAUSTED,
-                        () -> channel.write(new OutboundFrame<>(3, PRIORITY, out -> {})));
+                assertWriteRejected(channel, Reason.SLOTS_EXHAUSTED, emptyFrame(3, PRIORITY));
             }
         }
     }
@@ -144,35 +108,30 @@ class IpcBudgetTest {
         IpcPayload first = IpcPayload.takeOwnership(bytes).slice(512, 512);
         IpcPayload second = IpcPayload.takeOwnership(new byte[1024]).slice(0, 512);
         IpcPayload oversized = IpcPayload.takeOwnership(new byte[2048]).slice(0, 1024);
-        OutboundFrame<?> pinned = new OutboundFrame<>(5, NORMAL, oversized);
+        OutboundFrame<?> pinned = normalFrame(5, oversized);
         // Even after reading the header, the pipe cannot hold the first payload.
-        try (PipedInputStream input = new PipedInputStream();
-                PipedOutputStream peer = new PipedOutputStream(input);
-                PipedInputStream pipe = new PipedInputStream(256);
+        try (PipedInputStream pipe = new PipedInputStream(256);
                 DataInputStream wire = new DataInputStream(pipe);
                 IpcChannel channel =
-                        new IpcChannel(input, new PipedOutputStream(pipe), settings, cause -> {})) {
+                        new IpcChannel(
+                                idleInput(), new PipedOutputStream(pipe), settings, cause -> {})) {
             channel.start(pipeline -> {});
-            assertBudgetRejected(Reason.RESERVATION_TOO_LARGE, () -> channel.write(pinned));
-            channel.write(new OutboundFrame<>(1, NORMAL, first));
+            assertWriteRejected(channel, Reason.RESERVATION_TOO_LARGE, pinned);
+            channel.write(normalFrame(1, first));
             new IpcFramingProfile(settings).verify(wire);
             assertEquals(512, IpcFrameHeader.readFrom(wire, 1024).length);
-            assertBudgetRejected(
-                    Reason.BYTES_EXHAUSTED,
-                    () -> channel.write(new OutboundFrame<>(2, NORMAL, second)));
+            assertWriteRejected(channel, Reason.BYTES_EXHAUSTED, normalFrame(2, second));
 
             // The rejection returned its slot. Seeing the next header proves the first write
             // flushed and released its entire reservation before the retry.
-            channel.write(new OutboundFrame<>(3, NORMAL, out -> {}));
+            channel.write(emptyFrame(3, NORMAL));
             // A full slot pool must not mask the permanent rejection of a known-size payload.
-            assertBudgetRejected(Reason.RESERVATION_TOO_LARGE, () -> channel.write(pinned));
-            assertBudgetRejected(
-                    Reason.SLOTS_EXHAUSTED,
-                    () -> channel.write(new OutboundFrame<>(4, NORMAL, second)));
+            assertWriteRejected(channel, Reason.RESERVATION_TOO_LARGE, pinned);
+            assertWriteRejected(channel, Reason.SLOTS_EXHAUSTED, normalFrame(4, second));
             assertArrayEquals(Arrays.copyOfRange(bytes, 512, 1024), wire.readNBytes(512));
             assertEquals(3, IpcFrameHeader.readFrom(wire, 1024).id);
-            assertBudgetRejected(Reason.RESERVATION_TOO_LARGE, () -> channel.write(pinned));
-            channel.write(new OutboundFrame<>(4, NORMAL, second));
+            assertWriteRejected(channel, Reason.RESERVATION_TOO_LARGE, pinned);
+            channel.write(normalFrame(4, second));
             assertEquals(512, IpcFrameHeader.readFrom(wire, 1024).length);
             assertArrayEquals(new byte[512], wire.readNBytes(512));
         }
@@ -181,34 +140,18 @@ class IpcBudgetTest {
     @ParameterizedTest
     @ValueSource(ints = {NORMAL, PRIORITY})
     void failedProfileWriteReleasesTheFirstFrame(int type) throws Exception {
-        IpcFramingProfile profile = new IpcFramingProfile(SETTINGS);
         int capacity = type == PRIORITY ? SEGMENT : SETTINGS.maxQueuedBytes;
         OutboundFrame<?> full =
                 new OutboundFrame<>(1, type, IpcPayload.takeOwnership(new byte[capacity]));
         IOException failure = new IOException("profile write failed");
-        CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
-        OutputStream failing =
-                new OutputStream() {
-                    @Override
-                    public void write(int value) throws IOException {
-                        throw failure;
-                    }
-                };
-        try (PipedInputStream input = new PipedInputStream();
-                PipedOutputStream peer = new PipedOutputStream(input)) {
-            IpcTransport transport = new IpcTransport(input, failing, profile);
-            IpcChannelPipeline pipeline =
-                    writerPipeline(transport, profile, disconnected::complete);
-            try {
-                pipeline.write(full);
-                pipeline.fireChannelActive();
-                assertSame(failure, disconnected.get(5, TimeUnit.SECONDS));
-                // The drain loop owns the reservation even if it fails before the first header.
-                pipeline.write(full);
-                pipeline.write(new OutboundFrame<>(2, type, out -> {}));
-            } finally {
-                transport.close(failure);
-            }
+        OutputStream failing = failingOutput(failure);
+        try (WriterFixture writer = new WriterFixture(failing)) {
+            writer.pipeline.write(full);
+            writer.pipeline.fireChannelActive();
+            assertSame(failure, await(writer.disconnected));
+            // The drain loop owns the reservation even if it fails before the first header.
+            writer.pipeline.write(full);
+            writer.pipeline.write(emptyFrame(2, type));
         }
     }
 
@@ -216,18 +159,15 @@ class IpcBudgetTest {
     @ValueSource(booleans = {true, false})
     void failedInterleavedWriteReturnsBothReservations(boolean failMarker) throws Exception {
         IOException failure = new IOException("interleaved write failed");
-        CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        CountDownLatch firstSegment = new CountDownLatch(1);
-        CompletableFuture<Void> resume = new CompletableFuture<>();
+        Pause firstSegment = new Pause();
         OutputStream failing =
                 new OutputStream() {
                     @Override
                     public void write(byte[] data, int offset, int length) {
                         bytes.write(data, offset, length);
                         if (length == SEGMENT) {
-                            firstSegment.countDown();
-                            resume.join();
+                            firstSegment.block();
                         }
                     }
 
@@ -246,43 +186,32 @@ class IpcBudgetTest {
                         throw failure;
                     }
                 };
-        OutboundFrame<?> normal =
-                new OutboundFrame<>(1, NORMAL, IpcPayload.takeOwnership(new byte[64]));
-        OutboundFrame<?> priority =
-                new OutboundFrame<>(2, PRIORITY, out -> out.write(new byte[SEGMENT]));
-        try (PipedInputStream input = new PipedInputStream();
-                PipedOutputStream peer = new PipedOutputStream(input)) {
-            IpcFramingProfile profile = new IpcFramingProfile(SETTINGS);
-            IpcTransport transport = new IpcTransport(input, failing, profile);
-            IpcChannelPipeline pipeline =
-                    writerPipeline(transport, profile, disconnected::complete);
-            try {
-                // Hold the writer at the first payload segment. A priority
-                // frame queued before activation would win the very first dequeue instead.
-                pipeline.write(normal);
-                pipeline.fireChannelActive();
-                assertTrue(firstSegment.await(5, TimeUnit.SECONDS));
-                pipeline.write(priority);
-                resume.complete(null);
-                assertSame(failure, disconnected.get(5, TimeUnit.SECONDS));
-                DataInputStream wire =
-                        new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
-                profile.verify(wire);
-                assertEquals(1, IpcFrameHeader.readFrom(wire, 64).id);
-                wire.skipBytes(SEGMENT);
-                if (!failMarker) {
-                    assertEquals(IpcFrameHeader.INTERLEAVED_FRAME, wire.readUnsignedByte());
-                    assertEquals(2, IpcFrameHeader.readFrom(wire, SEGMENT).id);
-                    assertEquals(SEGMENT, wire.readNBytes(SEGMENT).length);
-                }
-                assertEquals(-1, wire.read());
-                // Neither class has spare bytes. Both submissions need the failed writes' permits.
-                pipeline.write(normal);
-                pipeline.write(priority);
-            } finally {
-                resume.complete(null);
-                transport.close(failure);
+        OutboundFrame<?> normal = normalFrame(1, IpcPayload.takeOwnership(new byte[64]));
+        OutboundFrame<?> priority = priorityFrame(2, out -> out.write(new byte[SEGMENT]));
+        try (WriterFixture writer = new WriterFixture(failing);
+                firstSegment) {
+            // Hold the writer at the first payload segment. A priority
+            // frame queued before activation would win the very first dequeue instead.
+            writer.pipeline.write(normal);
+            writer.pipeline.fireChannelActive();
+            firstSegment.awaitBlocked();
+            writer.pipeline.write(priority);
+            firstSegment.resume();
+            assertSame(failure, await(writer.disconnected));
+            DataInputStream wire =
+                    new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
+            writer.profile.verify(wire);
+            assertEquals(1, IpcFrameHeader.readFrom(wire, 64).id);
+            wire.skipBytes(SEGMENT);
+            if (!failMarker) {
+                assertEquals(IpcFrameHeader.INTERLEAVED_FRAME, wire.readUnsignedByte());
+                assertEquals(2, IpcFrameHeader.readFrom(wire, SEGMENT).id);
+                assertEquals(SEGMENT, wire.readNBytes(SEGMENT).length);
             }
+            assertEquals(-1, wire.read());
+            // Neither class has spare bytes. Both submissions need the failed writes' permits.
+            writer.pipeline.write(normal);
+            writer.pipeline.write(priority);
         }
     }
 
@@ -302,8 +231,8 @@ class IpcBudgetTest {
                             cause -> {}, handlers -> handlers.addLast(transport).addLast(encoder));
             try {
                 IpcPayload slice = IpcPayload.takeOwnership(new byte[32]).slice(0, 16);
-                pipeline.write(new OutboundFrame<>(1, NORMAL, slice));
-                pipeline.write(new OutboundFrame<>(2, NORMAL, slice));
+                pipeline.write(normalFrame(1, slice));
+                pipeline.write(normalFrame(2, slice));
             } finally {
                 transport.stop();
             }
@@ -313,71 +242,38 @@ class IpcBudgetTest {
     @Test
     void failedEncodingReturnsBytesAndSlotsWithoutWritingPartialFrames() throws Exception {
         CompletableFuture<Long> received = new CompletableFuture<>();
-        try (PipedInputStream input = new PipedInputStream();
-                IpcChannel channel =
-                        new IpcChannel(
-                                input,
-                                new PipedOutputStream(input),
-                                SETTINGS,
-                                received::completeExceptionally)) {
-            channel.start(
-                    pipeline ->
-                            pipeline.addLast((ctx, frame) -> received.complete(frame.header.id)));
+        try (IpcChannel channel = loopback(received::completeExceptionally)) {
+            channel.start(onFrame((ctx, frame) -> received.complete(frame.header.id)));
             IOException failure = new IOException("codec failed");
+            OutboundFrame<?> broken =
+                    normalFrame(
+                            1,
+                            out -> {
+                                out.write(new byte[64]);
+                                throw failure;
+                            });
             for (int i = 0; i < 3; i++) {
-                assertSame(
-                        failure,
-                        assertThrows(
-                                IOException.class,
-                                () ->
-                                        channel.write(
-                                                new OutboundFrame<>(
-                                                        1,
-                                                        NORMAL,
-                                                        out -> {
-                                                            out.write(new byte[64]);
-                                                            throw failure;
-                                                        }))));
+                assertSame(failure, assertThrows(IOException.class, () -> channel.write(broken)));
             }
-            assertThrows(
-                    IOException.class,
-                    () ->
-                            channel.write(
-                                    new OutboundFrame<>(
-                                            2, PRIORITY, out -> out.write(new byte[17]))));
-            assertThrows(
-                    IOException.class,
-                    () ->
-                            channel.write(
-                                    new OutboundFrame<>(
-                                            3, NORMAL, out -> out.write(new byte[65]))));
-            assertThrows(
-                    IOException.class,
-                    () ->
-                            channel.write(
-                                    new OutboundFrame<>(
-                                            3, PRIORITY, IpcPayload.takeOwnership(new byte[17]))));
+            // Check both the serialization and ownership-transfer paths at each wire limit.
+            for (OutboundFrame<?> invalid :
+                    List.of(
+                            priorityFrame(2, out -> out.write(new byte[17])),
+                            normalFrame(3, out -> out.write(new byte[65])),
+                            priorityFrame(3, IpcPayload.takeOwnership(new byte[17])),
+                            normalFrame(3, IpcPayload.takeOwnership(new byte[65])))) {
+                assertThrows(IOException.class, () -> channel.write(invalid));
+            }
             IpcPayload priority = IpcPayload.takeOwnership(new byte[2 * SEGMENT]).slice(0, SEGMENT);
-            assertBudgetRejected(
-                    Reason.RESERVATION_TOO_LARGE,
-                    () -> channel.write(new OutboundFrame<>(3, PRIORITY, priority)));
-            assertThrows(
-                    IOException.class,
-                    () ->
-                            channel.write(
-                                    new OutboundFrame<>(
-                                            3, NORMAL, IpcPayload.takeOwnership(new byte[65]))));
+            assertWriteRejected(channel, Reason.RESERVATION_TOO_LARGE, priorityFrame(3, priority));
             IpcPayload body = IpcPayload.takeOwnership(new byte[64]);
             IpcPayload oversized = IpcPayload.compose(IpcPayload.takeOwnership(new byte[1]), body);
-            assertThrows(
-                    IOException.class,
-                    () -> channel.write(new OutboundFrame<>(3, NORMAL, oversized)));
+            assertThrows(IOException.class, () -> channel.write(normalFrame(3, oversized)));
             // Both ranges send 64 bytes. Only the second drops the extra one-byte array.
-            assertBudgetRejected(
-                    Reason.RESERVATION_TOO_LARGE,
-                    () -> channel.write(new OutboundFrame<>(3, NORMAL, oversized.slice(0, 64))));
-            channel.write(new OutboundFrame<>(4, NORMAL, oversized.slice(1, 64)));
-            assertEquals(4L, received.get(5, TimeUnit.SECONDS));
+            assertWriteRejected(
+                    channel, Reason.RESERVATION_TOO_LARGE, normalFrame(3, oversized.slice(0, 64)));
+            channel.write(normalFrame(4, oversized.slice(1, 64)));
+            assertEquals(4L, await(received));
         }
     }
 

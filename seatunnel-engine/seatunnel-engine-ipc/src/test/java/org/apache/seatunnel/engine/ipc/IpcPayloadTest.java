@@ -20,10 +20,8 @@ package org.apache.seatunnel.engine.ipc;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
-import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -44,24 +42,17 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.NORMAL;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SEGMENT;
-import static org.apache.seatunnel.engine.ipc.IpcTestSupport.SETTINGS;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-@Timeout(15)
-class IpcPayloadTest {
+class IpcPayloadTest extends AbstractIpcChannelTest {
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 15, 16, 17, 32, 63, 64})
     void transferredBytesReachThePipeWithoutAStagingCopy(int size) throws Exception {
-        byte[] bytes = new byte[size];
-        for (int i = 0; i < size; i++) {
-            bytes[i] = (byte) i;
-        }
+        byte[] bytes = sequence(size);
         IpcPayload payload = IpcPayload.takeOwnership(bytes);
         AtomicInteger directBytes = new AtomicInteger();
         BlockingQueue<InboundFrame> received = new ArrayBlockingQueue<>(2);
@@ -77,9 +68,9 @@ class IpcPayloadTest {
                         }
                     };
             try (IpcChannel channel = new IpcChannel(input, output, SETTINGS, cause -> {})) {
-                channel.start(pipeline -> pipeline.addLast((ctx, frame) -> received.add(frame)));
-                channel.write(new OutboundFrame<>(1, NORMAL, payload));
-                channel.write(new OutboundFrame<>(2, NORMAL, out -> {}));
+                channel.start(onFrame((ctx, frame) -> received.add(frame)));
+                channel.write(normalFrame(1, payload));
+                channel.write(emptyFrame(2, NORMAL));
                 InboundFrame first = received.poll(5, TimeUnit.SECONDS);
                 assertEquals(size, directBytes.get());
                 assertArrayEquals(bytes, first.payload.readAllBytes());
@@ -102,18 +93,15 @@ class IpcPayloadTest {
     @ValueSource(booleans = {false, true})
     void forwardsRetainedSegmentsAcrossDifferentWireBoundaries(boolean replacePrefix)
             throws Exception {
-        byte[] expected = new byte[61];
-        for (int i = 0; i < expected.length; i++) {
-            expected[i] = (byte) i;
-        }
+        byte[] expected = sequence(61);
         BlockingQueue<InboundFrame> received = new ArrayBlockingQueue<>(1);
         IpcSettings source = IpcSettings.builder().segmentBytes(11).build();
         IpcPayload retained;
         try (PipedInputStream input = new PipedInputStream();
                 IpcChannel channel =
                         new IpcChannel(input, new PipedOutputStream(input), source, cause -> {})) {
-            channel.start(pipeline -> pipeline.addLast((ctx, frame) -> received.add(frame)));
-            channel.write(new OutboundFrame<>(1, NORMAL, out -> out.write(expected)));
+            channel.start(onFrame((ctx, frame) -> received.add(frame)));
+            channel.write(normalFrame(1, out -> out.write(expected)));
             InboundFrame frame = received.poll(5, TimeUnit.SECONDS);
             assertEquals(0, frame.payload.read());
             frame.payload.close();
@@ -131,26 +119,20 @@ class IpcPayloadTest {
                             retained.slice(prefix.length, retained.length() - prefix.length));
             assertEquals(0, retained.segment(0).get());
         }
-        try (PipedInputStream input = new PipedInputStream();
-                IpcChannel channel =
-                        new IpcChannel(
-                                input, new PipedOutputStream(input), SETTINGS, cause -> {})) {
-            channel.start(pipeline -> pipeline.addLast((ctx, frame) -> received.add(frame)));
-            channel.write(new OutboundFrame<>(2, NORMAL, forwarded));
+        try (IpcChannel channel = loopback(cause -> {})) {
+            channel.start(onFrame((ctx, frame) -> received.add(frame)));
+            channel.write(normalFrame(2, forwarded));
             assertArrayEquals(expected, received.poll(5, TimeUnit.SECONDS).payload.readAllBytes());
         }
     }
 
     @Test
     void segmentOwnershipSnapshotsReferencesAndChecksTheLogicalLength() throws IOException {
-        List<byte[]> segments =
-                new ArrayList<>(
-                        List.of(
-                                new byte[0],
-                                new byte[] {1, 2},
-                                new byte[] {3},
-                                new byte[0],
-                                new byte[] {4, 5, 6}));
+        byte[] empty = new byte[0];
+        byte[] first = {1, 2};
+        byte[] second = {3};
+        byte[] last = {4, 5, 6};
+        List<byte[]> segments = new ArrayList<>(List.of(empty, first, second, empty, last));
         IpcPayload payload = IpcPayload.takeOwnership(segments);
         segments.clear();
         ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -173,10 +155,7 @@ class IpcPayloadTest {
 
     @Test
     void everyRangeOfACompositeHasTheSameStreamSegmentsAndWireBytes() throws IOException {
-        byte[] expected = new byte[43];
-        for (int i = 0; i < expected.length; i++) {
-            expected[i] = (byte) i;
-        }
+        byte[] expected = sequence(43);
         IpcPayload pages =
                 IpcPayload.takeOwnership(
                         List.of(
@@ -267,6 +246,14 @@ class IpcPayloadTest {
         assertSame(writes.get(3), writes.get(6));
     }
 
+    private static byte[] sequence(int size) {
+        byte[] bytes = new byte[size];
+        for (int i = 0; i < size; i++) {
+            bytes[i] = (byte) i;
+        }
+        return bytes;
+    }
+
     /** Observe backing array identity and size without waiting for garbage collection. */
     private static OutputStream captureArrays(List<byte[]> writes) {
         return new ByteArrayOutputStream() {
@@ -298,10 +285,7 @@ class IpcPayloadTest {
     @CsvSource({"5,2,2", "5,3,5", "6,3,6", "7,3,3", "7,4,7"})
     void sliceCopiesOnlyWhenLessThanHalfTheArrayIsUsed(int capacity, int size, int retained)
             throws IOException {
-        byte[] source = new byte[capacity];
-        for (int i = 0; i < capacity; i++) {
-            source[i] = (byte) i;
-        }
+        byte[] source = sequence(capacity);
         IpcPayload payload = IpcPayload.takeOwnership(source);
         IpcPayload composite = IpcPayload.compose(IpcPayload.takeOwnership(new byte[2]), payload);
         for (IpcPayload slice : List.of(payload.slice(1, size), composite.slice(3, size))) {
