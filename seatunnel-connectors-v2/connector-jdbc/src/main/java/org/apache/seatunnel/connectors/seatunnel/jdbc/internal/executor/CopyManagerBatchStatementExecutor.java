@@ -25,6 +25,7 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorErr
 import org.apache.seatunnel.connectors.seatunnel.jdbc.exception.JdbcConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.connection.JdbcConnectionProvider;
 
+import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVPrinter;
 
@@ -157,9 +158,8 @@ public class CopyManagerBatchStatementExecutor implements JdbcBatchStatementExec
                     }
                     break;
                 case BYTES:
-                    csvRecord.add(
-                            org.apache.commons.codec.binary.Base64.encodeBase64String(
-                                    (byte[]) record.getField(fieldIndex)));
+                    // COPY CSV passes the bytea hex prefix through to PostgreSQL verbatim.
+                    csvRecord.add("\\x" + Hex.encodeHexString((byte[]) fieldValue));
                     break;
                 case NULL:
                     csvRecord.add(null);

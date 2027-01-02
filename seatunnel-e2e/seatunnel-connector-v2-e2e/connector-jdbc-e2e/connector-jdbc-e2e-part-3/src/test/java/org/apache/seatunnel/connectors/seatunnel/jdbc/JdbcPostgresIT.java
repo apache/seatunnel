@@ -31,6 +31,7 @@ import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
@@ -59,6 +60,8 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.Container;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
@@ -386,6 +389,73 @@ public class JdbcPostgresIT extends TestSuiteBase implements TestResource {
         dropTableWithAssert(postgresCatalog, targetTablePath, true);
 
         postgresCatalog.close();
+    }
+
+    @ParameterizedTest(name = "BYTEA round trip with use_copy_statement={0}")
+    @ValueSource(booleans = {false, true})
+    public void testByteaRoundTrip(boolean useCopyStatement) throws Exception {
+        String table = useCopyStatement ? "jdbc_bytea_copy" : "jdbc_bytea_insert";
+        byte[][] payloads = {{0, 1, (byte) 0xff}, {1, 0, 2}, {}, null};
+        JdbcConnectionConfig connectionConfig =
+                JdbcConnectionConfig.builder()
+                        .url(POSTGRESQL_CONTAINER.getJdbcUrl())
+                        .driverName(POSTGRESQL_CONTAINER.getDriverClassName())
+                        .username(POSTGRESQL_CONTAINER.getUsername())
+                        .password(POSTGRESQL_CONTAINER.getPassword())
+                        .build();
+        JdbcSinkConfig sinkConfig =
+                JdbcSinkConfig.builder()
+                        .jdbcConnectionConfig(connectionConfig)
+                        .database("public")
+                        .table(table)
+                        .useCopyStatement(useCopyStatement)
+                        .build();
+        TableSchema schema =
+                TableSchema.builder()
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("id")
+                                        .dataType(BasicType.INT_TYPE)
+                                        .build())
+                        .column(
+                                PhysicalColumn.builder()
+                                        .name("payload")
+                                        .dataType(PrimitiveByteArrayType.INSTANCE)
+                                        .nullable(true)
+                                        .build())
+                        .build();
+        JdbcOutputFormat<SeaTunnelRow, JdbcBatchStatementExecutor<SeaTunnelRow>> output =
+                new JdbcOutputFormatBuilder(
+                                new PostgresDialect(),
+                                new SimpleJdbcConnectionProvider(connectionConfig),
+                                sinkConfig,
+                                schema,
+                                null)
+                        .commitOnFlush(true)
+                        .build();
+        executeSQL("CREATE TABLE " + table + " (id INT PRIMARY KEY, payload BYTEA)");
+        try {
+            output.open();
+            for (int id = 0; id < payloads.length; id++) {
+                output.writeRecord(new SeaTunnelRow(new Object[] {id, payloads[id]}));
+            }
+            output.flush();
+
+            try (Connection connection = getJdbcConnection();
+                    Statement statement = connection.createStatement();
+                    ResultSet rows =
+                            statement.executeQuery(
+                                    "SELECT payload FROM " + table + " ORDER BY id")) {
+                for (byte[] expected : payloads) {
+                    Assertions.assertTrue(rows.next());
+                    Assertions.assertArrayEquals(expected, rows.getBytes(1));
+                }
+                Assertions.assertFalse(rows.next());
+            }
+        } finally {
+            output.close();
+            executeSQL("DROP TABLE " + table);
+        }
     }
 
     @Test
