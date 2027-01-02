@@ -4,6 +4,10 @@ Protobuf (Protocol Buffers) is a language-neutral, platform-independent data ser
 
 Currently, Protobuf format can be used with Kafka.
 
+## Signed integers
+
+When writing a `TINYINT` or `SMALLINT` column to an `int32`, `sint32`, or `sfixed32` field, SeaTunnel preserves the sign. For example, a Protobuf reader sees `-1` for a `TINYINT` value of `-1` and `-32768` for a `SMALLINT` value of `-32768`.
+
 ## Compiler availability
 
 SeaTunnel compiles `protobuf_schema` at runtime. On macOS ARM64 (Apple Silicon) with a JVM reporting `os.arch=aarch64`, it uses protoc `3.25.3` because the compiler bundled by protoc-jar has no native binary for that platform. Other platforms keep their existing compiler and arguments.

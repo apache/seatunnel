@@ -4,6 +4,10 @@ Protobuf（Protocol Buffers）是一种由Google开发的语言中立、平台�
 
 目前支持在 Kafka 中使用 protobuf 格式。
 
+## 有符号整数
+
+将 `TINYINT` 或 `SMALLINT` 列写入 `int32`、`sint32` 或 `sfixed32` 字段时，SeaTunnel 会保留符号。例如，写入 `TINYINT` 值 `-1` 和 `SMALLINT` 值 `-32768` 后，Protobuf 读取端得到的值分别为 `-1` 和 `-32768`。
+
 ## 编译器可用性
 
 SeaTunnel 在运行时编译 `protobuf_schema`。在 JVM 报告 `os.arch=aarch64` 的 macOS ARM64（Apple Silicon）上，使用 protoc `3.25.3`，因为 protoc-jar 自带的编译器没有该平台的原生二进制文件。其他平台保持原有编译器和参数。

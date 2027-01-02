@@ -34,6 +34,8 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import com.google.protobuf.Descriptors;
 import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.Int32Value;
+import com.google.protobuf.UInt32Value;
 
 import java.io.File;
 import java.io.IOException;
@@ -228,6 +230,45 @@ class ProtobufConverterTest {
                 protobufToRowConverter.converter(descriptor, dynamicMessage, rowType);
 
         Assertions.assertEquals(originalRow, convertedRow);
+    }
+
+    @Test
+    void testTinyIntToInt32() throws IOException {
+        assertInt32RoundTrip(BasicType.BYTE_TYPE, Byte.MIN_VALUE, -1, 0, 1, Byte.MAX_VALUE);
+    }
+
+    @Test
+    void testSmallIntToInt32() throws IOException {
+        assertInt32RoundTrip(BasicType.SHORT_TYPE, Short.MIN_VALUE, -1, 0, 1, Short.MAX_VALUE);
+    }
+
+    private void assertInt32RoundTrip(BasicType<?> type, int... values) throws IOException {
+        Descriptors.Descriptor descriptor = Int32Value.getDescriptor();
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(new String[] {"value"}, new SeaTunnelDataType<?>[] {type});
+        ProtobufToRowConverter reader = new ProtobufToRowConverter("", "Int32Value");
+        RowToProtobufConverter writer = new RowToProtobufConverter(rowType, descriptor);
+        for (int value : values) {
+            DynamicMessage input =
+                    DynamicMessage.parseFrom(descriptor, Int32Value.of(value).toByteArray());
+            SeaTunnelRow row = reader.converter(descriptor, input, rowType);
+            Assertions.assertInstanceOf(type.getTypeClass(), row.getField(0));
+            // Reading through the narrow SeaTunnel type again would hide an unsigned byte write.
+            byte[] encoded = writer.convertRowToGenericRecord(row);
+            Assertions.assertEquals(value, Int32Value.parseFrom(encoded).getValue());
+        }
+    }
+
+    @Test
+    void testTinyIntToUInt32KeepsUnsignedByteValue() throws IOException {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"value"}, new SeaTunnelDataType<?>[] {BasicType.BYTE_TYPE});
+        RowToProtobufConverter writer =
+                new RowToProtobufConverter(rowType, UInt32Value.getDescriptor());
+        byte[] encoded =
+                writer.convertRowToGenericRecord(new SeaTunnelRow(new Object[] {(byte) -1}));
+        Assertions.assertEquals(255, UInt32Value.parseFrom(encoded).getValue());
     }
 
     /** Guards that a malformed schema keeps the existing DESCRIPTOR_CONVERT_FAILED contract. */
