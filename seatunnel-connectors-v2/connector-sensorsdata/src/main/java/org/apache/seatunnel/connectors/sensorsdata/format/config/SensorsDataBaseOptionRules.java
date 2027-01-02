@@ -47,6 +47,9 @@ public class SensorsDataBaseOptionRules {
                         "items",
                         SensorsDataOptions.ITEM_ID_COLUMN,
                         SensorsDataOptions.ITEM_TYPE_COLUMN)
-                .optional(SensorsDataOptions.TIME_FREE);
+                .optional(
+                        SensorsDataOptions.TIME_FREE,
+                        SensorsDataOptions.DISTINCT_ID_BY_IDENTITIES,
+                        SensorsDataOptions.NULL_AS_PROFILE_UNSET);
     }
 }
