@@ -265,10 +265,16 @@ public class RestHttpGetCommandProcessor extends HttpCommandProcessor<HttpGetCom
     }
 
     private void handleJobInfoById(HttpGetCommand command, String uri) {
-        uri = StringUtil.stripTrailingSlash(uri);
+        boolean statusOnly = Boolean.parseBoolean(getUriParam(uri).get("statusOnly"));
+        int query = uri.indexOf('?');
+        uri = StringUtil.stripTrailingSlash(query < 0 ? uri : uri.substring(0, query));
         int indexEnd = uri.indexOf('/', URI_MAPS.length());
-        String jobId = uri.substring(indexEnd + 1);
-        this.prepareResponse(command, jobInfoService.getJobInfoJson(Long.valueOf(jobId)));
+        long jobId = Long.parseLong(uri.substring(indexEnd + 1));
+        this.prepareResponse(
+                command,
+                statusOnly
+                        ? jobInfoService.getJobStatusJson(jobId)
+                        : jobInfoService.getJobInfoJson(jobId));
     }
 
     private void getRunningThread(HttpGetCommand command) {

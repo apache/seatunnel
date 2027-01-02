@@ -49,6 +49,10 @@ public class JobInfoServlet extends BaseServlet {
         }
         Long jobId = Long.valueOf(jobIdStr);
 
-        writeJson(resp, jobInfoService.getJobInfoJson(jobId));
+        writeJson(
+                resp,
+                Boolean.parseBoolean(req.getParameter("statusOnly"))
+                        ? jobInfoService.getJobStatusJson(jobId)
+                        : jobInfoService.getJobInfoJson(jobId));
     }
 }
