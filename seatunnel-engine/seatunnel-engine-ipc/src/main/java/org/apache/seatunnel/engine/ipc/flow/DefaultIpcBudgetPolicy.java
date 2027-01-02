@@ -23,10 +23,11 @@ import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import java.util.Objects;
 
 /**
- * Two independent outbound pools per connection. Each class has its own pending slots. Normal
- * frames share the configured queue capacity. Priority traffic can fill one segment per allowed
- * insertion, bounded by the available slots and the byte semaphore's integer capacity. There is no
- * additional inbound pool. Endpoints retaining payloads must bound their own queues.
+ * Normal frames share the configured outbound queue capacity, including when a scheduler inserts
+ * them between segments. Only profiles with priority types need a separate pool. Its default
+ * capacity covers one segment per allowed insertion, bounded by the available slots and the byte
+ * semaphore's integer capacity. There is no additional inbound pool. Endpoints retaining payloads
+ * must bound their own queues.
  */
 public final class DefaultIpcBudgetPolicy implements IpcBudgetPolicy {
     private final IpcSettings settings;
@@ -38,7 +39,9 @@ public final class DefaultIpcBudgetPolicy implements IpcBudgetPolicy {
      * @throws IllegalArgumentException if the priority budget exceeds the byte semaphore's range
      */
     public DefaultIpcBudgetPolicy(IpcSettings settings) {
-        this(settings, defaultPriorityBudget(settings));
+        this.settings = Objects.requireNonNull(settings, "settings");
+        normal = new IpcBudget(settings.maxPending, settings.maxQueuedBytes);
+        priority = defaultPriorityBudget();
     }
 
     /**
@@ -54,9 +57,12 @@ public final class DefaultIpcBudgetPolicy implements IpcBudgetPolicy {
         normal = new IpcBudget(settings.maxPending, settings.maxQueuedBytes);
     }
 
-    private static IpcBudget defaultPriorityBudget(IpcSettings settings) {
-        Objects.requireNonNull(settings, "settings");
+    private IpcBudget defaultPriorityBudget() {
         IpcFramingProfile profile = settings.framingProfile();
+        if (!profile.hasPriorityTypes()) {
+            // The insertion limit still applies to normal frames, all charged to the normal pool.
+            return normal;
+        }
         int frames = Math.min(settings.maxPending, profile.maxInterleavedFrames);
         try {
             int capacity = Math.multiplyExact(profile.segmentBytes, frames);

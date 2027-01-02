@@ -82,6 +82,16 @@ public final class IpcFramingProfile {
         }
     }
 
+    /** @return whether the profile designates at least one wire type as priority */
+    public boolean hasPriorityTypes() {
+        for (byte types : priorityBitmap) {
+            if (types != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Test an unsigned frame type against the exact bitmap verified on this connection. */
     public boolean isPriority(int type) {
         Objects.checkIndex(type, TYPE_COUNT);

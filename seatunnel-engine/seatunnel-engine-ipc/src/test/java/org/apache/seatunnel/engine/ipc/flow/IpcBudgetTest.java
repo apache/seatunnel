@@ -52,6 +52,38 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class IpcBudgetTest extends AbstractIpcChannelTest {
     @Test
+    void normalOnlyProfileSkipsUnusedPriorityCapacity() {
+        // Two 1 GiB insertions overflow an int, but normal insertions use the normal pool.
+        IpcFramingProfile profile =
+                IpcFramingProfile.builder().segmentBytes(1 << 30).maxInterleavedFrames(2).build();
+        IpcSettings settings =
+                IpcSettings.builder().framingProfile(profile).maxMessageBytes(1 << 30).build();
+        IpcBudgetPolicy policy = new DefaultIpcBudgetPolicy(settings);
+        IpcBudget normal = policy.outboundBudget(0);
+        for (int type = 1; type < 256; type++) {
+            assertSame(normal, policy.outboundBudget(type));
+        }
+        try (IpcBudget.Reservation full = normal.acquire(settings.maxQueuedBytes)) {
+            assertBudgetRejected(
+                    Reason.BYTES_EXHAUSTED, () -> policy.outboundBudget(255).acquire(1));
+        }
+    }
+
+    @Test
+    void lastUnsignedTypeCanReservePriorityCapacity() {
+        IpcFramingProfile profile =
+                IpcFramingProfile.builder().priorityTypes(type -> type == 255).build();
+        IpcSettings settings = IpcSettings.builder().framingProfile(profile).maxPending(1).build();
+        IpcBudgetPolicy policy = new DefaultIpcBudgetPolicy(settings);
+        try (IpcBudget.Reservation normal = policy.outboundBudget(0).acquire();
+                IpcBudget.Reservation priority =
+                        policy.outboundBudget(255).acquire(profile.segmentBytes)) {
+            assertBudgetRejected(
+                    Reason.SLOTS_EXHAUSTED, () -> policy.outboundBudget(255).acquire());
+        }
+    }
+
+    @Test
     void priorityCapacityCoversOneGapAndIsBoundedByAvailableSlots() {
         IpcFramingProfile profile = priorityProfileBuilder().maxInterleavedFrames(2).build();
         IpcSettings.Builder builder = IpcSettings.builder().framingProfile(profile);
