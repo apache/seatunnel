@@ -104,7 +104,7 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
             int resultSetIndex = fieldIndex + 1;
             switch (seaTunnelDataType.getSqlType()) {
                 case STRING:
-                    fields[fieldIndex] = JdbcFieldTypeUtils.getString(rs, resultSetIndex);
+                    fields[fieldIndex] = readString(rs, resultSetIndex);
                     break;
                 case BOOLEAN:
                     fields[fieldIndex] = JdbcFieldTypeUtils.getBoolean(rs, resultSetIndex);
@@ -164,6 +164,14 @@ public abstract class AbstractJdbcRowConverter implements JdbcRowConverter {
             }
         }
         return new SeaTunnelRow(fields);
+    }
+
+    /**
+     * Keeps the existing text and BLOB conversion unless a dialect specializes string reads without
+     * changing the value returned by the driver.
+     */
+    protected String readString(ResultSet rs, int resultSetIndex) throws SQLException {
+        return JdbcFieldTypeUtils.getString(rs, resultSetIndex);
     }
 
     protected LocalTime readTime(ResultSet rs, int resultSetIndex) throws SQLException {

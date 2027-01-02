@@ -23,15 +23,32 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.utils.JdbcFieldTypeUtils;
 
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 
 public class MysqlJdbcRowConverter extends AbstractJdbcRowConverter {
+
+    // Preserve the serialization identity from before the string-read hook was introduced.
+    private static final long serialVersionUID = 7506423914017329444L;
+
     @Override
     public String converterName() {
         return DatabaseIdentifier.MYSQL;
+    }
+
+    /**
+     * Reads declared Strings once while keeping converter subclasses on their existing cursor and
+     * metadata contract.
+     */
+    @Override
+    protected String readString(ResultSet rs, int resultSetIndex) throws SQLException {
+        if (getClass() == MysqlJdbcRowConverter.class && hasStringColumnClass(rs, resultSetIndex)) {
+            return rs.getString(resultSetIndex);
+        }
+        return super.readString(rs, resultSetIndex);
     }
 
     @Override
@@ -52,5 +69,18 @@ public class MysqlJdbcRowConverter extends AbstractJdbcRowConverter {
     protected void writeTimestamp(PreparedStatement statement, int index, LocalDateTime value)
             throws SQLException {
         statement.setObject(index, value);
+    }
+
+    /**
+     * Metadata is optional; the original getters still propagate data-access errors on fallback.
+     */
+    private static boolean hasStringColumnClass(ResultSet rs, int index) {
+        try {
+            ResultSetMetaData metadata = rs.getMetaData();
+            return metadata != null
+                    && String.class.getName().equals(metadata.getColumnClassName(index));
+        } catch (SQLException e) {
+            return false;
+        }
     }
 }
