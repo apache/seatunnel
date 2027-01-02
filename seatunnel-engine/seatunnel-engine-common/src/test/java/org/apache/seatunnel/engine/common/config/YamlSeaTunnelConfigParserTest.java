@@ -27,12 +27,24 @@ import org.junit.jupiter.api.Test;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.client.config.YamlClientConfigBuilder;
+import com.hazelcast.config.InvalidConfigurationException;
 
 import java.io.IOException;
 
 import static com.hazelcast.internal.config.DeclarativeConfigUtil.YAML_ACCEPTED_SUFFIXES;
 
 public class YamlSeaTunnelConfigParserTest {
+
+    @Test
+    public void testRejectNullEngineProperty() {
+        InvalidConfigurationException error =
+                Assertions.assertThrows(
+                        InvalidConfigurationException.class,
+                        () ->
+                                ConfigProvider.locateAndGetSeaTunnelConfigFromString(
+                                        "seatunnel:\n  engine:\n    backup-count:\n"));
+        Assertions.assertTrue(error.getMessage().contains("backup-count"));
+    }
 
     @Test
     public void testSeaTunnelConfig() {
