@@ -234,8 +234,8 @@ public class PulsarSplitEnumerator
 
         // here, the assumption is that the id of pulsar partitions are always ascending
         // starting from 0, and therefore can be used directly as the offset clockwise from the
-        // start index
-        return (startIndex + tp.getPartition()) % numReaders;
+        // start index. A non-partitioned topic has the id -1, so the sum can be negative
+        return Math.floorMod(startIndex + tp.getPartition(), numReaders);
     }
 
     private void assignPendingPartitionSplits(Set<Integer> pendingReaders) {
