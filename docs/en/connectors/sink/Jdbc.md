@@ -317,6 +317,9 @@ If the `dialect` option is not set and no dialect matches the url, SeaTunnel use
 | YashanDB  | CockroachDB  |          |
 | DuckDB    | Sybase       |          |
 | GoldenDB  | Generic      |          |
+
+JDBC dialect type conversion and catalog metadata normalization use `Locale.ROOT`, so behavior is independent of the JVM default locale (such as Turkish or Azerbaijani locales). No configuration or migration changes are required.
+
 ### database [string]
 
 The target database or catalog used in generated SQL mode. This option is required when `generate_sink_sql = true` and must not be combined with `query`.
