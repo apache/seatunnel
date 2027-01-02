@@ -50,6 +50,7 @@ import org.apache.seatunnel.format.avro.AvroSerializationSchema;
 import org.apache.seatunnel.format.protobuf.ProtobufDeserializationSchema;
 import org.apache.seatunnel.format.text.TextSerializationSchema;
 
+import org.apache.avro.io.EncoderFactory;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
@@ -89,6 +90,7 @@ import org.testcontainers.utility.DockerLoggerFactory;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -1761,6 +1763,26 @@ public class KafkaIT extends AbstractKafkaIT {
                     Assertions.assertEquals(
                             LocalDateTime.of(2024, 1, 1, 12, 59, 23), row.getField(14));
                 });
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK},
+            disabledReason = "Verifies the Kafka source's timestamps directly on Zeta")
+    public void testKafkaAvroTimestampTzToAssert(TestContainer container) throws Exception {
+        String sourceTopic = "test_avro_timestamp_tz";
+        createKafkaTopic(sourceTopic);
+        var buffer = new ByteArrayOutputStream();
+        var encoder = EncoderFactory.get().binaryEncoder(buffer, null);
+        encoder.writeLong(1_700_000_000_123L);
+        encoder.writeLong(-1L);
+        encoder.flush();
+        producer.send(new ProducerRecord<>(sourceTopic, buffer.toByteArray())).get(30, SECONDS);
+
+        Container.ExecResult result =
+                container.executeJob("/avro/kafka_avro_timestamp_tz_to_assert.conf");
+        Assertions.assertEquals(0, result.getExitCode(), result.getStderr());
     }
 
     /**
