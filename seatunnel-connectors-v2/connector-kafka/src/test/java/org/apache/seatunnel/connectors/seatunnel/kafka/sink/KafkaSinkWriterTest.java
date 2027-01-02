@@ -19,7 +19,9 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.DefaultSerializer;
+import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSink;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.type.BasicType;
@@ -32,6 +34,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -547,6 +550,65 @@ class KafkaSinkWriterTest {
                         retry.prepareCommit().orElseThrow().getTransactionId());
             } finally {
                 retry.close();
+            }
+        }
+    }
+
+    /**
+     * A job plan stored by 3.1.0 has no transaction prefix or writer namespace for the sink. They
+     * must be created when the plan is loaded, so that its sinks do not share transactional IDs,
+     * and then travel with the sink, so that every task of the loaded plan uses the same ones.
+     */
+    @Test
+    void shouldCreateWriterNamespacesForSinksStoredBy310() throws Exception {
+        MultiTableSink stored =
+                (MultiTableSink)
+                        KafkaSinkCommitterTest.readFixture(
+                                "/serialization/kafka-multi-table-sink-3.1.0.base64");
+        DefaultSerializer<KafkaSink> sinkSerializer = new DefaultSerializer<>();
+        List<String> ids = new ArrayList<>();
+        for (SeaTunnelSink<?, ?, ?, ?> tableSink : stored.getSinks().values()) {
+            KafkaSink sink = (KafkaSink) tableSink;
+            String id = firstTransactionId(sink, 0);
+            Assertions.assertTrue(id.matches("SeaTunnel\\d{4}-g[0-9a-z]+w0-1"), id);
+            Assertions.assertEquals(
+                    id,
+                    firstTransactionId(
+                            sinkSerializer.deserialize(sinkSerializer.serialize(sink)), 0));
+            ids.add(id);
+        }
+        Assertions.assertEquals(2, ids.size());
+        Assertions.assertNotEquals(ids.get(0), ids.get(1));
+    }
+
+    @Test
+    void shouldKeepTheConfiguredPrefixOfAStoredSinkWithoutWriterNamespace() throws Exception {
+        KafkaSink sink =
+                new KafkaSink(
+                        config(true),
+                        CatalogTableUtil.getCatalogTable(
+                                "test", "test", "test", "test", rowType()));
+        for (String name : new String[] {"transactionPrefix", "writerNamespaceGeneration"}) {
+            Field field = KafkaSink.class.getDeclaredField(name);
+            field.setAccessible(true);
+            field.set(sink, null);
+        }
+        DefaultSerializer<KafkaSink> sinkSerializer = new DefaultSerializer<>();
+
+        KafkaSink loaded = sinkSerializer.deserialize(sinkSerializer.serialize(sink));
+
+        String id = firstTransactionId(loaded, 1);
+        Assertions.assertTrue(id.matches(Pattern.quote(PREFIX) + "-g[0-9a-z]+w1-1"), id);
+    }
+
+    private static String firstTransactionId(KafkaSink sink, int index) throws Exception {
+        try (MockedConstruction<KafkaInternalProducer> producers =
+                mockProducers(new ArrayList<>(), Collections.emptySet())) {
+            KafkaSinkWriter writer = (KafkaSinkWriter) sink.createWriter(context(index, index + 1));
+            try {
+                return writer.prepareCommit().orElseThrow().getTransactionId();
+            } finally {
+                writer.close();
             }
         }
     }

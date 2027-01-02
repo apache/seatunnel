@@ -97,17 +97,20 @@ NON 不提供任何保证：如果 Kafka 代理出现问题，消息可能会丢
 
 使用 `EXACTLY_ONCE` 时需要开启 checkpoint，并确保每个运行中的作业使用唯一的 `transaction_prefix`。多个作业复用同一个事务前缀，可能导致 Kafka 事务冲突。
 
+使用 `semantics = EXACTLY_ONCE` 时，每个 checkpoint 还会保存其 Kafka 事务的提交信息。Zeta 引擎从 checkpoint 恢复作业时（自动恢复或使用 `-r`），会再次提交该 checkpoint 的事务，因此提交失败或未执行的事务不会丢失。Kafka 已提交的事务视为已提交。已中止或已超时（`transaction.timeout.ms`）的事务会导致恢复失败。broker 已不再识别其 transactional id 的事务（超过 `transactional.id.expiration.ms`）同样会导致恢复失败，因为 Kafka 已无法判断该事务是已提交还是已中止。如需继续，请先在 Kafka 中核对数据，再不从该 checkpoint 恢复而直接启动作业。
+
 同一作业的并行 Writer 可以共享配置的前缀。SeaTunnel 会追加一个不透明的 Writer 命名空间和连续的事务序号，生成 Kafka 事务 ID（`<prefix>-<writer>-<sequence>`），从而避免并行 Writer 触发 `ProducerFencedException`。Writer 部分不保证等于当前 subtask 索引。
 
-在 Zeta 和 Flink 上进行有状态恢复或调整并行度时，每个 Writer 会先清理恢复状态分配给它的所有未完成事务命名空间，再推进其中一个已分配的 Writer 专属命名空间的恢复修订号后开始新事务。该修订号独立于引擎的 checkpoint 计数器：恢复同一份 Writer 专属状态会得到相同命名空间，即使执行图已重新生成；后续恢复则会再次推进修订号。没有 Writer 专属状态的 Writer（即没有状态的 Writer，或仅恢复旧格式状态的 Writer）使用当前索引对应的不带修订号的基础命名空间。该基础命名空间来自生成执行图时创建的生成标识：引擎在同一执行图内重试时会复用它，重新生成执行图则会得到新的标识。没有状态的 Writer 在打开序号 1 的事务时对同一 ID 的旧尝试进行 fencing；它不会扫描该命名空间的全部历史。恢复 Writer 专属状态时会推进已采用基础命名空间的修订号；仅恢复旧格式状态时则使用当前 Writer 索引对应的唯一基础命名空间，因此两种情况都不会与无状态的同级 Writer 重叠。
+在 Zeta 和 Flink 上进行有状态恢复或调整并行度时，每个 Writer 会先清理恢复状态分配给它的所有未完成事务命名空间，再推进其中一个已分配的 Writer 专属命名空间的恢复修订号后开始新事务。该修订号独立于引擎的 checkpoint 计数器：以相同并行度恢复同一份 Writer 专属状态会得到相同命名空间，即使执行图已重新生成；后续恢复则会再次推进修订号。没有 Writer 专属状态的 Writer（即没有状态的 Writer，或仅恢复旧格式状态的 Writer）使用当前索引对应的不带修订号的基础命名空间。该基础命名空间来自生成执行图时创建的生成标识：引擎在同一执行图内重试时会复用它，重新生成执行图则会得到新的标识。没有状态的 Writer 在打开序号 1 的事务时对同一 ID 的旧尝试进行 fencing；它不会扫描该命名空间的全部历史。恢复 Writer 专属状态时会推进已采用基础命名空间的修订号；仅恢复旧格式状态时则使用当前 Writer 索引对应的唯一基础命名空间，因此两种情况都不会与无状态的同级 Writer 重叠。
 
-恢复旧 checkpoint 时，还会清理旧共享命名空间中的未完成事务；checkpoint 状态格式保持不变。旧事务 ID 以 checkpoint ID 编号，因此与旧版本一样，这一清理从恢复的 checkpoint ID 之后开始。每个恢复旧格式状态的 Writer 都会各自探测共享的旧命名空间，因此每多一个 Writer 可能多探测一个 ID；一个 Writer 的探测不会使其他 Writer 提前停止。从使用旧事务 ID 格式的版本升级时，请先停止旧作业，再使用升级后的 SeaTunnel 根据作业配置重新生成执行图，并恢复保留的 checkpoint 或 savepoint 状态；不要复用旧版本序列化的执行图。如果 Kafka 事务 ID 的 ACL 仅允许旧的 `<prefix>-<checkpoint>` 模式，请调整权限以允许新的 ID，并在恢复旧 checkpoint 期间保留对旧 ID 的访问权限。
+恢复旧 checkpoint 时，还会清理旧共享命名空间中的未完成事务；checkpoint 状态格式保持不变。旧事务 ID 以 checkpoint ID 编号，因此与旧版本一样，这一清理从恢复的 checkpoint ID 之后开始。每个恢复旧格式状态的 Writer 都会各自探测共享的旧命名空间，因此每多一个 Writer 可能多探测一个 ID；一个 Writer 的探测不会使其他 Writer 提前停止。从使用旧事务 ID 格式的版本升级时，请先停止旧作业，再使用升级后的 SeaTunnel 恢复保留的 checkpoint 或 savepoint 状态。3.1.0 保存的 Zeta 作业计划仍可加载，但其中没有 Writer 命名空间，因此每次加载都会生成新的命名空间，与重新生成执行图相同。如果 Kafka 事务 ID 的 ACL 仅允许旧的 `<prefix>-<checkpoint>` 模式，请调整权限以允许新的 ID，并在恢复旧 checkpoint 期间保留对旧 ID 的访问权限。
 
 以下情况下恢复无法 fence 未完成的事务，`read_committed` 消费者可能会一直阻塞到 Kafka 的 `transaction.timeout.ms` 到期：
 
 - **没有状态的 Writer。** 启动时没有 checkpoint 状态的 Writer（例如调大并行度后新增的 Writer）只能 fence 其命名空间中的第一个事务，并且仅限在同一执行图内重试时。失败的尝试在保留 checkpoint 状态之前打开的其他事务会保持打开。
 - **旧事务 ID 不连续。** 旧事务 ID 的清理会在第一个未使用的 ID 处停止。如果旧作业跳过了某些 checkpoint ID，跳跃之后的事务会保持打开，这与旧版本的行为一致。
 - **迁移尝试失败。** 如果首次从旧 checkpoint 恢复失败，并且使用重新生成的执行图从该 checkpoint 再次提交作业，新的尝试会使用不同的 Writer 命名空间，无法 fence 失败尝试打开的事务。升级后的作业完成 checkpoint 之后，请改为从该 checkpoint 恢复。
+- **恢复失败后更改了并行度。** 恢复后的 Writer 命名空间取决于其索引。如果一次恢复在完成 checkpoint 之前失败，随后以不同的并行度从同一 checkpoint 恢复作业，失败的尝试打开的事务可能会保持打开。以相同并行度恢复 Writer 专属状态则会 fence 这些事务。
 
 在 Spark 上使用 Kafka Sink 的精确一次语义时，需要保持 `spark.speculation=false`（Spark 默认值），因为同一分区的并发尝试会共享 Writer 命名空间。Kafka 使用稳定的分区索引，其他 Sink 保留原有的任务尝试索引。Spark Writer 不会恢复 checkpoint 状态：任务重试会复用其分区的命名空间，并 fence 上一次尝试的事务。稳定索引会在不同流式 epoch 之间复用，不能作为唯一批次标识。
 
