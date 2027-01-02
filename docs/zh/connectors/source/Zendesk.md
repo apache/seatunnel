@@ -38,14 +38,14 @@ import ChangeLog from '../changelog/connector-http-zendesk.md';
 | schema                      | Config  | 否       | -         | 数据的结构，包括字段名称和字段类型。更多详情请参考 [Schema Feature](../../introduction/concepts/schema-feature.md)。                                                                       |
 | format                      | String  | 否       | text      | 上游数据的格式，支持 `json` 和 `text`（底层 HTTP 源连接器也接受 `binary`）。Zendesk 接口始终返回 JSON，因此通常需要把 `format` 设为 `json`，并配合 `content_field` 把真正的结果数组抽取出来再映射成行。 |
 | params                      | Map     | 否       | -         | 附加到请求 URL 的查询参数，可用于过滤、分页等场景。                                                                                                                                        |
-| body                        | String  | 否       | -         | `POST`（或支持 body 的方法）请求体。当 `format = "json"` 时，body 必须是合法的 JSON。                                                                                                    |
+| body                        | String  | 否       | -         | `POST`（或支持 body 的方法）请求体。`format` 只控制响应反序列化，不约束 body 的编码方式——body 内容取决于 API 本身（JSON、表单编码等）。                                                                                                    |
 | json_field                  | Config  | 否       | -         | 该参数用于配置 schema，因此必须与 `schema` 一起使用。它将响应中的 JSON 路径映射到 schema 字段。详情和示例请参考 [Http source](./Http.md) 连接器。                                        |
 | content_field               | String  | 否       | -         | 该参数可以在映射为行之前，提取 JSON 响应中的某个子部分（例如顶层键 `tickets` 或 `users` 下的数组）。读取 `/api/v2/tickets.json` 时通常设置为 `content_field = "$.tickets.*"`。          |
 | poll_interval_millis        | int     | 否       | -         | 流模式下两次连续请求之间的间隔，单位毫秒。批模式下无效。                                                                                                                                   |
 | retry                       | int     | 否       | -         | HTTP 请求抛出 `IOException` 时的最大重试次数。                                                                                                                                            |
 | retry_backoff_multiplier_ms | int     | 否       | 100       | 重试退避倍数，单位毫秒。                                                                                                                                                                    |
 | retry_backoff_max_ms        | int     | 否       | 10000     | 最大重试退避时间，单位毫秒。                                                                                                                                                                |
-| enable_multi_lines          | boolean | 否       | false     | 是否把响应解析为按换行分隔的多段 JSON。仅在 `format = "json"` 时生效。                                                                                                                     |
+| enable_multi_lines          | boolean | 否       | false     | 是否先按换行拆分响应再进行后续解析。与 `format` 无关，任何格式下都生效。                                                                                                                     |
 | common-options              | config  | 否       | -         | 数据源插件通用参数，详情请参考 [Source Common Options](../common-options/source-common-options.md)。                                                                                       |
 
 ### url [String]
@@ -116,7 +116,7 @@ HTTP 请求抛出 `IOException` 时的最大重试次数。重试间隔由 `retr
 
 ### enable_multi_lines [boolean]
 
-是否把响应解析为按换行分隔的多段 JSON。仅在 `format = "json"` 时生效。
+是否先按换行拆分响应再进行后续解析。与 `format` 无关，任何格式下都生效。
 
 ### common options
 

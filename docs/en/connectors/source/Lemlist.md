@@ -80,6 +80,12 @@ Use `content_field` when the rows are inside a nested JSON node. Use `json_field
 
 `pageing` can be used when the target API needs paging parameters.
 
+:::warning
+
+The current Lemlist reader does not pass pagination settings to the HTTP reader, so `pageing` has no effect on this connector: only the first response page is read. Configure the API's own paging (e.g. via `params`) instead.
+
+:::
+
 | name | type | required | default value | description |
 |------|------|----------|---------------|-------------|
 | total_page_size | long | No | 0 | Total number of pages to request. |

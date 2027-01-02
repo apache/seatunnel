@@ -66,7 +66,7 @@ HTTP request method. The common GitHub read scenario uses `GET`.
 
 ### headers [Map]
 
-Extra HTTP headers. Do not put `Authorization` here unless you intentionally want to override the header generated from `access_token`.
+Extra HTTP headers. Note: `access_token` always wins — the connector unconditionally overwrites the `Authorization` header with the value generated from `access_token`, so an `Authorization` entry configured here has no effect.
 
 ### params [Map]
 

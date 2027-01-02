@@ -56,6 +56,12 @@ Prometheus 数据源连接器通过 Prometheus 兼容 HTTP API 读取指标查�
 
 ## 输出结构
 
+:::warning
+
+Prometheus 的 reader 在解析响应时不会使用 `schema` 和 `format` 选项：它始终输出固定结构的行 `metric: map<string,string>`、`value: double`、`time: long`（时间戳为毫秒）。请配置 `content_field = "$.data.result.*"` 以及上述 schema；自定义 schema 不会被 reader 应用。`start`/`end` 时间戳通过 `Instant.parse` 解析，只接受以 `Z` 结尾的 UTC RFC3339 时间（不支持 `+08:00` 这类偏移）。
+
+:::
+
 读取 Prometheus 查询结果时，推荐使用下面的固定结构：
 
 ```hocon

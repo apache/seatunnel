@@ -31,7 +31,7 @@ import ChangeLog from '../changelog/connector-http-myhours.md';
 
 | 数据源 | 支持的版本 | 依赖 |
 |--------|-----------|------|
-| My Hours | universal | [下载](https://mvnrepository.com/artifact/org.apache.seatunnel) |
+| My Hours | universal | [下载](https://mvnrepository.com/artifact/org.apache.seatunnel/connector-http-myhours) |
 
 ## 源选项
 

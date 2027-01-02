@@ -188,6 +188,7 @@ schema {
 然后您可以使用更简单的 schema 获取所需的结果，如
 
 ```hocon
+# Generic Http-source illustration (response body parsing)
 Http {
   url = "http://example.com/xyz"
   method = "GET"
@@ -245,7 +246,7 @@ Http {
 
 ```hocon
 source {
-  Http {
+  Persistiq {
     url = "http://example.com/xyz"
     method = "GET"
     format = "json"
@@ -281,6 +282,7 @@ source {
   Persistiq{
     url = "https://api.persistiq.com/v1/users"
     password = "Your password"
+    format = "json"
     content_field = "$.users.*"
     schema = {
         fields {

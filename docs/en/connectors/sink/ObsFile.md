@@ -23,7 +23,7 @@ import ChangeLog from '../changelog/connector-file-obs.md';
 By default, we use 2PC commit to ensure `exactly-once`
 
 - [ ] [cdc](../../introduction/concepts/connector-v2-features.md)
-- [x] [support multiple table write](../../introduction/concepts/connector-v2-features.md)
+- [ ] [support multiple table write](../../introduction/concepts/connector-v2-features.md)
 - [ ] [timer flush](../../introduction/concepts/connector-v2-features.md)
 
 - [x] file format type
@@ -36,6 +36,8 @@ By default, we use 2PC commit to ensure `exactly-once`
   - [x] canal_json
   - [x] debezium_json
   - [x] maxwell_json
+  - [x] xml
+  - [x] binary
 
 ## Description
 
@@ -71,15 +73,15 @@ It only supports hadoop version **2.9.X+**.
 | access_secret                    | string  | yes      | -                                          | The access secret of the OBS bucket.                                                                                                                                            |
 | endpoint                         | string  | yes      | -                                          | The OBS endpoint, for example `obs.cn-north-4.myhuaweicloud.com`.                                                                                                               |
 | custom_filename                  | boolean | no       | false                                      | Whether you need custom the filename.                                                                                                                                           |
-| file_name_expression             | string  | no       | "${transactionId}"                         | Describes the file expression which will be created into the `path`. Only used when custom_filename is true. [Tips](#file_name_expression)                                      |
-| filename_time_format             | string  | no       | "yyyy.MM.dd"                               | Specify the time format of the `path`. Only used when custom_filename is true. [Tips](#filename_time_format)                                                                    |
-| file_format_type                 | string  | no       | "csv"                                      | File format type, supported: `text`, `csv`, `parquet`, `orc`, `json`, `excel`, `canal_json`, `debezium_json`, `maxwell_json`. [Tips](#file_format_type)                          |
+| file_name_expression             | string  | no       | "${transactionId}"                         | Describes the file expression which will be created into the `path`. Used to build generated file names whenever set; `custom_filename = true` additionally enables the filename option rules (and source-file renaming for binary format). [Tips](#file_name_expression)                                      |
+| filename_time_format             | string  | no       | "yyyy.MM.dd"                               | Specify the time format of the `path`. Used to build generated file names whenever set; `custom_filename = true` additionally enables the filename option rules (and source-file renaming for binary format). [Tips](#filename_time_format)                                                                    |
+| file_format_type                 | string  | no       | "csv"                                      | File format type, supported: `text`, `csv`, `parquet`, `orc`, `json`, `excel`, `canal_json`, `debezium_json`, `maxwell_json`, `xml`, `binary`. [Tips](#file_format_type)                          |
 | field_delimiter                  | string  | no       | '\001' for text and ',' for csv            | The separator between columns in a row of data. Only used when file_format_type is text and csv.                                                                                |
 | row_delimiter                    | string  | no       | "\n"                                       | The separator between rows in a file. Only needed by `text`, `csv` and `json` file format.                                                                                      |
 | have_partition                   | boolean | no       | false                                      | Whether you need processing partitions.                                                                                                                                         |
-| partition_by                     | array   | no       | -                                          | Partition data based on selected fields. Only used when have_partition is true.                                                                                                 |
-| partition_dir_expression         | string  | no       | "${k0}=${v0}/${k1}=${v1}/.../${kn}=${vn}/" | Only used when have_partition is true. [Tips](#partition_dir_expression)                                                                                                        |
-| is_partition_field_write_in_file | boolean | no       | false                                      | Only used when have_partition is true. [Tips](#is_partition_field_write_in_file)                                                                                                |
+| partition_by                     | array   | no       | -                                          | Partition data based on selected fields. Partitioning is activated by configuring `partition_by` (non-empty); `have_partition` is not read at runtime and only participates in option-rule gating.                                                                                                 |
+| partition_dir_expression         | string  | no       | "${k0}=${v0}/${k1}=${v1}/.../${kn}=${vn}/" | Partitioning is activated by configuring `partition_by` (non-empty); `have_partition` is not read at runtime and only participates in option-rule gating. [Tips](#partition_dir_expression)                                                                                                        |
+| is_partition_field_write_in_file | boolean | no       | false                                      | Partitioning is activated by configuring `partition_by` (non-empty); `have_partition` is not read at runtime and only participates in option-rule gating. [Tips](#is_partition_field_write_in_file)                                                                                                |
 | sink_columns                     | array   | no       |                                            | When this parameter is empty, all fields are sink columns. [Tips](#sink_columns)                                                                                                |
 | is_enable_transaction            | boolean | no       | true                                       | If `true`, data will not be lost or duplicated when written to the target directory. When `true`, `${transactionId}_` is automatically prefixed to the file name. [Tips](#is_enable_transaction) |
 | batch_size                       | int     | no       | 1000000                                    | The maximum number of rows in a file. For SeaTunnel Engine the file row count is jointly decided by `batch_size` and `checkpoint.interval`. [Tips](#batch_size)                  |
@@ -102,11 +104,9 @@ It only supports hadoop version **2.9.X+**.
 | xml_use_attr_format              | boolean | conditional       | -                                          | Required when `file_format_type` is `xml`.                                                                                                                                              |
 | parquet_avro_write_timestamp_as_int96 | boolean | no   | false                                      | Only used when `file_format_type` is parquet.                                                                                                                                          |
 | parquet_avro_write_fixed_as_int96     | array   | no   | -                                          | Only used when `file_format_type` is parquet.                                                                                                                                          |
-| date_format                      | string  | no       | yyyy-MM-dd                                 | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Date type format, used to tell connector how to write date values. Supported formats (examples): `yyyy-MM-dd`, `yyyy.MM.dd`, `yyyy/MM/dd`. |
-| datetime_format                  | string  | no       | yyyy-MM-dd HH:mm:ss                        | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Datetime type format, used to tell connector how to write datetime values. Supported formats (examples): `yyyy-MM-dd HH:mm:ss`, `yyyy.MM.dd HH:mm:ss`, `yyyy/MM/dd HH:mm:ss`, `yyyyMMddHHmmss`. |
-| time_format                      | string  | no       | HH:mm:ss                                   | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Time type format, used to tell connector how to write time values. Supported formats (examples): `HH:mm:ss`, `HH:mm:ss.SSS`. |
-| schema_save_mode                 | string  | no       | CREATE_SCHEMA_WHEN_NOT_EXIST               | Controls how the target directory is treated before the synchronization task starts.                                                                                            |
-| data_save_mode                   | string  | no       | APPEND_DATA                                | Controls how existing data files in the target directory are processed before the synchronization task starts.                                                                  |
+| date_format                      | enum | no       | YYYY_MM_DD | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Date type format, used to tell connector how to write date values. Supported formats (examples): YYYY_MM_DD / YYYY_M_D / YYYY_MM_DD_SPOT / YYYY_MM_DD_SLASH (pattern examples: `yyyy-MM-dd`, `yyyy/M/d`, `yyyy.MM.dd`, `yyyy/MM/dd`)|
+| datetime_format                  | enum | no       | YYYY_MM_DD_HH_MM_SS | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Datetime type format, used to tell connector how to write datetime values. Supported formats (examples): YYYY_MM_DD_HH_MM_SS / YYYY_MM_DD_HH_MM_SS_SSSSSS / YYYY_MM_DD_HH_MM_SS_SPOT / YYYY_MM_DD_HH_MM_SS_SLASH / YYYY_M_D_HH_MM_SLASH / YYYY_M_D_HH_MM_ISO8601 / YYYY_M_D_HH_MM_SS_SLASH / YYYY_M_D_HH_MM_SS_ISO8601 / YYYY_MM_DD_HH_MM_SS_NO_SPLIT / YYYY_MM_DD_HH_MM_SS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSSSSS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSSSSSSSS_ISO8601 (pattern examples: `yyyy-MM-dd HH:mm:ss`, `yyyy.MM.dd HH:mm:ss`, `yyyy/MM/dd HH:mm:ss`, `yyyyMMddHHmmss`, ...)|
+| time_format                      | enum | no       | HH_MM_SS | Only used when file_format_type is `text`, `csv`, `excel` or `xml`. Time type format, used to tell connector how to write time values. Supported formats (examples): HH_MM_SS / HH_MM_SS_SSS (pattern examples: `HH:mm:ss`, `HH:mm:ss.SSS`)|
 
 ### Tips
 
@@ -120,7 +120,7 @@ It only supports hadoop version **2.9.X+**.
 >
 > `${now}` represents the current time, and its format can be defined by specifying the option `filename_time_format`.
 
-Please note that, If `is_enable_transaction` is `true`, we will auto add `${transactionId}_` in the head of the file.
+Please note that, when `is_enable_transaction` is `true`, `file_name_expression` must contain `${transactionId}` (the default `file_name_expression` is `"${transactionId}"`); when it is `false`, a custom `file_name_expression` without `${transactionId}` is accepted. Setting it to `false` does not disable staging and committing on checkpoint.
 
 #### <span id="filename_time_format"> filename_time_format </span>
 
@@ -141,7 +141,7 @@ Please note that, If `is_enable_transaction` is `true`, we will auto add `${tran
 
 > We supported as the following file types:
 >
-> `text` `json` `csv` `orc` `parquet` `excel` `canal_json` `debezium_json` `maxwell_json`
+> `text` `json` `csv` `orc` `parquet` `excel` `canal_json` `debezium_json` `maxwell_json` `xml` `binary` `xml` `binary`
 
 Please note that, The final file name will end with the file_format's suffix, the suffix of the text file is `txt`.
 
@@ -170,7 +170,7 @@ Please note that, The final file name will end with the file_format's suffix, th
 
 > If `is_enable_transaction` is true, we will ensure that data will not be lost or duplicated when it is written to the target directory.
 >
-> Please note that, If `is_enable_transaction` is `true`, we will auto add `${transactionId}_` in the head of the file. Only support `true` now.
+> Please note that, when `is_enable_transaction` is `true`, `file_name_expression` must contain `${transactionId}` (the default `file_name_expression` is `"${transactionId}"`); when it is `false`, a custom `file_name_expression` without `${transactionId}` is accepted. Setting it to `false` does not disable staging and committing on checkpoint. Both `true` and `false` are accepted; `false` only relaxes the requirement that `file_name_expression` contains `${transactionId}`.
 
 #### <span id="batch_size"> batch_size </span>
 
@@ -320,6 +320,12 @@ Please note that excel type does not support any compression format
 
 ### schema_evolution_enabled [boolean]
 
+:::warning
+
+This connector's sink class currently extends `BaseFileSink` and does **not** implement `SupportSchemaEvolutionSink` / `SupportMultiTableSink` (only the LocalFile/HdfsFile/OssFile/S3File/FtpFile/SftpFile sinks extend `BaseMultipleTableFileSink`). Schema-evolution coordination at the sink action level and multi-table CDC writes are therefore not available for ObsFile; the example above shows a single-table pipeline. Set `schema-changes.enabled = false` at the CDC source if you rely on stable behavior here.
+
+:::
+
 When set to `true`, the file sink handles CDC schema change events (ADD COLUMN, DROP COLUMN, RENAME COLUMN, MODIFY COLUMN type) at runtime without requiring a job restart. On each schema change the current output file is closed and a new file is opened with the updated schema.
 
 **Supported formats:** All file formats except `binary`. Enabling this option with `file_format_type = binary` will fail at job startup with a config validation error.
@@ -337,7 +343,7 @@ Example usage in a CDC pipeline:
 
 ```hocon
 ObsFile {
-    path = "/tmp/cdc/${table_name}"
+    path = "/tmp/cdc/events"
     bucket = "obs://obs-bucket-name"
     access_key = "xxxxxxxxxxx"
     access_secret = "xxxxxxxxxxx"

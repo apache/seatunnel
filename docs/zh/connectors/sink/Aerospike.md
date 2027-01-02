@@ -63,7 +63,7 @@ import ChangeLog from '../changelog/connector-aerospike.md';
 | set            | string  | 是   | -       | Aerospike 集合名称。                                                |
 | username       | string  | 否   | -       | 认证用户名。未开启认证时可以不配置。                                |
 | password       | string  | 否   | -       | 认证密码。未开启认证时可以不配置。                                  |
-| key            | string  | 是   | -       | 用作 Aerospike 记录主键的 SeaTunnel 字段名称，该字段必须存在于输入 schema 中。 |
+| key            | string  | 是   | -       | 用作 Aerospike 记录主键的 SeaTunnel 字段名称，该字段必须存在于输入 schema 中。配置校验不会强制校验该参数，但缺失时 writer 会在写入阶段报错，实际必须配置。 |
 | bin_name       | string  | 否   | -       | `map` 和 `string` 格式使用的 Aerospike bin 名称，这两种格式下必填。  |
 | data_format    | string  | 否   | string  | 数据存储格式，支持 `map`、`string`、`kv`。                           |
 | write_timeout  | int     | 否   | 200     | 写入操作超时时间，单位毫秒。                                        |

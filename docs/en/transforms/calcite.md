@@ -21,6 +21,7 @@ SQL transform plugin powered by [Apache Calcite](https://calcite.apache.org/). U
 | table_transform | list | no | [] | Per-table SQL overrides for multi-table CDC scenarios |
 | table_match_regex | string | no | .* | Regex to match table paths. Unmatched tables pass through unchanged |
 | row_error_handle_way | enum | no | FAIL | How to handle row-level errors: `FAIL`, `SKIP`, or `ROUTE_TO_TABLE` |
+| column_error_handle_way | enum | no | - | Column-level error policy: `FAIL`, `SKIP`, `SKIP_ROW`, or `ROUTE_TO_TABLE`. Accepted by this transform but currently not applied; SQL execution errors always follow `row_error_handle_way` behavior |
 
 ### sql [string]
 
@@ -58,6 +59,10 @@ How to handle errors during SQL execution for a row:
 - `FAIL` (default) -- fail the job immediately
 - `SKIP` -- accepted, but currently behaves like `FAIL` for the Calcite transform: SQL execution errors are thrown as plain `TransformException`, so the row is not skipped
 - `ROUTE_TO_TABLE` -- accepted for compatibility, but the Calcite transform does not implement error-table routing yet; it currently behaves like `FAIL`
+
+### column_error_handle_way [enum]
+
+Column-level error policy. Available values are `FAIL`, `SKIP` (sets the failing column to `null`), `SKIP_ROW` (discards the entire row), and `ROUTE_TO_TABLE`. The option is accepted and validated, but the Calcite transform currently does not read it: SQL execution errors always follow the `row_error_handle_way` behavior described above.
 
 ### common options [string]
 

@@ -35,7 +35,7 @@ import ChangeLog from '../changelog/connector-file-cos.md';
 默认情况下，我们使用2PC commit来确保 `精确一次`
 
 - [ ] [cdc](../../introduction/concepts/connector-v2-features.md)
-- [x] [支持多表写入](../../introduction/concepts/connector-v2-features.md)
+- [ ] [支持多表写入](../../introduction/concepts/connector-v2-features.md)
 - [ ] [定时刷新](../../introduction/concepts/connector-v2-features.md)
 
 - [x] 文件格式类型
@@ -62,18 +62,18 @@ import ChangeLog from '../changelog/connector-file-cos.md';
 | secret_key                            | string  | 是  | -                                          | 腾讯云 COS 的 SecretKey。                                                                                                          |
 | region                                | string  | 是  | -                                          | COS 桶所在地域，例如 `ap-chengdu`。                                                                                                  |
 | custom_filename                       | boolean | 否  | false                                      | 是否需要自定义文件名                                                                                                                    |
-| file_name_expression                  | string  | 否  | "${transactionId}"                         | 仅在custom_filename为true时使用                                                                                                    |
-| filename_time_format                  | string  | 否  | "yyyy.MM.dd"                               | 仅在custom_filename为true时使用                                                                                                    |
+| file_name_expression                  | string  | 否  | "${transactionId}"                         | 只要配置即用于生成文件名；`custom_filename = true` 才会启用文件名相关配置的校验（以及 binary 格式下对源文件的重命名）                                                                                                    |
+| filename_time_format                  | string  | 否  | "yyyy.MM.dd"                               | 只要配置即用于生成文件名；`custom_filename = true` 才会启用文件名相关配置的校验（以及 binary 格式下对源文件的重命名）                                                                                                    |
 | file_format_type                      | string  | 否  | "csv"                                      | 文件格式类型，支持：`text`、`csv`、`parquet`、`orc`、`json`、`excel`、`xml`、`binary`、`canal_json`、`debezium_json`、`maxwell_json`。                                       |
 | filename_extension                    | string  | 否  | -                                          | 使用自定义的文件扩展名覆盖默认的文件扩展名。 例如：`.xml`, `.json`, `dat`, `.customtype`                                                                  |
 | field_delimiter                       | string  | 否  | '\001' for text and ',' for csv            | 仅在 file_format_type 为 `text` 和 `csv` 时使用                                                                                     |
 | row_delimiter                         | string  | 否  | "\n"                                       | 仅在file_format为 `text`、`csv`、`json` 时使用                                                                                       |
 | have_partition                        | boolean | 否  | false                                      | 是否需要处理分区.                                                                                                                       |
-| partition_by                          | array   | 否  | -                                          | 只有在have_partition为true时才使用                                                                                                    |
-| partition_dir_expression              | string  | 否  | "${k0}=${v0}/${k1}=${v1}/.../${kn}=${vn}/" | 只有在have_partition为true时才使用                                                                                                    |
-| is_partition_field_write_in_file      | boolean | 否  | false                                      | 只有在have_partition为true时才使用                                                                                                    |
+| partition_by                          | array   | 否  | -                                          | 实际是否分区由是否配置 `partition_by` 决定；`have_partition` 在运行时不会被读取，仅参与配置校验                                                                                                    |
+| partition_dir_expression              | string  | 否  | "${k0}=${v0}/${k1}=${v1}/.../${kn}=${vn}/" | 实际是否分区由是否配置 `partition_by` 决定；`have_partition` 在运行时不会被读取，仅参与配置校验                                                                                                    |
+| is_partition_field_write_in_file      | boolean | 否  | false                                      | 实际是否分区由是否配置 `partition_by` 决定；`have_partition` 在运行时不会被读取，仅参与配置校验                                                                                                    |
 | sink_columns                          | array   | 否  |                                            | 当此参数为空时，所有字段都是接收列                                                                                                            |
-| is_enable_transaction                 | boolean | 否  | true                                       | 若为 `true`，写入目标目录的数据不会丢失或重复；当为 `true` 时，会自动在文件名前缀添加 `${transactionId}_`。                                                                   |
+| is_enable_transaction                 | boolean | 否  | true                                       | 若为 `true`，写入目标目录的数据不会丢失或重复，并要求 `file_name_expression` 包含 `${transactionId}`（默认值即为 `"${transactionId}"`）；为 `false` 时允许自定义文件名表达式，不会自动加前缀。                                                                   |
 | batch_size                            | int     | 否  | 1000000                                    | 单个文件的最大行数。对于 SeaTunnel Engine，文件中的行数由 `batch_size` 和 `checkpoint.interval` 共同决定。                                                            |
 | compress_codec                        | string  | 否  | none                                       | 文件的压缩编解码器。Excel 格式不支持任何压缩格式。                                                                                                |
 | enable_header_write | boolean | 否 | false | 仅在 file_format_type 为 text,csv 时使用。<br/> false:不写入表头,true:写入表头。 |
@@ -92,11 +92,9 @@ import ChangeLog from '../changelog/connector-file-cos.md';
 | encoding                              | string  | 否  | "UTF-8"                                    | 仅当file_format_type为json、text、csv、xml时使用.                                                                                    |
 | merge_update_event                    | boolean | 否  | false                                      | 仅当file_format_type为canal_json、debezium_json、maxwell_json 时使用。设置为 `true` 时，会将 `UPDATE_AFTER` 与 `UPDATE_BEFORE` 合并为 `UPDATE` 事件数据。                        |
 | schema_evolution_enabled              | boolean | 否    | false                                      | 开启 Schema 演变支持，适用于 CDC 管道。为 true 时，来自上游的 ADD/DROP/RENAME/MODIFY 列事件无需重启作业即可应用到 Sink。不支持 binary 格式。 |
-| date_format                            | string  | 否    | yyyy-MM-dd                                 | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）：`yyyy-MM-dd`、`yyyy.MM.dd`、`yyyy/MM/dd`。 |
-| datetime_format                        | string  | 否    | yyyy-MM-dd HH:mm:ss                        | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式：`yyyy-MM-dd HH:mm:ss`、`yyyy.MM.dd HH:mm:ss`、`yyyy/MM/dd HH:mm:ss`、`yyyyMMddHHmmss`。 |
-| time_format                            | string  | 否    | HH:mm:ss                                   | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）：`HH:mm:ss`、`HH:mm:ss.SSS`。 |
-| schema_save_mode                       | string  | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST               | 现有目录处理方式                                                       |
-| data_save_mode                         | string  | 否    | APPEND_DATA                                | 现有数据处理方式                                                       |
+| date_format                            | enum | 否    | YYYY_MM_DD | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）： YYYY_MM_DD / YYYY_M_D / YYYY_MM_DD_SPOT / YYYY_MM_DD_SLASH（格式示例：`yyyy-MM-dd`, `yyyy/M/d`, `yyyy.MM.dd`, `yyyy/MM/dd`）|
+| datetime_format                        | enum | 否    | YYYY_MM_DD_HH_MM_SS | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式： YYYY_MM_DD_HH_MM_SS / YYYY_MM_DD_HH_MM_SS_SSSSSS / YYYY_MM_DD_HH_MM_SS_SPOT / YYYY_MM_DD_HH_MM_SS_SLASH / YYYY_M_D_HH_MM_SLASH / YYYY_M_D_HH_MM_ISO8601 / YYYY_M_D_HH_MM_SS_SLASH / YYYY_M_D_HH_MM_SS_ISO8601 / YYYY_MM_DD_HH_MM_SS_NO_SPLIT / YYYY_MM_DD_HH_MM_SS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSSSSS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSSSSSSSS_ISO8601（格式示例：`yyyy-MM-dd HH:mm:ss`, `yyyy.MM.dd HH:mm:ss`, `yyyy/MM/dd HH:mm:ss`, `yyyyMMddHHmmss`, ...）|
+| time_format                            | enum | 否    | HH_MM_SS | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）： HH_MM_SS / HH_MM_SS_SSS（格式示例：`HH:mm:ss`, `HH:mm:ss.SSS`）|
 
 ### path [string]
 
@@ -129,7 +127,7 @@ cos文件系统的分区.
 `file_name_expression`描述了将在`path`中创建的文件表达式。我们可以在`file_name_expression`中添加变量`${now}`或`${uuid}`，类似于`test_${uuid}_${now}`，
 `${now}`表示当前时间，其格式可以通过指定选项`filename_time_format`来定义.
 
-请注意，如果`is_enable_transaction`为`true`，我们将自动添加`${transactionId}_`在文件的开头
+请注意：当 `is_enable_transaction` 为 `true` 时，`file_name_expression` 必须包含 `${transactionId}`（默认值即为 `"${transactionId}"`）；为 `false` 时允许自定义不含 `${transactionId}` 的文件名表达式
 
 ### filename_time_format [string]
 
@@ -156,7 +154,7 @@ cos文件系统的分区.
 
 ### field_delimiter [string]
 
-数据行中列之间的分隔符. 仅需要 `text` 文件格式.
+数据行中列之间的分隔符。仅在 text 和 csv 文件格式下使用。
 
 ### row_delimiter [string]
 
@@ -196,7 +194,7 @@ cos文件系统的分区.
 
 如果 `is_enable_transaction` 为 `true`, 我们将确保数据在写入目标目录时不会丢失或重复.
 
-请注意，如果 `is_enable_transaction` 为 `true`, 我们将自动添加 `${transactionId}_` 在文件的开头.
+请注意：当 `is_enable_transaction` 为 `true` 时，`file_name_expression` 必须包含 `${transactionId}`（默认值即为 `"${transactionId}"`）；为 `false` 时允许自定义不含 `${transactionId}` 的文件名表达式。
 
 现在只支持 `true` .
 
@@ -339,6 +337,13 @@ ARRAY、MAP 和 ROW 列的值包含字段分隔符、引号或换行符时，在
 
 ### schema_evolution_enabled [boolean]
 
+
+:::warning
+
+该连接器的 sink 类目前继承 `BaseFileSink`，**没有**实现 `SupportSchemaEvolutionSink` / `SupportMultiTableSink`（只有 LocalFile/HdfsFile/OssFile/S3File/FtpFile/SftpFile 继承了 `BaseMultipleTableFileSink`）。因此不支持 sink 级别的 Schema 变更协同，也不支持多表 CDC 写入；相关示例为单表管道。如依赖该场景的稳定行为，请在 CDC Source 端设置 `schema-changes.enabled = false`。
+
+:::
+
 设置为 `true` 时，文件 Sink 可在运行时处理 CDC Schema 变更事件（ADD COLUMN、DROP COLUMN、RENAME COLUMN、MODIFY COLUMN 类型），无需重启作业。每次 Schema 变更时，当前输出文件会被关闭，并以新 Schema 打开一个新文件。
 
 **支持的格式：** 除 `binary` 外的所有文件格式。将此选项与 `file_format_type = binary` 一起使用时，作业启动时会抛出配置校验错误。
@@ -355,8 +360,12 @@ ARRAY、MAP 和 ROW 列的值包含字段分隔符、引号或换行符时，在
 CDC 管道中的使用示例：
 
 ```hocon
-LocalFile {
-    path = "/tmp/cdc/${table_name}"
+CosFile {
+    path = "/tmp/cdc/events"
+    bucket = "cosn://cos-bucket-name"
+    secret_id = "xxxxxxxxxxx"
+    secret_key = "xxxxxxxxxxx"
+    region = "ap-guangzhou"
     file_format_type = "parquet"
     schema_evolution_enabled = true
     have_partition = true

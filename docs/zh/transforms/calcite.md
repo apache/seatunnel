@@ -21,6 +21,7 @@
 | table_transform | list | 否 | [] | 多表 CDC 场景下的逐表 SQL 覆盖 |
 | table_match_regex | string | 否 | .* | 表路径匹配正则。不匹配的表直接透传 |
 | row_error_handle_way | enum | 否 | FAIL | 行级错误处理方式：`FAIL`、`SKIP`、`ROUTE_TO_TABLE` |
+| column_error_handle_way | enum | 否 | - | 列级错误处理方式：`FAIL`、`SKIP`、`SKIP_ROW`、`ROUTE_TO_TABLE`。该参数当前会被接受但暂未生效：SQL 执行错误始终按 `row_error_handle_way` 的行为处理 |
 
 ### sql [string]
 

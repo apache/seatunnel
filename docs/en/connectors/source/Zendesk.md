@@ -39,14 +39,14 @@ options. The differences are the required authentication options (`email` and `a
 | schema                      | Config  | No       | -             | The structure of the data, including field names and field types. For more details, please refer to [Schema Feature](../../introduction/concepts/schema-feature.md).                                                                   |
 | format                      | String  | No       | text          | The format of upstream data, supports `json` and `text` (the underlying HTTP source also accepts `binary`).                                                                                                                             |
 | params                      | Map     | No       | -             | Query parameters appended to the request URL.                                                                                                                                                                                           |
-| body                        | String  | No       | -             | Request body sent for `POST` (or any method that accepts a body). When `format = "json"`, the body must be valid JSON.                                                                                                                  |
+| body                        | String  | No       | -             | Request body sent for `POST` (or any method that accepts a body). `format` only controls response deserialization, not the body encoding — the body content depends on the API (JSON, form-encoded values, etc.).                                                                                                                  |
 | json_field                  | Config  | No       | -             | Maps JSON paths in the response to schema fields. Must be used together with `schema`. See the [Http source](./Http.md) connector for details and examples.                                                                              |
 | content_field               | String  | No       | -             | Extracts a sub-section of the JSON response (for example the array under a top-level key such as `tickets` or `users`) before mapping to rows. See the [Http source](./Http.md) connector for details and examples.                      |
 | poll_interval_millis        | int     | No       | -             | Interval in milliseconds between two consecutive requests when running in streaming mode.                                                                                                                                              |
 | retry                       | int     | No       | -             | Maximum retry times when the HTTP request throws `IOException`.                                                                                                                                                                        |
 | retry_backoff_multiplier_ms | int     | No       | 100           | Retry backoff multiplier in milliseconds.                                                                                                                                                                                               |
 | retry_backoff_max_ms        | int     | No       | 10000         | Maximum retry backoff in milliseconds.                                                                                                                                                                                                  |
-| enable_multi_lines          | boolean | No       | false         | Whether to parse the response as multiple JSON objects separated by newlines. Only takes effect when `format = "json"`.                                                                                                                 |
+| enable_multi_lines          | boolean | No       | false         | Whether to split the response by newlines before further parsing. Takes effect regardless of `format`.                                                                                                                 |
 | common-options              | config  | No       | -             | Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details.                                                                                                      |
 
 ### url [String]
@@ -126,8 +126,7 @@ Maximum wait between retries, in milliseconds.
 
 ### enable_multi_lines [boolean]
 
-Whether to parse the response as multiple JSON objects separated by newlines. Only takes effect when
-`format = "json"`.
+Whether to split the response by newlines before further parsing. Takes effect regardless of `format`.
 
 ### common options
 

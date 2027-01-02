@@ -18,17 +18,20 @@ For example, `seatunnel-shade-guava` shades Guava `27.0-jre` into `org.apache.se
 |--------|---------|---------|
 | `seatunnel-shade-guava` | Guava | 27.0-jre |
 | `seatunnel-shade-jackson` | Jackson | 2.15.4 |
+| `seatunnel-shade-jackson-yaml` | Jackson YAML | 2.15.4 |
 | `seatunnel-shade-commons-lang3` | Commons Lang3 | 3.18.0 |
 | `seatunnel-shade-arrow` | Apache Arrow | 15.0.1 |
 | `seatunnel-shade-hikari` | HikariCP | 4.0.3 |
 | `seatunnel-shade-hazelcast` | Hazelcast | 5.1.7 |
 | `seatunnel-shade-hadoop3-uber` | Hadoop Client | 3.1.4 |
 | `seatunnel-shade-hadoop-aws` | Hadoop AWS | 3.1.4 |
-| `seatunnel-shade-scala-compiler` | Scala Compiler | 2.12.15 |
+| `seatunnel-shade-scala-compiler` | Scala Compiler | 2.12 |
 | `seatunnel-shade-janino` | Janino | 3.1.12 |
 | `seatunnel-shade-calcite` | Apache Calcite | 1.38.0 |
-| `seatunnel-shade-jetty` | Jetty | 9.4.56 |
+| `seatunnel-shade-jetty` | Jetty | 9.4.56.v20240826 |
 | `seatunnel-shade-thrift-service` | Apache Doris Thrift | 1.0.0 |
+
+For the Scala Compiler module, `2.12` is the Scala **binary version**: the published artifact is `seatunnel-shade-scala-compiler-2.12-3.0.1.jar`, matching the `${library.version}-${seatunnel.shade.version}` convention.
 
 ## Version Convention
 

@@ -66,7 +66,7 @@ HTTP request method. The common GitLab read scenario uses `GET`.
 
 ### headers [Map]
 
-Extra HTTP headers. Do not put `PRIVATE-TOKEN` here unless you intentionally want to override the header generated from `access_token`.
+Extra HTTP headers. Note: `access_token` always wins — the connector unconditionally overwrites the `PRIVATE-TOKEN` header with the value generated from `access_token`, so a `PRIVATE-TOKEN` entry configured here has no effect.
 
 ### params [Map]
 

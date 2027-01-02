@@ -125,7 +125,7 @@ source {
     Jdbc {
         driver = org.postgresql.Driver
         url = "jdbc:postgresql://host:port/database"
-        user = "postgres"
+        username = "postgres"
         password = "123456"
         query = "select * from test"
         table_path = "database.test"

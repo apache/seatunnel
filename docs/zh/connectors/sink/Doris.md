@@ -43,7 +43,7 @@ Doris Sink连接器的内部实现是通过stream load批量缓存和导入的�
 |              Name              |  Type   | Required |           Default            |                                                                      Description                                                                       |
 |--------------------------------|---------|----------|------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
 | fenodes                        | String  | Yes      | -                            | `Doris` 集群 fenodes 地址, 格式是 `"fe_ip:fe_http_port, ..."`                                                                                                 |
-| benodes                        | String  | No       | -                            | 当 `direct_to_be=true` 时使用的 `Doris` BE HTTP 地址列表，格式是 `"be_ip:be_http_port, ..."`                                                                             |
+| benodes                        | String  | `direct_to_be=true` 时必须 | -                            | 当 `direct_to_be=true` 时使用的 `Doris` BE HTTP 地址列表，格式是 `"be_ip:be_http_port, ..."`。`direct_to_be=true` 时必填且不能为空。 |                                                                             |
 | direct_to_be                   | bool    | No       | false                        | 是否将 Stream Load 数据写入请求直接发送到 `benodes`。这是显式启用能力，不会改变默认的 FE 路径。                                                                                      |
 | query-port                     | int     | No       | 9030                         | `Doris` Fenodes mysql协议查询端口                                                                                                                            |
 | username                       | String  | Yes      | -                            | `Doris` 用户名                                                                                                                                            |
@@ -51,7 +51,7 @@ Doris Sink连接器的内部实现是通过stream load批量缓存和导入的�
 | database                       | String  | No       | -                            | `Doris`数据库名称 , 使用 `${database_name}` 表示上游数据库名称。未配置时使用上游表所属的数据库名。                                                                                    |
 | table                          | String  | No       | -                            | `Doris` 表名,  使用 `${table_name}`  表示上游表名。未配置时使用上游表名。                                                                                                   |
 | table.identifier               | String  | No       | -                            | 已弃用的表标识，建议改用 `database` 和 `table`。                                                                                                                        |
-| sink.label-prefix              | String  | Yes      | -                            | stream load导入使用的标签前缀。 在2pc场景下，需要全局唯一性来保证SeaTunnel的EOS语义。                                                                                               |
+| sink.label-prefix              | String  | Yes      | ""（空字符串）            | stream load导入使用的标签前缀。 在2pc场景下，需要全局唯一性来保证SeaTunnel的EOS语义。校验接受内置的空默认值，因此 2PC 作业务必设置唯一的非空前缀。 |                                                                                               |
 | sink.enable-2pc                | bool    | No       | false                        | 是否启用两阶段提交（2pc），默认为 false。 对于两阶段提交，请参考[此处](https://doris.apache.org/docs/data-operate/transaction?_highlight=two&_highlight=phase#stream-load-2pc)。 |
 | sink.visibility-timeout-ms     | long    | No       | 300000                       | 2PC stream-load 提交成功后，等待该 load 在 Doris FE 上达到 VISIBLE 状态的最大毫秒数。ABORTED 和 CANCELLED 仍视为终态失败。必须大于 0。 |
 | sink.enable-delete             | bool    | No       | false                        | 是否启用删除。 该选项需要Doris表开启批量删除功能（0.15+版本默认开启），且仅支持Unique模型。 您可以在此[link](https://doris.apache.org/docs/dev/data-operate/delete/batch-delete-manual/)获得更多详细信息 |
@@ -66,7 +66,7 @@ Doris Sink连接器的内部实现是通过stream load批量缓存和导入的�
 | schema_save_mode               | Enum    | no       | CREATE_SCHEMA_WHEN_NOT_EXIST | schema保存模式，请参考下面的`schema_save_mode`                                                                                                                   |
 | data_save_mode                 | Enum    | no       | APPEND_DATA                  | 数据保存模式，请参考下面的`data_save_mode`。                                                                                                                        |
 | save_mode_create_template      | string  | no       | see below                    | 见下文。                                                                                                                                                  |
-| custom_sql                     | String  | no       | -                            | 当data_save_mode选择CUSTOM_PROCESSING时，需要填写CUSTOM_SQL参数。 该参数通常填写一条可以执行的SQL。 SQL将在同步任务之前执行。                                                               |
+| custom_sql                     | String  | `data_save_mode = CUSTOM_PROCESSING` 时必须 | -                            | 当 `data_save_mode` 选择 `CUSTOM_PROCESSING` 时，需要填写 `custom_sql` 参数。 该参数通常填写一条可以执行的SQL。 SQL将在同步任务之前执行。 |                                                               |
 | default-database               | String  | no       | information_schema           | Doris catalog 在执行建表等 save mode 操作时，通过 `query-port` 建立 JDBC 连接所使用的数据库。                                                                                   |
 | multi_table_sink_replica       | int     | no       | 1                            | 多表写入作业中每张表使用的写入器副本数，最小为 1。                                                                                                                                  |
 | doris.config                   | map     | yes      | -                            | 传递给 Doris Stream Load 的数据描述参数。常用参数包括 `format`、`read_json_by_line`、`column_separator`、`line_delimiter` 和 `partitions`。                                                   |
@@ -152,7 +152,7 @@ CREATE TABLE IF NOT EXISTS `${database}`.`${table}`
 可以使用以下占位符：
 
 - database：用于获取上游schema中的数据库。
-- table_name：用于获取上游schema中的表名。
+- table：用于获取上游schema中的表名。（`table_name` 是已废弃的别名，目前仍可使用。）
 - rowtype_fields：用于获取上游schema中的所有字段，自动映射到Doris的字段描述。
 - rowtype_primary_key：用于获取上游模式中的主键（可能是列表）。
 - rowtype_unique_key：用于获取上游模式中的唯一键（可能是列表）。
@@ -200,7 +200,7 @@ CREATE TABLE IF NOT EXISTS `${database}`.`${table}`
 
 这是因为最后到达的数据总量可能不会超过doris.batch.size指定的阈值。因此，在接收到数据的数据量没有超过该阈值之前只有检查点才会触发提交操作。因此，需要选择一个合适的检查点间隔。
 
-此外，如果你通过`sink.enable-2pc=true`属性启用2pc。`sink.buffer-size`将会失去作用，只有检查点才能触发提交。
+此外，如果你通过`sink.enable-2pc=true`属性启用2pc，`doris.batch.size`（以及 Zeta 定时刷新）将会失去作用，只有检查点才能触发提交。（`sink.buffer-size` 本身不受 2pc 影响，stream load 缓冲区仍会使用它。）
 
 ### Zeta 定时刷新
 
