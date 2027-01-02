@@ -264,6 +264,7 @@ TRIM(NAME)
 
 REGEXP_REPLACE('Hello    World', ' +', ' ')
 REGEXP_REPLACE('Hello WWWWorld', 'w+', 'W', 'i')
+REGEXP_REPLACE('abc', 'a', NULL) -- 返回 NULL
 
 ### REGEXP_LIKE
 
@@ -284,6 +285,7 @@ REGEXP_REPLACE('Hello WWWWorld', 'w+', 'W', 'i')
 示例:
 
 REGEXP_LIKE('Hello    World', '[A-Z ]*', 'i')
+REGEXP_LIKE('abc', NULL) -- 返回 NULL
 
 ### REGEXP_SUBSTR
 
