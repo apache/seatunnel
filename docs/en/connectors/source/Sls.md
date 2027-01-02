@@ -61,6 +61,8 @@ Maven central repository.
   groups, checkpoints, and logs.
 - In batch mode, the connector reads the currently assigned shards and then finishes. Use streaming mode
   for continuous log consumption.
+- When a reader returns a shard, the enumerator uses the returned cursor to reassign it.
+  This also works when periodic shard discovery is disabled.
 - Do not print `access_key_secret` in logs or job descriptions.
 
 ## Task Examples
