@@ -37,8 +37,7 @@ final class IpcWriter<K> implements AutoCloseable {
     private final IpcFramingProfile profile;
     private final IpcWriteScheduler<K> scheduler;
     private final Class<K> keyType;
-    // Bound once, outside the per-frame path. Only the drain thread touches the stream.
-    private final EncodedFrame.SegmentBoundary<K> boundary = this::writeBoundary;
+    private final EncodedFrame.SegmentBoundary<K> boundary;
     private boolean profileWritten;
     private boolean closed;
 
@@ -51,6 +50,8 @@ final class IpcWriter<K> implements AutoCloseable {
         this.profile = profile;
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
         this.keyType = Objects.requireNonNull(keyType, "keyType");
+        // Bind once per writer so yielding between segments never allocates a callback.
+        this.boundary = this::writeBoundary;
     }
 
     /**
