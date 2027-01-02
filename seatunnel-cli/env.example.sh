@@ -33,7 +33,7 @@
 
 # ─── Option A: Anthropic API (AI_PROVIDER=anthropic) ───
 # export ANTHROPIC_API_KEY=sk-ant-...
-# export ANTHROPIC_MODEL=claude-sonnet-4-20250514                # optional override
+# export ANTHROPIC_MODEL=claude-sonnet-4-6                       # optional override
 # export ANTHROPIC_SMALL_FAST_MODEL=claude-haiku-4-5-20251001    # optional override
 
 # ─── Option B: OpenAI / Compatible API (AI_PROVIDER=openai) ───

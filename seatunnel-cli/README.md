@@ -143,7 +143,7 @@ export AI_PROVIDER=anthropic
 export ANTHROPIC_API_KEY=sk-ant-...
 
 # Model overrides (optional)
-export ANTHROPIC_MODEL=claude-sonnet-4-20250514
+export ANTHROPIC_MODEL=claude-sonnet-4-6
 export ANTHROPIC_SMALL_FAST_MODEL=claude-haiku-4-5-20251001
 ```
 

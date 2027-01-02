@@ -590,7 +590,7 @@ def main() -> None:
                         help="Single-model mode: LLM provider")
     parser.add_argument("--model", default=None,
                         help="Single-model mode: model id (e.g. gpt-4o, "
-                             "claude-sonnet-4-20250514, deepseek-chat)")
+                             "claude-sonnet-4-6, deepseek-chat)")
     parser.add_argument("--fast-model", default=None,
                         help="Single-model mode: fast/small model id "
                              "(defaults to provider default)")

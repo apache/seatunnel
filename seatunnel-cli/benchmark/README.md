@@ -221,7 +221,7 @@ export OPENAI_API_KEY=sk-...          # or ANTHROPIC_API_KEY / AWS credentials
 
 # single model, one command (auto-installs deps, preflights L2/L3, prints report)
 ./benchmark/run_benchmark.sh --provider openai --model gpt-4o
-./benchmark/run_benchmark.sh --provider anthropic --model claude-sonnet-4-20250514
+./benchmark/run_benchmark.sh --provider anthropic --model claude-sonnet-4-6
 OPENAI_BASE_URL=https://api.deepseek.com/v1 \
     ./benchmark/run_benchmark.sh --provider openai --model deepseek-chat   # any OpenAI-compatible API
 ./benchmark/run_benchmark.sh --provider bedrock --model us.anthropic.claude-sonnet-4-20250514-v1:0
