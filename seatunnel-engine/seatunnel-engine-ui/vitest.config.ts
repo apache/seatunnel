@@ -33,6 +33,8 @@ export default defineConfig(async () => {
     defineConfig({
       test: {
         environment: 'jsdom',
+        // Changing TZ takes effect in a Node process, not a worker thread.
+        poolMatchGlobs: [['**/src/tests/detail.spec.ts', 'forks']],
         exclude: [...configDefaults.exclude, 'e2e/**'],
         root: fileURLToPath(new URL('./', import.meta.url))
       }
