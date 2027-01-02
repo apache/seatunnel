@@ -61,4 +61,56 @@ Splunk 的导出端点可能返回任意大的结果集。由于该连接器会�
 * **Worker 堆内存规划：** 请确保 Worker 容器/JVM 堆内存相对于该限制进行了合理的规划。如果您的搜索返回大量数据，请使用 Splunk 的 `earliest`/`latest` 参数缩小搜索时间窗口，或使用更小的 `head` 限制。
 * **调优：** 只有在确认集群 Worker 有足够的堆内存余量可以安全承受更大导出的内存放大倍数后，才调整 `max_response_size_bytes`。
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：执行一次 Splunk 搜索导出（`index=_internal | head 10`），并把返回的每一行数据打印到 SeaTunnel 日志。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-http-splunk
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/splunk-to-console.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Splunk {
+    url = "https://your-splunk-instance:8089/services/search/v2/jobs/export"
+    api_key = "Splunk your_splunk_auth_token"
+    method = "POST"
+    keep_params_as_form = true
+    max_response_size_bytes = 20971520
+    params {
+      search = "search index=_internal | head 10"
+      output_mode = "json"
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/splunk-to-console.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印相关数据。
+
 <ChangeLog />

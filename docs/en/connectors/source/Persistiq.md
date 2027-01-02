@@ -296,6 +296,59 @@ source {
 }
 ```
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it reads the `/v1/users` endpoint of the Persistiq API and prints every user to the SeaTunnel log.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-http-persistiq
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/persistiq-to-console.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Persistiq {
+    url = "https://api.persistiq.com/v1/users"
+    password = "Your password"
+    content_field = "$.users.*"
+    schema = {
+      fields {
+        id = string
+        name = string
+        email = string
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/persistiq-to-console.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and every row is printed above it.
+
 ## Changelog
 
 <ChangeLog />

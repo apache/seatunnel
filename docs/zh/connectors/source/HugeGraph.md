@@ -240,6 +240,61 @@ source {
 - `filter` 不能与 `parallelism > 1` 同时使用；要用服务端过滤请保持 `parallelism = 1`，要并行请去掉 filter。
 - 调优 `split_size`：值越小 shard 越多越小（负载更均衡、请求更多）；值越大 shard 越少越大。最小值为 `1048576`（1 MiB），更小的值会被拒绝，以避免把 keyspace 切分成过多的 shard。
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：从 HugeGraph 读取 `person` 标签的全部顶点，并把每个顶点打印到 SeaTunnel 日志。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-hugegraph
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/hugegraph-to-console.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  HugeGraph {
+    host = "localhost"
+    port = 8080
+    graph_name = "hugegraph"
+    label = "person"
+    label_type = "VERTEX"
+    page_size = 1000
+    schema = {
+      fields = {
+        name = "string"
+        age = "int"
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/hugegraph-to-console.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印相关数据。
+
 ## Changelog
 
 <ChangeLog />

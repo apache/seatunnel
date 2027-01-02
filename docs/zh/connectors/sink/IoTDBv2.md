@@ -437,6 +437,63 @@ IoTDB> DESC "test_database"."0700HK";
 +-------------+---------+---------+
 ```
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：用 FakeSource 生成 5 行设备数据并写入 IoTDB（树模型）：`device_name` 作为 `root.test_group` 下的设备路径，`temperature` 和 `moisture` 作为测点，时间戳使用处理时间。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-iotdb-v2
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/fake-to-iotdbv2.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        device_name = string
+        temperature = float
+        moisture = int
+      }
+    }
+  }
+}
+
+sink {
+  IoTDBv2 {
+    node_urls = ["localhost:6667"]
+    username = "root"
+    password = "root"
+    storage_group = "root.test_group"
+    key_device = "device_name"
+  }
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-iotdbv2.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印相关数据。
+
 ## 变更日志
 
 <ChangeLog />

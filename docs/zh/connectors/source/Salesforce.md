@@ -110,6 +110,56 @@ source {
 }
 ```
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：读取年营收超过一百万的 `Account` 对象，并把每一行数据打印到 SeaTunnel 日志。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-salesforce
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/salesforce-to-console.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Salesforce {
+    client_id = "your_client_id"
+    client_secret = "your_client_secret"
+    username = "user@company.com"
+    password = "yourpassword"
+    instance_url = "https://yourorg.salesforce.com"
+    object_name = "Account"
+    filter = "AnnualRevenue > 1000000"
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/salesforce-to-console.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印相关数据。
+
 ## Changelog
 
 <ChangeLog />

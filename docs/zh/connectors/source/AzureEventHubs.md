@@ -148,6 +148,61 @@ source {
 }
 ```
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：从 Azure Event Hub 消费 JSON 事件，并把每个事件打印到 SeaTunnel 日志。这是 STREAMING 作业——用 Ctrl+C 停止。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-azure-event-hubs
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/eventhubs-to-console.conf`：
+
+```hocon
+env {
+  parallelism = 2
+  job.mode = "STREAMING"
+  checkpoint.interval = 10000
+}
+
+source {
+  AzureEventHubs {
+    connection_string = "Endpoint=sb://my-namespace.servicebus.windows.net/;SharedAccessKeyName=listen;SharedAccessKey=..."
+    event_hub_name = "events"
+    consumer_group = "$Default"
+    start_mode = earliest
+    format = json
+    schema = {
+      fields {
+        event_id = string
+        event_type = string
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/eventhubs-to-console.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印相关数据。
+
 ## 变更日志
 
 <ChangeLog />

@@ -158,6 +158,61 @@ sink {
 }
 ```
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates five rows with FakeSource and sends each row as a JSON message to an Azure Queue Storage queue.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-azure-queue-storage
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-azurequeue.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        name = string
+        age = int
+      }
+    }
+  }
+}
+
+sink {
+  AzureQueueStorage {
+    queue_name = "events"
+    authentication_type = connection_string
+    connection_string = "DefaultEndpointsProtocol=https;AccountName=myaccount;AccountKey=...;EndpointSuffix=core.windows.net"
+    format = json
+  }
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-azurequeue.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log and every message is queued.
+
 ## Changelog
 
 <ChangeLog />

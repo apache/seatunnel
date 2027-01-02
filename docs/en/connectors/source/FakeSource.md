@@ -542,6 +542,57 @@ source {
 
 ```
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates five rows with a string template and prints every row to the SeaTunnel log. This is the standard way to verify a fresh installation works.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-console.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    string.fake.mode = "template"
+    string.template = ["Hello SeaTunnel", "Hello World"]
+    schema = {
+      fields {
+        name = string
+        age = int
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-console.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and every row is printed above it.
+
 ## Changelog
 
 <ChangeLog />

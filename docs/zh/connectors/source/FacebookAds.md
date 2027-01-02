@@ -158,6 +158,53 @@ source {
 - 无精确一次语义；重跑作业会重新读取数据。
 - 所有列均为 STRING；嵌套对象输出为 JSON 字符串而非嵌套行。
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：读取一个广告账户的 `campaigns` 资源，并把每个广告系列打印到 SeaTunnel 日志。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-facebook-ads
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/facebookads-to-console.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FacebookAds {
+    access_token = "your_access_token"
+    ad_account_id = "1234567890"
+    resource = "campaigns"
+    fields = ["id", "name", "status", "objective", "created_time"]
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/facebookads-to-console.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印相关数据。
+
 ## Changelog
 
 <ChangeLog />

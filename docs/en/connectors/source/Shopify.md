@@ -130,6 +130,61 @@ Without `-i`, the literal text `${SHOPIFY_ACCESS_TOKEN}` is sent as the token an
 `401`. See [variable configuration](../../introduction/concepts/config.md).
 
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it fetches products from a Shopify store's Admin API and prints every product to the SeaTunnel log. The access token is passed at run time with `-i`, not stored in the file.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-http-shopify
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/shopify-to-console.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Shopify {
+    url = "https://your-store.myshopify.com/admin/api/2024-01/products.json"
+    access_token = "${SHOPIFY_ACCESS_TOKEN}"
+    method = "GET"
+    format = "json"
+    content_field = "$.products.*"
+    schema = {
+      fields {
+        id = string
+        title = string
+        vendor = string
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/shopify-to-console.conf -m local -i SHOPIFY_ACCESS_TOKEN=shpat_xxx
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and every row is printed above it.
+
 ## Changelog
 
 <ChangeLog />

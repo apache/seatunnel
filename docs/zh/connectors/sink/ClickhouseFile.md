@@ -137,6 +137,64 @@ ClickhouseFile {
 }
 ```
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：用 FakeSource 生成 5 行数据，并通过 clickhouse-local 装载到 ClickHouse。要求运行作业的节点上已安装 `clickhouse-local`。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-clickhouse
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/fake-to-clickhousefile.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        name = string
+        age = int
+      }
+    }
+  }
+}
+
+sink {
+  ClickhouseFile {
+    host = "your-clickhouse-host:8123"
+    database = "default"
+    table = "fake_all"
+    username = "default"
+    password = ""
+    clickhouse_local_path = "/usr/bin/clickhouse"
+    sharding_key = "age"
+  }
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-clickhousefile.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印相关数据。
+
 ## 变更日志
 
 <ChangeLog />

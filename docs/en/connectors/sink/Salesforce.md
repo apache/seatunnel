@@ -152,6 +152,65 @@ Use your deployment's substitution mechanism to supply these placeholders.
 The input schema should include `External_Id__c = string` and `Name = string`.
 See [Sink Common Options](../common-options/sink-common-options.md) for shared parameters.
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates five rows with FakeSource and upserts them into the Salesforce `Account` object via its external ID. All Salesforce credentials are passed at run time with `-i`.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-salesforce
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-salesforce.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        "External_Id__c" = string
+        Name = string
+      }
+    }
+  }
+}
+
+sink {
+  Salesforce {
+    instance_url = "https://login.salesforce.com"
+    client_id = "${SALESFORCE_CLIENT_ID}"
+    client_secret = "${SALESFORCE_CLIENT_SECRET}"
+    username = "${SALESFORCE_USERNAME}"
+    password = "${SALESFORCE_PASSWORD}"
+    object_name = "Account"
+    external_id_field = "External_Id__c"
+    batch_size = 200
+  }
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-salesforce.conf -m local -i SALESFORCE_CLIENT_ID=xxx -i SALESFORCE_CLIENT_SECRET=xxx -i SALESFORCE_USERNAME=user@company.com -i SALESFORCE_PASSWORD=xxx
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and the upserted rows appear in Salesforce.
+
 ## Changelog
 
 <ChangeLog />

@@ -439,6 +439,63 @@ IoTDB> DESC "test_database"."0700HK";
 +-------------+---------+---------+
 ```
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates five device rows with FakeSource and writes them into IoTDB (tree model): `device_name` becomes the device path under `root.test_group`, `temperature` and `moisture` become measurements, and the processing time is used as the timestamp.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-iotdb-v2
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-iotdbv2.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        device_name = string
+        temperature = float
+        moisture = int
+      }
+    }
+  }
+}
+
+sink {
+  IoTDBv2 {
+    node_urls = ["localhost:6667"]
+    username = "root"
+    password = "root"
+    storage_group = "root.test_group"
+    key_device = "device_name"
+  }
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-iotdbv2.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and every row is printed above it.
+
 ## Changelog
 
 <ChangeLog />

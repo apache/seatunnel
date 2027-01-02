@@ -165,6 +165,53 @@ source {
 - All columns are STRING; nested objects are emitted as JSON strings, not
   nested rows.
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it reads the `campaigns` resource of one ad account and prints every campaign to the SeaTunnel log.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-facebook-ads
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/facebookads-to-console.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FacebookAds {
+    access_token = "your_access_token"
+    ad_account_id = "1234567890"
+    resource = "campaigns"
+    fields = ["id", "name", "status", "objective", "created_time"]
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/facebookads-to-console.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and every row is printed above it.
+
 ## Changelog
 
 <ChangeLog />
