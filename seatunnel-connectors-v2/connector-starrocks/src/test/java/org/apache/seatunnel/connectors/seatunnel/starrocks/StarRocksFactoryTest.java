@@ -19,6 +19,7 @@ package org.apache.seatunnel.connectors.seatunnel.starrocks;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.sink.SeaTunnelSink;
+import org.apache.seatunnel.api.sink.SinkAggregatedCommitter;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.factory.TableSinkFactoryContext;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.config.StarRocksSinkOptions;
@@ -31,10 +32,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import com.sun.net.httpserver.HttpServer;
+
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 class StarRocksFactoryTest {
 
@@ -78,6 +87,63 @@ class StarRocksFactoryTest {
         Assertions.assertEquals(enabled, sink.getAggregatedCommitInfoSerializer().isPresent());
         if (enabled) {
             Assertions.assertDoesNotThrow(() -> sink.createAggregatedCommitter().get().abort(null));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void abortAttemptsAllLabelsEvenWhenFirstRollbackFails() throws Exception {
+        List<String> rolledBack = new CopyOnWriteArrayList<>();
+        HttpServer fe = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        fe.createContext(
+                "/api/transaction/rollback",
+                exchange -> {
+                    String label = exchange.getRequestHeaders().getFirst("label");
+                    rolledBack.add(label);
+                    byte[] body =
+                            ("label-1".equals(label)
+                                            ? "{\"Status\":\"TXN_NOT_EXISTS\",\"Label\":\""
+                                                    + label
+                                                    + "\"}"
+                                            : "{\"Status\":\"OK\",\"Label\":\"" + label + "\"}")
+                                    .getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    try (OutputStream out = exchange.getResponseBody()) {
+                        out.write(body);
+                    }
+                });
+        fe.createContext(
+                "/",
+                exchange -> {
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                });
+        fe.start();
+        try {
+            Map<String, Object> options = new HashMap<>();
+            options.put("nodeUrls", List.of("127.0.0.1:" + fe.getAddress().getPort()));
+            options.put("base-url", "jdbc:mysql://localhost:9030");
+            options.put("database", "test");
+            options.put("username", "root");
+            options.put("password", "");
+            options.put("sink.enable-2pc", true);
+            TableSinkFactoryContext context =
+                    new TableSinkFactoryContext(
+                            CatalogTableUtil.buildSimpleTextTable(),
+                            ReadonlyConfig.fromMap(options),
+                            getClass().getClassLoader());
+            SeaTunnelSink<?, ?, ?, ?> sink =
+                    new StarRocksSinkFactory().createSink(context).createSink();
+            SinkAggregatedCommitter<String, String[]> committer =
+                    (SinkAggregatedCommitter<String, String[]>)
+                            sink.createAggregatedCommitter().get();
+            String[] labels = committer.combine(Arrays.asList("label-1", "label-2"));
+            Assertions.assertThrows(
+                    IOException.class, () -> committer.abort(Collections.singletonList(labels)));
+            Assertions.assertEquals(Arrays.asList("label-1", "label-2"), rolledBack);
+        } finally {
+            fe.stop(0);
         }
     }
 }

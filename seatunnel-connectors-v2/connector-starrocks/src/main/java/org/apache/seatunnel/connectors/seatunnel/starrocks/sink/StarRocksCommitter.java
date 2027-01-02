@@ -51,8 +51,20 @@ final class StarRocksCommitter implements SinkAggregatedCommitter<String, String
     @Override
     public void abort(List<String[]> checkpoints) throws IOException {
         StarRocksTransactionClient client = new StarRocksTransactionClient(config);
+        IOException firstFailure = null;
         for (String label : labels(checkpoints)) {
-            client.rollback(label);
+            try {
+                client.rollback(label);
+            } catch (IOException failure) {
+                if (firstFailure == null) {
+                    firstFailure = failure;
+                } else {
+                    firstFailure.addSuppressed(failure);
+                }
+            }
+        }
+        if (firstFailure != null) {
+            throw firstFailure;
         }
     }
 
