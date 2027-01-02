@@ -201,6 +201,13 @@ google-search-console:
               - seatunnel-connectors-v2/connector-google-search-console/**
               - seatunnel-e2e/seatunnel-connector-v2-e2e/connector-google-search-console-e2e/**
           - all-globs-to-all-files: '!seatunnel-connectors-v2/connector-!(google-search-console)/**'
+google-drive:
+  - all:
+      - changed-files:
+          - any-glob-to-any-file:
+              - seatunnel-connectors-v2/connector-google-drive/**
+              - seatunnel-e2e/seatunnel-connector-v2-e2e/connector-google-drive-e2e/**
+          - all-globs-to-all-files: '!seatunnel-connectors-v2/connector-!(google-drive)/**'
 google-firestore:
   - all:
       - changed-files:
