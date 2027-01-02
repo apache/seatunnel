@@ -116,6 +116,7 @@ class TaskStateSerializationTest {
         TaskDeployState success = (TaskDeployState) deserialize(TASK_DEPLOY_STATE_SUCCESS);
         Assertions.assertTrue(success.isSuccess());
         Assertions.assertNull(success.getThrowableMsg());
+        Assertions.assertNull(success.getExecutionId());
 
         TaskDeployState failed = (TaskDeployState) deserialize(TASK_DEPLOY_STATE_FAILED);
         Assertions.assertFalse(failed.isSuccess());
@@ -147,6 +148,10 @@ class TaskStateSerializationTest {
             TaskDeployState success = roundTrip(service, TaskDeployState.success());
             Assertions.assertTrue(success.isSuccess());
             Assertions.assertNull(success.getThrowableMsg());
+
+            TaskDeployState reconnected = roundTrip(service, TaskDeployState.success(17L));
+            Assertions.assertTrue(reconnected.isSuccess());
+            Assertions.assertEquals(17L, reconnected.getExecutionId());
 
             TaskDeployState originalDeployFailed =
                     TaskDeployState.failed(new IllegalStateException("deploy failed"));

@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.task;
 
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.Boundedness;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
@@ -33,6 +34,8 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOp
 import org.apache.seatunnel.engine.server.event.JobEventListener;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressOwner;
+import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressReportSource;
 import org.apache.seatunnel.engine.server.task.context.SeaTunnelSplitEnumeratorContext;
 import org.apache.seatunnel.engine.server.task.operation.checkpoint.BarrierFlowOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.CloseIdleReaderOperation;
@@ -60,6 +63,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.utils.ExceptionUtil.sneaky;
@@ -72,7 +76,8 @@ import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTask
 import static org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState.WAITING_RESTORE;
 
 @Slf4j
-public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends CoordinatorTask {
+public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends CoordinatorTask
+        implements CdcProgressReportSource<SourceEnumeratorMetrics> {
 
     private static final long serialVersionUID = -3713701594297977775L;
 
@@ -95,11 +100,17 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
 
     private volatile boolean prepareCloseTriggered;
 
+    // Recreated in init for each execution attempt. Sequence numbers order reports within it.
+    private transient AtomicLong cdcProgressSequence;
+    // Publishes the provider to coordinator polling only after the enumerator opens.
+    private transient volatile SourceSplitEnumerator<SplitT, Serializable> progressEnumerator;
+
     @Override
     public void init() throws Exception {
         currState = SeaTunnelTaskState.INIT;
         super.init();
         readerRegisterComplete = false;
+        cdcProgressSequence = new AtomicLong();
         log.info(
                 "starting seatunnel source split enumerator task, source name: "
                         + source.getName());
@@ -122,6 +133,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
     public void close() throws IOException {
         super.close();
         if (enumerator != null) {
+            progressEnumerator = null;
             enumerator.close();
             enumeratorContext.getEventListener().onEvent(new EnumeratorCloseEvent());
         }
@@ -201,6 +213,7 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
             this.enumerator = this.source.getSource().createEnumerator(enumeratorContext);
         }
         enumerator.open();
+        progressEnumerator = enumerator;
         enumeratorContext.getEventListener().onEvent(new EnumeratorOpenEvent());
         restoreComplete.complete(null);
         log.debug("restoreState split enumerator [{}] finished", actionStateList);
@@ -211,6 +224,32 @@ public class SourceSplitEnumeratorTask<SplitT extends SourceSplit> extends Coord
         // the Enumerator to finish initializing.
         getEnumerator();
         return splitSerializer;
+    }
+
+    @Override
+    public SourceEnumeratorMetrics getCdcProgressReport() {
+        SourceSplitEnumerator<SplitT, Serializable> current = progressEnumerator;
+        return current == null ? null : current.getEnumeratorMetrics();
+    }
+
+    @Override
+    public boolean supportsCdcProgress() {
+        return source.getSource() != null;
+    }
+
+    @Override
+    public CdcProgressOwner getCdcProgressOwner() {
+        return CdcProgressOwner.ENUMERATOR;
+    }
+
+    @Override
+    public long nextCdcProgressSequence() {
+        return cdcProgressSequence.incrementAndGet();
+    }
+
+    @Override
+    public long getCdcProgressSourceVertexId() {
+        return source.getId();
     }
 
     public synchronized void addSplitsBack(List<SplitT> splits, int subtaskId)

@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.serialization.Serializer;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceReader;
+import org.apache.seatunnel.api.source.SourceReaderMetrics;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.event.ReaderCloseEvent;
 import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
@@ -135,6 +136,14 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     private final long flushIntervalMs;
 
     private transient volatile ScheduledFuture<?> flushFuture;
+
+    public SourceReaderMetrics getCdcReaderProgress() {
+        return reader == null ? null : reader.getReaderMetrics();
+    }
+
+    public long getSourceVertexId() {
+        return sourceAction.getId();
+    }
 
     public SourceFlowLifeCycle(
             SourceAction<T, SplitT, ?> sourceAction,
