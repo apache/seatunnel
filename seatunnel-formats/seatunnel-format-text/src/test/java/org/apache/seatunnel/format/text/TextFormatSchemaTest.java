@@ -466,6 +466,72 @@ public class TextFormatSchemaTest {
                 serializationSchema.serialize(row));
     }
 
+    @Test
+    void testArrayRoundTripPreservesNullElements() throws IOException {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"values"},
+                        new SeaTunnelDataType<?>[] {ArrayType.INT_ARRAY_TYPE});
+        TextSerializationSchema serializer =
+                TextSerializationSchema.builder().seaTunnelRowType(rowType).build();
+        TextDeserializationSchema deserializer =
+                TextDeserializationSchema.builder().seaTunnelRowType(rowType).build();
+
+        Integer[][] cases = {
+            new Integer[] {42, null, null},
+            new Integer[] {null, null, 42},
+            new Integer[] {42, null, 3},
+            new Integer[] {null, 42, null},
+            new Integer[] {null, null},
+            new Integer[] {null, null, null},
+        };
+
+        for (Integer[] expected : cases) {
+            SeaTunnelRow original = new SeaTunnelRow(new Object[] {expected});
+            byte[] serialized = serializer.serialize(original);
+            SeaTunnelRow actual = deserializer.deserialize(serialized);
+            Assertions.assertArrayEquals(expected, (Integer[]) actual.getField(0));
+        }
+    }
+
+    @Test
+    void testStringAndNestedRowArrayPreserveTrailingNulls() throws IOException {
+        SeaTunnelRowType nestedRowType =
+                new SeaTunnelRowType(
+                        new String[] {"nested_values"},
+                        new SeaTunnelDataType<?>[] {ArrayType.INT_ARRAY_TYPE});
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"str_values", "row_field"},
+                        new SeaTunnelDataType<?>[] {ArrayType.STRING_ARRAY_TYPE, nestedRowType});
+        TextSerializationSchema serializer =
+                TextSerializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .separators(new String[] {",", ";", ":"})
+                        .build();
+        TextDeserializationSchema deserializer =
+                TextDeserializationSchema.builder()
+                        .seaTunnelRowType(rowType)
+                        .separators(new String[] {",", ";", ":"})
+                        .build();
+
+        String[] expectedStrings = new String[] {"a", null, null};
+        Integer[] expectedNested = new Integer[] {1, null, null};
+        SeaTunnelRow original =
+                new SeaTunnelRow(
+                        new Object[] {
+                            expectedStrings, new SeaTunnelRow(new Object[] {expectedNested})
+                        });
+
+        byte[] serialized = serializer.serialize(original);
+        assertEquals("a;;,1::", new String(serialized, StandardCharsets.UTF_8));
+
+        SeaTunnelRow actual = deserializer.deserialize(serialized);
+        Assertions.assertArrayEquals(expectedStrings, (String[]) actual.getField(0));
+        SeaTunnelRow actualNested = (SeaTunnelRow) actual.getField(1);
+        Assertions.assertArrayEquals(expectedNested, (Integer[]) actualNested.getField(0));
+    }
+
     private String formatDecimal(BigDecimal bd) {
         return bd.stripTrailingZeros().toPlainString();
     }

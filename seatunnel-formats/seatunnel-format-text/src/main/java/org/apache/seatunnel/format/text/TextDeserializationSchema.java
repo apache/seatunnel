@@ -230,7 +230,7 @@ public class TextDeserializationSchema implements DeserializationSchema<SeaTunne
         switch (fieldType.getSqlType()) {
             case ARRAY:
                 SeaTunnelDataType<?> elementType = ((ArrayType<?, ?>) fieldType).getElementType();
-                String[] elements = field.split(separators[level + 1]);
+                String[] elements = field.split(separators[level + 1], -1);
                 ArrayList<Object> objectArrayList = new ArrayList<>();
                 for (String element : elements) {
                     objectArrayList.add(convert(element, elementType, level + 1, fieldName));
