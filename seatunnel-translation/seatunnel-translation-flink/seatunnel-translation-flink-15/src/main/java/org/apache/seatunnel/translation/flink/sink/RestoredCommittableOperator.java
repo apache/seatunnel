@@ -37,6 +37,9 @@ import org.apache.flink.streaming.runtime.watermarkstatus.WatermarkStatus;
 final class RestoredCommittableOperator<T, R>
         implements OneInputStreamOperator<CommittableMessage<CommitWrapper<T>>, R>,
                 BoundedOneInput {
+    /** The checkpoint id of end-of-input committables. Flink's serializer makes it empty. */
+    private static final long END_OF_INPUT = Long.MAX_VALUE;
+
     private final OneInputStreamOperator<CommittableMessage<CommitWrapper<T>>, R> delegate;
     private final boolean waitsForFinalCheckpoint;
     private long restoredCheckpoint = -1;
@@ -73,9 +76,10 @@ final class RestoredCommittableOperator<T, R>
             throws Exception {
         markRecovered(element.getValue(), restoredCheckpoint);
         delegate.processElement(element);
-        element.getValue()
-                .getCheckpointId()
-                .ifPresent(id -> pendingCheckpoint = Math.max(pendingCheckpoint, id));
+        long checkpoint = element.getValue().getCheckpointId().orElse(END_OF_INPUT);
+        if (checkpoint != END_OF_INPUT) {
+            pendingCheckpoint = Math.max(pendingCheckpoint, checkpoint);
+        }
     }
 
     static <T> void markRecovered(

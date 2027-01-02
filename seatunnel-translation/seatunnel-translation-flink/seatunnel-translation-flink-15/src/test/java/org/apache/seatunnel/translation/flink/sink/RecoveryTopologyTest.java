@@ -58,6 +58,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -275,14 +276,19 @@ class RecoveryTopologyTest {
         }
     }
 
+    /**
+     * Flink's writer emits the end-of-input committables with {@code Long.MAX_VALUE}. Its
+     * serializer turns that into an empty checkpoint id before they reach the global committer.
+     */
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void testEndOfInputWaitsForPendingCheckpoint(boolean localCommitter) throws Exception {
+    @CsvSource({"false,", "true,", "false,9223372036854775807", "true,9223372036854775807"})
+    void testEndOfInputWaitsForPendingCheckpoint(boolean localCommitter, Long endOfInput)
+            throws Exception {
         RecordingCommitter.reset();
         try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
                 harness = openHarness(null, localCommitter)) {
             receive(harness, "checkpoint", 1L, 0, 1);
-            receive(harness, "end", null, 0, 1);
+            receive(harness, "end", endOfInput, 0, 1);
 
             endInputWithoutHanging(harness);
             Assertions.assertTrue(RecordingCommitter.commitHistory.isEmpty());
