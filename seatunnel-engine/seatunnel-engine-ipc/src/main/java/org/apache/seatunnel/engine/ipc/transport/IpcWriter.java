@@ -69,9 +69,15 @@ final class IpcWriter implements AutoCloseable {
 
     void drain(Consumer<Throwable> disconnect) {
         try {
+            boolean first = true;
             EncodedFrame frame;
             while ((frame = next()) != null) {
                 try {
+                    // Only the drain loop knows which admitted frame will reach the wire first.
+                    if (first) {
+                        frame.writeProfileTo(output);
+                        first = false;
+                    }
                     frame.writeTo(output, this::pollPriority);
                     output.flush();
                 } finally {

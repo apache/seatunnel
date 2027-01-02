@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
 /**
@@ -30,12 +31,14 @@ import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
  */
 public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame> {
     private final IpcSettings settings;
+    private final IpcFramingProfile profile;
     private final IpcBudget normal;
     private final IpcBudget priority;
 
     /** @param settings per-connection limits shared with the decoder */
     public IpcFrameEncoder(IpcSettings settings) {
         this.settings = settings;
+        profile = new IpcFramingProfile(settings);
         normal = new IpcBudget(settings.maxPending, settings.maxQueuedBytes);
         priority = new IpcBudget(settings.maxPending, settings.segmentBytes);
     }
@@ -52,7 +55,7 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame> 
         boolean submitted = false;
         try {
             int limit = urgent ? settings.segmentBytes : settings.maxMessageBytes;
-            ctx.write(new EncodedFrame(message, urgent, limit, settings.segmentBytes, reservation));
+            ctx.write(new EncodedFrame(message, urgent, limit, profile, reservation));
             submitted = true;
         } finally {
             // Ownership changes only after the writer has accepted the frame.

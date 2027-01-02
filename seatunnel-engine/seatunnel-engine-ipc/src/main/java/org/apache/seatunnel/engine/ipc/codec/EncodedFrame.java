@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.ipc.codec;
 
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
@@ -40,18 +41,18 @@ public final class EncodedFrame {
     private final Buffer buffer;
     private final IpcPayload transferred;
     private final boolean priority;
-    private final int segmentBytes;
+    private final IpcFramingProfile profile;
     private final IpcBudget.Reservation reservation;
 
     EncodedFrame(
             OutboundFrame message,
             boolean priority,
             int limit,
-            int segmentBytes,
+            IpcFramingProfile profile,
             IpcBudget.Reservation reservation)
             throws IOException {
         this.priority = priority;
-        this.segmentBytes = segmentBytes;
+        this.profile = profile;
         this.reservation = reservation;
         if (message.payload instanceof IpcPayload) {
             transferred = (IpcPayload) message.payload;
@@ -65,7 +66,7 @@ public final class EncodedFrame {
             return;
         }
         transferred = null;
-        buffer = new Buffer(limit, segmentBytes, reservation);
+        buffer = new Buffer(limit, profile.segmentBytes, reservation);
         try {
             message.payload.writeTo(buffer);
         } finally {
@@ -79,6 +80,11 @@ public final class EncodedFrame {
         return priority;
     }
 
+    /** The writer emits the first dequeued frame's profile once, regardless of traffic class. */
+    public void writeProfileTo(DataOutputStream output) throws IOException {
+        profile.writeTo(output);
+    }
+
     /**
      * Writes at most one priority frame between consecutive segments. There is no marker after the
      * last segment, even when the payload length is an exact multiple of the segment size.
@@ -89,6 +95,7 @@ public final class EncodedFrame {
      */
     public void writeTo(DataOutputStream output, Supplier<EncodedFrame> pollPriority)
             throws IOException {
+        int segmentBytes = profile.segmentBytes;
         header.writeTo(output);
         int offset = 0;
         while (header.length - offset > segmentBytes) {
@@ -117,7 +124,7 @@ public final class EncodedFrame {
         } else if (offset + length == header.length) {
             output.write(buffer.tail, 0, length);
         } else {
-            output.write(buffer.full.get(offset / segmentBytes));
+            output.write(buffer.full.get(offset / profile.segmentBytes));
         }
     }
 

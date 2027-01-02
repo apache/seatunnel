@@ -23,27 +23,46 @@ import java.util.Objects;
 import java.util.function.IntPredicate;
 
 /**
- * Framing and capacity limits for one channel. Peers must agree on the segment size and the
- * priority types before opening the stream. Neither is negotiated in the frame header.
+ * Immutable limits for a single connection. Each direction starts with a framing profile. Peers
+ * must agree on segment size and priority types or the reader closes the channel before delivering
+ * a frame. Message limits and outbound budgets can differ between peers.
  *
- * <p>The sender bounds both bytes and frame count. A byte limit alone would allow an unbounded
- * queue of empty frames. The priority queue has a separate allowance of one segment so a full
- * normal queue cannot consume the capacity needed to make progress in the other direction.
+ * <p>Each traffic class has its own frame slots and byte budget. A reservation lasts from encoding
+ * until the writer flushes or discards the frame. These limits bound local outbound buffers, not
+ * data retained by an application after delivery.
  */
 public final class IpcSettings {
-    /** Maximum payload per segment before a continuation marker is required. */
-    public final int segmentBytes;
-    /** Largest normal payload the encoder and decoder accept. */
-    public final int maxMessageBytes;
-    /** Maximum number of frames per traffic class, including frames still being encoded. */
-    public final int maxPending;
     /**
-     * Capacity of normal outbound buffers, including the frame currently being written. For a
-     * transferred slice each segment reserves its full backing array, even when only part is sent.
-     * The same accounting applies to the separate one-segment priority budget.
+     * Payload bytes per segment (default 64 KiB). A normal frame can be interrupted by a priority
+     * frame after each non-final segment. Smaller segments provide more opportunities to interrupt
+     * a long transfer. This value also caps each priority payload and the total priority buffer
+     * budget. Both peers must use the same positive value.
+     */
+    public final int segmentBytes;
+
+    /**
+     * Maximum logical payload length in bytes for a normal frame (default 64 MiB). Applies to both
+     * encoding and decoding and excludes headers, segment markers and interleaved frames. Must be
+     * at least one segment. A sender must respect the peer's receive limit as well as its own.
+     */
+    public final int maxMessageBytes;
+
+    /**
+     * Maximum outstanding frames per traffic class (default 4). Even an empty frame occupies one
+     * slot. Normal traffic cannot use the slots reserved for priority traffic. A full class rejects
+     * new submissions without blocking the caller.
+     */
+    public final int maxPending;
+
+    /**
+     * Total buffer capacity in bytes for normal frames being encoded, queued or written. Defaults
+     * to the final maxMessageBytes value and must be at least that large. Each transferred slice
+     * charges its entire backing array, so a valid payload can exceed this budget. Priority frames
+     * use a separate budget of one segment.
      */
     public final int maxQueuedBytes;
 
+    // Snapshot all unsigned wire types once. Both framing verification and dispatch use this table.
     private final TrafficClass[] classes = new TrafficClass[256];
 
     /**
@@ -116,7 +135,8 @@ public final class IpcSettings {
         private Builder() {}
 
         /**
-         * Both peers must expect a boundary marker at the same offset in a segmented frame.
+         * Sets the segment size (default 64 KiB). This controls priority insertion points and the
+         * priority byte budget. Both peers must expect a marker at the same offset.
          *
          * @param segmentBytes bytes per segment and maximum size of a priority payload
          * @return this builder
@@ -127,7 +147,8 @@ public final class IpcSettings {
         }
 
         /**
-         * Sets the payload limit enforced by both the encoder and the decoder.
+         * Sets the normal payload limit enforced by both the encoder and decoder (default 64 MiB).
+         * This limit counts logical bytes, even when a slice retains a larger array.
          *
          * @param maxMessageBytes maximum size of a normal frame, at least one segment
          * @return this builder
@@ -138,8 +159,8 @@ public final class IpcSettings {
         }
 
         /**
-         * Limits outstanding frames from the start of encoding through flush or discard. Even an
-         * empty frame occupies a slot.
+         * Limits outstanding frames per traffic class from encoding through flush or discard
+         * (default 4 per class). Even an empty frame occupies a slot.
          *
          * @param maxPending positive number of slots per traffic class
          * @return this builder
@@ -163,9 +184,10 @@ public final class IpcSettings {
         }
 
         /**
-         * Selects which wire types may interrupt a segmented transfer. Both peers must use the same
-         * classification. Each build evaluates the predicate once for each unsigned type byte and
-         * stores only the resulting traffic classes.
+         * Selects the single-segment types that can interrupt a normal transfer and use reserved
+         * slots and bytes. By default all types are normal. Each build evaluates the predicate once
+         * for every unsigned type byte. Peers compare the resulting classifications before
+         * delivery, so even a difference for an unused type fails the connection.
          *
          * @param priorityTypes predicate over wire types from 0 through 255
          * @return this builder

@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
@@ -36,6 +37,7 @@ import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -141,6 +143,96 @@ class IpcChannelTest {
                 IllegalArgumentException.class,
                 () -> IpcSettings.builder().maxQueuedBytes(0).build());
         assertThrows(NullPointerException.class, () -> IpcSettings.builder().priorityTypes(null));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"64, 64, -1", "64, 128, -1", "128, 64, -1", "64, 64, 0", "64, 64, 255"})
+    void verifyFramingBeforeDeliveringAnyPayload(int sendKiB, int receiveKiB, int extraPriority)
+            throws Exception {
+        // A 64 KiB sender inserts a zero marker inside the 96 KiB payload. An unchecked 128 KiB
+        // reader would silently deliver that marker as data and leave one byte on the wire.
+        byte[] payload = new byte[96 * 1024];
+        Arrays.fill(payload, (byte) 65);
+        IpcSettings senderSettings = IpcSettings.builder().segmentBytes(sendKiB * 1024).build();
+        IpcSettings receiverSettings =
+                IpcSettings.builder()
+                        .segmentBytes(receiveKiB * 1024)
+                        .priorityTypes(type -> type == extraPriority)
+                        .maxMessageBytes(256 * 1024)
+                        .maxPending(1)
+                        .build();
+        BlockingQueue<byte[]> delivered = new ArrayBlockingQueue<>(2);
+        CompletableFuture<Throwable> closed = new CompletableFuture<>();
+        // No reverse traffic. The sender must be able to transmit without a handshake reply.
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input);
+                PipedInputStream wire = new PipedInputStream();
+                IpcChannel sender =
+                        new IpcChannel(
+                                input, new PipedOutputStream(wire), senderSettings, cause -> {});
+                IpcChannel receiver =
+                        new IpcChannel(
+                                wire,
+                                OutputStream.nullOutputStream(),
+                                receiverSettings,
+                                closed::complete)) {
+            receiver.start(
+                    pipeline ->
+                            pipeline.addLast(
+                                    (ctx, frame) -> delivered.add(frame.payload.readAllBytes())));
+            sender.start(pipeline -> {});
+            sender.write(new OutboundFrame(1, NORMAL, IpcPayload.takeOwnership(payload)));
+            if (sendKiB != receiveKiB || extraPriority >= 0) {
+                Throwable failure = closed.get(5, TimeUnit.SECONDS);
+                assertInstanceOf(IOException.class, failure);
+                assertTrue(
+                        failure.getMessage()
+                                .contains(
+                                        extraPriority >= 0
+                                                ? "priority types mismatch"
+                                                : "segment size mismatch"));
+                assertTrue(delivered.isEmpty());
+            } else {
+                // Local limits may differ. The next header follows directly without a second
+                // profile.
+                sender.write(new OutboundFrame(2, NORMAL, out -> out.write(42)));
+                assertArrayEquals(payload, delivered.poll(5, TimeUnit.SECONDS));
+                assertArrayEquals(new byte[] {42}, delivered.poll(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    @Test
+    void framingProfileHasStableBitOrderAndRejectsOldOrTruncatedStreams() throws IOException {
+        IpcFramingProfile profile =
+                new IpcFramingProfile(
+                        IpcSettings.builder()
+                                .priorityTypes(type -> type == 0 || type == 17 || type == 255)
+                                .build());
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        profile.writeTo(new DataOutputStream(bytes));
+        byte[] expected = ByteBuffer.allocate(40).putInt(0x53544601).putInt(65536).array();
+        expected[8] = 1;
+        expected[10] = 2;
+        expected[39] = (byte) 128;
+        assertArrayEquals(expected, bytes.toByteArray());
+        assertThrows(
+                EOFException.class,
+                () ->
+                        profile.verify(
+                                new DataInputStream(
+                                        new ByteArrayInputStream(
+                                                expected, 0, expected.length - 1))));
+        // Reject the old STIP magic immediately, even if no more bytes arrive.
+        IOException legacy =
+                assertThrows(
+                        IOException.class,
+                        () ->
+                                profile.verify(
+                                        new DataInputStream(
+                                                new ByteArrayInputStream(
+                                                        new byte[] {0x53, 0x54, 0x49, 0x50}))));
+        assertFalse(legacy instanceof EOFException);
     }
 
     @ParameterizedTest
@@ -265,6 +357,7 @@ class IpcChannelTest {
                         new IpcChannel(input, new PipedOutputStream(pipe), settings, cause -> {})) {
             channel.start(pipeline -> {});
             channel.write(new OutboundFrame(1, NORMAL, first));
+            new IpcFramingProfile(settings).verify(wire);
             assertEquals(512, IpcFrameHeader.readFrom(wire, 1024).length);
             assertThrows(
                     RejectedExecutionException.class,
@@ -307,6 +400,7 @@ class IpcChannelTest {
     void closingFromAPriorityHandlerAbandonsTheEnclosingFrame() throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream wire = new DataOutputStream(bytes);
+        new IpcFramingProfile(SETTINGS).writeTo(wire);
         new IpcFrameHeader(1, NORMAL, SEGMENT + 1).writeTo(wire);
         wire.write(new byte[SEGMENT]);
         wire.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
@@ -493,6 +587,8 @@ class IpcChannelTest {
     void invalidFramesStopTheReaderBeforeDelivery(Fault fault) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream wire = new DataOutputStream(bytes);
+        new IpcFramingProfile(SETTINGS).writeTo(wire);
+        int headerOffset = bytes.size();
         new IpcFrameHeader(1, NORMAL, fault == Fault.OVERSIZED ? 65 : 17).writeTo(wire);
         wire.write(new byte[SEGMENT]);
         if (fault == Fault.INVALID_MARKER) {
@@ -507,9 +603,9 @@ class IpcChannelTest {
         }
         byte[] encoded = bytes.toByteArray();
         if (fault == Fault.BAD_MAGIC) {
-            encoded[0] = 0;
+            encoded[headerOffset] = 0;
         } else if (fault == Fault.BAD_VERSION) {
-            encoded[4] = 2;
+            encoded[headerOffset + 4] = 2;
         }
         AtomicInteger deliveries = new AtomicInteger();
         CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
