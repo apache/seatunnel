@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelInitializer;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
+import org.apache.seatunnel.engine.ipc.channel.IpcFrameHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
@@ -40,6 +41,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.ByteChannel;
+import java.nio.channels.Channels;
+import java.nio.channels.spi.AbstractInterruptibleChannel;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -647,6 +652,69 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void ownerIsNotifiedBeforeInterruptClosesBlockedNio(boolean writing) throws Exception {
+        List<Boolean> openAtNotification = new ArrayList<>();
+        try (BlockedChannel nio = new BlockedChannel()) {
+            IpcChannel.Builder builder;
+            if (writing) {
+                builder = IpcChannel.builder(idleInput(), Channels.newOutputStream(nio));
+            } else {
+                builder =
+                        IpcChannel.builder(
+                                Channels.newInputStream(nio), OutputStream.nullOutputStream());
+            }
+            try (IpcChannel channel =
+                    builder.settings(SETTINGS)
+                            .disconnected(cause -> openAtNotification.add(nio.isOpen()))
+                            .build()) {
+                channel.start(pipeline -> {});
+                if (writing) {
+                    channel.write(emptyFrame(1, NORMAL));
+                }
+                nio.blocked.awaitBlocked();
+                channel.close();
+                assertEquals(List.of(true), openAtNotification);
+                assertFalse(nio.isOpen());
+            }
+        }
+    }
+
+    @Test
+    void failingOwnerStillInterruptsTheReaderBeforeHandlerCleanup() throws Exception {
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<Void> inactive = new CompletableFuture<>();
+        RuntimeException failure = new IllegalStateException("owner failed");
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
+        try (IpcChannel channel =
+                loopback(
+                        cause -> {
+                            events.add("owner");
+                            throw failure;
+                        })) {
+            IpcFrameHandler reader =
+                    (ctx, frame) -> {
+                        reading.countDown();
+                        try {
+                            release.await();
+                        } catch (InterruptedException interrupted) {
+                            events.add("interrupt");
+                        }
+                    };
+            OnInactive cleanup = (ctx, cause) -> inactive.complete(null);
+            channel.start(pipeline -> pipeline.addLast(reader).addLast(cleanup));
+            channel.write(emptyFrame(1, NORMAL));
+            assertTrue(reading.await(5, TimeUnit.SECONDS));
+            assertSame(failure, assertThrows(IllegalStateException.class, channel::close));
+            await(inactive);
+            assertEquals(List.of("owner", "interrupt"), events);
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void inactiveSurvivesFailuresBeforeAndAfterForwarding(boolean forward) throws Exception {
         List<Throwable> events = new ArrayList<>();
         RuntimeException handlerFailure = new IllegalStateException("handler");
@@ -688,6 +756,39 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
             assertSame(events.get(0), events.get(2));
             assertSame(handlerFailure, events.get(0).getSuppressed()[0]);
             assertEquals(1, closes.get());
+        }
+    }
+
+    /**
+     * Register the JDK interrupt hook before signalling the test, without relying on pipe capacity.
+     */
+    private static final class BlockedChannel extends AbstractInterruptibleChannel
+            implements ByteChannel {
+        private final Pause blocked = new Pause();
+
+        @Override
+        public int read(ByteBuffer dst) throws IOException {
+            return block();
+        }
+
+        @Override
+        public int write(ByteBuffer src) throws IOException {
+            return block();
+        }
+
+        private int block() throws IOException {
+            begin();
+            try {
+                blocked.block();
+            } finally {
+                end(false);
+            }
+            return 0;
+        }
+
+        @Override
+        protected void implCloseChannel() {
+            blocked.resume();
         }
     }
 }

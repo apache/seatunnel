@@ -62,10 +62,11 @@ public final class IpcChannel implements AutoCloseable {
     private boolean started;
 
     /**
-     * Takes ownership of an established connection. On disconnect the owner is notified before
-     * either stream is closed so it can unblock I/O, for example by terminating a stalled peer. The
-     * callback must not wait for physical stream closure or release state still used by handlers.
-     * Handlers release their own resources in channelInactive after admitted callbacks exit.
+     * Takes ownership of an established connection. On disconnect the owner is notified before the
+     * transport interrupts its threads or closes its streams so it can unblock I/O, for example by
+     * terminating a stalled peer. The callback must not wait for either thread to exit or release
+     * state still used by handlers. Handlers release their own resources in channelInactive after
+     * admitted callbacks exit.
      *
      * @param input bytes from the peer
      * @param output bytes to the peer
@@ -193,8 +194,9 @@ public final class IpcChannel implements AutoCloseable {
         }
 
         /**
-         * @param disconnected notified once before stream closure. Supply this callback when the
-         *     owner must unblock a stalled peer. The default takes no action.
+         * @param disconnected notified once before the transport interrupts its threads or closes
+         *     its streams. Unblock a stalled peer here without waiting for I/O to finish. The
+         *     default takes no action.
          * @return this builder
          */
         public Builder disconnected(Consumer<Throwable> disconnected) {
@@ -305,10 +307,9 @@ public final class IpcChannel implements AutoCloseable {
         // The channel owns the lifecycle from construction, even if startup never completes.
         // Invoke extension code outside the channel monitor and before notifying the owner.
         stopSafely(callbackLifecycle::stopAdmission, cause);
-        stopSafely(transport::stop, cause);
         // Closing a process pipe can wait for a writer that only the owner can unblock.
         try {
-            disconnected.accept(cause);
+            transport.stop(cause, () -> disconnected.accept(cause));
         } finally {
             // Arm teardown only after the owner had a chance to unblock the peer. If the last
             // callback left during notification, this thread can finish closing immediately.

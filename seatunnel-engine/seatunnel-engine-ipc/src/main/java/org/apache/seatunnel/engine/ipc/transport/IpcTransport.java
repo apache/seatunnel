@@ -114,6 +114,20 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame<?>> {
 
     /** Stop accepting frames and wake both loops without waiting for either stream. */
     public void stop() {
+        stop(null, () -> {});
+    }
+
+    /**
+     * Stops admission and drains queued frames before notifying the owner outside both locks.
+     * Interrupting a thread blocked on an interruptible NIO channel can close the channel, so
+     * interrupt the loops only after the notification returns or throws.
+     *
+     * @param cause original disconnect cause to retain cleanup failures, or null for standalone
+     *     shutdown where failures propagate directly
+     * @param beforeInterrupt notification that must not wait for either loop to exit
+     */
+    public void stop(Throwable cause, Runnable beforeInterrupt) {
+        Objects.requireNonNull(beforeInterrupt, "beforeInterrupt");
         Thread reader;
         Thread sender;
         synchronized (this) {
@@ -122,10 +136,15 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame<?>> {
             sender = writerThread;
         }
         try {
-            writer.close();
+            try {
+                writer.close();
+            } catch (RuntimeException failure) {
+                recordFailure(cause, failure);
+            }
+            beforeInterrupt.run();
         } finally {
-            interrupt(reader);
-            interrupt(sender);
+            interrupt(reader, cause);
+            interrupt(sender, cause);
         }
     }
 
@@ -154,9 +173,22 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame<?>> {
         }
     }
 
-    private static void interrupt(Thread thread) {
+    private static void interrupt(Thread thread, Throwable cause) {
         if (thread != null && thread != Thread.currentThread()) {
-            thread.interrupt();
+            try {
+                thread.interrupt();
+            } catch (RuntimeException failure) {
+                recordFailure(cause, failure);
+            }
+        }
+    }
+
+    private static void recordFailure(Throwable cause, RuntimeException failure) {
+        if (cause == null) {
+            throw failure;
+        }
+        if (cause != failure) {
+            cause.addSuppressed(failure);
         }
     }
 

@@ -178,6 +178,29 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
     }
 
     @Test
+    void failedDrainIsSuppressedBeforeNotifyingTheOwner() throws IOException {
+        IllegalStateException failure = new IllegalStateException("drain failed");
+        KeyScheduler scheduler =
+                new KeyScheduler() {
+                    @Override
+                    public void drain(Consumer<? super SchedulableFrame<String>> discard) {
+                        super.drain(discard);
+                        throw failure;
+                    }
+                };
+        CompletableFuture<Throwable[]> suppressed = new CompletableFuture<>();
+        try (IpcChannel channel =
+                loopbackBuilder()
+                        .scheduler(String.class, scheduler)
+                        .disconnected(cause -> suppressed.complete(cause.getSuppressed()))
+                        .build()) {
+            channel.close();
+        }
+        assertEquals(List.of(failure), List.of(await(suppressed)));
+        assertEquals(1, scheduler.drains);
+    }
+
+    @Test
     void writerProtectsTypedQueueWhenACustomPipelineSkipsEncoderValidation() throws Exception {
         try (WriterFixture writer =
                 new WriterFixture(

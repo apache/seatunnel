@@ -27,9 +27,10 @@ package org.apache.seatunnel.engine.ipc.channel;
  * <p>The channel stops admission and notifies the owner before firing {@code channelInactive}. A
  * close from any thread, including a handler, never waits for callbacks to exit. Admitted endpoint
  * callbacks may finish using their resources. Once they have all returned, each handler receives
- * the terminal event once, even if an earlier handler fails or omits forwarding. Physical stream
- * closure follows. Work handed to another executor has its own lifetime and must arrange its own
- * resource ownership.
+ * the terminal event once, even if an earlier handler fails or omits forwarding. The transport
+ * explicitly closes the streams afterward. An interruptible NIO channel may already have closed
+ * when the transport interrupted its threads after owner notification. Work handed to another
+ * executor has its own lifetime and must arrange its own resource ownership.
  */
 public interface IpcChannelHandler {
     /**
