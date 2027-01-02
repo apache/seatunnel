@@ -45,7 +45,9 @@ import java.util.function.IntFunction;
  *     }
  *     return defaults.outboundBudget(type);
  * };
- * IpcBudget receive = new IpcBudget(4, settings.maxMessageBytes);
+ * // Leave room for one synchronous insertion while a maximum-sized frame is in progress.
+ * int receiveBytes = Math.addExact(settings.maxMessageBytes, settings.segmentBytes);
+ * IpcBudget receive = new IpcBudget(4, receiveBytes);
  * IpcBudgetPolicy duplex = policy.withInbound(type -> Optional.of(receive));
  * }</pre>
  */

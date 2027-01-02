@@ -37,13 +37,28 @@ public final class DefaultIpcBudgetPolicy implements IpcBudgetPolicy {
      * @throws IllegalArgumentException if the priority budget exceeds the byte semaphore's range
      */
     public DefaultIpcBudgetPolicy(IpcSettings settings) {
+        this(settings, defaultPriorityBudget(settings));
+    }
+
+    /**
+     * Retains the default normal pool and uses the supplied pool for priority traffic. Its capacity
+     * is independent of the insertion limit and does not change the wire profile.
+     *
+     * @param settings immutable classification and normal queue limits
+     * @param priority priority pool with caller-selected frame and byte capacities
+     */
+    public DefaultIpcBudgetPolicy(IpcSettings settings, IpcBudget priority) {
         this.settings = Objects.requireNonNull(settings, "settings");
+        this.priority = Objects.requireNonNull(priority, "priority");
         normal = new IpcBudget(settings.maxPending, settings.maxQueuedBytes);
+    }
+
+    private static IpcBudget defaultPriorityBudget(IpcSettings settings) {
+        Objects.requireNonNull(settings, "settings");
         int frames = Math.min(settings.maxPending, settings.maxInterleavedFrames);
         try {
-            priority =
-                    new IpcBudget(
-                            settings.maxPending, Math.multiplyExact(settings.segmentBytes, frames));
+            int capacity = Math.multiplyExact(settings.segmentBytes, frames);
+            return new IpcBudget(settings.maxPending, capacity);
         } catch (ArithmeticException overflow) {
             throw new IllegalArgumentException(
                     "IPC priority budget exceeds Integer.MAX_VALUE bytes", overflow);

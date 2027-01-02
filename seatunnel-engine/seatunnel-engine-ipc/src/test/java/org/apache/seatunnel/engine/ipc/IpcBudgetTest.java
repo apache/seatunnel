@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.ipc;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
+import org.apache.seatunnel.engine.ipc.flow.DefaultIpcBudgetPolicy;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetPolicy;
@@ -50,6 +51,44 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class IpcBudgetTest extends AbstractIpcChannelTest {
+    @Test
+    void priorityCapacityCoversOneGapAndIsBoundedByAvailableSlots() {
+        IpcSettings.Builder builder =
+                IpcSettings.builder()
+                        .priorityTypes(type -> type == PRIORITY)
+                        .maxInterleavedFrames(2);
+        IpcBudget pool = new DefaultIpcBudgetPolicy(builder.build()).outboundBudget(PRIORITY);
+        try (IpcBudget.Reservation first = pool.acquire(40 * 1024);
+                IpcBudget.Reservation second = pool.acquire(40 * 1024)) {
+            assertBudgetRejected(Reason.BYTES_EXHAUSTED, () -> pool.acquire(48 * 1024 + 1));
+        }
+
+        IpcSettings single = builder.maxPending(1).build();
+        IpcBudget bounded = new DefaultIpcBudgetPolicy(single).outboundBudget(PRIORITY);
+        assertBudgetRejected(
+                Reason.RESERVATION_TOO_LARGE, () -> bounded.acquire(single.segmentBytes + 1));
+    }
+
+    @Test
+    void explicitPriorityPoolBypassesDefaultCapacityCalculation() {
+        IpcSettings settings =
+                IpcSettings.builder()
+                        .segmentBytes(1 << 30)
+                        .maxMessageBytes(1 << 30)
+                        .maxInterleavedFrames(2)
+                        .priorityTypes(type -> type == PRIORITY)
+                        .build();
+        assertThrows(IllegalArgumentException.class, () -> new DefaultIpcBudgetPolicy(settings));
+        IpcBudget priority = new IpcBudget(1, SEGMENT);
+        IpcBudgetPolicy policy = new DefaultIpcBudgetPolicy(settings, priority);
+        assertSame(priority, policy.outboundBudget(PRIORITY));
+        try (IpcBudget.Reservation normal =
+                policy.outboundBudget(NORMAL).acquire(settings.maxQueuedBytes)) {
+            assertBudgetRejected(
+                    Reason.BYTES_EXHAUSTED, () -> policy.outboundBudget(NORMAL).acquire(1));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void separatePoolsCanServeTwoNormalTypesWithoutChangingFraming(boolean transfer)
