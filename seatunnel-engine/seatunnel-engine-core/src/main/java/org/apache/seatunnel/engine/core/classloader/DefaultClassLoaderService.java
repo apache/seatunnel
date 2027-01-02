@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.core.classloader;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+import org.apache.seatunnel.shade.com.google.common.io.Closer;
 
 import org.apache.seatunnel.engine.common.exception.ClassLoaderErrorCode;
 import org.apache.seatunnel.engine.common.exception.ClassLoaderException;
@@ -31,17 +32,19 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.File;
 import java.net.URL;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 
 @Slf4j
 public class DefaultClassLoaderService implements ClassLoaderService {
     private final boolean cacheMode;
-    private final Map<Long, Map<String, ClassLoader>> classLoaderCache;
-    private final Map<Long, Map<String, AtomicInteger>> classLoaderReferenceCount;
+
+    /** All entries and their counters are guarded by the service monitor. */
+    private final Map<Long, Map<String, Entry>> classLoaderCache = new HashMap<>();
+
     private final NodeEngine nodeEngine;
     public static final String SKIP_CHECK_JAR = "CLASSLOADER_SERVICE_SKIP_CHECK_JAR";
 
@@ -54,87 +57,95 @@ public class DefaultClassLoaderService implements ClassLoaderService {
     public DefaultClassLoaderService(boolean cacheMode, NodeEngine nodeEngine) {
         this.cacheMode = cacheMode;
         this.nodeEngine = nodeEngine;
-        classLoaderCache = new ConcurrentHashMap<>();
-        classLoaderReferenceCount = new ConcurrentHashMap<>();
         log.info("start classloader service" + (cacheMode ? " with cache mode" : ""));
     }
 
-    @SneakyThrows
     @Override
     public synchronized ClassLoader getClassLoader(long jobId, Collection<URL> jars) {
+        Entry entry = resolve(jobId, jars);
+        entry.directReferences++;
+        return entry.loader;
+    }
+
+    /**
+     * Bind each return to the acquired entry. A late return after a service reset must never
+     * decrement the replacement loader under the same key.
+     */
+    synchronized ClassLoader acquireForLease(long jobId, Collection<URL> jars, Closer releases) {
+        Entry entry = resolve(jobId, jars);
+        releases.register(() -> releaseForLease(entry));
+        entry.leaseReferences++;
+        return entry.loader;
+    }
+
+    private Entry resolve(long jobId, Collection<URL> jars) {
         log.debug("Get classloader for job {} with jars {}", jobId, jars);
-        if (cacheMode) {
-            // with cache mode, all jobs share the same classloader if the jars are the same
-            jobId = 1L;
+        long scope = cacheScope(jobId);
+        String key = jarsKey(jars);
+        Map<String, Entry> entries = classLoaderCache.get(scope);
+        if (entries != null && entries.containsKey(key)) {
+            return entries.get(key);
         }
-        if (!classLoaderCache.containsKey(jobId)) {
-            classLoaderCache.put(jobId, new ConcurrentHashMap<>());
-            classLoaderReferenceCount.put(jobId, new ConcurrentHashMap<>());
-        }
-        Map<String, ClassLoader> classLoaderMap = classLoaderCache.get(jobId);
-        String key = covertJarsToKey(jars);
-        if (classLoaderMap.containsKey(key)) {
-            classLoaderReferenceCount.get(jobId).get(key).incrementAndGet();
-            return classLoaderMap.get(key);
-        } else {
-            if (Objects.nonNull(nodeEngine)
-                    && !Boolean.parseBoolean(
-                            System.getenv().getOrDefault(SKIP_CHECK_JAR, "false"))) {
-                for (URL jar : jars) {
-                    File file = new File(jar.toURI().getPath());
-                    if (!file.exists()) {
-                        String host =
-                                ((NodeEngineImpl) nodeEngine).getNode().getThisAddress().getHost();
-                        throw new ClassLoaderException(
-                                ClassLoaderErrorCode.NOT_FOUND_JAR,
-                                "The jar file "
-                                        + jar
-                                        + " can not be found in node "
-                                        + host
-                                        + ", please ensure that the deployment paths of SeaTunnel on different nodes are consistent.");
-                    }
+        checkJars(jars);
+        Entry entry = new Entry(scope, key, new SeaTunnelChildFirstClassLoader(jars));
+        classLoaderCache.computeIfAbsent(scope, ignored -> new HashMap<>()).put(key, entry);
+        log.info("Create classloader for job {} with jars {}", jobId, jars);
+        return entry;
+    }
+
+    @SneakyThrows
+    private void checkJars(Collection<URL> jars) {
+        if (Objects.nonNull(nodeEngine)
+                && !Boolean.parseBoolean(System.getenv().getOrDefault(SKIP_CHECK_JAR, "false"))) {
+            for (URL jar : jars) {
+                File file = new File(jar.toURI().getPath());
+                if (!file.exists()) {
+                    String host =
+                            ((NodeEngineImpl) nodeEngine).getNode().getThisAddress().getHost();
+                    throw new ClassLoaderException(
+                            ClassLoaderErrorCode.NOT_FOUND_JAR,
+                            "The jar file "
+                                    + jar
+                                    + " can not be found in node "
+                                    + host
+                                    + ", please ensure that the deployment paths of SeaTunnel on different nodes are consistent.");
                 }
-            } else {
-                log.debug("Run the test class without file checking");
             }
-            ClassLoader classLoader = new SeaTunnelChildFirstClassLoader(jars);
-            log.info("Create classloader for job {} with jars {}", jobId, jars);
-            classLoaderMap.put(key, classLoader);
-            classLoaderReferenceCount.get(jobId).put(key, new AtomicInteger(1));
-            return classLoader;
+        } else {
+            log.debug("Run the test class without file checking");
         }
     }
 
     @Override
     public synchronized void releaseClassLoader(long jobId, Collection<URL> jars) {
         log.debug("Release classloader for job {} with jars {}", jobId, jars);
-        if (cacheMode) {
-            // with cache mode, all jobs share the same classloader if the jars are the same
-            jobId = 1L;
-        }
-        if (!classLoaderCache.containsKey(jobId)) {
+        Entry entry = find(jobId, jars);
+        // A release by key can only return a reference acquired through getClassLoader.
+        if (entry == null || entry.directReferences == 0) {
             return;
         }
-        Map<String, ClassLoader> classLoaderMap = classLoaderCache.get(jobId);
-        String key = covertJarsToKey(jars);
-        if (!classLoaderMap.containsKey(key)) {
+        entry.directReferences--;
+        recycleIfUnused(entry);
+    }
+
+    private synchronized void releaseForLease(Entry entry) {
+        entry.leaseReferences--;
+        recycleIfUnused(entry);
+    }
+
+    private void recycleIfUnused(Entry entry) {
+        if (cacheMode || entry.referenceCount() != 0) {
             return;
         }
-        int referenceCount = classLoaderReferenceCount.get(jobId).get(key).decrementAndGet();
-        log.debug("Reference count for job {} with jars {} is {}", jobId, jars, referenceCount);
-        if (cacheMode) {
+        Map<String, Entry> entries = classLoaderCache.get(entry.scope);
+        if (entries == null || !entries.remove(entry.key, entry)) {
             return;
         }
-        if (referenceCount == 0) {
-            ClassLoader classLoader = classLoaderMap.remove(key);
-            log.info("Release classloader for job {} with jars {}", jobId, jars);
-            classLoaderReferenceCount.get(jobId).remove(key);
-            recycleClassLoaderFromThread(classLoader);
+        if (entries.isEmpty()) {
+            classLoaderCache.remove(entry.scope);
         }
-        if (classLoaderMap.isEmpty()) {
-            classLoaderCache.remove(jobId);
-            classLoaderReferenceCount.remove(jobId);
-        }
+        log.info("Release classloader for job {} with jars {}", entry.scope, entry.key);
+        recycleClassLoaderFromThread(entry.loader);
     }
 
     private static void recycleClassLoaderFromThread(ClassLoader classLoader) {
@@ -147,58 +158,66 @@ public class DefaultClassLoaderService implements ClassLoaderService {
                         });
     }
 
-    private String covertJarsToKey(Collection<URL> jars) {
-        return jars.stream().map(URL::toString).sorted().reduce((a, b) -> a + b).orElse("");
-    }
-
-    /** Only for test */
-    @VisibleForTesting
-    public Optional<ClassLoader> queryClassLoaderById(long jobId, Collection<URL> jars) {
+    private long cacheScope(long jobId) {
         if (cacheMode) {
-            // with cache mode, all jobs share the same classloader if the jars are the same
-            jobId = 1L;
+            return 1L;
         }
-        if (!classLoaderCache.containsKey(jobId)) {
-            return Optional.empty();
+        return jobId;
+    }
+
+    private static String jarsKey(Collection<URL> jars) {
+        return jars.stream().map(URL::toString).sorted().collect(Collectors.joining());
+    }
+
+    private Entry find(long jobId, Collection<URL> jars) {
+        Map<String, Entry> entries = classLoaderCache.get(cacheScope(jobId));
+        if (entries == null) {
+            return null;
         }
-        Map<String, ClassLoader> classLoaderMap = classLoaderCache.get(jobId);
-        String key = covertJarsToKey(jars);
-        if (!classLoaderMap.containsKey(key)) {
-            return Optional.empty();
-        }
-        return Optional.of(classLoaderMap.get(key));
+        return entries.get(jarsKey(jars));
     }
 
     /** Only for test */
     @VisibleForTesting
-    public int queryClassLoaderReferenceCount(long jobId, Collection<URL> jars) {
-        if (cacheMode) {
-            // with cache mode, all jobs share the same classloader if the jars are the same
-            jobId = 1L;
-        }
-        if (!classLoaderCache.containsKey(jobId)) {
-            return 0;
-        }
-        Map<String, AtomicInteger> classLoaderMap = classLoaderReferenceCount.get(jobId);
-        String key = covertJarsToKey(jars);
-        if (!classLoaderMap.containsKey(key)) {
-            return 0;
-        }
-        return classLoaderMap.get(key).get();
+    public synchronized Optional<ClassLoader> queryClassLoaderById(
+            long jobId, Collection<URL> jars) {
+        return Optional.ofNullable(find(jobId, jars)).map(entry -> entry.loader);
     }
 
     /** Only for test */
     @VisibleForTesting
-    public int queryClassLoaderCount() {
-        AtomicInteger count = new AtomicInteger();
-        classLoaderCache.values().forEach(map -> count.addAndGet(map.size()));
-        return count.get();
+    public synchronized int queryClassLoaderReferenceCount(long jobId, Collection<URL> jars) {
+        return Optional.ofNullable(find(jobId, jars)).map(Entry::referenceCount).orElse(0);
+    }
+
+    /** Only for test */
+    @VisibleForTesting
+    public synchronized int queryClassLoaderCount() {
+        return classLoaderCache.values().stream().mapToInt(Map::size).sum();
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         log.info("close classloader service");
         classLoaderCache.clear();
-        classLoaderReferenceCount.clear();
+    }
+
+    /** One shared loader with independent counts for direct callers and deployment usages. */
+    private static final class Entry {
+        private final long scope;
+        private final String key;
+        private final ClassLoader loader;
+        private int directReferences;
+        private int leaseReferences;
+
+        private Entry(long scope, String key, ClassLoader loader) {
+            this.scope = scope;
+            this.key = key;
+            this.loader = loader;
+        }
+
+        private int referenceCount() {
+            return directReferences + leaseReferences;
+        }
     }
 }

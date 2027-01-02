@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.Collections;
+import java.util.List;
 
 public abstract class AbstractClassLoaderServiceTest {
 
@@ -104,6 +105,90 @@ public abstract class AbstractClassLoaderServiceTest {
                 2L,
                 Lists.newArrayList(new URL("file:///fake.jar"), new URL("file:///console.jar")));
         Assertions.assertEquals(0, classLoaderService.queryClassLoaderCount());
+    }
+
+    @Test
+    void testLeaseRetirementAllowsExistingDeploymentToFinish() throws MalformedURLException {
+        List<URL> jars = List.of(new URL("file:/connector.jar"));
+        ClassLoaderLease lease = ClassLoaderLease.open(classLoaderService, 3L);
+        ClassLoaderLease.Usage running = lease.beginUsage();
+        ClassLoader loader = running.getOrResolveClassLoader(jars);
+        try (ClassLoaderLease.Usage starting = lease.beginUsage()) {
+            lease.close();
+            Assertions.assertThrows(IllegalStateException.class, lease::beginUsage);
+            Assertions.assertSame(loader, starting.getOrResolveClassLoader(jars));
+            Assertions.assertSame(loader, starting.getOrResolveClassLoader(jars));
+            Assertions.assertEquals(3, classLoaderService.queryClassLoaderReferenceCount(3L, jars));
+        }
+        Assertions.assertEquals(1, classLoaderService.queryClassLoaderReferenceCount(3L, jars));
+        running.close();
+        running.close();
+        Assertions.assertThrows(
+                IllegalStateException.class, () -> running.getOrResolveClassLoader(jars));
+        Assertions.assertEquals(0, classLoaderService.queryClassLoaderReferenceCount(3L, jars));
+        Assertions.assertEquals(
+                cacheMode(), classLoaderService.queryClassLoaderById(3L, jars).isPresent());
+    }
+
+    @Test
+    void testDirectReleaseCannotConsumeLeasedReferences() {
+        List<URL> jars = Collections.emptyList();
+        ClassLoader original = Thread.currentThread().getContextClassLoader();
+        try (ClassLoaderLease lease = ClassLoaderLease.open(classLoaderService, 3L)) {
+            ClassLoader loader = classLoaderService.getClassLoader(3L, jars);
+            try (ClassLoaderLease.Usage usage = lease.beginUsage()) {
+                Assertions.assertSame(loader, usage.getOrResolveClassLoader(jars));
+                Thread.currentThread().setContextClassLoader(loader);
+                classLoaderService.releaseClassLoader(3L, jars);
+                classLoaderService.releaseClassLoader(3L, jars);
+                Assertions.assertEquals(
+                        1, classLoaderService.queryClassLoaderReferenceCount(3L, jars));
+                Assertions.assertSame(loader, Thread.currentThread().getContextClassLoader());
+            }
+            if (cacheMode()) {
+                Assertions.assertSame(loader, Thread.currentThread().getContextClassLoader());
+            } else {
+                Assertions.assertNull(Thread.currentThread().getContextClassLoader());
+            }
+        } finally {
+            Thread.currentThread().setContextClassLoader(original);
+        }
+    }
+
+    @Test
+    void testLeasedClassLoaderSharingAcrossJobs() {
+        List<URL> jars = Collections.emptyList();
+        try (ClassLoaderLease first = ClassLoaderLease.open(classLoaderService, 3L);
+                ClassLoaderLease second = ClassLoaderLease.open(classLoaderService, 4L);
+                ClassLoaderLease.Usage running = first.beginUsage()) {
+            ClassLoader loader = running.getOrResolveClassLoader(jars);
+            try (ClassLoaderLease.Usage other = second.beginUsage()) {
+                ClassLoader secondLoader = other.getOrResolveClassLoader(jars);
+                Assertions.assertEquals(cacheMode(), loader == secondLoader);
+            }
+            Assertions.assertSame(loader, classLoaderService.queryClassLoaderById(3L, jars).get());
+            Assertions.assertEquals(1, classLoaderService.queryClassLoaderReferenceCount(3L, jars));
+        }
+    }
+
+    @Test
+    void testLateReleaseAfterServiceCloseDoesNotConsumeReplacement() {
+        List<URL> jars = Collections.emptyList();
+        try (ClassLoaderLease lease = ClassLoaderLease.open(classLoaderService, 3L)) {
+            ClassLoaderLease.Usage previous = lease.beginUsage();
+            ClassLoader original = previous.getOrResolveClassLoader(jars);
+            classLoaderService.close();
+            try (ClassLoaderLease.Usage current = lease.beginUsage()) {
+                ClassLoader replacement = current.getOrResolveClassLoader(jars);
+                Assertions.assertNotSame(original, replacement);
+                previous.close();
+                Assertions.assertSame(
+                        replacement, classLoaderService.queryClassLoaderById(3L, jars).get());
+                Assertions.assertEquals(
+                        1, classLoaderService.queryClassLoaderReferenceCount(3L, jars));
+            }
+            Assertions.assertEquals(0, classLoaderService.queryClassLoaderReferenceCount(3L, jars));
+        }
     }
 
     @AfterEach
