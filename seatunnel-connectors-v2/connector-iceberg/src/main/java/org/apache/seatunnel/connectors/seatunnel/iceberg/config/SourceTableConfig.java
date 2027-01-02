@@ -58,9 +58,16 @@ public class SourceTableConfig implements Serializable {
     public SourceTableConfig() {}
 
     public TablePath getTablePath() {
+        return getTablePath(namespace);
+    }
+
+    /**
+     * Resolves unqualified table names against the supplied namespace without changing this config.
+     */
+    public TablePath getTablePath(String defaultNamespace) {
         String[] paths = table.split("\\.");
         if (paths.length == 1) {
-            return TablePath.of(namespace, table);
+            return TablePath.of(defaultNamespace, table);
         }
         if (paths.length == 2) {
             return TablePath.of(paths[0], paths[1]);
