@@ -59,6 +59,21 @@ public abstract class TaskOperation extends TracingOperation implements Identifi
                         Constant.OPERATION_RETRY_SLEEP));
     }
 
+    /** Only lookup may retry. A final checkpoint can also target a retained finished group. */
+    protected TaskGroupContext resolveCheckpointGroup() throws Exception {
+        SeaTunnelServer server = getService();
+        TaskGroupLocation location = taskLocation.getTaskGroupLocation();
+        return RetryUtils.retryWithException(
+                () -> server.getTaskExecutionService().getExecutionContext(location),
+                new RetryUtils.RetryMaterial(
+                        Constant.OPERATION_RETRY_TIME,
+                        true,
+                        exception ->
+                                exception instanceof TaskGroupContextNotFoundException
+                                        && !server.taskIsEnded(location),
+                        Constant.OPERATION_RETRY_SLEEP));
+    }
+
     @Override
     public String getServiceName() {
         return SeaTunnelServer.SERVICE_NAME;

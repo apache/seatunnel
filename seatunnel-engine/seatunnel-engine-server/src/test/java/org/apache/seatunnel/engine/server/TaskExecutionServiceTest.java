@@ -23,6 +23,7 @@ import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
@@ -31,6 +32,7 @@ import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.server.TaskExecutionService.TaskGroupExecutionTracker;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointBarrierTriggerOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.BlockTask;
@@ -52,7 +54,13 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TaskTracker;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.execution.WorkerJobTable;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -101,6 +109,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.SynchronousQueue;
@@ -150,22 +159,14 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
     private PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
             TaskExecutionService taskExecutionService, @NonNull TaskGroup taskGroup) {
-        Long taskId = taskGroup.getTasks().iterator().next().getTaskID();
-        ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
-        classLoaders.put(taskId, Thread.currentThread().getContextClassLoader());
         return taskExecutionService.deployLocalTask(
-                FLAKE_ID_GENERATOR.newId(),
-                taskGroup,
-                classLoaders,
-                new ConcurrentHashMap<>(),
-                () -> {},
-                failure -> {});
+                newTaskGroupContext(FLAKE_ID_GENERATOR.newId(), taskGroup), null);
     }
 
     /**
      * A task can fail or be cancelled while another blocking worker has not yet been scheduled.
-     * Cleanup must let that worker release the startup latch so deployment and the final result
-     * both return.
+     * Cancellation before worker entry must release the startup latch and account for that task so
+     * deployment and the final result both return.
      */
     @ParameterizedTest
     @EnumSource(
@@ -216,12 +217,12 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                             () -> {
                                 deploymentThread.set(Thread.currentThread());
                                 return service.deployLocalTask(
-                                        FLAKE_ID_GENERATOR.newId(),
-                                        group,
-                                        classLoaders,
-                                        new ConcurrentHashMap<>(),
-                                        () -> {},
-                                        failure -> {});
+                                        new TaskGroupContext(
+                                                FLAKE_ID_GENERATOR.newId(),
+                                                group,
+                                                classLoaders,
+                                                new ConcurrentHashMap<>()),
+                                        null);
                             });
             deployment = submittedDeployment;
             assertTrue(workersSubmitted.await(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
@@ -241,8 +242,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 failFirstTask.countDown();
                 assertTrue(firstTaskClosed.await(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
             }
-            // The delayed worker still owns its startup signal, but the group must already
-            // reject new callbacks after cancellation or the first worker's failure.
+            // The group must reject callbacks even while the delayed worker cannot enter run().
             Assertions.assertThrows(
                     TaskGroupContextNotFoundException.class,
                     () -> service.asyncExecuteFunction(context, () -> {}));
@@ -265,8 +265,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             if (expectedState == FAILED) {
                 assertTrue(result.getThrowableMsg().contains(failureMessage));
             }
-            // An early stop still releases the startup latch. Replaying the interrupt after
-            // publication must neither initialize the delayed task nor run its cancel hook twice.
+            // A late worker must neither initialize the canceled task nor repeat its cancel hook.
             Assertions.assertFalse(delayedTask.started.get());
             Assertions.assertNotNull(context.getClassLoaders());
             delayedTask.releaseCancellation.complete(null);
@@ -414,8 +413,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         new CooperativeCallProbe(service, newTaskGroupLocation(), CANCELED),
                         new CooperativeCallProbe(service, newTaskGroupLocation(), FINISHED));
         // Preload the queue. Taking an available task can succeed with the interrupt flag set.
-        // Returning MADE_PROGRESS keeps the canceled tasks' terminal metrics calls out of the
-        // handoff, so they cannot accidentally consume an interrupt before the next task.
+        // An interrupted task can still yield MADE_PROGRESS instead of completing normally.
         for (CooperativeCallProbe task : calls) {
             task.group = installExecution(service, task.location, task);
             service.getActiveExecutionContext(task.location)
@@ -1151,18 +1149,27 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         ExecutorService executor = Executors.newSingleThreadExecutor();
         ReflectionUtils.setField(service, TaskExecutionService.class, "executorService", executor);
         DefaultClassLoaderService loaders = new DefaultClassLoaderService(true, null);
-        ReflectionUtils.setField(
-                service, TaskExecutionService.class, "classLoaderService", loaders);
+        WorkerJobTable jobs = new WorkerJobTable(loaders);
         TaskGroupLocation location = newTaskGroupLocation();
         TaskLocation taskLocation = new TaskLocation(location, 1L, 0);
         Task task = taskAt(taskLocation);
         Task otherTask = taskAt(new TaskLocation(location, 2L, 0));
-        TaskGroupExecutionTracker tracker = installExecution(service, location, task, otherTask);
-        TaskGroupContext context = service.getActiveExecutionContext(location);
+        WorkerJobTable.Deployment deployment = jobs.beginDeployment(location.getJobId());
+        TaskGroupContext context =
+                new TaskGroupContext(
+                        FLAKE_ID_GENERATOR.newId(),
+                        new TaskGroupDefaultImpl(
+                                location, "callback", Arrays.asList(task, otherTask)),
+                        new ConcurrentHashMap<>(),
+                        new ConcurrentHashMap<>(),
+                        deployment);
+        TaskGroupExecutionTracker tracker =
+                service.new TaskGroupExecutionTracker(context, new CompletableFuture<>());
+        activeExecutions(service).put(location, tracker);
         // Both tasks acquired the same cached loader. Cleanup must return both references.
         Collection<URL> jars = Collections.emptyList();
         for (Task member : context.getTaskGroup().getTasks()) {
-            ClassLoader loader = loaders.getClassLoader(location.getJobId(), jars);
+            ClassLoader loader = deployment.getOrResolveClassLoader(jars);
             context.getClassLoaders().put(member.getTaskID(), loader);
             context.getJars().put(member.getTaskID(), jars);
         }
@@ -1687,6 +1694,352 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         @Override
         public Long getTaskID() {
             return 1L;
+        }
+    }
+
+    /** A release between lookup and publication must also roll back the prepared classpaths. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void releaseDuringPreparationPreventsPublication(boolean failPreparation) throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        WorkerJobTable jobs = service.getJobTable();
+        SlotService slots = server.getSlotService();
+        long job = FLAKE_ID_GENERATOR.newId();
+        TaskGroupLocation location = new TaskGroupLocation(job, 1, 1);
+        SlotProfile profile = slots.requestSlot(job, new ResourceProfile()).getSlotProfile();
+        SlotContext slot = slots.getSlotContext(profile);
+        Task task = taskAt(new TaskLocation(location, 1L, 0));
+        Mockito.doAnswer(
+                        invocation -> {
+                            slots.releaseSlot(job, profile);
+                            assertTrue(jobs.containsJob(job));
+                            if (failPreparation) {
+                                throw new IllegalStateException("stale preparation failure");
+                            }
+                            return null;
+                        })
+                .when(task)
+                .setTaskExecutionContext(Mockito.any());
+        WorkerJobTable.Deployment deployment = jobs.beginDeployment(slot.getJobSlot());
+        TaskGroupContext context =
+                new TaskGroupContext(
+                        FLAKE_ID_GENERATOR.newId(),
+                        new TaskGroupDefaultImpl(
+                                location, "released", Collections.singletonList(task)),
+                        new ConcurrentHashMap<>(),
+                        new ConcurrentHashMap<>(),
+                        deployment);
+        context.getClassLoaders()
+                .put(task.getTaskID(), deployment.getOrResolveClassLoader(emptySet()));
+        try {
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> service.deployLocalTask(context, slot));
+            Assertions.assertFalse(jobs.containsJob(job));
+            Assertions.assertNull(context.getClassLoaders());
+            Assertions.assertFalse(activeExecutions(service).containsKey(location));
+            Mockito.verify(task, Mockito.never()).init();
+        } finally {
+            if (slot.getJobSlot().isOpen()) {
+                slots.releaseSlot(job, profile);
+            }
+            deployment.close();
+        }
+    }
+
+    /** Cleanup during the final notification must not return a loader being used by the sink. */
+    @Test
+    void finalCheckpointRetainsOriginalLoaderUntilExceptionalExit() throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        WorkerJobTable jobs = service.getJobTable();
+        long job = FLAKE_ID_GENERATOR.newId();
+        TaskGroupLocation location = new TaskGroupLocation(job, 1, 1);
+        TaskLocation target = new TaskLocation(location, 1L, 0);
+        long taskId = target.getTaskID();
+        Task task = Mockito.mock(SinkAggregatedCommitterTask.class);
+        Mockito.when(task.getTaskID()).thenReturn(taskId);
+        WorkerJobTable.Deployment deployment = jobs.beginDeployment(job);
+        ClassLoader loader = deployment.getOrResolveClassLoader(emptySet());
+        ClassLoader original = Thread.currentThread().getContextClassLoader();
+        TaskGroupContext context =
+                new TaskGroupContext(
+                        FLAKE_ID_GENERATOR.newId(),
+                        new TaskGroupDefaultImpl(
+                                location, "checkpoint", Collections.singletonList(task)),
+                        new ConcurrentHashMap<>(),
+                        new ConcurrentHashMap<>(),
+                        deployment);
+        context.getClassLoaders().put(taskId, loader);
+        TaskGroupExecutionTracker tracker =
+                service.new TaskGroupExecutionTracker(context, new CompletableFuture<>());
+        activeExecutions(service).put(location, tracker);
+        try {
+            tracker.taskDone(task);
+            assertTrue(service.isTaskGroupEnded(location));
+            assertTrue(jobs.containsJob(job));
+            Mockito.doAnswer(
+                            invocation -> {
+                                service.notifyCleanTaskGroupContext(location);
+                                Assertions.assertSame(
+                                        loader, Thread.currentThread().getContextClassLoader());
+                                Assertions.assertSame(loader, context.getClassLoader(taskId));
+                                assertTrue(jobs.containsJob(job));
+                                throw new IOException("checkpoint callback failed");
+                            })
+                    .when(task)
+                    .notifyCheckpointComplete(42L);
+            CheckpointFinishedOperation operation =
+                    new CheckpointFinishedOperation(target, 42L, true);
+            operation.setService(server);
+            Assertions.assertThrows(IOException.class, operation::runInternal);
+            Mockito.verify(task).notifyCheckpointComplete(42L);
+            Assertions.assertSame(original, Thread.currentThread().getContextClassLoader());
+            Assertions.assertFalse(jobs.containsJob(job));
+            Assertions.assertNull(context.getClassLoaders());
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> context.runCheckpointCallback(taskId, ignored -> Assertions.fail()));
+        } finally {
+            service.notifyCleanTaskGroupContext(location);
+        }
+    }
+
+    /** Replacement must retire a finished sink even when its cleanup notification was lost. */
+    @Test
+    void publishingReplacementRetiresPreviousCheckpointAccess() {
+        TaskExecutionService service = unstartedService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        try {
+            Task sink = Mockito.mock(SinkAggregatedCommitterTask.class);
+            Mockito.when(sink.getTaskID()).thenReturn(1L);
+            TaskGroupExecutionTracker previous = installExecution(service, location, sink);
+            TaskGroupContext finished = service.getActiveExecutionContext(location);
+            previous.taskDone(sink);
+            Assertions.assertNotNull(finished.getClassLoaders());
+
+            Task replacement = taskAt(new TaskLocation(location, 2L, 0));
+            Mockito.when(replacement.isThreadsShare()).thenReturn(true);
+            TaskGroupContext current =
+                    newTaskGroupContext(
+                            FLAKE_ID_GENERATOR.newId(),
+                            new TaskGroupDefaultImpl(
+                                    location,
+                                    "replacement",
+                                    Collections.singletonList(replacement)));
+            service.deployLocalTask(current, null);
+            Assertions.assertSame(current, service.getActiveExecutionContext(location));
+            Assertions.assertNull(finished.getClassLoaders());
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> finished.runCheckpointCallback(1L, ignored -> Assertions.fail()));
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    /** No shared consumer runs until the test explicitly starts the worker. */
+    private TaskExecutionService unstartedService() {
+        TaskExecutionService service =
+                new TaskExecutionService(
+                        server.getClassLoaderService(),
+                        server.getTaskExecutionService().getNodeEngine(),
+                        server.getEngineContext(),
+                        server.getEventService());
+        service.getSeaTunnelConfig()
+                .getEngineConfig()
+                .setTaskExecutionThreadShareMode(ThreadShareMode.PART);
+        return service;
+    }
+
+    @Test
+    void failedSharedInitClosesStartedTasksAndSkipsTheRest() throws Exception {
+        TaskExecutionService service = unstartedService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        Task queued = taskAt(new TaskLocation(location, 1L, 0));
+        Task failing = taskAt(new TaskLocation(location, 2L, 0));
+        Task skipped = taskAt(new TaskLocation(location, 3L, 0));
+        Task blocking = taskAt(new TaskLocation(location, 4L, 0));
+        for (Task task : Arrays.asList(queued, failing, skipped)) {
+            Mockito.when(task.isThreadsShare()).thenReturn(true);
+        }
+        NoClassDefFoundError cause = new NoClassDefFoundError("missing connector dependency");
+        IOException closeFailure = new IOException("failed close");
+        Mockito.doThrow(cause).when(failing).init();
+        Mockito.doThrow(closeFailure).when(failing).close();
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location, "shared-init", Arrays.asList(queued, failing, skipped, blocking));
+        TaskGroupContext context = newTaskGroupContext(FLAKE_ID_GENERATOR.newId(), group);
+        try {
+            TaskExecutionState result =
+                    service.deployLocalTask(context, null)
+                            .get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(FAILED, result.getExecutionState());
+            assertTrue(result.getThrowableMsg().contains(cause.getMessage()));
+            Assertions.assertArrayEquals(new Throwable[] {closeFailure}, cause.getSuppressed());
+            Mockito.verify(queued).close();
+            Mockito.verify(failing).close();
+            Mockito.verify(skipped, Mockito.never()).init();
+            Mockito.verify(blocking, Mockito.never()).init();
+            await().atMost(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> context.getClassLoaders() == null);
+        } finally {
+            service.shutdown();
+        }
+    }
+
+    /** Future cancellation alone cannot retire a worker that has entered connector code. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void partialBlockingSubmissionRetiresOnlyUnstartedTasks(boolean entered) throws Exception {
+        TaskExecutionService service = unstartedService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        Task queued = taskAt(new TaskLocation(location, 1L, 0));
+        Mockito.when(queued.isThreadsShare()).thenReturn(true);
+        Task first = taskAt(new TaskLocation(location, 2L, 0));
+        Task rejected = taskAt(new TaskLocation(location, 3L, 0));
+        Task skipped = taskAt(new TaskLocation(location, 4L, 0));
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location,
+                        "partial-submission",
+                        Arrays.asList(queued, first, rejected, skipped));
+        TaskGroupContext context = newTaskGroupContext(FLAKE_ID_GENERATOR.newId(), group);
+        CountDownLatch running = new CountDownLatch(1);
+        CompletableFuture<Void> exit = new CompletableFuture<>();
+        Mockito.when(first.call())
+                .thenAnswer(
+                        invocation -> {
+                            running.countDown();
+                            exit.join();
+                            return ProgressState.DONE;
+                        });
+        ExecutorService executor = Mockito.mock(ExecutorService.class);
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        ExecutorService deployer = Executors.newSingleThreadExecutor();
+        AtomicReference<Runnable> accepted = new AtomicReference<>();
+        AtomicInteger submissions = new AtomicInteger();
+        Mockito.doAnswer(
+                        invocation -> {
+                            Runnable command = invocation.getArgument(0);
+                            int index = submissions.incrementAndGet();
+                            if (index == 1) {
+                                accepted.set(command);
+                                if (entered) {
+                                    worker.execute(command);
+                                    assertTrue(
+                                            running.await(
+                                                    LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                                }
+                            } else if (index == 2) {
+                                throw new RejectedExecutionException("second blocking worker");
+                            } else {
+                                // Worker creation can also fail while submitting cancellation.
+                                if (!entered && index <= 2 + group.getTasks().size()) {
+                                    throw new OutOfMemoryError("unable to create native thread");
+                                }
+                                worker.execute(command);
+                            }
+                            return null;
+                        })
+                .when(executor)
+                .execute(Mockito.any(Runnable.class));
+        ExecutorService original = getField(service, "executorService");
+        ReflectionUtils.setField(service, "executorService", executor);
+        try {
+            PassiveCompletableFuture<TaskExecutionState> result =
+                    deployer.submit(() -> service.deployLocalTask(context, null))
+                            .get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (entered) {
+                Assertions.assertFalse(result.isDone());
+                Assertions.assertNotNull(context.getClassLoaders());
+                exit.complete(null);
+            } else {
+                accepted.get().run();
+                Mockito.verify(first, Mockito.never()).init();
+            }
+            TaskExecutionState state = result.get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertEquals(FAILED, state.getExecutionState());
+            assertTrue(state.getThrowableMsg().contains("second blocking worker"));
+            Mockito.verify(queued).close();
+            Mockito.verify(rejected, Mockito.never()).init();
+            Mockito.verify(skipped, Mockito.never()).init();
+            await().atMost(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> context.getClassLoaders() == null);
+        } finally {
+            exit.complete(null);
+            deployer.shutdownNow();
+            worker.shutdownNow();
+            ReflectionUtils.setField(service, "executorService", original);
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void interruptedStartupDoesNotLeaveAPendingWorker() throws Exception {
+        TaskExecutionService service = unstartedService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        Task task = taskAt(new TaskLocation(location, 1L, 0));
+        TaskGroup group =
+                new TaskGroupDefaultImpl(location, "interrupted", Collections.singletonList(task));
+        TaskGroupContext context = newTaskGroupContext(FLAKE_ID_GENERATOR.newId(), group);
+        ExecutorService original = getField(service, "executorService");
+        ExecutorService executor = Mockito.mock(ExecutorService.class);
+        AtomicReference<Runnable> pending = new AtomicReference<>();
+        Mockito.doAnswer(
+                        invocation -> {
+                            Runnable command = invocation.getArgument(0);
+                            if (pending.compareAndSet(null, command)) {
+                                Thread.currentThread().interrupt();
+                            } else {
+                                original.execute(command);
+                            }
+                            return null;
+                        })
+                .when(executor)
+                .execute(Mockito.any(Runnable.class));
+        ReflectionUtils.setField(service, "executorService", executor);
+        try {
+            PassiveCompletableFuture<TaskExecutionState> result =
+                    service.deployLocalTask(context, null);
+            assertTrue(Thread.interrupted());
+            assertEquals(
+                    FAILED,
+                    result.get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS).getExecutionState());
+            pending.get().run();
+            Mockito.verify(task, Mockito.never()).init();
+            await().atMost(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> context.getClassLoaders() == null);
+        } finally {
+            Thread.interrupted();
+            ReflectionUtils.setField(service, "executorService", original);
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void shutdownRetiresQueuedCooperativeTasks() throws Exception {
+        TaskExecutionService service = unstartedService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        Task queued = taskAt(new TaskLocation(location, 1L, 0));
+        Mockito.when(queued.isThreadsShare()).thenReturn(true);
+        TaskGroup group =
+                new TaskGroupDefaultImpl(location, "shutdown", Collections.singletonList(queued));
+        TaskGroupContext context = newTaskGroupContext(FLAKE_ID_GENERATOR.newId(), group);
+        try {
+            PassiveCompletableFuture<TaskExecutionState> result =
+                    service.deployLocalTask(context, null);
+            Mockito.verify(queued).init();
+            Assertions.assertFalse(result.isDone());
+            service.shutdown();
+            assertEquals(
+                    CANCELED,
+                    result.get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS).getExecutionState());
+            Mockito.verify(queued, Mockito.never()).call();
+            Mockito.verify(queued).close();
+            await().atMost(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(() -> context.getClassLoaders() == null);
+        } finally {
+            service.shutdown();
         }
     }
 }

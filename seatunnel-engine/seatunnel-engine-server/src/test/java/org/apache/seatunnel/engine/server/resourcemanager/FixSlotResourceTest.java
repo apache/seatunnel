@@ -20,11 +20,19 @@ package org.apache.seatunnel.engine.server.resourcemanager;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.execution.WorkerJobTable;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -105,6 +113,122 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
         resourceManager.releaseResources(jobId, slotProfiles);
         Assertions.assertEquals(
                 0, ((AbstractResourceManager) resourceManager).fixedSlotReservationCount());
+    }
+
+    @Test
+    public void testReusedSlotRejectsExpiredDeploymentAndRelease() {
+        DefaultSlotService slots = singleSlotService(server.getTaskExecutionService());
+        WorkerJobTable jobs = server.getTaskExecutionService().getJobTable();
+        long jobId = System.nanoTime();
+        try {
+            SlotProfile previous = slots.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
+            SlotContext expired = slots.getSlotContext(previous);
+            Assertions.assertTrue(jobs.containsJob(jobId));
+            Assertions.assertNull(
+                    slots.requestSlot(jobId + 1, new ResourceProfile()).getSlotProfile());
+            Assertions.assertFalse(jobs.containsJob(jobId + 1));
+            slots.releaseSlot(jobId, previous);
+            Assertions.assertFalse(jobs.containsJob(jobId));
+
+            SlotProfile current = slots.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
+            SlotContext active = slots.getSlotContext(current);
+            Assertions.assertEquals(previous.getSlotID(), current.getSlotID());
+            Assertions.assertEquals(expired.getSequence(), previous.getSequence());
+            Assertions.assertNotEquals(expired.getSequence(), active.getSequence());
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> expired.ensureValid(jobId));
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slots.getSlotContext(previous));
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slots.releaseSlot(jobId, previous));
+
+            SlotProfile wrongOwner =
+                    new SlotProfile(
+                            current.getWorker(),
+                            current.getSlotID(),
+                            current.getResourceProfile(),
+                            current.getSequence());
+            wrongOwner.assign(jobId + 1);
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slots.getSlotContext(wrongOwner));
+            Assertions.assertThrows(
+                    WrongTargetSlotException.class, () -> slots.releaseSlot(jobId + 1, current));
+            Assertions.assertSame(active, slots.getSlotContext(current));
+            active.ensureValid(jobId);
+            Assertions.assertTrue(jobs.containsJob(jobId));
+        } finally {
+            slots.close();
+        }
+        Assertions.assertFalse(jobs.containsJob(jobId));
+    }
+
+    @Test
+    public void testSlotResetPreservesIndependentDeploymentReference() {
+        DefaultSlotService slots = singleSlotService(server.getTaskExecutionService());
+        WorkerJobTable jobs = server.getTaskExecutionService().getJobTable();
+        long jobId = System.nanoTime();
+        try {
+            SlotProfile first = slots.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
+            SlotContext context = slots.getSlotContext(first);
+            try (WorkerJobTable.Deployment ignored = jobs.beginDeployment(context.getJobSlot())) {
+                slots.reset();
+                Assertions.assertThrows(
+                        WrongTargetSlotException.class, () -> context.ensureValid(jobId));
+                Assertions.assertTrue(jobs.containsJob(jobId));
+                SlotProfile next =
+                        slots.requestSlot(jobId + 1, new ResourceProfile()).getSlotProfile();
+                SlotContext replacement = slots.getSlotContext(next);
+                slots.close();
+                slots.reset();
+                Assertions.assertThrows(
+                        WrongTargetSlotException.class, () -> replacement.ensureValid(jobId + 1));
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () -> slots.requestSlot(jobId + 1, new ResourceProfile()));
+                Assertions.assertFalse(jobs.containsJob(jobId + 1));
+                Assertions.assertTrue(jobs.containsJob(jobId));
+            }
+            Assertions.assertFalse(jobs.containsJob(jobId));
+        } finally {
+            slots.close();
+        }
+    }
+
+    @Test
+    public void testStoppedJobAdmissionAllowsSlotReturnAndLeavesCapacityIntact() {
+        WorkerJobTable jobs = new WorkerJobTable(server.getClassLoaderService());
+        TaskExecutionService tasks = Mockito.mock(TaskExecutionService.class);
+        Mockito.when(tasks.getJobTable()).thenReturn(jobs);
+        DefaultSlotService slots = singleSlotService(tasks);
+        long jobId = System.nanoTime();
+        try {
+            SlotProfile current = slots.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
+            jobs.close();
+            slots.releaseSlot(jobId, current);
+            Assertions.assertFalse(jobs.containsJob(jobId));
+            Assertions.assertThrows(
+                    IllegalStateException.class,
+                    () -> slots.requestSlot(jobId, new ResourceProfile()));
+            Assertions.assertEquals(0, slots.getWorkerProfile().getAssignedSlots().length);
+            Assertions.assertEquals(1, slots.getWorkerProfile().getUnassignedSlots().length);
+        } finally {
+            slots.close();
+            jobs.close();
+        }
+    }
+
+    /** Exercises real worker bookkeeping without advertising a second slot pool to the master. */
+    private DefaultSlotService singleSlotService(TaskExecutionService tasks) {
+        SlotServiceConfig config = new SlotServiceConfig();
+        config.setDynamicSlot(false);
+        config.setSlotNum(1);
+        DefaultSlotService slots =
+                Mockito.spy(new DefaultSlotService(server.getNodeEngine(), tasks, config));
+        Mockito.doReturn(Mockito.mock(InvocationFuture.class))
+                .when(slots)
+                .sendToMaster(Mockito.any());
+        slots.init();
+        return slots;
     }
 
     @Test

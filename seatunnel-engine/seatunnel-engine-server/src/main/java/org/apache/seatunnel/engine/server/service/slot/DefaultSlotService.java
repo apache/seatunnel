@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.execution.WorkerJobTable;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.WorkerHeartbeatOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
@@ -42,6 +43,7 @@ import oshi.hardware.HardwareAbstractionLayer;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -72,6 +74,7 @@ public class DefaultSlotService implements SlotService {
     private volatile boolean initStatus;
     private final IdGenerator idGenerator;
     private final TaskExecutionService taskExecutionService;
+    private final WorkerJobTable jobTable;
     private ConcurrentMap<Integer, SlotContext> contexts;
     private String slotServiceSequence;
 
@@ -82,14 +85,27 @@ public class DefaultSlotService implements SlotService {
             NodeEngineImpl nodeEngine,
             TaskExecutionService taskExecutionService,
             SlotServiceConfig config) {
+        this(nodeEngine, taskExecutionService, config, taskExecutionService.getJobTable());
+    }
+
+    /** Uses the same worker job table for slot reservations and task deployments. */
+    public DefaultSlotService(
+            NodeEngineImpl nodeEngine,
+            TaskExecutionService taskExecutionService,
+            SlotServiceConfig config,
+            WorkerJobTable jobTable) {
         this.nodeEngine = nodeEngine;
         this.config = config;
         this.taskExecutionService = taskExecutionService;
+        this.jobTable = Objects.requireNonNull(jobTable, "jobTable");
         this.idGenerator = new IdGenerator();
     }
 
     @Override
-    public void init() {
+    public synchronized void init() {
+        if (scheduledExecutorService != null) {
+            return;
+        }
         initStatus = true;
         slotServiceSequence = UUID.randomUUID().toString();
         contexts = new ConcurrentHashMap<>();
@@ -155,89 +171,115 @@ public class DefaultSlotService implements SlotService {
                 TimeUnit.MILLISECONDS);
     }
 
+    /** Drops previous allocations on re-registration without reopening a stopped service. */
     @Override
-    public void reset() {
-        if (!initStatus) {
-            synchronized (this) {
-                if (!initStatus) {
-                    this.close();
-                    init();
-                }
-            }
+    public synchronized void reset() {
+        if (!initStatus && scheduledExecutorService != null) {
+            close();
+            init();
         }
     }
 
+    /** A successful allocation holds one job reference, even before its first deployment. */
     @Override
     public synchronized SlotAndWorkerProfile requestSlot(
             long jobId, ResourceProfile resourceProfile) {
+        if (scheduledExecutorService == null) {
+            throw new IllegalStateException("Slot service is not running");
+        }
         initStatus = false;
         SlotProfile profile = selectBestMatchSlot(resourceProfile);
-        if (profile != null) {
-            // A fixed slot can return to the same job after release, so every assignment needs a
-            // new identity instead of reusing the worker-service sequence.
-            profile.assign(jobId, UUID.randomUUID().toString());
-            assignedResource.accumulateAndGet(profile.getResourceProfile(), ResourceProfile::merge);
-            unassignedResource.accumulateAndGet(
-                    profile.getResourceProfile(), ResourceProfile::subtract);
-            unassignedSlots.remove(profile.getSlotID());
-            assignedSlots.put(profile.getSlotID(), profile);
-            contexts.computeIfAbsent(
-                    profile.getSlotID(),
-                    p -> new SlotContext(profile.getSlotID(), taskExecutionService));
+        if (profile == null) {
+            return new SlotAndWorkerProfile(getWorkerProfile(), null);
         }
-        LOGGER.fine(
-                String.format(
-                        "received slot request, jobID: %d, resource profile: %s, return: %s",
-                        jobId, resourceProfile, profile));
-        return new SlotAndWorkerProfile(getWorkerProfile(), profile);
+        ResourceProfile assigned = assignedResource.get();
+        ResourceProfile available = unassignedResource.get();
+        int slotId = profile.getSlotID();
+        String sequence = UUID.randomUUID().toString();
+        SlotContext context =
+                new SlotContext(
+                        slotId, taskExecutionService, sequence, jobTable.acquireSlot(jobId));
+        try {
+            profile.assign(jobId, sequence);
+            assignedResource.set(assigned.merge(profile.getResourceProfile()));
+            unassignedResource.set(available.subtract(profile.getResourceProfile()));
+            unassignedSlots.remove(slotId);
+            assignedSlots.put(slotId, profile);
+            contexts.put(slotId, context);
+            LOGGER.fine(
+                    String.format(
+                            "received slot request, jobID: %d, resource profile: %s, return: %s",
+                            jobId, resourceProfile, profile));
+            return new SlotAndWorkerProfile(getWorkerProfile(), profile);
+        } catch (RuntimeException | Error failure) {
+            assignedResource.set(assigned);
+            unassignedResource.set(available);
+            retireAllocation(context, profile);
+            throw failure;
+        }
     }
 
+    /** Matches the complete allocation, including same-job reuse of a fixed slot. */
     @Override
-    public SlotContext getSlotContext(SlotProfile slotProfile) {
-        if (!contexts.containsKey(slotProfile.getSlotID())) {
+    public synchronized SlotContext getSlotContext(SlotProfile slotProfile) {
+        SlotContext context = contexts.get(slotProfile.getSlotID());
+        if (context == null
+                || !context.getSequence().equals(slotProfile.getSequence())
+                || context.getJobSlot().jobId() != slotProfile.getOwnerJobID()
+                || !nodeEngine.getThisAddress().equals(slotProfile.getWorker())) {
             throw new WrongTargetSlotException(
-                    "Unknown slot in slot service, slot profile: " + slotProfile);
+                    "No matching allocation for slot profile: " + slotProfile);
         }
-        return contexts.get(slotProfile.getSlotID());
+        return context;
     }
 
+    /** Invalidates the deployment context before making the resources available again. */
     @Override
     public synchronized void releaseSlot(long jobId, SlotProfile profile) {
         LOGGER.info(
                 String.format(
                         "received slot release request, jobID: %d, slot: %s", jobId, profile));
+        SlotContext context = getSlotContext(profile);
+        if (profile.getOwnerJobID() != jobId) {
+            throw new WrongTargetSlotException(
+                    String.format("Slot %s does not belong to job %d", profile, jobId));
+        }
         SlotProfile assignedSlot = assignedSlots.get(profile.getSlotID());
-        if (assignedSlot == null) {
-            throw new WrongTargetSlotException(
-                    "Not exist this slot in slot service, slot profile: " + profile);
-        }
-
-        if (!assignedSlot.getSequence().equals(profile.getSequence())) {
-            throw new WrongTargetSlotException(
-                    "Wrong slot sequence in profile, slot profile: " + profile);
-        }
-
-        if (assignedSlot.getOwnerJobID() != jobId) {
-            throw new WrongTargetSlotException(
-                    String.format("The profile %s not belong with job %d", assignedSlot, jobId));
-        }
-
+        retireAllocation(context, assignedSlot);
         assignedResource.accumulateAndGet(
                 assignedSlot.getResourceProfile(), ResourceProfile::subtract);
         unassignedResource.accumulateAndGet(
                 assignedSlot.getResourceProfile(), ResourceProfile::merge);
-        assignedSlot.unassigned();
-        if (!config.isDynamicSlot()) {
-            unassignedSlots.put(assignedSlot.getSlotID(), assignedSlot);
-        }
-        assignedSlots.remove(assignedSlot.getSlotID());
-        contexts.remove(assignedSlot.getSlotID());
     }
 
+    /** Roll back a failed request or return a slot, including after job admission has stopped. */
+    private void retireAllocation(SlotContext context, SlotProfile assignedSlot) {
+        context.release();
+        contexts.remove(assignedSlot.getSlotID());
+        assignedSlots.remove(assignedSlot.getSlotID());
+        assignedSlot.unassigned();
+        if (!config.isDynamicSlot()) {
+            // A delayed local request may still hold the old profile. Its allocation identity must
+            // stay unchanged even when this exact slot is immediately reassigned to the same job.
+            unassignedSlots.put(
+                    assignedSlot.getSlotID(),
+                    new SlotProfile(
+                            assignedSlot.getWorker(),
+                            assignedSlot.getSlotID(),
+                            assignedSlot.getResourceProfile(),
+                            slotServiceSequence));
+        }
+    }
+
+    /** Retires every outstanding slot. Running deployments own independent job references. */
     @Override
-    public void close() {
+    public synchronized void close() {
         if (scheduledExecutorService != null) {
             scheduledExecutorService.shutdownNow();
+            scheduledExecutorService = null;
+            contexts.values().forEach(SlotContext::release);
+            contexts.clear();
+            assignedSlots.clear();
         }
     }
 

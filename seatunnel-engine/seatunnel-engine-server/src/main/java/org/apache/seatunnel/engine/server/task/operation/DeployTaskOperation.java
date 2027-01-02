@@ -51,7 +51,6 @@ public class DeployTaskOperation extends TracingOperation implements IdentifiedD
         state =
                 server.getSlotService()
                         .getSlotContext(slotProfile)
-                        .getTaskExecutionService()
                         .deployTask(taskImmutableInformation);
     }
 

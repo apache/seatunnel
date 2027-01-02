@@ -267,7 +267,6 @@ public class PhysicalVertex {
                     SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
                     return server.getSlotService()
                             .getSlotContext(slotProfile)
-                            .getTaskExecutionService()
                             .deployTask(taskGroupImmutableInformation);
                 });
     }
