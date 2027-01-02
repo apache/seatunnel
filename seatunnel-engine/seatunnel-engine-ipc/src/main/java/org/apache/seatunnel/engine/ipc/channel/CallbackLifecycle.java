@@ -38,7 +38,10 @@ public interface CallbackLifecycle extends CallbackAdmission {
         return this::isActive;
     }
 
-    /** Reject subsequent entries immediately. Already admitted endpoint callbacks may finish. */
+    /**
+     * Reject further entries. The channel invokes this outside its monitor after stopping pipeline
+     * dispatch and before notifying the owner. Admitted callbacks may still finish.
+     */
     void stopAdmission();
 
     /**

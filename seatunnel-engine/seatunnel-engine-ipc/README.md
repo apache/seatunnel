@@ -63,6 +63,11 @@ gate or implement `CallbackLifecycle` to control both handler groups. Both must 
 same stop signal. Endpoint callbacks defer cleanup until they return. Blocking transport reads
 must allow stream closure to unblock them.
 
+Closing a channel stops dispatch through existing handler contexts before a concurrent
+`close()` can return. The channel then calls `CallbackLifecycle.stopAdmission()` outside its
+lock. Keep lifecycle methods nonblocking. A handler may close its own channel and return
+before `channelInactive` releases its resources.
+
 Inbound handlers declare `inboundType()` and run in registration order. Outbound handlers run
 in reverse. Their `matchOutbound` returns the original message or `null` to skip it. For an
 application-defined `Command`, use `IpcOutboundHandler.match(Command.class, message)`. Extract

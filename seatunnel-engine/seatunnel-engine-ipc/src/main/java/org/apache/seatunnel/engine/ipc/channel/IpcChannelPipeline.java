@@ -41,6 +41,7 @@ public final class IpcChannelPipeline {
     private final IpcChannelHandlerContext head;
     private IpcChannelHandlerContext tail;
     private RegistrationPhase phase;
+    private volatile boolean dispatchStopped;
 
     private IpcChannelPipeline(Consumer<Throwable> close, CallbackLifecycle lifecycle) {
         closeChannel = Objects.requireNonNull(close, "close");
@@ -53,7 +54,22 @@ public final class IpcChannelPipeline {
     }
 
     boolean isInactive() {
-        return !lifecycle.isActive();
+        return dispatchStopped || !lifecycle.isActive();
+    }
+
+    /**
+     * Stop before matching or activating a handler if shutdown overlaps its admission hook. A
+     * successful entry still needs its matching leave, even when dispatch is skipped.
+     */
+    boolean tryEnter(CallbackAdmission admission) {
+        if (dispatchStopped || !admission.tryEnter()) {
+            return false;
+        }
+        if (dispatchStopped) {
+            admission.leave();
+            return false;
+        }
+        return true;
     }
 
     void close(Throwable cause) {
@@ -180,9 +196,13 @@ public final class IpcChannelPipeline {
         head.fireChannelActive();
     }
 
-    /** Reject buffered input and replies from in-flight handlers before notifying the owner. */
+    /**
+     * Stop dispatch from every existing context without invoking extension code. The channel
+     * publishes this flag under its close lock, then notifies the lifecycle outside that lock.
+     * Already admitted endpoint callbacks still leave through their original admission policy.
+     */
     public void stopAdmission() {
-        lifecycle.stopAdmission();
+        dispatchStopped = true;
     }
 
     /** Propagate the first close cause once all admitted callbacks have returned. */
@@ -198,6 +218,7 @@ public final class IpcChannelPipeline {
      * @param closeStreams physical cleanup to run even if a handler fails
      */
     public void fireChannelInactive(Throwable cause, Runnable closeStreams) {
+        stopAdmission();
         lifecycle.closeWhenIdle(
                 () -> {
                     try {

@@ -62,6 +62,40 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
         void channelInactive(IpcChannelHandlerContext ctx, Throwable cause);
     }
 
+    @Test
+    void concurrentCloseRejectsContextWorkBeforeTheLifecycleHookReturns() throws Exception {
+        Pause stopping = new Pause();
+        DefaultCallbackLifecycle lifecycle =
+                new DefaultCallbackLifecycle() {
+                    @Override
+                    public void stopAdmission() {
+                        stopping.block();
+                        super.stopAdmission();
+                    }
+                };
+        try (IpcChannel channel = loopbackBuilder().callbackLifecycle(lifecycle).build();
+                stopping) {
+            AtomicInteger late = new AtomicInteger();
+            OnActive active =
+                    ctx -> {
+                        CompletableFuture<Void> close = CompletableFuture.runAsync(channel::close);
+                        try {
+                            assertDoesNotThrow(stopping::awaitBlocked);
+                            channel.close();
+                            assertThrows(IOException.class, () -> ctx.write(emptyFrame(1, NORMAL)));
+                            ctx.fireChannelActive();
+                            assertDoesNotThrow(() -> ctx.fireChannelRead("late"));
+                            assertEquals(0, late.get());
+                        } finally {
+                            stopping.resume();
+                            await(close);
+                        }
+                    };
+            OnActive next = ctx -> late.incrementAndGet();
+            channel.start(p -> p.addLast(active).addLast(next));
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void injectedLifecycleSharesTheStopSignalAndDefersCleanup(boolean failOnStop) throws Exception {
@@ -253,8 +287,9 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
         assertThrows(IllegalStateException.class, () -> captured.get().addLast(handler));
     }
 
-    @Test
-    void closeInOutboundTypeSelectionSkipsWriteAndDefersTeardown() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void closeDuringAdmissionOrSelectionSkipsWriteAndDefersTeardown(boolean duringAdmission) {
         List<String> events = new ArrayList<>();
         AtomicReference<IpcChannelPipeline> installed = new AtomicReference<>();
         IOException stop = new IOException("closed during selection");
@@ -279,12 +314,29 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
                         events.add("inactive");
                     }
                 };
-        // The one-initializer overload treats all handlers as endpoints.
-        IpcChannelPipeline pipeline =
-                IpcChannelPipeline.initialize(cause -> {}, p -> p.addLast(sender));
-        installed.set(pipeline);
-        assertThrows(IOException.class, () -> pipeline.write(1));
-        assertEquals(List.of("select", "return", "inactive"), events);
+        IpcChannelInitializer endpoint = p -> p.addLast(sender);
+        if (duringAdmission) {
+            DefaultCallbackLifecycle lifecycle =
+                    new DefaultCallbackLifecycle() {
+                        @Override
+                        public boolean tryEnter() {
+                            boolean entered = super.tryEnter();
+                            installed.get().fireChannelInactive(stop);
+                            events.add("admitted");
+                            return entered;
+                        }
+                    };
+            installed.set(IpcChannelPipeline.initialize(cause -> {}, lifecycle, p -> {}, endpoint));
+        } else {
+            // The one-initializer overload treats all handlers as endpoints.
+            installed.set(IpcChannelPipeline.initialize(cause -> {}, endpoint));
+        }
+        assertThrows(IOException.class, () -> installed.get().write(1));
+        if (duringAdmission) {
+            assertEquals(List.of("admitted", "inactive"), events);
+        } else {
+            assertEquals(List.of("select", "return", "inactive"), events);
+        }
     }
 
     @Test

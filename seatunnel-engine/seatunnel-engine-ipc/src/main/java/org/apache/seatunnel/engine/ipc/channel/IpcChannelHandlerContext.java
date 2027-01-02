@@ -117,7 +117,7 @@ public final class IpcChannelHandlerContext {
      * @return false only if the next handler should try the message
      */
     private <IN> boolean read(IpcInboundHandler<IN> receiver, Object message) throws Exception {
-        if (!admission.tryEnter()) {
+        if (!pipeline.tryEnter(admission)) {
             return true;
         }
         try {
@@ -141,7 +141,7 @@ public final class IpcChannelHandlerContext {
      * @return false only if the previous handler should try the message
      */
     private <OUT> boolean write(IpcOutboundHandler<OUT> sender, Object message) throws Exception {
-        if (!admission.tryEnter()) {
+        if (!pipeline.tryEnter(admission)) {
             throw new IOException("IPC channel is not active");
         }
         try {
@@ -161,7 +161,7 @@ public final class IpcChannelHandlerContext {
 
     /** Forwards activation to the next handler before the transport starts reading. */
     public void fireChannelActive() {
-        if (next != null && next.admission.tryEnter()) {
+        if (next != null && pipeline.tryEnter(next.admission)) {
             try {
                 next.handler.channelActive(next);
             } finally {

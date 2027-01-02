@@ -62,6 +62,10 @@ IpcChannel channel = IpcChannel.builder(input, output)
 需要同时定制两类回调时，可实现 `CallbackLifecycle`。两者必须共享停止信号。
 业务回调返回后才能清理其资源，阻塞中的传输读取则必须允许通道关闭底层流来解除阻塞。
 
+并发调用 `close()` 时，通道先停止已有 Handler 上下文的事件分发，再在锁外调用
+`CallbackLifecycle.stopAdmission()`。即使另一次 `close()` 先返回，旧上下文也无法继续收发消息。
+生命周期方法应避免阻塞。Handler 可以在回调内关闭通道，待回调返回后再由 `channelInactive` 清理资源。
+
 入站处理器通过 `inboundType()` 声明类型，按注册顺序执行。出站处理器按相反顺序执行。
 `matchOutbound` 返回原消息表示匹配，返回 `null` 表示跳过。
 以应用定义的 `Command` 为例，出站处理器可用 `IpcOutboundHandler.match(Command.class, message)`

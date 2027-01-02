@@ -286,12 +286,16 @@ public final class IpcChannel implements AutoCloseable {
             if (closed) {
                 return;
             }
-            closed = true;
             current = pipeline;
+            // A second close must not return while an existing context can still dispatch.
+            if (current != null) {
+                current.stopAdmission();
+            }
+            closed = true;
         }
-        // Invoke both policies outside the channel monitor, before notifying the owner.
+        // The pipeline has stopped dispatch. Invoke extension code outside the channel monitor.
         if (current != null) {
-            stopSafely(current::stopAdmission, cause);
+            stopSafely(callbackLifecycle::stopAdmission, cause);
         }
         stopSafely(transport::stop, cause);
         // Closing a process pipe can wait for a writer that only the owner can unblock.
