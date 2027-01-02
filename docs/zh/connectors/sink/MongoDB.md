@@ -70,7 +70,7 @@ MongoDB Sink 连接器将 SeaTunnel 行记录写入 MongoDB 集合。每行记�
 |--------------------|-------------------|
 | STRING             | String            |
 | BOOLEAN            | Boolean           |
-| BINARY             | Binary            |
+| BYTES              | Binary            |
 | INTEGER            | Int32             |
 | TINYINT            | Int32             |
 | SMALLINT           | Int32             |

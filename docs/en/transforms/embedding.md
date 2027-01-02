@@ -306,6 +306,14 @@ The `custom_request_body` option supports placeholders:
 - `${input}`: Placeholder to determine input value and define request body request type based on the type of body
   value. Example: `["${input}"]` -> ["input"] (list)
 
+### process_batch_size
+
+This option is kept for compatibility and is accepted by the embedding transform factory with a default of `100`, but the embedding transform does not currently consume it: every row is vectorized by its own single request, so changing this value does not change batching behavior. This differs from `single_vectorized_input_number`, which batches multiple inputs of one row into a single request. For backward compatibility, the deprecated option name `inference_batch_size` is still accepted as a fallback alias of `process_batch_size`.
+
+### Multi-Table Processing
+
+Like other multi-table transforms, `Embedding` supports the `table_transform`, `table_match_regex` and `rule_match_mode` options to apply rules to selected tables. See [Multi-Table Transform](transform-multi-table.md) for the full semantics.
+
 ### common options
 
 Transform plugin common parameters, please refer to [Transform Plugin](common-options/common-options.md) for details.

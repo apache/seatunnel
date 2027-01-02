@@ -11,7 +11,7 @@ title: 数据读取端 Source 架构
 
 分布式系统中的数据源读取端面临几个挑战：
 
-- **并行度**：如何从单个 Sink 并行读取数据？
+- **并行度**：如何从单个数据源并行读取数据？
 - **容错**：失败后如何从中断处恢复？
 - **动态分配**：如何处理工作节点失败并重新分配工作？
 - **有界 vs 无界**：如何统一批处理和流式数据源？
@@ -19,7 +19,7 @@ title: 数据读取端 Source 架构
 
 ### 1.2 设计目标
 
-SeaTunnel 的源端 Source 端读取 API 旨在：
+SeaTunnel 的 Source API 旨在：
 
 1. **启用并行读取**：通过基于分片的并行度支持可扩展性
 2. **确保容错**：检查点分片状态以实现精确一次处理
@@ -68,18 +68,81 @@ flowchart TD
 
 作为创建读取器和枚举器的工厂的顶层接口。
 
-本节仅保留核心契约说明，完整签名以源码为准：
+```java
+public interface SeaTunnelSource<T, SplitT extends SourceSplit, StateT extends Serializable>
+    extends Serializable,
+        PluginIdentifierInterface, // requires String getPluginName()
+        SeaTunnelPluginLifeCycle,
+        SeaTunnelJobAware {
 
-**关键契约**：
-- `getBoundedness()`：声明 BOUNDED/UNBOUNDED
-- `createReader()`：创建运行在工作节点侧的 `SourceReader`
-- `createEnumerator()` / `restoreEnumerator()`：创建/恢复运行在主节点侧的 `SourceSplitEnumerator`
-- `getProducedCatalogTables()`：声明输出的表元数据（`CatalogTable` 列表，支持多表/模式信息）
-- `getSplitSerializer()` / `getEnumeratorStateSerializer()`：split/枚举器状态序列化器（用于网络传输与 checkpoint）
+    /**
+     * Get source boundedness (BOUNDED for batch, UNBOUNDED for streaming)
+     */
+    Boundedness getBoundedness();
+
+    /**
+     * Create SourceReader (called on worker)
+     */
+    SourceReader<T, SplitT> createReader(SourceReader.Context readerContext) throws Exception;
+
+    /**
+     * Split serializer used for network transfer and checkpointing (optional).
+     */
+    default Serializer<SplitT> getSplitSerializer() {
+        return new DefaultSerializer<>();
+    }
+
+    /**
+     * Create SourceSplitEnumerator (called on master)
+     */
+    SourceSplitEnumerator<SplitT, StateT> createEnumerator(
+        SourceSplitEnumerator.Context<SplitT> enumeratorContext) throws Exception;
+
+    /**
+     * Restore SourceSplitEnumerator from checkpoint (called on master)
+     */
+    SourceSplitEnumerator<SplitT, StateT> restoreEnumerator(
+        SourceSplitEnumerator.Context<SplitT> enumeratorContext,
+        StateT checkpointState) throws Exception;
+
+    /**
+     * Enumerator-state serializer used for checkpointing (optional).
+     */
+    default Serializer<StateT> getEnumeratorStateSerializer() {
+        return new DefaultSerializer<>();
+    }
+
+    /**
+     * Get output schema (CatalogTable list, supports multi-table).
+     * The default throws UnsupportedOperationException, so sources must override it.
+     */
+    default List<CatalogTable> getProducedCatalogTables() {
+        throw new UnsupportedOperationException(
+            "getProducedCatalogTables method has not been implemented.");
+    }
+}
+```
+
+**关键方法**：
+- `getBoundedness()`：声明数据源是有界（批处理）还是无界（流式）
+- `createReader()`：创建读取器实例的工厂方法（每个工作节点任务一个）
+- `createEnumerator()`：创建枚举器的工厂方法（主节点上单个实例）
+- `restoreEnumerator()`：从检查点状态恢复枚举器
+- `getProducedCatalogTables()`：定义输出 Schema（支持多表）
+- `getSplitSerializer()` / `getEnumeratorStateSerializer()`：可选的 split/枚举器状态序列化器，用于网络传输与检查点；两者默认均为 `DefaultSerializer`（Java 序列化）
 
 #### SourceSplit（最小可序列化单元）
 
 表示数据的可分区单元。
+
+```java
+public interface SourceSplit extends Serializable {
+    /**
+     * Unique identifier for this split
+     */
+    String splitId();
+}
+```
 
 **核心约束**：
 - **可独立处理**：split 表达一个可被单个 reader 独立读取的范围（例如文件片段、分区、主键范围）。
@@ -88,9 +151,30 @@ flowchart TD
 
 **实现示例**：
 
-- 文件类：`(filePath, startOffset, length)` 或 “单文件一个 split”
-- JDBC 类：`(queryRange / shardKeyRange / partition)`
-- Kafka 类：`(topic, partition, startOffset)`
+```java
+// File-based split
+public class FileSplit implements SourceSplit {
+    private final String splitId;
+    private final String filePath;
+    private final long startOffset;
+    private final long length;
+}
+
+// JDBC-based split (query range)
+public class JdbcSourceSplit implements SourceSplit {
+    private final String splitId;
+    private final String query;
+    private final Object[] queryParams;
+}
+
+// Kafka-based split (partition)
+public class KafkaSourceSplit implements SourceSplit {
+    private final String splitId;
+    private final String topic;
+    private final int partition;
+    private final long startOffset;
+}
+```
 
 **设计说明**：
 - 分片必须可序列化以进行网络传输
@@ -110,12 +194,14 @@ sequenceDiagram
 
     Coord->>Enum: createEnumerator(context)
     Enum->>Enum: open()
-    Enum->>Enum: run()\n（内部完成分片发现/生成）
 
     Worker->>Reader: createReader(context)
-    Coord->>Enum: registerReader(subtaskId)
+    Reader->>Reader: open()
 
-    Reader->>Reader: context.sendSplitRequest()
+    Coord->>Enum: registerReader(subtaskId)
+    Enum->>Enum: run()（内部完成分片发现/生成，由实现定义）
+
+    Reader->>Enum: context.sendSplitRequest()
     Enum->>Enum: handleSplitRequest(subtaskId)
     Enum->>Reader: assignSplit(splits)
 
@@ -154,11 +240,11 @@ sequenceDiagram
     participant NewReader as 新读取器
 
     OldReader->>OldReader: [失败]
-    Coord->>Enum: addSplitsBack(失败读取器的分片)
+    Coord->>Enum: addSplitsBack(splits, subtaskId)
     Enum->>Enum: 标记分片为待处理
 
     Coord->>NewReader: 在新工作节点上部署
-    NewReader->>NewReader: restoreState(checkpointedState)
+    NewReader->>NewReader: 从检查点恢复（读取器状态）
     Coord->>Enum: registerReader(subtaskId)
 
     Enum->>NewReader: assignSplit(恢复的分片)
@@ -178,26 +264,117 @@ sequenceDiagram
 - `addSplitsBack(splits, subtaskId)`：reader 失败时回收未完成分片
 - `snapshotState(checkpointId)`：快照枚举器状态（注意与 `run()` 的并发调用约束）
 
+```java
+public interface SourceSplitEnumerator<SplitT extends SourceSplit, StateT>
+    extends AutoCloseable, CheckpointListener {
+
+    /**
+     * Called when enumerator starts
+     */
+    void open();
+
+    /**
+     * Executes split discovery and background coordination logic.
+     *
+     * Note: run() and snapshotState() may be invoked concurrently by different threads.
+     */
+    void run() throws Exception;
+
+    /**
+     * Add a split back to the enumerator for reassignment (typically after reader failure).
+     */
+    void addSplitsBack(List<SplitT> splits, int subtaskId);
+
+    /**
+     * Current number of unassigned splits.
+     */
+    int currentUnassignedSplitSize();
+
+    /**
+     * Called when a reader requests more splits.
+     */
+    void handleSplitRequest(int subtaskId);
+
+    /**
+     * Called when a reader registers.
+     */
+    void registerReader(int subtaskId);
+
+    /**
+     * Snapshot enumerator state for checkpoint
+     */
+    StateT snapshotState(long checkpointId) throws Exception;
+
+    /**
+     * Handle custom event from reader
+     */
+    default void handleSourceEvent(int subtaskId, SourceEvent sourceEvent) {}
+
+    /**
+     * Close enumerator
+     */
+    void close() throws IOException;
+
+    /**
+     * Context for interacting with framework
+     */
+    interface Context<SplitT extends SourceSplit> {
+        int currentParallelism();
+        Set<Integer> registeredReaders();
+        void assignSplit(int subtaskId, List<SplitT> splits);
+        void signalNoMoreSplits(int subtaskId);
+        void sendEventToSourceReader(int subtaskId, SourceEvent event);
+    }
+}
+```
+
 **关键职责**：
 - **分片发现**：从数据源生成分片（文件、分区、分片）
 - **分配策略**：决定哪些分片分配给哪些读取器
 - **动态处理**：处理读取器注册、分片请求、失败
 - **状态管理**：快照剩余分片和分配状态
 
-**典型实现思路（伪代码示意）**：
+**实现示例**：
 
-```
-on run():
-    pendingSplits += newlyDiscoveredSplits  # 分片发现/生成逻辑由实现决定
+```java
+public class JdbcSourceSplitEnumerator implements SourceSplitEnumerator<JdbcSourceSplit, JdbcSourceState> {
 
-on handleSplitRequest(subtaskId):
-    if pendingSplits not empty:
-        assignSplit(subtaskId, nextSplit)
-    else:
-        signalNoMoreSplits(subtaskId)
+    private final Queue<JdbcSourceSplit> pendingSplits = new LinkedList<>();
+    private final Set<String> assignedSplits = new HashSet<>();
+    private final Context<JdbcSourceSplit> context;
 
-on addSplitsBack(splits):
-    pendingSplits += splits
+    @Override
+    public void run() throws Exception {
+        // Discover splits by querying database metadata
+        List<JdbcSourceSplit> splits = generateSplitsByPartition();
+        pendingSplits.addAll(splits);
+    }
+
+    @Override
+    public void handleSplitRequest(int subtaskId) {
+        // Assign next available split
+        JdbcSourceSplit split = pendingSplits.poll();
+        if (split != null) {
+            context.assignSplit(subtaskId, Collections.singletonList(split));
+            assignedSplits.add(split.splitId());
+        } else {
+            context.signalNoMoreSplits(subtaskId);
+        }
+    }
+
+    @Override
+    public void addSplitsBack(List<JdbcSourceSplit> splits, int subtaskId) {
+        // Reclaim splits from failed reader
+        pendingSplits.addAll(splits);
+        splits.forEach(split -> assignedSplits.remove(split.splitId()));
+    }
+
+    @Override
+    public JdbcSourceState snapshotState(long checkpointId) {
+        // Save remaining splits and assignment info
+        return new JdbcSourceState(new ArrayList<>(pendingSplits), assignedSplits);
+    }
+}
 ```
 
 ### 3.2 SourceReader 接口
@@ -214,23 +391,126 @@ on addSplitsBack(splits):
   并将取消请求视为粘性（阻塞操作开始前到达的取消仍需生效）
 - `CheckpointListener` 回调：由框架触发 checkpoint 完成/中止通知
 
+```java
+public interface SourceReader<T, SplitT extends SourceSplit>
+    extends AutoCloseable, CheckpointListener {
+
+    /**
+     * Called when reader starts
+     */
+    void open() throws Exception;
+
+    /**
+     * Request cancellation of an in-flight source operation (Zeta only).
+     * Called from an engine thread while open/pollNext/close may run concurrently;
+     * implementations must be idempotent, thread-safe and lock-free.
+     */
+    default void cancel() {}
+
+    /**
+     * Poll next batch of records (non-blocking or timeout)
+     */
+    void pollNext(Collector<T> output) throws Exception;
+
+    /**
+     * Snapshot reader state for checkpoint (typically the current splits/positions).
+     */
+    List<SplitT> snapshotState(long checkpointId) throws Exception;
+
+    /**
+     * Add newly assigned splits.
+     */
+    void addSplits(List<SplitT> splits);
+
+    /**
+     * Signal no more splits will be assigned.
+     */
+    void handleNoMoreSplits();
+
+    /**
+     * Handle custom event from enumerator
+     */
+    default void handleSourceEvent(SourceEvent sourceEvent) {}
+
+    /**
+     * Close reader
+     */
+    void close() throws IOException;
+
+    /**
+     * Context for interacting with framework
+     */
+    interface Context {
+        int getIndexOfSubtask();
+        Boundedness getBoundedness();
+        void signalNoMoreElement();
+        void sendSplitRequest();
+        void sendSourceEventToEnumerator(SourceEvent sourceEvent);
+    }
+}
+```
+
 **关键职责**：
 - **数据读取**：从分配的分片拉取记录
 - **进度跟踪**：跟踪每个分片内的偏移量/位置
 - **状态管理**：快照分片进度以进行恢复
 - **分片管理**：处理分片分配、完成和删除
+- **作业取消**：当读取可能阻塞在外部系统中（例如 JDBC 查询）时，需要重写 `cancel()`。作业取消时引擎会从单独的线程调用该方法，因此实现必须幂等、线程安全，且不得获取读取器方法所持有的锁。目前仅 Zeta 引擎会调用该钩子。
 
-**典型实现思路（伪代码示意）**：
+**实现示例**：
 
-```
-pollNext(output):
-  if no active split:
-    request split if queue empty
-    else activate next split
-  read batch records from active split into output
+```java
+public class JdbcSourceReader implements SourceReader<SeaTunnelRow, JdbcSourceSplit> {
 
-snapshotState(checkpointId):
-  return remaining/unconsumed splits (and progress via split内部状态或外部offset映射)
+    private final Queue<JdbcSourceSplit> pendingSplits = new LinkedList<>();
+    private JdbcSourceSplit currentSplit;
+    private ResultSet currentResultSet;
+
+    @Override
+    public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
+        if (currentResultSet == null) {
+            // Fetch next split
+            currentSplit = pendingSplits.poll();
+            if (currentSplit == null) {
+                context.sendSplitRequest(); // Request more splits
+                return;
+            }
+            // Execute query for current split
+            currentResultSet = executeQuery(currentSplit);
+        }
+
+        // Read batch of rows
+        int count = 0;
+        while (currentResultSet.next() && count++ < BATCH_SIZE) {
+            SeaTunnelRow row = convertToRow(currentResultSet);
+            output.collect(row);
+        }
+
+        // Check if split completed
+        if (!currentResultSet.next()) {
+            currentResultSet.close();
+            currentResultSet = null;
+            currentSplit = null;
+        }
+    }
+
+    @Override
+    public void addSplits(List<JdbcSourceSplit> splits) {
+        pendingSplits.addAll(splits);
+    }
+
+    @Override
+    public List<JdbcSourceState> snapshotState(long checkpointId) {
+        // Save current split and offset
+        List<JdbcSourceState> states = new ArrayList<>();
+        if (currentSplit != null) {
+            states.add(new JdbcSourceState(currentSplit, currentRow));
+        }
+        pendingSplits.forEach(split ->
+            states.add(new JdbcSourceState(split, 0)));
+        return states;
+    }
+}
 ```
 
 ### 3.3 SourceEvent（自定义通信）
@@ -239,10 +519,38 @@ snapshotState(checkpointId):
 
 **核心约束**：事件需可序列化，用于 `SourceReader` 与 `SourceSplitEnumerator` 之间的自定义通信。
 
+```java
+public interface SourceEvent extends Serializable {
+}
+
+// Example: Reader notifies enumerator of discovered partitions
+public class PartitionDiscoveredEvent implements SourceEvent {
+    private final List<String> newPartitions;
+}
+
+// Example: Enumerator notifies reader of configuration change
+public class ConfigChangeEvent implements SourceEvent {
+    private final Map<String, String> newConfig;
+}
+```
+
 **使用场景**：
 - 动态分区发现（Kafka、HDFS）
 - 运行时配置更改
 - 自定义协调逻辑
+
+### 3.4 代码参考
+
+**API 接口**：
+- [SeaTunnelSource.java](../../../../seatunnel-api/src/main/java/org/apache/seatunnel/api/source/SeaTunnelSource.java)
+- [SourceSplitEnumerator.java](../../../../seatunnel-api/src/main/java/org/apache/seatunnel/api/source/SourceSplitEnumerator.java)
+- [SourceReader.java](../../../../seatunnel-api/src/main/java/org/apache/seatunnel/api/source/SourceReader.java)
+- [SourceSplit.java](../../../../seatunnel-api/src/main/java/org/apache/seatunnel/api/source/SourceSplit.java)
+
+**示例实现**：
+- JDBC Source：`seatunnel-connectors-v2/connector-jdbc/src/main/java/org/apache/seatunnel/connectors/seatunnel/jdbc/source/`
+- Kafka Source：`seatunnel-connectors-v2/connector-kafka/src/main/java/org/apache/seatunnel/connectors/seatunnel/kafka/source/`
+- File Source：`seatunnel-connectors-v2/connector-file/connector-file-base/src/main/java/org/apache/seatunnel/connectors/seatunnel/file/source/`
 
 ## 4. 设计考量
 
@@ -284,6 +592,16 @@ snapshotState(checkpointId):
 
 建议批量读取而不是逐条读取，以摊销 I/O 与序列化开销。
 
+```java
+@Override
+public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
+    // Read batch instead of single record
+    for (int i = 0; i < BATCH_SIZE && hasNext(); i++) {
+        output.collect(readNextRow());
+    }
+}
+```
+
 **好处**：
 - 摊销每条记录的开销
 - 更好的 CPU 缓存利用率
@@ -292,6 +610,17 @@ snapshotState(checkpointId):
 #### 非阻塞轮询
 
 建议在无可用数据时快速返回，由框架按调度节奏再次调用，避免阻塞工作线程。
+
+```java
+@Override
+public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
+    // Return immediately if no data available
+    if (!hasNext()) {
+        return; // Framework will call again later
+    }
+    output.collect(readNextRow());
+}
+```
 
 **好处**：
 - 避免阻塞工作线程
@@ -302,6 +631,19 @@ snapshotState(checkpointId):
 
 数据库类 Source 建议使用连接池并控制并发连接数，避免对源端造成压垮式压力。
 
+```java
+public class JdbcSourceReader {
+    private final HikariDataSource dataSource; // Connection pool
+
+    @Override
+    public void pollNext(Collector<SeaTunnelRow> output) {
+        try (Connection conn = dataSource.getConnection()) {
+            // Reuse pooled connections
+        }
+    }
+}
+```
+
 ### 4.3 可扩展性
 
 #### 自定义分片分配策略
@@ -309,6 +651,27 @@ snapshotState(checkpointId):
 自定义分配策略应基于可观测信号（负载、数据局部性、split 大小差异）并确保失败回收路径可用。
 
 典型策略包括：按 split 大小做负载均衡、按数据局部性优先分配、对热点 reader 做节流等。
+
+```java
+public class CustomEnumerator implements SourceSplitEnumerator<...> {
+
+    @Override
+    public void handleSplitRequest(int subtaskId) {
+        // Custom logic: assign splits based on data locality
+        JdbcSourceSplit split = findClosestSplit(subtaskId);
+        context.assignSplit(subtaskId, Collections.singletonList(split));
+    }
+
+    private JdbcSourceSplit findClosestSplit(int subtaskId) {
+        // Check worker location and assign split on same rack/region
+        WorkerLocation location = getWorkerLocation(subtaskId);
+        return pendingSplits.stream()
+            .filter(split -> split.location().equals(location))
+            .findFirst()
+            .orElse(pendingSplits.poll());
+    }
+}
+```
 
 #### 动态分片发现
 
@@ -319,17 +682,40 @@ snapshotState(checkpointId):
 3. **一致性边界**：对“发现时点”与“开始消费时点”的关系做明确约束（例如：从发现时刻开始消费；或支持从指定 offset/时间戳消费）。
 4. **与 checkpoint 的关系**：必须确保“新 split 的出现”在故障恢复后可重放（通过枚举器状态快照或外部可重复发现的元数据源实现）。
 
+```java
+public class KafkaSourceSplitEnumerator {
+
+    @Override
+    public void run() throws Exception {
+        // Discover initial partitions
+        discoverPartitions();
+
+        // Periodically check for new partitions
+        scheduledExecutor.scheduleAtFixedRate(
+            this::discoverPartitions,
+            60, 60, TimeUnit.SECONDS
+        );
+    }
+
+    private void discoverPartitions() {
+        List<TopicPartition> newPartitions = kafkaAdmin.listPartitions();
+        // Assign new partitions to readers
+        assignNewPartitions(newPartitions);
+    }
+}
+```
+
 ## 5. 最佳实践
 
 ### 5.1 使用建议
 
 **1. 分片大小**
-- 文件：按文件系统与下游吞吐能力合理切分（例如按 block/文件/分区等天然边界）
-- 数据库：按分片键范围/分页区间/分区等可独立读取的边界切分
-- 消息队列：通常使用原生分区（如 Kafka 分区）作为 split 边界
+- 文件：根据文件格式与 I/O 特性，按文件/偏移量范围切分
+- 数据库：按主键/分区键范围（或其他稳定谓词）切分
+- 消息队列：使用原生分区（如 Kafka 分区）
 
 **2. 状态管理**
-- 保持分片状态小（每个分片 < 1MB）
+- 保持分片状态小（每个分片 < 1MB），并保持跨版本稳定
 - 使用偏移量/位置而不是缓冲数据
 - 高效序列化（Kryo、Protobuf）
 
@@ -343,12 +729,38 @@ snapshotState(checkpointId):
 - 避免在工作线程里进行长时间 sleep；如果必须退避，优先采用非阻塞式调度或由框架驱动下一次 poll。
 - 对“可跳过的坏数据”要显式配置并记录（计数、采样、落盘/死信），默认不建议静默吞掉。
 
+```java
+@Override
+public void pollNext(Collector<SeaTunnelRow> output) throws Exception {
+    try {
+        // Read data
+    } catch (TransientException e) {
+        // Retry transient errors
+        Thread.sleep(1000);
+        retry();
+    } catch (FatalException e) {
+        // Fatal errors should propagate
+        throw e;
+    }
+}
+```
+
 **4. 资源管理**
 
 资源管理建议：
 - 对所有外部资源（连接、游标/ResultSet、文件句柄、线程池、缓冲区）建立“创建-使用-关闭”的明确生命周期，并保证 close 在异常路径也能执行。
 - 优先使用连接池并设置上限，避免并发 reader 放大源端压力。
 - 释放顺序建议与依赖关系一致（先游标/会话，后连接/池）。
+
+```java
+@Override
+public void close() throws IOException {
+    // Always close resources
+    if (resultSet != null) resultSet.close();
+    if (connection != null) connection.close();
+    if (dataSource != null) dataSource.close();
+}
+```
 
 ### 5.2 常见陷阱
 
@@ -360,6 +772,24 @@ snapshotState(checkpointId):
 - 使用非阻塞或有超时的轮询，没数据时快速返回，让框架按节奏再次调用。
 - 把“等待数据”的职责交给外部组件（如有界队列 + 生产线程），但 reader 侧仍应遵循非阻塞/可中断原则。
 
+```java
+// ❌ BAD: Blocks indefinitely
+public void pollNext(Collector<SeaTunnelRow> output) {
+    while (true) {
+        Record record = queue.take(); // Blocks until data available
+        output.collect(record);
+    }
+}
+
+// ✅ GOOD: Non-blocking or timeout
+public void pollNext(Collector<SeaTunnelRow> output) {
+    Record record = queue.poll(100, TimeUnit.MILLISECONDS);
+    if (record != null) {
+        output.collect(record);
+    }
+}
+```
+
 **2. 大状态**
 
 反例：把整段数据缓冲进 checkpoint state，会导致状态膨胀、checkpoint 变慢、恢复时间不可控。
@@ -368,6 +798,18 @@ snapshotState(checkpointId):
 - 状态只保存“可重放位置”（offset、游标位置、文件 path+position、分区+时间戳等）。
 - 把缓存留在内存并可丢弃，让恢复依赖可重复读取（replay）而不是依赖大状态。
 
+```java
+// ❌ BAD: Buffer entire split in state
+public class BadReaderState {
+    private List<SeaTunnelRow> bufferedRows; // May be huge!
+}
+
+// ✅ GOOD: Only track offset
+public class GoodReaderState {
+    private long currentOffset; // Small and efficient
+}
+```
+
 **3. 忘记请求分片**
 
 反例：当本地没有可读 split 时直接返回，且没有向框架请求更多 split，会导致 reader 长期空转。
@@ -375,6 +817,23 @@ snapshotState(checkpointId):
 推荐：
 - 当待处理 split 为空时，主动触发 split request（或进入“等待分片”的可调度状态）。
 - 同时输出指标（例如 pending split 数、空轮询次数），便于发现枚举器未分配/分配失衡问题。
+
+```java
+// ❌ BAD: Reader never gets splits
+public void pollNext(Collector<SeaTunnelRow> output) {
+    if (pendingSplits.isEmpty()) {
+        return; // Oops, should request more splits!
+    }
+}
+
+// ✅ GOOD: Explicitly request splits
+public void pollNext(Collector<SeaTunnelRow> output) {
+    if (pendingSplits.isEmpty()) {
+        context.sendSplitRequest();
+        return;
+    }
+}
+```
 
 ### 5.3 调试技巧
 
@@ -385,6 +844,15 @@ snapshotState(checkpointId):
 - 上次 checkpoint 的 id/时间
 - 最近一次错误类型与重试次数
 
+```java
+private static final Logger LOG = LoggerFactory.getLogger(JdbcSourceReader.class);
+
+public void pollNext(Collector<SeaTunnelRow> output) {
+    LOG.debug("Polling split: {}, offset: {}", currentSplit.splitId(), currentOffset);
+    // ...
+}
+```
+
 **2. 跟踪指标**
 
 建议最少暴露以下指标，便于容量规划与排障：
@@ -393,12 +861,45 @@ snapshotState(checkpointId):
 - backlog：待处理 split 数、每个 split 的剩余量
 - 可靠性：重试次数、失败次数、坏数据计数
 
+```java
+public class JdbcSourceReader {
+    private long recordsRead = 0;
+    private long bytesRead = 0;
+
+    public void pollNext(Collector<SeaTunnelRow> output) {
+        SeaTunnelRow row = readRow();
+        recordsRead++;
+        bytesRead += row.getBytesSize();
+        output.collect(row);
+    }
+}
+```
+
 **3. 测试分片重新分配**
 
 建议用“故障注入”的方式验证 split 回收与再分配：
 - reader 异常退出/超时心跳 -> enumerator 回收其已分配但未完成的 splits
 - 新 reader 加入 -> 能重新领取并从正确位置继续消费
 - 验证点：无重复消费（或重复可被幂等吸收）、无数据丢失、恢复耗时可接受
+
+```java
+// Simulate reader failure to test split recovery
+@Test
+public void testSplitReassignment() {
+    // Assign splits to reader 0
+    enumerator.handleSplitRequest(0);
+
+    // Simulate reader 0 failure
+    enumerator.addSplitsBack(assignedSplits, 0);
+
+    // New reader 1 should get those splits
+    enumerator.registerReader(1);
+    enumerator.handleSplitRequest(1);
+
+    // Verify splits were reassigned
+    assertThat(assignedSplits).isNotEmpty();
+}
+```
 
 ## 6. 相关资源
 

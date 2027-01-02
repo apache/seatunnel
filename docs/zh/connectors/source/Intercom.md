@@ -41,8 +41,16 @@ Intercom 的默认限流为每个应用每分钟 10,000 次调用（每个工作
 
 ## 输出列
 
-`id`、`role`、`email`、`name`、`phone`、`external_id`（均为 STRING，后三者可为 null），
-以及 `created_at`、`updated_at`（BIGINT，Unix 秒级时间戳）。
+| 列 | 类型 | 说明 |
+| --- | --- | --- |
+| id | STRING | Intercom 联系人 ID |
+| role | STRING | `user` 或 `lead` |
+| email | STRING | |
+| name | STRING | 可为 null |
+| phone | STRING | 可为 null |
+| external_id | STRING | 可为 null |
+| created_at | BIGINT | Unix 秒级时间戳 |
+| updated_at | BIGINT | Unix 秒级时间戳 |
 
 ## 示例
 

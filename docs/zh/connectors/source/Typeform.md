@@ -49,9 +49,18 @@ import ChangeLog from '../changelog/connector-http-typeform.md';
 
 ## 输出列
 
-`response_id`、`landing_id`、`token`、`landed_at`、`submitted_at`（均为 STRING），以及
-`answers`、`hidden`（原样输出的 JSON 字符串）。回复没有答案时（空数组或缺失），`answers` 为 NULL；
-表单没有隐藏字段时 `hidden` 为 `{}`。
+| 列 | 类型 | 说明 |
+| --- | --- | --- |
+| response_id | STRING | Typeform 回复 ID |
+| landing_id | STRING | |
+| token | STRING | 用作分页游标 |
+| landed_at | STRING | ISO 8601 时间戳 |
+| submitted_at | STRING | ISO 8601 时间戳；部分回复（partial）时为 null |
+| answers | STRING | `answers` 数组原样输出的 JSON 字符串。回复没有答案时（空数组或缺失）为 NULL。 |
+| hidden | STRING | `hidden` 字段对象原样输出的 JSON 字符串。表单没有隐藏字段时为 `{}`；缺失时为 NULL。 |
+
+不同题型返回的 answer 结构不同，因此 `answers` 保留原始 JSON。可使用 JSON 转换或
+Sink 的 JSON 函数提取所需字段。
 
 ## 示例
 

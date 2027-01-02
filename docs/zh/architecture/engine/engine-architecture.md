@@ -33,49 +33,47 @@ SeaTunnel 引擎（Zeta）设计为原生执行引擎，具有：
 |---------|---------------|--------------|--------------|
 | **主要用例** | 数据同步、CDC | 流处理 | 批处理 + ML |
 | **资源模型** | 基于槽位 | 基于槽位 | 基于执行器 |
-| **状态后端** | 可插拔（例如 localfile/hdfs 等，取决于配置与插件） | RocksDB/堆 | 内存/磁盘 |
+| **状态后端** | 可插拔（HDFS/S3/本地） | RocksDB/堆 | 内存/磁盘 |
 | **检查点** | 分布式快照 | Chandy-Lamport | RDD 血统 |
-| **启动时间** | 取决于部署与依赖 | 取决于部署与依赖 | 取决于部署与依赖 |
-| **依赖** | 取决于打包与插件 | 取决于打包与插件 | 取决于打包与插件 |
+| **运维复杂度** | 较低（引擎原生） | 较高 | 较高 |
 
 ## 2. 整体架构
 
 ### 2.1 主-工架构
 
 ```mermaid
-flowchart TB
-    subgraph master["主节点"]
-        direction TB
-        coordinator["CoordinatorService<br/>管理运行作业 / 生命周期 / IMap 状态"]
-        jobmaster["JobMaster（每个作业一个）<br/>生成物理计划 / 请求资源 / 部署任务 / 协调检查点"]
-        checkpoint["CheckpointManager<br/>每条管道一个"]
-        resource["ResourceManager<br/>槽位分配 / 工作节点注册 / 负载均衡"]
-        coordinator --> jobmaster
-        jobmaster --> checkpoint
-        jobmaster --> resource
+flowchart TD
+    subgraph master["Master Node"]
+        coordinator["CoordinatorService<br/>Manage running jobs<br/>Handle submission and lifecycle<br/>Maintain distributed job state"]
+        jobMaster["JobMaster (one per job)<br/>Generate physical execution plan<br/>Request resources<br/>Deploy tasks and coordinate checkpoints"]
+        checkpoint["CheckpointManager<br/>Per pipeline"]
+        resource["ResourceManager<br/>Slot allocation<br/>Worker registration<br/>Load balancing"]
+
+        coordinator --> jobMaster
+        jobMaster --> checkpoint
+        jobMaster --> resource
     end
 
-    subgraph worker["工作节点"]
-        direction TB
-        execution["TaskExecutionService<br/>部署执行任务 / 生命周期 / 心跳 / 槽位资源"]
-        source["SourceFlowLifeCycle<br/>SourceReader / SeaTunnelSourceCollector"]
-        transform["TransformFlowLifeCycle<br/>转换链"]
-        sink["SinkFlowLifeCycle<br/>SinkWriter"]
-        execution --> source --> transform --> sink
+    subgraph workers["Worker Nodes"]
+        tes["TaskExecutionService<br/>Deploy and execute tasks<br/>Manage task lifecycle<br/>Report heartbeat"]
+        sourceFlow["SourceFlowLifeCycle<br/>SourceReader / Collector"]
+        transformFlow["TransformFlowLifeCycle<br/>Transform chain"]
+        sinkFlow["SinkFlowLifeCycle<br/>SinkWriter"]
+
+        tes --> sourceFlow --> transformFlow --> sinkFlow
     end
 
-    resource -. "Hazelcast 集群" .-> execution
-    jobmaster -. "任务部署" .-> execution
+    resource -- "Hazelcast cluster / slot assignment" --> tes
+    jobMaster -- "Task deployment" --> tes
 
     classDef layerBlue fill:#0f1d33,stroke:#5db8e2,stroke-width:2px,color:#f8fbff;
     classDef layerCyan fill:#0c2530,stroke:#2dd4bf,stroke-width:2px,color:#f8fbff;
     classDef layerPurple fill:#1f1a34,stroke:#8d7cf6,stroke-width:2px,color:#f8fbff;
 
-    class coordinator,jobmaster,checkpoint layerBlue;
-    class resource,execution layerCyan;
-    class source,transform,sink layerPurple;
-    style master fill:#081425,stroke:#5db8e2,stroke-width:1.5px,color:#f8fbff;
-    style worker fill:#081425,stroke:#8d7cf6,stroke-width:1.5px,color:#f8fbff;
+    class master,workers layerBlue;
+    class coordinator,jobMaster,checkpoint,resource layerCyan;
+    class tes,sourceFlow,transformFlow,sinkFlow layerPurple;
+    linkStyle default stroke:#5db8e2,stroke-width:2px;
 ```
 
 ### 2.2 作业提交、类加载与任务下发流程
@@ -104,9 +102,18 @@ flowchart TB
 - 处理作业生命周期事件
 
 **关键数据结构**：
+```java
+// Running job state (distributed IMap backed by Hazelcast)
+IMap<Long, JobInfo> runningJobInfoIMap;
+IMap<Long, JobStatus> runningJobStateIMap;
+IMap<Long, Long> runningJobStateTimestampsIMap;
 
-- 运行中作业元信息：作业基本信息、当前状态、状态变更时间戳（分布式存储，支持多节点一致读取）
-- 已完成作业历史：用于查询与审计的作业快照（通常包含最终状态与关键元数据）
+// Completed job history
+IMap<Long, JobInfo> completedJobInfoIMap;
+```
+
+**代码参考**：
+- [CoordinatorService.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/CoordinatorService.java)
 
 #### JobMaster
 
@@ -128,6 +135,9 @@ flowchart TB
 2. `run()`：请求资源，部署任务，启动执行
 3. `handleFailure()`：重启失败的任务，从检查点恢复
 
+**代码参考**：
+- [JobMaster.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/master/JobMaster.java)
+
 #### ResourceManager
 
 管理工作节点资源和槽位分配。
@@ -140,10 +150,15 @@ flowchart TB
 - 处理工作节点失败
 
 **槽位分配策略**：
+```java
+// 1. Random: Random selection among available workers
+// 2. SlotRatio: Prefer workers with more available slots
+// 3. SystemLoad: Prefer workers with lower CPU/memory usage
+```
 
-- Random：在可用工作节点中随机选择
-- SlotRatio：优先选择拥有更多可用槽位的工作节点
-- SystemLoad：优先选择 CPU/内存使用率较低的工作节点
+**代码参考**：
+- [ResourceManager.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/ResourceManager.java)
+- [AbstractResourceManager.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/resourcemanager/AbstractResourceManager.java)
 
 ## 3. DAG 执行模型
 
@@ -151,23 +166,23 @@ flowchart TB
 
 ```mermaid
 flowchart TD
-    config["用户配置<br/>HOCON"]
-    logical["LogicalDag<br/>逻辑顶点 / 逻辑边 / 并行度"]
-    plan["PhysicalPlan<br/>SubPlan 列表 / JobImmutableInformation / 资源要求"]
-    subplan["SubPlan（Pipeline）<br/>独立执行单元 / PhysicalVertex 列表 / CheckpointCoordinator"]
-    vertex["PhysicalVertex<br/>TaskGroup / SlotProfile / ExecutionState"]
-    group["TaskGroup<br/>多个 SeaTunnelTask 实例 / 共享缓冲区 / 线程池"]
-    task["SeaTunnelTask<br/>任务执行 / 生命周期 / 状态机"]
+    config["User Config<br/>HOCON"]
+    logical["LogicalDag<br/>Logical vertices<br/>Logical edges<br/>Parallelism hints"]
+    physical["PhysicalPlan<br/>SubPlan list<br/>Immutable job info<br/>Resource requirements"]
+    subplan["SubPlan (Pipeline)<br/>Independent execution unit<br/>PhysicalVertex list<br/>CheckpointCoordinator"]
+    vertex["PhysicalVertex<br/>TaskGroup<br/>Assigned SlotProfile<br/>ExecutionState"]
+    taskGroup["TaskGroup<br/>Multiple SeaTunnelTask instances<br/>Shared buffers / thread pool"]
+    task["SeaTunnelTask<br/>Single task execution<br/>Source / Transform / Sink lifecycle"]
 
-    config --> logical --> plan --> subplan --> vertex --> group --> task
+    config --> logical --> physical --> subplan --> vertex --> taskGroup --> task
 
     classDef layerBlue fill:#0f1d33,stroke:#5db8e2,stroke-width:2px,color:#f8fbff;
     classDef layerCyan fill:#0c2530,stroke:#2dd4bf,stroke-width:2px,color:#f8fbff;
     classDef layerPurple fill:#1f1a34,stroke:#8d7cf6,stroke-width:2px,color:#f8fbff;
 
-    class config,logical,plan layerBlue;
+    class config,logical,physical layerBlue;
     class subplan,vertex layerCyan;
-    class group,task layerPurple;
+    class taskGroup,task layerPurple;
     linkStyle default stroke:#5db8e2,stroke-width:2px;
 ```
 
@@ -175,30 +190,65 @@ flowchart TD
 
 以引擎独立的方式表示用户意图。
 
-**核心元素（概念级）**：
-- LogicalVertex：一个逻辑算子节点（Source / TransformChain / Sink），包含并行度等执行提示
-- LogicalEdge：逻辑边，描述上游到下游的数据流向
-- JobConfig：作业级配置（并行度、容错、资源、插件等）
+```java
+public class LogicalDag {
+    private final Map<Long, LogicalVertex> logicalVertexMap;
+    private final Set<LogicalEdge> edges;
+    private final JobConfig jobConfig;
+}
+
+public class LogicalVertex {
+    private final long vertexId;
+    private final Action action; // SourceAction / TransformChainAction / SinkAction
+    private final int parallelism;
+}
+
+public class LogicalEdge {
+    private final long inputVertexId;
+    private final long targetVertexId;
+}
+```
 
 **创建**：
-
-由 `JobConfig`/用户配置构建：解析配置 → 生成顶点/边 → 生成可执行提示（并行度、资源等）。
+```java
+// From user config
+LogicalDag logicalDag = LogicalDagBuilder.build(jobConfig);
+```
 
 ### 3.3 PhysicalPlan
 
 表示带资源分配的实际执行计划。
 
-**核心结构（概念级）**：
-- PhysicalPlan：由多个 `SubPlan`（管道）组成，并携带作业不可变元信息与终态结果句柄
-- SubPlan（Pipeline）：一个独立执行单元，包含本管道的任务顶点集合，以及本管道的 checkpoint 协调器
-- PhysicalVertex：一个可调度的并行实例，绑定到具体槽位/工作节点，并维护自身执行状态
+```java
+public class PhysicalPlan {
+    private final List<SubPlan> pipelineList;
+    private final JobImmutableInformation jobImmutableInformation;
+    private final CompletableFuture<JobResult> jobEndFuture;
+}
+
+public class SubPlan {
+    private final int pipelineId;
+    private final List<PhysicalVertex> physicalVertexList;
+    private final List<PhysicalVertex> coordinatorVertexList;
+    private final CheckpointCoordinator checkpointCoordinator;
+}
+
+public class PhysicalVertex {
+    private final TaskGroupLocation taskGroupLocation;
+    private final TaskGroupDefaultImpl taskGroup;
+    private final SlotProfile slotProfile; // Assigned slot
+    private final ExecutionState currentExecutionState;
+}
+```
 
 **生成**：
-
-由 JobMaster 完成：
-1. 将 LogicalDag 切分为管道
-2. 为每个顶点生成并行实例（PhysicalVertex）并计算资源需求
-3. 为每个管道创建独立的 checkpoint 协调器
+```java
+PhysicalPlan physicalPlan = jobMaster.getPhysicalPlan();
+// JobMaster internally:
+// 1. Split LogicalDag into pipelines
+// 2. Generate PhysicalVertex for each parallel instance
+// 3. Create CheckpointCoordinator per pipeline
+```
 
 ### 3.4 管道执行
 
@@ -206,7 +256,7 @@ flowchart TD
 
 **示例**：
 ```hocon
-# 多数据源/Sink 配置
+# Config with multiple sources/sinks
 env { ... }
 
 source {
@@ -225,10 +275,9 @@ sink {
 ```
 
 **生成的管道**：
-```
-管道 1: MySQL-CDC → 转换 → Elasticsearch
-管道 2: Kafka → 转换 → JDBC
-```
+
+- `管道 1`：`MySQL-CDC → 转换 → Elasticsearch`
+- `管道 2`：`Kafka → 转换 → JDBC`
 
 **好处**：
 - 独立的检查点协调
@@ -239,13 +288,10 @@ sink {
 
 多个操作可以融合到单个 TaskGroup 中以提高效率：
 
-```
-无融合：
-[数据源任务] → 网络 → [转换任务] → 网络 → [数据 Sink 任务]
-
-有融合：
-[TaskGroup: 数据源 → 转换 → 数据 Sink ]（单线程，无网络）
-```
+| 模式 | 运行时形态 | 权衡 |
+|------|---------------|-----------|
+| 无融合 | `Source Task → Network → Transform Task → Network → Sink Task` | 阶段划分清晰，但网络序列化开销更大 |
+| 有融合 | `TaskGroup: Source → Transform → Sink` 在单线程中执行 | 网络成本更低、局部性更好，但调度灵活性更低 |
 
 **融合条件**：
 - 相同的并行度
@@ -260,14 +306,14 @@ sink {
 stateDiagram-v2
     [*] --> CREATED
     CREATED --> INIT
-    INIT --> WAITING_RESTORE: 恢复路径
-    INIT --> READY_START: 无需恢复
+    INIT --> WAITING_RESTORE: restore path
+    INIT --> READY_START: fresh start
     WAITING_RESTORE --> READY_START
     READY_START --> STARTING
     STARTING --> RUNNING
-    RUNNING --> PREPARE_CLOSE: 正常完成
+    RUNNING --> PREPARE_CLOSE: normal completion
     PREPARE_CLOSE --> CLOSED
-    INIT --> CANCELLING: 外部取消
+    INIT --> CANCELLING: external cancel
     WAITING_RESTORE --> CANCELLING
     READY_START --> CANCELLING
     STARTING --> CANCELLING
@@ -289,12 +335,31 @@ stateDiagram-v2
 
 ### 4.2 SeaTunnelTask 执行
 
-**执行骨架（语义级）**：
-1. `init`：初始化运行时资源
-2. `restoreState`：如果处于恢复路径，加载 checkpoint 状态
-3. `open`：打开 Source/Transform/Sink 生命周期
-4. 主循环：处理数据 + 处理 checkpoint 屏障/控制消息
-5. `close`：正常结束时清理资源；异常时进入失败处理与上报
+```java
+public abstract class SeaTunnelTask implements Runnable {
+    private final TaskLocation taskLocation;
+    private final TaskExecutionContext executionContext;
+    private ExecutionState executionState;
+
+    @Override
+    public void run() {
+        try {
+            init();
+            restoreState(); // If recovering
+            open();
+
+            while (isRunning()) {
+                processData(); // Source: read, Transform: process, Sink: write
+                handleBarrier(); // Checkpoint barriers
+            }
+
+            close();
+        } catch (Exception e) {
+            handleException(e);
+        }
+    }
+}
+```
 
 **任务类型**：
 - **SourceSeaTunnelTask**：运行 SourceReader，发送数据
@@ -305,10 +370,39 @@ stateDiagram-v2
 
 每个任务通过 FlowLifeCycle 管理组件生命周期：
 
-**生命周期语义**：
-- `open`：初始化 reader/transform chain/writer 等组件
-- `collect`：数据驱动的执行入口（source poll、transform 处理、sink write）
-- `close`：释放资源并保证幂等（可被重复调用）
+```java
+// Source task
+public class SourceFlowLifeCycle<T> implements FlowLifeCycle {
+    private final SourceReader<T, ?> sourceReader;
+    private final SeaTunnelSourceCollector collector;
+
+    @Override
+    public void open() {
+        sourceReader.open();
+    }
+
+    @Override
+    public void collect() {
+        sourceReader.pollNext(collector); // Read data
+    }
+
+    @Override
+    public void close() {
+        sourceReader.close();
+    }
+}
+
+// Sink task
+public class SinkFlowLifeCycle<T> implements FlowLifeCycle {
+    private final SinkWriter<T, ?, ?> sinkWriter;
+
+    @Override
+    public void collect() {
+        T record = inputQueue.poll();
+        sinkWriter.write(record); // Write data
+    }
+}
+```
 
 ## 5. 检查点协调
 
@@ -324,11 +418,14 @@ stateDiagram-v2
 - 清理旧检查点
 
 **关键数据结构**：
-
-- checkpointId 生成器：单调递增生成 checkpointId
-- pendingCheckpoints：进行中的 checkpoint 集合（等待 task ACK）
-- completed checkpoints：最近成功的 checkpoint 列表（用于恢复与保留策略）
-- checkpointStorage：外部持久化后端
+```java
+public class CheckpointCoordinator {
+    private final CheckpointIDCounter checkpointIdCounter;
+    private final Map<Long, PendingCheckpoint> pendingCheckpoints;
+    private final ArrayDeque<String> completedCheckpointIds;
+    private final CheckpointStorage checkpointStorage;
+}
+```
 
 **检查点流程**：
 1. 协调器触发检查点（定期或手动）
@@ -339,15 +436,20 @@ stateDiagram-v2
 6. 协调器等待所有 ACK
 7. 创建 CompletedCheckpoint，持久化到存储
 
+**代码参考**：
+- [CheckpointCoordinator.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/checkpoint/CheckpointCoordinator.java)
 
 ### 5.2 检查点屏障
 
 与数据一起流动的特殊控制消息：
 
-**屏障字段（概念级）**：
-- checkpointId：本次 checkpoint 的唯一标识
-- timestamp：触发时间
-- type：checkpoint/savepoint 等类型标识
+```java
+public class Barrier {
+    private final long checkpointId;
+    private final long timestamp;
+    private final CheckpointType type; // CHECKPOINT or SAVEPOINT
+}
+```
 
 **屏障对齐**：
 - 具有多个输入的任务在快照前等待来自所有输入的屏障
@@ -358,16 +460,30 @@ stateDiagram-v2
 ### 6.1 槽位模型
 
 **SlotProfile**：
+```java
+public class SlotProfile {
+    private final int slotID;
+    private final Address worker;
+    private final ResourceProfile resourceProfile; // CPU, memory
+}
 
-- slotId：槽位标识
-- worker：所属工作节点
-- resourceProfile：CPU/内存等资源画像
+public class ResourceProfile {
+    private final CPU cpu;
+    private final Memory heapMemory;
+}
+```
 
 **WorkerProfile**：
-
-- address：工作节点地址
-- total/available：总资源与可用资源
-- assigned/unassigned：已分配与未分配槽位
+```java
+public class WorkerProfile {
+    private final Address address;
+    private final ResourceProfile profile;
+    private final ResourceProfile unassignedResource;
+    private final SlotProfile[] assignedSlots;
+    private final SlotProfile[] unassignedSlots;
+    private final Map<String, String> attributes;
+}
+```
 
 ### 6.2 资源分配流程
 
@@ -375,18 +491,18 @@ stateDiagram-v2
 sequenceDiagram
     participant JM as JobMaster
     participant RM as ResourceManager
-    participant Worker as 工作节点
+    participant Worker as Worker Node
 
     JM->>RM: applyResources(jobId, resourceProfiles)
-    RM->>RM: 选择工作节点（策略）
-    RM->>RM: 分配槽位
-    RM->>JM: 返回槽位配置
+    RM->>RM: Select workers (strategy)
+    RM->>RM: Allocate slots
+    RM->>JM: Return slot profiles
 
-    JM->>Worker: 部署任务（DeployTaskOperation）
-    Worker->>Worker: 创建 SeaTunnelTask
+    JM->>Worker: Deploy task (DeployTaskOperation)
+    Worker->>Worker: Create SeaTunnelTask
     Worker->>JM: ACK
 
-    JM->>JM: 任务运行中
+    JM->>JM: Task running
 ```
 
 ### 6.3 基于标签的槽位过滤
@@ -395,7 +511,7 @@ sequenceDiagram
 
 ```hocon
 env {
-  # 作业级 worker 标签过滤（key/value 全量匹配）
+  # Job-level worker attribute filter (key/value full match)
   tag_filter = {
     zone = "db-zone"
   }
@@ -464,7 +580,7 @@ env {
 - 独立的检查点协调（较少的协调开销）
 - 清晰的失败边界（一个管道失败，其他继续）
 - 更容易推理数据流
-- 支持复杂的 DAG（多数据源/Sink ）
+- 支持复杂的 DAG（多数据源/Sink）
 
 **缺点**：
 - 无法跨管道边界融合任务

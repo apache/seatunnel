@@ -87,7 +87,7 @@ db.grantRolesToUser("<USER_NAME>", ["<ROLE_NAME>"])
 | ObjectId          | STRING              |
 | String            | STRING              |
 | Boolean           | BOOLEAN             |
-| Binary            | BINARY              |
+| Binary            | BYTES               |
 | Int32             | INTEGER             |
 | Int64             | BIGINT              |
 | Double            | DOUBLE              |

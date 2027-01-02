@@ -31,12 +31,12 @@ SeaTunnel 的 DAG 执行模型旨在:
 
 ```mermaid
 flowchart TD
-    config["用户配置<br/>HOCON"]
-    logical["LogicalDag<br/>LogicalVertex / LogicalEdge<br/>逻辑并行度"]
-    physical["PhysicalPlan<br/>SubPlan 列表<br/>资源需求<br/>调度策略"]
-    pipeline["SubPlan（Pipeline）<br/>独立执行单元<br/>PhysicalVertex 列表<br/>CheckpointCoordinator"]
+    config["User Config<br/>HOCON"]
+    logical["LogicalDag<br/>LogicalVertex / LogicalEdge<br/>Logical parallelism"]
+    physical["PhysicalPlan<br/>SubPlan list<br/>Resource requirements<br/>Scheduling strategy"]
+    pipeline["SubPlan (Pipeline)<br/>Independent execution unit<br/>PhysicalVertex list<br/>CheckpointCoordinator"]
     vertex["PhysicalVertex<br/>TaskGroup<br/>SlotProfile<br/>ExecutionState"]
-    task["SeaTunnelTask<br/>实际执行 Source / Transform / Sink"]
+    task["SeaTunnelTask<br/>Actual Source / Transform / Sink execution"]
 
     config --> logical --> physical --> pipeline --> vertex --> task
 
@@ -56,6 +56,19 @@ flowchart TD
 
 LogicalDag 以引擎无关的方式表示用户的作业配置。
 
+```java
+public class LogicalDag {
+    // Vertices: Source, Transform, Sink actions
+    private final Map<Long, LogicalVertex> logicalVertexMap;
+
+    // Edges: Data flow dependencies
+    private final Set<LogicalEdge> edges;
+
+    // Job configuration
+    private final JobConfig jobConfig;
+}
+```
+
 LogicalDag 的核心组成:
 - **logicalVertexMap**: 顶点集合(每个顶点对应一个 Source/Transform/Sink 动作)
 - **edges**: 边集合(描述数据流依赖关系)
@@ -64,6 +77,14 @@ LogicalDag 的核心组成:
 ### 2.2 LogicalVertex
 
 表示单个动作(数据 Source/转换器/Sink 目标端)及其并行度。
+
+```java
+public class LogicalVertex {
+    private final long vertexId;
+    private final Action action; // SourceAction, TransformChainAction, SinkAction
+    private final int parallelism; // Number of parallel instances
+}
+```
 
 一个 LogicalVertex 通常包含:
 - **vertexId**: 顶点唯一标识
@@ -76,6 +97,30 @@ LogicalDag 的核心组成:
 - **SinkAction**: 封装 `SeaTunnelSink`,消费 `CatalogTable`
 
 **示例**:
+```java
+// From config:
+// source { JDBC { ... parallelism = 4 } }
+// transform { Sql { ... parallelism = 8 } }
+// sink { Elasticsearch { ... parallelism = 2 } }
+
+LogicalVertex sourceVertex = new LogicalVertex(
+    vertexId: 1,
+    action: new SourceAction(jdbcSource),
+    parallelism: 4
+);
+
+LogicalVertex transformVertex = new LogicalVertex(
+    vertexId: 2,
+    action: new TransformChainAction(sqlTransform),
+    parallelism: 8
+);
+
+LogicalVertex sinkVertex = new LogicalVertex(
+    vertexId: 3,
+    action: new SinkAction(esSink),
+    parallelism: 2
+);
+```
 
 来自配置的直观映射关系:
 - Vertex 1: JDBC Source，parallelism=4
@@ -86,11 +131,31 @@ LogicalDag 的核心组成:
 
 表示动作之间的数据流。
 
+```java
+public class LogicalEdge {
+    private final long inputVertexId;   // Upstream vertex
+    private final long targetVertexId;  // Downstream vertex
+}
+```
+
 一条 LogicalEdge 通常只需要描述:
 - **inputVertexId**: 上游顶点
 - **targetVertexId**: 下游顶点
 
 **示例**:
+```java
+// Source → Transform edge
+LogicalEdge edge1 = new LogicalEdge(
+    inputVertexId: 1,  // JDBC Source
+    targetVertexId: 2  // SQL Transform
+);
+
+// Transform → Sink edge
+LogicalEdge edge2 = new LogicalEdge(
+    inputVertexId: 2,  // SQL Transform
+    targetVertexId: 3  // Elasticsearch Sink
+);
+```
 
 典型线性拓扑中的边:
 - JDBC Source(1) → SQL Transform(2)
@@ -101,6 +166,11 @@ LogicalDag 的核心组成:
 从用户配置构建:
 
 LogicalDag 在作业提交/启动阶段由作业执行环境解析配置生成（可能发生在客户端或服务端），随后作为作业不可变信息的一部分交由 JobMaster 管理执行。
+
+```java
+// JobMaster creates LogicalDag
+LogicalDag logicalDag = LogicalDagGenerator.generate(jobConfig);
+```
 
 **过程**:
 1. 解析 HOCON 配置(source、transform、sink 部分)
@@ -139,9 +209,9 @@ sink {
 生成的 LogicalDag:
 ```mermaid
 flowchart TD
-    v1["Vertex 1<br/>JDBC 数据源<br/>parallelism = 4"]
-    v2["Vertex 2<br/>SQL 转换器<br/>parallelism = 4"]
-    v3["Vertex 3<br/>Elasticsearch 目标端<br/>parallelism = 4"]
+    v1["Vertex 1<br/>JDBC Source<br/>parallelism = 4"]
+    v2["Vertex 2<br/>SQL Transform<br/>parallelism = 4"]
+    v3["Vertex 3<br/>Elasticsearch Sink<br/>parallelism = 4"]
     v1 --> v2 --> v3
 
     classDef layerBlue fill:#0f1d33,stroke:#5db8e2,stroke-width:2px,color:#f8fbff;
@@ -158,6 +228,23 @@ flowchart TD
 
 PhysicalPlan 描述如何在分布式工作节点上执行 LogicalDag。
 
+```java
+public class PhysicalPlan {
+    // Multiple pipelines (SubPlans)
+    private final List<SubPlan> pipelineList;
+
+    // Immutable job information
+    private final JobImmutableInformation jobImmutableInformation;
+
+    // Distributed state (Hazelcast IMap)
+    private final IMap<Long, JobStatus> runningJobStateIMap;
+    private final IMap<Long, Long> runningJobStateTimestampsIMap;
+
+    // Job completion future
+    private final CompletableFuture<JobResult> jobEndFuture;
+}
+```
+
 PhysicalPlan 的核心信息通常包括:
 - **pipelineList(SubPlans)**: 由 LogicalDag 切分得到的多个流水线(独立执行单元)
 - **jobImmutableInformation**: 作业不可变信息(例如作业 ID、提交参数、依赖等)
@@ -166,14 +253,14 @@ PhysicalPlan 的核心信息通常包括:
 
 ### 3.2 流水线分割
 
-LogicalDag 在生成 ExecutionPlan 时会被组织为一个或多个**流水线**(Pipeline/SubPlan)。以当前实现为准，主要规则是：
+LogicalDag 会由当前的 `PipelineGenerator` 实现切分为一条或多条**流水线**(Pipeline/SubPlan)，主要规则如下：
 
-1. **按连通性拆分**：DAG 中互不相连的子图会被拆成不同流水线。
-2. **遇到多输入顶点时拆分**：当存在“多输入顶点”（某个顶点有多个上游输入，例如 UNION多流汇聚）时，当前实现会沿每条 source→…→sink 的路径拆成多条线性流水线，并对共享顶点做克隆，以降低多输入拓扑在同一流水线内的协调复杂度。
+1. **互不相连的子图**：DAG 中互不相连的部分会成为独立的流水线。
+2. **多输入顶点**：当连通子图中存在“多输入顶点”（某个顶点有多个上游输入，例如 UNION 多流汇聚）时，当前实现会沿每条 source→…→sink 的路径把子图拆成多条线性流水线，并在需要时对共享顶点做克隆。
 
-说明：
-- 如果仅存在“一个 source 分叉到多个 sink”（多输出/分支），但没有任何多输入顶点，当前实现通常不会仅因为多个 sink 就拆分流水线；该分支拓扑仍可能在同一流水线内执行。
-- 更细粒度的切分（例如按并行度/可协调能力）在代码中仍保留 TODO，后续可能演进。
+**注意**: 多个 sink（分支）不一定会创建多条流水线。当不存在多输入顶点时，分支图通常保留为单条流水线。
+
+说明：更细粒度的切分（例如按并行度/可协调能力决定是否拆分）在代码中仍保留 TODO，后续可能演进。
 
 **示例 1: 简单线性流水线**:
 ```hocon
@@ -190,8 +277,8 @@ sink { Elasticsearch { } }
 **示例 2: 多个数据源**:
 ```hocon
 source {
-  JDBC { plugin_output = "orders" }
-  Kafka { plugin_output = "events" }
+    JDBC { plugin_output = "orders" }
+    Kafka { plugin_output = "events" }
 }
 
 transform {
@@ -216,17 +303,17 @@ source {
 }
 
 sink {
-  Elasticsearch { plugin_input = "MySQL-CDC" }
-  JDBC { plugin_input = "MySQL-CDC" }
+    Elasticsearch { plugin_input = "MySQL-CDC" }
+    JDBC { plugin_input = "MySQL-CDC" }
 }
 ```
 
-生成: **通常为 1 个流水线（包含分支）**
+生成: **1 个流水线**
 生成结果:
 
 ```mermaid
 flowchart LR
-    source["MySQL-CDC 数据源"] --> elastic["<div style='width:12em;text-align:center'>Elasticsearch</div>"]
+    source["MySQL-CDC Source"] --> elastic["<div style='width:12em;text-align:center'>Elasticsearch</div>"]
     source --> jdbc["<div style='width:12em;text-align:center'>JDBC</div>"]
 
     classDef layerCyan fill:#0c2530,stroke:#2dd4bf,stroke-width:2px,color:#f8fbff;
@@ -241,6 +328,12 @@ flowchart LR
 
 PhysicalPlan 通常由 JobMaster 在拿到 LogicalDag 后生成，并结合 ResourceManager 做资源申请与放置。
 
+```java
+// In JobMaster
+PhysicalPlan physicalPlan = new PhysicalPlanGenerator(logicalDag, resourceManager)
+    .generate();
+```
+
 **步骤**:
 1. **分析 LogicalDag**: 识别数据源、目标端和依赖关系
 2. **分割为流水线**: 为每个流水线创建 SubPlan
@@ -254,6 +347,25 @@ PhysicalPlan 通常由 JobMaster 在拿到 LogicalDag 后生成，并结合 Reso
 ### 4.1 结构
 
 SubPlan 表示一个独立执行的流水线。
+
+```java
+public class SubPlan {
+    private final int pipelineId;
+    private final PipelineLocation pipelineLocation;
+
+    // All task instances in this pipeline
+    private final List<PhysicalVertex> physicalVertexList;
+
+    // Coordinator tasks (Enumerator, Committer)
+    private final List<PhysicalVertex> coordinatorVertexList;
+
+    // Checkpoint coordinator for this pipeline
+    private final CheckpointCoordinator checkpointCoordinator;
+
+    // Execution state
+    private PipelineStatus pipelineStatus;
+}
+```
 
 SubPlan(流水线)通常包含:
 - **pipelineId/pipelineLocation**: 流水线的唯一标识
@@ -299,14 +411,30 @@ SubPlan(流水线)通常包含:
 **示例**:
 | 流水线 | 检查点行为 |
 |--------|------------|
-| `流水线 1 (JDBC → ES)` | 一个 `CheckpointCoordinator` 按作业配置的间隔触发，仅管理 JDBC 和 Elasticsearch 任务 |
-| `流水线 2 (Kafka → JDBC)` | 另一个协调器同样按作业配置触发，但只管理 Kafka 和 JDBC 任务 |
+| `流水线 1 (JDBC → ES)` | 一个 `CheckpointCoordinator` 每 `60s` 触发一次，仅管理 JDBC 和 Elasticsearch 任务 |
+| `流水线 2 (Kafka → JDBC)` | 另一个独立的协调器可以每 `30s` 触发一次，仅管理 Kafka 和 JDBC 任务 |
 
 ## 5. PhysicalVertex: 已部署任务
 
 ### 5.1 结构
 
 PhysicalVertex 表示已部署的任务实例。
+
+```java
+public class PhysicalVertex {
+    private final TaskGroupLocation taskGroupLocation;
+    private final TaskGroupDefaultImpl taskGroup;
+
+    // Assigned resource slot
+    private final SlotProfile slotProfile;
+
+    // Execution state (CREATED, RUNNING, FAILED, etc.)
+    private ExecutionState currentExecutionState;
+
+    // Plugin jars (for class loader isolation)
+    private final List<Set<URL>> pluginJarsUrls;
+}
+```
 
 PhysicalVertex 关注“一个并行任务实例如何被部署与运行”:
 - **taskGroupLocation**: 任务实例定位信息(含并行子任务序号等)
@@ -318,6 +446,21 @@ PhysicalVertex 关注“一个并行任务实例如何被部署与运行”:
 ### 5.2 TaskGroup: 任务融合
 
 多个任务可以融合到单个 `TaskGroup` 以提高效率。
+
+```java
+public class TaskGroupDefaultImpl implements TaskGroup {
+    private final TaskGroupLocation taskGroupLocation;
+
+    // Multiple tasks in this group
+    private final Set<Task> tasks;
+
+    // Shared thread pool
+    private final ExecutorService executorService;
+
+    // Shared network buffers
+    private final Map<Long, BlockingQueue<Record<?>>> internalChannels;
+}
+```
 
 TaskGroup 的关键点:
 - 将一段可融合的线性算子链(Source/Transform/Sink 的某些组合)放在同一执行单元内
@@ -345,6 +488,14 @@ TaskGroup 的关键点:
 ### 5.3 槽位分配
 
 每个 PhysicalVertex 被分配一个 `SlotProfile`:
+
+```java
+public class SlotProfile {
+    private final long slotID;
+    private final Address workerAddress;
+    private final ResourceProfile resourceProfile; // CPU, memory
+}
+```
 
 SlotProfile 表达“这个任务实例运行在哪里、能用多少资源”。具体字段与语义见资源管理文档。
 
@@ -389,12 +540,35 @@ sequenceDiagram
 每个 `SeaTunnelTask` 执行其分配的动作:
 
 **SourceSeaTunnelTask**:
+```java
+while (isRunning()) {
+    // Poll data from SourceReader
+    sourceReader.pollNext(collector);
+
+    // Handle checkpoint barriers
+    if (checkpointTriggered) {
+        triggerBarrier(checkpointId);
+    }
+}
+```
 
 执行要点:
 - 持续从 SourceReader 拉取/接收数据并发出记录
 - 在检查点触发时生成并传播 barrier(屏障)，参与流水线级的一致性快照
 
 **TransformSeaTunnelTask**:
+```java
+while (isRunning()) {
+    // Read from input queue
+    Record record = inputQueue.take();
+
+    // Apply transform
+    Record transformed = transform.map(record);
+
+    // Write to output queue
+    outputQueue.put(transformed);
+}
+```
 
 执行要点:
 - 从上游通道读取记录
@@ -402,6 +576,21 @@ sequenceDiagram
 - 若 transform 有状态，需要参与 checkpoint 的状态快照与恢复
 
 **SinkSeaTunnelTask**:
+```java
+while (isRunning()) {
+    // Read from input queue
+    Record record = inputQueue.take();
+
+    // Write to sink
+    sinkWriter.write(record);
+
+    // Handle checkpoint barriers
+    if (barrierReceived) {
+        commitInfo = sinkWriter.prepareCommit(checkpointId);
+        snapshotState(checkpointId);
+    }
+}
+```
 
 执行要点:
 - 持续消费上游记录并调用 sinkWriter 写入目标端
@@ -422,27 +611,30 @@ sequenceDiagram
 - 分支 DAG(一个数据源,多个目标端)
 - 需要混洗(例如 GROUP BY、JOIN)
 
-说明：任务融合的具体策略与可配置项以当前引擎实现为准，文档不在此绑定某个固定的配置开关，避免与实际版本不一致。
+说明：任务融合的具体行为与控制方式取决于引擎实现，请避免在架构示例中依赖未在文档中说明的 `env.job.mode` 取值。
 
 ### 7.2 并行度推断
 
-并行度以配置为准：
-- 若连接器显式配置了 `parallelism`，则使用连接器配置。
-- 否则使用 `env.parallelism`（默认值为 1）。
-- 某些连接器/引擎可能会根据外部系统分区数等信息做额外推断，但这是实现细节，不能在架构文档里写成固定规则。
+并行度解析(SeaTunnel Engine / Zeta):
+
+- 若动作/连接器配置显式指定了 `parallelism`，则优先使用该配置
+- 否则使用 `env.parallelism`（默认值为 `1`）
+- 某些连接器/引擎可能会根据外部系统分区数等信息做额外推断，但这是实现细节，不能在架构文档里写成固定规则
 
 **示例**:
 ```hocon
+env { parallelism = 1 }
+
 source {
-  JDBC { parallelism = 4 }  # 显式
+  JDBC { parallelism = 4 }  # Explicit
 }
 
 transform {
-  Sql { }  # 推断: 4 (来自数据源)
+  Sql { }  # Inferred: 4 (from source)
 }
 
 sink {
-  Elasticsearch { }  # 推断: 4 (来自转换器)
+  Elasticsearch { }  # Inferred: 4 (from transform)
 }
 ```
 
@@ -455,7 +647,14 @@ sink {
 - 不融合示例: `Source (4) + Transform (4) + Sink (2) = 10 个槽位`
 - 融合示例: `TaskGroup (4, Source+Transform 融合) + Sink (2) = 6 个槽位`
 
-说明：资源画像/槽位资源的具体字段、单位与配置路径以引擎侧配置与实现为准；文档不在此给出不存在或不稳定的配置项示例。
+**资源画像**:
+```java
+ResourceProfile profile =
+    new ResourceProfile(
+        CPU.of(1),                // 1 CPU core
+        Memory.of(512 * 1024 * 1024L) // 512MB heap (bytes)
+    );
+```
 
 ## 8. 故障处理
 
@@ -482,6 +681,8 @@ sink {
 | `流水线 1` | `RUNNING` | 持续运行，不受其他流水线影响 |
 | `流水线 2` | `FAILED` | 从最近一次检查点重启 |
 
+关键点在于隔离性：某条流水线失败并不会自动停止其他无关的健康流水线。
+
 **优势**:
 - 减少爆炸半径
 - 更快恢复(仅失败的流水线)
@@ -492,18 +693,14 @@ sink {
 ### 9.1 关键指标
 
 **流水线级别**:
-- `pipeline.status`: CREATED / RUNNING / FINISHED / FAILED
-- `pipeline.tasks.total`: 任务总数
-- `pipeline.tasks.running`: 当前运行的任务数
-- `pipeline.checkpoint.latest_id`: 最新检查点 ID
-- `pipeline.checkpoint.duration`: 检查点持续时间
+- 流水线状态与生命周期流转(CREATED / RUNNING / FINISHED / FAILED)
+- 任务数量及其在工作节点/槽位上的放置分布
+- 检查点进展(最新检查点 ID、耗时、失败情况)
 
 **任务级别**:
-- `task.status`: 任务执行状态
-- `task.records_in`: 接收的记录数
-- `task.records_out`: 发出的记录数
-- `task.bytes_in`: 接收的字节数
-- `task.bytes_out`: 发出的字节数
+- 任务状态与重启计数
+- 记录/字节吞吐量(输入/输出)
+- 背压/排队指标(取决于引擎)
 
 ### 9.2 可视化
 
@@ -569,11 +766,11 @@ sink {
 
 ### 关键源码文件
 
-- [LogicalDag.java](https://github.com/apache/seatunnel/blob/dev/seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/dag/logical/LogicalDag.java)
-- [PhysicalPlan.java](https://github.com/apache/seatunnel/blob/dev/seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlan.java)
-- [SubPlan.java](https://github.com/apache/seatunnel/blob/dev/seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/physical/SubPlan.java)
-- [PhysicalVertex.java](https://github.com/apache/seatunnel/blob/dev/seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalVertex.java)
-- [TaskGroupDefaultImpl.java](https://github.com/apache/seatunnel/blob/dev/seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/execution/TaskGroupDefaultImpl.java)
+- [LogicalDag.java](../../../../seatunnel-engine/seatunnel-engine-core/src/main/java/org/apache/seatunnel/engine/core/dag/logical/LogicalDag.java)
+- [PhysicalPlan.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalPlan.java)
+- [SubPlan.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/physical/SubPlan.java)
+- [PhysicalVertex.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/dag/physical/PhysicalVertex.java)
+- [TaskGroupDefaultImpl.java](../../../../seatunnel-engine/seatunnel-engine-server/src/main/java/org/apache/seatunnel/engine/server/execution/TaskGroupDefaultImpl.java)
 
 ### 进一步阅读
 

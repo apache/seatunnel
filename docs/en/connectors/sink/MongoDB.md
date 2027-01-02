@@ -76,7 +76,7 @@ The following table lists the field data type mapping from SeaTunnel data type t
 |---------------------|-------------------|
 | STRING              | String            |
 | BOOLEAN             | Boolean           |
-| BINARY              | Binary            |
+| BYTES               | Binary            |
 | INTEGER             | Int32             |
 | TINYINT             | Int32             |
 | SMALLINT            | Int32             |
