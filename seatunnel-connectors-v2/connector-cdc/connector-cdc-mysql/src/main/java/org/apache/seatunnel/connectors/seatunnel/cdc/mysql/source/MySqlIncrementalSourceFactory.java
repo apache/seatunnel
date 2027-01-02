@@ -58,7 +58,9 @@ public class MySqlIncrementalSourceFactory extends BaseChangeStreamTableSourceFa
 
     @Override
     public OptionRule optionRule() {
-        return getOptionRuleBuilder().build();
+        return getOptionRuleBuilder()
+                .optional(MySqlIncrementalSourceOptions.BINLOG_DECODE_THREADS)
+                .build();
     }
 
     /**

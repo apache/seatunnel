@@ -30,6 +30,14 @@ import java.util.Arrays;
 
 public class MySqlIncrementalSourceOptions extends JdbcSourceOptions implements CatalogOptions {
 
+    /** Decode workers per incremental MySQL reader. One keeps the existing synchronous path. */
+    public static final Option<Integer> BINLOG_DECODE_THREADS =
+            Options.key("binlog.decode-threads")
+                    .intType()
+                    .defaultValue(1)
+                    .withDescription(
+                            "Number of MySQL binlog row-event decode threads per incremental reader (1-16).");
+
     public static final Option<Boolean> INT_TYPE_NARROWING =
             Options.key("int_type_narrowing")
                     .booleanType()

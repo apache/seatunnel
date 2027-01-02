@@ -39,6 +39,7 @@ import com.github.shyiko.mysql.binlog.event.UpdateRowsEventData;
 import com.github.shyiko.mysql.binlog.event.WriteRowsEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserializationException;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
+import com.github.shyiko.mysql.binlog.event.deserialization.EventHeaderV4Deserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.GtidEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.io.ByteArrayInputStream;
 import com.github.shyiko.mysql.binlog.network.AuthenticationException;
@@ -71,6 +72,7 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -88,6 +90,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -121,6 +124,9 @@ public class MySqlStreamingChangeEventSource
     private final Clock clock;
     private final EventProcessingFailureHandlingMode eventDeserializationFailureHandlingMode;
     private final EventProcessingFailureHandlingMode inconsistentSchemaHandlingMode;
+
+    /** Only binlog splits opt in. Snapshot backfill uses the existing synchronous constructor. */
+    private final int decodeThreads;
 
     private int startingRowNumber = 0;
     private long initialEventsToSkip = 0L;
@@ -210,7 +216,24 @@ public class MySqlStreamingChangeEventSource
             Clock clock,
             MySqlTaskContext taskContext,
             MySqlStreamingChangeEventSourceMetrics metrics) {
+        this(connectorConfig, connection, dispatcher, errorHandler, clock, taskContext, metrics, 1);
+    }
 
+    /** Creates an incremental stream with optional read-ahead for row-event decoding. */
+    public MySqlStreamingChangeEventSource(
+            MySqlConnectorConfig connectorConfig,
+            MySqlConnection connection,
+            EventDispatcher<MySqlPartition, TableId> dispatcher,
+            ErrorHandler errorHandler,
+            Clock clock,
+            MySqlTaskContext taskContext,
+            MySqlStreamingChangeEventSourceMetrics metrics,
+            int decodeThreads) {
+        if (decodeThreads > 1 && connectorConfig.bufferSizeForStreamingChangeEventSource() != 0) {
+            throw new IllegalArgumentException(
+                    "binlog.decode-threads greater than 1 is incompatible with binlog.buffer.size");
+        }
+        this.decodeThreads = decodeThreads;
         this.taskContext = taskContext;
         this.connectorConfig = connectorConfig;
         this.connection = connection;
@@ -261,11 +284,19 @@ public class MySqlStreamingChangeEventSource
         gtidDmlSourceFilter =
                 filterDmlEventsByGtidSource ? connectorConfig.gtidSourceFilter() : null;
 
-        // Set up the event deserializer with additional type(s) ...
+        if (decodeThreads <= 1) {
+            configureEventDeserializer(null);
+        }
+    }
+
+    private void configureEventDeserializer(ParallelBinlogEventDecoder decoder) {
         final Map<Long, TableMapEventData> tableMapEventByTableId =
                 new HashMap<Long, TableMapEventData>();
         EventDeserializer eventDeserializer =
-                new EventDeserializer() {
+                new EventDeserializer(
+                        decoder == null
+                                ? new EventHeaderV4Deserializer()
+                                : decoder.frameHeaders()) {
                     @Override
                     public Event nextEvent(ByteArrayInputStream inputStream) throws IOException {
                         try {
@@ -325,27 +356,8 @@ public class MySqlStreamingChangeEventSource
         // Add our custom deserializers ...
         eventDeserializer.setEventDataDeserializer(EventType.STOP, new StopEventDataDeserializer());
         eventDeserializer.setEventDataDeserializer(EventType.GTID, new GtidEventDataDeserializer());
-        eventDeserializer.setEventDataDeserializer(
-                EventType.WRITE_ROWS,
-                new RowDeserializers.WriteRowsDeserializer(tableMapEventByTableId));
-        eventDeserializer.setEventDataDeserializer(
-                EventType.UPDATE_ROWS,
-                new RowDeserializers.UpdateRowsDeserializer(tableMapEventByTableId));
-        eventDeserializer.setEventDataDeserializer(
-                EventType.DELETE_ROWS,
-                new RowDeserializers.DeleteRowsDeserializer(tableMapEventByTableId));
-        eventDeserializer.setEventDataDeserializer(
-                EventType.EXT_WRITE_ROWS,
-                new RowDeserializers.WriteRowsDeserializer(tableMapEventByTableId)
-                        .setMayContainExtraInformation(true));
-        eventDeserializer.setEventDataDeserializer(
-                EventType.EXT_UPDATE_ROWS,
-                new RowDeserializers.UpdateRowsDeserializer(tableMapEventByTableId)
-                        .setMayContainExtraInformation(true));
-        eventDeserializer.setEventDataDeserializer(
-                EventType.EXT_DELETE_ROWS,
-                new RowDeserializers.DeleteRowsDeserializer(tableMapEventByTableId)
-                        .setMayContainExtraInformation(true));
+        ParallelBinlogEventDecoder.configureRows(
+                eventDeserializer, tableMapEventByTableId, decoder != null);
         client.setEventDeserializer(eventDeserializer);
     }
 
@@ -1116,13 +1128,49 @@ public class MySqlStreamingChangeEventSource
                             context);
             listener = (event) -> buffer.add(partition, effectiveOffsetContext, event);
         }
-        client.registerEventListener(listener);
-
-        client.registerLifecycleListener(new ReaderThreadLifecycleListener(effectiveOffsetContext));
-        client.registerEventListener((event) -> onEvent(effectiveOffsetContext, event));
-        if (LOGGER.isDebugEnabled()) {
-            client.registerEventListener((event) -> logEvent(effectiveOffsetContext, event));
+        final ParallelBinlogEventDecoder decoder;
+        if (decodeThreads > 1) {
+            // Only the fetch thread may apply events to the offset, schema and dispatcher. The
+            // library's read-ahead position is never used as the SeaTunnel checkpoint position.
+            decoder =
+                    new ParallelBinlogEventDecoder(
+                            decodeThreads,
+                            Threads.threadFactory(
+                                    MySqlConnector.class,
+                                    connectorConfig.getLogicalName(),
+                                    "binlog-decode",
+                                    true,
+                                    false),
+                            () ->
+                                    context.isRunning()
+                                            && errorHandler.getProducerThrowable() == null);
+            configureEventDeserializer(decoder);
+            client.registerEventListener(
+                    event -> {
+                        try {
+                            decoder.enqueue(event);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            if (context.isRunning()) {
+                                errorHandler.setProducerThrowable(
+                                        new DebeziumException(
+                                                "Interrupted while queuing a MySQL binlog event",
+                                                e));
+                            }
+                        }
+                    });
+        } else {
+            decoder = null;
+            client.registerEventListener(listener);
+            client.registerEventListener(event -> onEvent(effectiveOffsetContext, event));
+            if (LOGGER.isDebugEnabled()) {
+                client.registerEventListener(event -> logEvent(effectiveOffsetContext, event));
+            }
         }
+
+        ReaderThreadLifecycleListener readerLifecycle =
+                new ReaderThreadLifecycleListener(effectiveOffsetContext, decoder);
+        client.registerLifecycleListener(readerLifecycle);
 
         final boolean isGtidModeEnabled = connection.isGtidModeEnabled();
         metrics.setIsGtidModeEnabled(isGtidModeEnabled);
@@ -1254,10 +1302,42 @@ public class MySqlStreamingChangeEventSource
                             e);
                 }
             }
-            while (context.isRunning()) {
-                Thread.sleep(100);
+            if (decoder == null) {
+                while (context.isRunning()) {
+                    Thread.sleep(100);
+                }
+            } else {
+                decoder.emitInOrder(
+                        event -> {
+                            listener.onEvent(event);
+                            onEvent(effectiveOffsetContext, event);
+                            if (LOGGER.isDebugEnabled()) {
+                                logEvent(effectiveOffsetContext, event);
+                            }
+                        },
+                        error -> {
+                            if (error.getCause() instanceof EOFException) {
+                                errorHandler.setProducerThrowable(wrap(error));
+                            } else {
+                                readerLifecycle.reportDeserializationFailure(error);
+                            }
+                        });
+                // The fetcher may stop polling the queue after execute returns. Surface an
+                // asynchronous producer failure directly through the fetch task as well.
+                Throwable producerFailure = errorHandler.getProducerThrowable();
+                if (producerFailure != null && context.isRunning()) {
+                    throw wrap(producerFailure);
+                }
             }
+        } catch (ExecutionException e) {
+            DebeziumException failure = wrap(e.getCause());
+            errorHandler.setProducerThrowable(failure);
+            throw failure;
         } finally {
+            if (decoder != null) {
+                // Stop accepting work before disconnect waits for the binlog reader thread.
+                decoder.close();
+            }
             try {
                 client.disconnect();
             } catch (Exception e) {
@@ -1506,9 +1586,14 @@ public class MySqlStreamingChangeEventSource
     /** LifecycleListener for Reader Thread. */
     protected final class ReaderThreadLifecycleListener implements LifecycleListener {
         private final MySqlOffsetContext offsetContext;
+        private final ParallelBinlogEventDecoder decoder;
+        // The client invokes onConnect before reading events and serializes connection attempts.
+        private boolean connectedOnce;
 
-        ReaderThreadLifecycleListener(MySqlOffsetContext offsetContext) {
+        ReaderThreadLifecycleListener(
+                MySqlOffsetContext offsetContext, ParallelBinlogEventDecoder decoder) {
             this.offsetContext = offsetContext;
+            this.decoder = decoder;
         }
 
         @Override
@@ -1535,6 +1620,17 @@ public class MySqlStreamingChangeEventSource
 
         @Override
         public void onConnect(BinaryLogClient client) {
+            if (decoder != null && connectedOnce) {
+                // The client's resume position can differ from the emitted offset. In GTID mode
+                // a reconnect can replay the current transaction behind its already queued rows.
+                reportAtReaderPosition(
+                        () ->
+                                errorHandler.setProducerThrowable(
+                                        new DebeziumException(
+                                                "MySQL binlog reconnected during parallel decoding; restart from the last checkpoint")));
+                return;
+            }
+            connectedOnce = true;
             // Set up the MDC logging context for this thread ...
             taskContext.configureLoggingContext("binlog");
 
@@ -1550,17 +1646,44 @@ public class MySqlStreamingChangeEventSource
         public void onCommunicationFailure(BinaryLogClient client, Exception ex) {
             LOGGER.debug("A communication failure event arrived", ex);
             logStreamingSourceState();
+            if (decoder != null) {
+                // This callback holds the client's connection lock. The fetch thread shuts down
+                // the client after the failure reaches the head of the FIFO.
+                reportAtReaderPosition(() -> errorHandler.setProducerThrowable(wrap(ex)));
+                return;
+            }
             try {
                 // Stop BinaryLogClient background threads
                 client.disconnect();
             } catch (final Exception e) {
                 LOGGER.debug("Exception while closing client", e);
             }
-            errorHandler.setProducerThrowable(wrap(ex));
+            reportAtReaderPosition(() -> errorHandler.setProducerThrowable(wrap(ex)));
         }
 
         @Override
         public void onEventDeserializationFailure(BinaryLogClient client, Exception ex) {
+            reportAtReaderPosition(() -> reportDeserializationFailure(ex));
+        }
+
+        // A bounded reader may already have its stop event in the queue when read-ahead fails.
+        // Route transport and parse errors through the same FIFO before poisoning the output queue.
+        private void reportAtReaderPosition(Runnable notification) {
+            if (decoder == null) {
+                notification.run();
+                return;
+            }
+            try {
+                decoder.enqueueFailure(notification);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                errorHandler.setProducerThrowable(
+                        new DebeziumException(
+                                "Interrupted while reporting a MySQL binlog error", e));
+            }
+        }
+
+        private void reportDeserializationFailure(Exception ex) {
             if (eventDeserializationFailureHandlingMode
                     == EventProcessingFailureHandlingMode.FAIL) {
                 LOGGER.debug("A deserialization failure event arrived", ex);

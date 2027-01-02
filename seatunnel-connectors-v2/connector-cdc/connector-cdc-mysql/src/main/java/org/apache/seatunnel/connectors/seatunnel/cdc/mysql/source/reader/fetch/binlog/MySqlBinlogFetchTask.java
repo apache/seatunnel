@@ -25,6 +25,7 @@ import org.apache.seatunnel.connectors.cdc.base.source.reader.external.FetchTask
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 import org.apache.seatunnel.connectors.cdc.base.source.split.wartermark.WatermarkKind;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlIncrementalSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.reader.fetch.MySqlSourceFetchTaskContext;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.reader.fetch.scan.MySqlSnapshotFetchTask;
@@ -73,6 +74,11 @@ public class MySqlBinlogFetchTask implements FetchTask<SourceSplitBase> {
         StartupConfig startupConfig = sourceFetchContext.getSourceConfig().getStartupConfig();
 
         StartupMode startupMode = startupConfig.getStartupMode();
+        int decodeThreads =
+                sourceFetchContext
+                        .getDbzConnectorConfig()
+                        .getConfig()
+                        .getInteger(MySqlIncrementalSourceOptions.BINLOG_DECODE_THREADS.key(), 1);
         // Check if we need bounded read (stop at specific position or timestamp)
         boolean isBoundedRead = !NO_STOPPING_OFFSET.equals(split.getStopOffset());
 
@@ -94,6 +100,7 @@ public class MySqlBinlogFetchTask implements FetchTask<SourceSplitBase> {
                                 Clock.SYSTEM,
                                 sourceFetchContext.getTaskContext(),
                                 sourceFetchContext.getStreamingChangeEventSourceMetrics(),
+                                decodeThreads,
                                 split,
                                 startupConfig.getTimestamp());
             } else {
@@ -110,6 +117,7 @@ public class MySqlBinlogFetchTask implements FetchTask<SourceSplitBase> {
                                 Clock.SYSTEM,
                                 sourceFetchContext.getTaskContext(),
                                 sourceFetchContext.getStreamingChangeEventSourceMetrics(),
+                                decodeThreads,
                                 startupConfig.getTimestamp());
             }
         } else if (isBoundedRead) {
@@ -126,6 +134,7 @@ public class MySqlBinlogFetchTask implements FetchTask<SourceSplitBase> {
                             Clock.SYSTEM,
                             sourceFetchContext.getTaskContext(),
                             sourceFetchContext.getStreamingChangeEventSourceMetrics(),
+                            decodeThreads,
                             split,
                             null);
         } else {
@@ -137,7 +146,8 @@ public class MySqlBinlogFetchTask implements FetchTask<SourceSplitBase> {
                             sourceFetchContext.getErrorHandler(),
                             Clock.SYSTEM,
                             sourceFetchContext.getTaskContext(),
-                            sourceFetchContext.getStreamingChangeEventSourceMetrics());
+                            sourceFetchContext.getStreamingChangeEventSourceMetrics(),
+                            decodeThreads);
         }
 
         BinlogSplitChangeEventSourceContext changeEventSourceContext =
@@ -320,6 +330,7 @@ public class MySqlBinlogFetchTask implements FetchTask<SourceSplitBase> {
                 Clock clock,
                 MySqlTaskContext taskContext,
                 MySqlStreamingChangeEventSourceMetrics metrics,
+                int decodeThreads,
                 Long targetTimestamp) {
             super(
                     connectorConfig,
@@ -328,7 +339,8 @@ public class MySqlBinlogFetchTask implements FetchTask<SourceSplitBase> {
                     errorHandler,
                     clock,
                     taskContext,
-                    metrics);
+                    metrics,
+                    decodeThreads);
             this.targetTimestamp = targetTimestamp;
         }
 
@@ -427,6 +439,7 @@ public class MySqlBinlogFetchTask implements FetchTask<SourceSplitBase> {
                 Clock clock,
                 MySqlTaskContext taskContext,
                 MySqlStreamingChangeEventSourceMetrics metrics,
+                int decodeThreads,
                 IncrementalSplit binlogSplit,
                 Long targetTimestamp) {
             super(
@@ -436,7 +449,8 @@ public class MySqlBinlogFetchTask implements FetchTask<SourceSplitBase> {
                     errorHandler,
                     clock,
                     taskContext,
-                    metrics);
+                    metrics,
+                    decodeThreads);
             this.binlogSplit = binlogSplit;
             this.dispatcher = dispatcher;
             this.errorHandler = errorHandler;
