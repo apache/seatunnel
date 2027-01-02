@@ -27,7 +27,7 @@ MySQL CDC连接器允许从MySQL数据库读取快照和增量数据. 本文档�
 
 | 数据源 |                                                                  支持的版本                                                                  |          Driver          |               Url                |                                Maven                                 |
 |------------|------------------------------------------------------------------------------------------------------------------------------------|--------------------------|----------------------------------|----------------------------------------------------------------------|
-| MySQL      | <li> [MySQL](https://dev.mysql.com/doc): 5.5, 5.6, 5.7, 8.0.x </li><li> [RDS MySQL](https://help.aliyun.com/zh/rds/apsaradb-rds-for-mysql/): 5.6, 5.7, 8.0.x </li> | com.mysql.cj.jdbc.Driver | jdbc:mysql://localhost:3306/test | https://mvnrepository.com/artifact/mysql/mysql-connector-java/8.0.28 |
+| MySQL      | <li> [MySQL](https://dev.mysql.com/doc): 5.5, 5.6, 5.7, 8.0.x, 8.4.x, 9.0.x </li><li> [RDS MySQL](https://help.aliyun.com/zh/rds/apsaradb-rds-for-mysql/): 5.6, 5.7, 8.0.x </li> | com.mysql.cj.jdbc.Driver | jdbc:mysql://localhost:3306/test | https://mvnrepository.com/artifact/mysql/mysql-connector-java/8.0.28 |
 
 ## 依赖
 
@@ -91,7 +91,9 @@ mysql> show variables where variable_name in ('log_bin', 'binlog_format', 'binlo
 # Server ID is required, but this will vary on production systems
 server-id         = 223344
 log_bin           = mysql-bin
-expire_logs_days  = 10
+# MySQL 8.4 and 9.0 (10 days)
+binlog_expire_logs_seconds = 864000
+# For MySQL 5.x, use expire_logs_days = 10 instead.
 binlog_format     = row
 # mysql 5.6+ requires binlog_row_image to be set to FULL
 binlog_row_image  = FULL
@@ -151,7 +153,6 @@ show variables where variable_name in ('log_bin', 'binlog_format', 'binlog_row_i
      
 ```
 
-
 ### 提示
 
 #### 配置MySQL session超时时长
@@ -164,8 +165,13 @@ show variables where variable_name in ('log_bin', 'binlog_format', 'binlog_row_i
 
 ## 数据类型映射
 
+> `VECTOR`（MySQL 9.0.x）以 `BYTES` 形式输出，内容为存储的原始值：小端序 4 字节浮点数，每个维度 4 字节，不会转换为 SeaTunnel 的浮点向量类型。
+
+> 使用 Connector/J 8.0.28 读取 `VECTOR` 快照时，仅支持文本结果协议。请在 `debezium` 配置块中保持 `database.useCursorFetch` 和 `database.useServerPrepStmts` 关闭。开启游标读取会启用服务端预编译，该驱动无法解码 MySQL 类型 242 的二进制结果。快照连接不会继承源端 JDBC URL 的查询参数。
+
 |                                        Mysql数据类型                                         | SeaTunnel数据类型 |
 |------------------------------------------------------------------------------------------------|---------------|
+| VECTOR | BYTES |
 | BIT(1)<br/>TINYINT(1)                                                                          | BOOLEAN       |
 | TINYINT                                                                                        | TINYINT       |
 | TINYINT UNSIGNED<br/>SMALLINT                                                                  | SMALLINT      |

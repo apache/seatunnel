@@ -55,5 +55,6 @@ public class MysqlVersionTest {
         Assertions.assertEquals(MySqlVersion.V_8_4, MySqlVersion.parse("8.4.0"));
         Assertions.assertEquals(MySqlVersion.V_8_4, MySqlVersion.parse("8.4.4"));
         Assertions.assertEquals(MySqlVersion.V_8_4, MySqlVersion.parse("8.4.14"));
+        Assertions.assertEquals(MySqlVersion.V_9_0, MySqlVersion.parse("9.0.1"));
     }
 }
