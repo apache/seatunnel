@@ -360,6 +360,10 @@ Redis {
 
 
 ```hocon
+env {
+  job.mode = "BATCH"
+}
+
 source {
   Redis {
     host = "redis-e2e"
@@ -386,6 +390,10 @@ sink {
 读取 string 类型时同时读取 Redis key：
 
 ```hocon
+env {
+  job.mode = "BATCH"
+}
+
 source {
   Redis {
     host = "redis-e2e"
@@ -497,6 +505,10 @@ sink {
 **示例 2：集群模式下的多表配置**
 
 ```hocon
+env {
+  job.mode = "BATCH"
+}
+
 source {
   Redis {
     mode = CLUSTER
@@ -547,6 +559,10 @@ sink {
 接收该值。
 
 ```hocon
+env {
+  job.mode = "BATCH"
+}
+
 source {
   Redis {
     host = "localhost"
