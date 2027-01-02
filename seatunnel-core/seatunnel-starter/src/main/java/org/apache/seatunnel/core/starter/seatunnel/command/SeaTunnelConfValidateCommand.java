@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.configuration.util.ConfigValidator;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.RequiredOption;
 import org.apache.seatunnel.api.options.EnvOptionRule;
+import org.apache.seatunnel.api.options.JobEnvironmentConfig;
 import org.apache.seatunnel.api.table.factory.Factory;
 import org.apache.seatunnel.api.table.factory.FactoryUtil;
 import org.apache.seatunnel.api.table.factory.TableSinkFactory;
@@ -126,7 +127,9 @@ public class SeaTunnelConfValidateCommand implements Command<ClientCommandArgs> 
             Config config = ConfigBuilder.of(configPath, clientCommandArgs.getVariables());
 
             if (config.hasPath("env")) {
-                ReadonlyConfig envConfig = ReadonlyConfig.fromConfig(config.getConfig("env"));
+                ReadonlyConfig envConfig =
+                        JobEnvironmentConfig.validationView(
+                                ReadonlyConfig.fromConfig(config.getConfig("env")));
                 OptionRule envRule = new EnvOptionRule().optionRule();
                 ConfigValidator.of(envConfig).validate(envRule);
                 validateOptionTypes(envConfig, envRule);

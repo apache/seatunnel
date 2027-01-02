@@ -17,6 +17,11 @@
 
 package org.apache.seatunnel.engine.core.job;
 
+import org.apache.seatunnel.shade.com.typesafe.config.Config;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigValueFactory;
+
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.options.JobEnvironmentConfig;
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
@@ -35,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -69,6 +75,18 @@ public abstract class AbstractJobEnvironment {
         this.isStartWithSavePoint = this.restoreMode == RestoreMode.SAVEPOINT;
         this.idGenerator = new IdGenerator();
         this.commonPluginJars.addAll(searchPluginJars());
+    }
+
+    /** Resolve SDK and file options before planning can apply a client-side save mode. */
+    protected Config prepareJobConfig(Config job) {
+        Map<String, Object> fileEnv =
+                ReadonlyConfig.fromConfig(job.getConfig("env")).getSourceMap();
+        Map<String, Object> merged =
+                JobEnvironmentConfig.mergeAndValidate(jobConfig.getEnvOptions(), fileEnv);
+        jobConfig.setEnvOptions(merged);
+        return job.withValue(
+                "env",
+                ConfigValueFactory.fromMap(JobEnvironmentConfig.validationEnv(fileEnv, merged)));
     }
 
     protected Set<URL> searchPluginJars() {
