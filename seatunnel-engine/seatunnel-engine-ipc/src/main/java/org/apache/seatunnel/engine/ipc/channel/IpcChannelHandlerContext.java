@@ -112,9 +112,12 @@ public final class IpcChannelHandlerContext {
         throw new IOException("No IPC transport for outbound message");
     }
 
-    // Return false only when dispatch should search for another handler. Type selection can
-    // itself close the channel. The volatile read after selection decides whether dispatch or
-    // stop won. If dispatch wins, the in-flight count protects the handler through its return.
+    /**
+     * Keep the handler admitted through matching and delivery. A matcher can close the channel, so
+     * check for shutdown again before calling the handler.
+     *
+     * @return false only if the next handler should try the message
+     */
     private <IN> boolean read(IpcInboundHandler<IN> receiver, Object message) throws Exception {
         if (!admission.tryEnter()) {
             return true;
@@ -134,19 +137,24 @@ public final class IpcChannelHandlerContext {
         }
     }
 
+    /**
+     * Reject a write if the channel closes during matching, even when the message matched.
+     *
+     * @return false only if the previous handler should try the message
+     */
     private <OUT> boolean write(IpcOutboundHandler<OUT> sender, Object message) throws Exception {
         if (!admission.tryEnter()) {
             throw new IOException("IPC channel is not active");
         }
         try {
-            Class<OUT> type = sender.outboundType();
+            OUT matched = sender.matchOutbound(message);
             if (isInactive()) {
                 throw new IOException("IPC channel is not active");
             }
-            if (!type.isInstance(message)) {
+            if (matched == null) {
                 return false;
             }
-            sender.write(this, type.cast(message));
+            sender.write(this, matched);
             return true;
         } finally {
             admission.leave();

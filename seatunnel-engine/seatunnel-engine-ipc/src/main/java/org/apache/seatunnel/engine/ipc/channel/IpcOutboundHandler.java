@@ -24,8 +24,33 @@ package org.apache.seatunnel.engine.ipc.channel;
  * @param <OUT> type accepted by this stage, such as an application value or encoded frame
  */
 public interface IpcOutboundHandler<OUT> extends IpcChannelHandler {
-    /** @return the output type used by the pipeline to skip incompatible handlers */
-    Class<OUT> outboundType();
+    /**
+     * Checks a message against a handler's runtime type without consuming it. Generic frame
+     * handlers check the frame class here and validate the ordering key separately.
+     *
+     * @param type runtime type accepted by the handler
+     * @param message candidate from the pipeline
+     * @param <T> accepted message type
+     * @return the original message if it matches, or {@code null} to skip the handler
+     */
+    static <T> T match(Class<T> type, Object message) {
+        if (!type.isInstance(message)) {
+            return null;
+        }
+        return type.cast(message);
+    }
+
+    /**
+     * Selects messages for {@link #write}. Matching the value allows a handler to accept generic
+     * frames such as {@code OutboundFrame<?>} without manufacturing a parameterized class token. A
+     * channel can close during matching, so leave consumption and transformation to the handler
+     * callback.
+     *
+     * @param message candidate from the pipeline
+     * @return the original message if accepted, or {@code null} to try the previous handler
+     * @see #match
+     */
+    OUT matchOutbound(Object message);
 
     /**
      * Transforms or consumes one outbound message. Forwarding with {@link

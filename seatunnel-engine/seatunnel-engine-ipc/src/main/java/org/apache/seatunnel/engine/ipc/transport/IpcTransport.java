@@ -77,9 +77,8 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame<?>> {
     }
 
     @Override
-    @SuppressWarnings("unchecked") // Every encoded frame satisfies the unbounded wildcard.
-    public Class<EncodedFrame<?>> outboundType() {
-        return (Class<EncodedFrame<?>>) (Class<?>) EncodedFrame.class;
+    public EncodedFrame<?> matchOutbound(Object message) {
+        return IpcOutboundHandler.match(EncodedFrame.class, message);
     }
 
     @Override

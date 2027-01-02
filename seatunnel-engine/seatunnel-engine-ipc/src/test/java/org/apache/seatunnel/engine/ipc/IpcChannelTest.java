@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.channel.IpcDuplexHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcFrameHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
+import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
@@ -220,7 +221,8 @@ class IpcChannelTest extends AbstractIpcChannelTest {
             channel.start(
                     handlers -> {
                         pipeline.set(handlers);
-                        handlers.addLast(new IntegerCodec());
+                        // Each codec must skip the message already converted by its neighbor.
+                        handlers.addLast(new IntegerCodec()).addLast(new IntegerCodec());
                         handlers.addLast(
                                 new IpcInboundHandler<Integer>() {
                                     @Override
@@ -250,8 +252,8 @@ class IpcChannelTest extends AbstractIpcChannelTest {
         }
 
         @Override
-        public Class<Integer> outboundType() {
-            return Integer.class;
+        public Integer matchOutbound(Object message) {
+            return IpcOutboundHandler.match(Integer.class, message);
         }
 
         @Override

@@ -56,9 +56,8 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame<?
     }
 
     @Override
-    @SuppressWarnings("unchecked") // The pipeline matches the frame class independently of K.
-    public Class<OutboundFrame<?>> outboundType() {
-        return (Class<OutboundFrame<?>>) (Class<?>) OutboundFrame.class;
+    public OutboundFrame<?> matchOutbound(Object message) {
+        return IpcOutboundHandler.match(OutboundFrame.class, message);
     }
 
     @Override

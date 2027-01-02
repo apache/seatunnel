@@ -201,11 +201,11 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
         IpcOutboundHandler<Integer> sender =
                 new IpcOutboundHandler<Integer>() {
                     @Override
-                    public Class<Integer> outboundType() {
+                    public Integer matchOutbound(Object message) {
                         events.add("select");
                         installed.get().fireChannelInactive(stop);
                         events.add("return");
-                        return Integer.class;
+                        return IpcOutboundHandler.match(Integer.class, message);
                     }
 
                     @Override
@@ -235,8 +235,8 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
         IpcOutboundHandler<Integer> sender =
                 new IpcOutboundHandler<Integer>() {
                     @Override
-                    public Class<Integer> outboundType() {
-                        return Integer.class;
+                    public Integer matchOutbound(Object message) {
+                        return IpcOutboundHandler.match(Integer.class, message);
                     }
 
                     @Override
@@ -347,8 +347,8 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
         IpcOutboundHandler<CountDownLatch> handler =
                 new IpcOutboundHandler<CountDownLatch>() {
                     @Override
-                    public Class<CountDownLatch> outboundType() {
-                        return CountDownLatch.class;
+                    public CountDownLatch matchOutbound(Object message) {
+                        return IpcOutboundHandler.match(CountDownLatch.class, message);
                     }
 
                     @Override
