@@ -28,7 +28,12 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.condition.OS.LINUX;
@@ -80,6 +85,31 @@ public class LocalFileStorageTest {
     public void testGetCheckpointsByJobIdAndPipelineId() throws CheckpointStorageException {
         List<PipelineState> state = STORAGE.getCheckpointsByJobIdAndPipelineId(JOB_ID, "1");
         Assertions.assertEquals(2, state.size());
+    }
+
+    @Test
+    public void testArchivedCheckpointsAreNotRestoreCandidates(@TempDir Path namespace)
+            throws Exception {
+        LocalFileStorage storage =
+                new LocalFileStorage(Collections.singletonMap("namespace", namespace.toString()));
+        PipelineState state =
+                PipelineState.builder()
+                        .jobId(JOB_ID)
+                        .pipelineId(1)
+                        .checkpointId(1)
+                        .states(new byte[0])
+                        .build();
+        Path file = Paths.get(storage.storeCheckPoint(state));
+        Path archive = Files.createDirectory(file.getParent().resolve("backup"));
+        Files.move(file, archive.resolve(file.getFileName()));
+
+        Assertions.assertTrue(storage.getCheckpointsByJobIdAndPipelineId(JOB_ID, "1").isEmpty());
+        Assertions.assertTrue(storage.getAllCheckpoints(JOB_ID).isEmpty());
+
+        state.setCheckpointId(2);
+        storage.storeCheckPoint(state);
+        Assertions.assertEquals(
+                Collections.singletonList(state), storage.getAllCheckpoints(JOB_ID));
     }
 
     @AfterAll
