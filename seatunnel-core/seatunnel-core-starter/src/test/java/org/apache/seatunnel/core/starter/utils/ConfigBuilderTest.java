@@ -35,9 +35,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -427,6 +429,499 @@ public class ConfigBuilderTest {
 
         Assertions.assertEquals("string", desensitizedFields.get("access_token"));
         Assertions.assertEquals("string", desensitizedFields.get("user-password"));
+    }
+
+    @Test
+    public void testConfigDesensitizationPreservesExactSensitiveColumnNamesInSchemaFields() {
+        Map<String, Object> nestedRow = new LinkedHashMap<>();
+        nestedRow.put("password", "string");
+        nestedRow.put("secret_key", "bigint");
+
+        Map<String, Object> sensitiveNamedRow = new LinkedHashMap<>();
+        sensitiveNamedRow.put("token", "string");
+        sensitiveNamedRow.put("user_id", "bigint");
+
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("password", "string");
+        fields.put("username", "string");
+        fields.put("token", "string");
+        fields.put("auth", sensitiveNamedRow);
+        fields.put("access_key", "decimal(10, 2)");
+        fields.put("secret_key", "map<string, string>");
+        fields.put("client_secret", "array<int>");
+        fields.put("user_access_key", "timestamp");
+        fields.put("profile", nestedRow);
+
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("fields", fields);
+
+        Map<String, Object> tableFields = new LinkedHashMap<>();
+        tableFields.put("password", "string");
+        tableFields.put("token", "bigint");
+        Map<String, Object> tableConfig = new LinkedHashMap<>();
+        tableConfig.put("schema", Collections.singletonMap("fields", tableFields));
+
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("password", "real-source-password");
+        source.put("username", "real-source-user");
+        source.put("schema", schema);
+        source.put("tables_configs", Collections.singletonList(tableConfig));
+
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("source", Collections.singletonList(source));
+
+        Map<String, Object> desensitized =
+                ConfigBuilder.configDesensitization(
+                        config, ConfigShadeUtils.getLogDesensitizationOptions(null));
+        Map<?, ?> desensitizedSource = (Map<?, ?>) ((List<?>) desensitized.get("source")).get(0);
+
+        Assertions.assertEquals("******", desensitizedSource.get("password"));
+        Assertions.assertEquals("******", desensitizedSource.get("username"));
+
+        Map<?, ?> desensitizedFields =
+                (Map<?, ?>) ((Map<?, ?>) desensitizedSource.get("schema")).get("fields");
+        Assertions.assertEquals("string", desensitizedFields.get("password"));
+        Assertions.assertEquals("string", desensitizedFields.get("username"));
+        Assertions.assertEquals("string", desensitizedFields.get("token"));
+        Assertions.assertEquals("decimal(10, 2)", desensitizedFields.get("access_key"));
+        Assertions.assertEquals("map<string, string>", desensitizedFields.get("secret_key"));
+        Assertions.assertEquals("array<int>", desensitizedFields.get("client_secret"));
+        Assertions.assertEquals("timestamp", desensitizedFields.get("user_access_key"));
+
+        Map<?, ?> desensitizedAuthRow = (Map<?, ?>) desensitizedFields.get("auth");
+        Assertions.assertEquals("string", desensitizedAuthRow.get("token"));
+        Assertions.assertEquals("bigint", desensitizedAuthRow.get("user_id"));
+
+        Map<?, ?> desensitizedNestedRow = (Map<?, ?>) desensitizedFields.get("profile");
+        Assertions.assertEquals("string", desensitizedNestedRow.get("password"));
+        Assertions.assertEquals("bigint", desensitizedNestedRow.get("secret_key"));
+
+        Map<?, ?> desensitizedTableConfig =
+                (Map<?, ?>) ((List<?>) desensitizedSource.get("tables_configs")).get(0);
+        Map<?, ?> desensitizedTableFields =
+                (Map<?, ?>) ((Map<?, ?>) desensitizedTableConfig.get("schema")).get("fields");
+        Assertions.assertEquals("string", desensitizedTableFields.get("password"));
+        Assertions.assertEquals("bigint", desensitizedTableFields.get("token"));
+    }
+
+    @Test
+    public void testConfigDesensitizationRedactsUnexpectedValuesInsideColumnMaps() {
+        Map<String, Object> nestedRowWithSecret = new LinkedHashMap<>();
+        nestedRowWithSecret.put("password", "string");
+        nestedRowWithSecret.put("secret_key", "not-a-seatunnel-type");
+        nestedRowWithSecret.put("jdbc_col", "jdbc:mysql://alice:secret@db.example.com:3306/app");
+
+        Map<String, Object> unexpectedAuthMap = new LinkedHashMap<>();
+        unexpectedAuthMap.put("token", "string");
+        unexpectedAuthMap.put("raw_secret", "must-fail-closed");
+
+        Map<String, Object> schemaFields = new LinkedHashMap<>();
+        schemaFields.put("password", "string");
+        schemaFields.put("secret_key", "real-secret-value");
+        schemaFields.put("token", "decimal_secret_10, secret_2");
+        schemaFields.put("client_secret", Arrays.asList("secret-1", "secret-2"));
+        schemaFields.put("auth", unexpectedAuthMap);
+        schemaFields.put("profile", nestedRowWithSecret);
+        schemaFields.put(
+                "unexpected_list",
+                Collections.singletonList(Collections.singletonMap("password", "string")));
+
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("schema", Collections.singletonMap("fields", schemaFields));
+
+        Map<String, Object> fieldMapper = new LinkedHashMap<>();
+        fieldMapper.put("password", "user_pwd");
+        fieldMapper.put("auth", "jdbc:mysql://alice:secret@db.example.com:3306/app");
+        fieldMapper.put("access_key", "Endpoint=sb://example/;SharedAccessKey=secret;");
+        fieldMapper.put("token", Arrays.asList("secret-token"));
+        fieldMapper.put("secret_key", Collections.singletonMap("inner", "leaked"));
+        fieldMapper.put("nested", Collections.singletonMap("password", "nested-secret"));
+
+        Map<String, Object> fieldMapperPlugin = new LinkedHashMap<>();
+        fieldMapperPlugin.put("plugin_name", "FieldMapper");
+        fieldMapperPlugin.put("field_mapper", fieldMapper);
+
+        Map<String, Object> validVectorSpec = new LinkedHashMap<>();
+        validVectorSpec.put("field", "token_src");
+        validVectorSpec.put("modality", "image/jpeg");
+        validVectorSpec.put("format", "url");
+
+        Map<String, Object> vectorSpecWithUnexpectedSecret = new LinkedHashMap<>();
+        vectorSpecWithUnexpectedSecret.put("field", "body_col");
+        vectorSpecWithUnexpectedSecret.put("secret_key", "leaked-descendant");
+
+        Map<String, Object> sensitiveVectorSpecWithExtraKey = new LinkedHashMap<>();
+        sensitiveVectorSpecWithExtraKey.put("field", "col_a");
+        sensitiveVectorSpecWithExtraKey.put("api_key", "leaked-api-key");
+
+        Map<String, Object> vectorizationFields = new LinkedHashMap<>();
+        vectorizationFields.put("password", "password_vec");
+        vectorizationFields.put("token", validVectorSpec);
+        vectorizationFields.put("auth", Arrays.asList("col_1", validVectorSpec));
+        vectorizationFields.put("embedding_col", vectorSpecWithUnexpectedSecret);
+        vectorizationFields.put("secret_key", sensitiveVectorSpecWithExtraKey);
+
+        Map<String, Object> embeddingPlugin = new LinkedHashMap<>();
+        embeddingPlugin.put("plugin_name", "Embedding");
+        embeddingPlugin.put("vectorization_fields", vectorizationFields);
+
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("source", Collections.singletonList(source));
+        config.put("transform", Arrays.asList(fieldMapperPlugin, embeddingPlugin));
+
+        Map<String, Object> desensitized =
+                ConfigBuilder.configDesensitization(
+                        config, ConfigShadeUtils.getLogDesensitizationOptions(null));
+
+        Map<?, ?> desensitizedSource = (Map<?, ?>) ((List<?>) desensitized.get("source")).get(0);
+        Map<?, ?> desensitizedSchemaFields =
+                (Map<?, ?>) ((Map<?, ?>) desensitizedSource.get("schema")).get("fields");
+        Assertions.assertEquals("string", desensitizedSchemaFields.get("password"));
+        Assertions.assertEquals("******", desensitizedSchemaFields.get("secret_key"));
+        Assertions.assertEquals("******", desensitizedSchemaFields.get("token"));
+        Assertions.assertEquals(
+                Arrays.asList("******", "******"), desensitizedSchemaFields.get("client_secret"));
+        Assertions.assertEquals("******", desensitizedSchemaFields.get("auth"));
+
+        Map<?, ?> desensitizedProfile = (Map<?, ?>) desensitizedSchemaFields.get("profile");
+        Assertions.assertEquals("string", desensitizedProfile.get("password"));
+        Assertions.assertEquals("******", desensitizedProfile.get("secret_key"));
+        Assertions.assertEquals("******", desensitizedProfile.get("jdbc_col"));
+
+        List<?> unexpectedList = (List<?>) desensitizedSchemaFields.get("unexpected_list");
+        Assertions.assertEquals("******", ((Map<?, ?>) unexpectedList.get(0)).get("password"));
+
+        List<?> transforms = (List<?>) desensitized.get("transform");
+        Map<?, ?> desensitizedFieldMapper =
+                (Map<?, ?>) findPluginByName(transforms, "FieldMapper").get("field_mapper");
+        Assertions.assertEquals("user_pwd", desensitizedFieldMapper.get("password"));
+        Assertions.assertEquals("******", desensitizedFieldMapper.get("auth"));
+        Assertions.assertEquals("******", desensitizedFieldMapper.get("access_key"));
+        Assertions.assertEquals(
+                Collections.singletonList("******"), desensitizedFieldMapper.get("token"));
+        Assertions.assertEquals("******", desensitizedFieldMapper.get("secret_key"));
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) desensitizedFieldMapper.get("nested")).get("password"));
+
+        Map<?, ?> desensitizedVecFields =
+                (Map<?, ?>) findPluginByName(transforms, "Embedding").get("vectorization_fields");
+        Assertions.assertEquals("password_vec", desensitizedVecFields.get("password"));
+        Assertions.assertEquals(validVectorSpec, desensitizedVecFields.get("token"));
+        Assertions.assertEquals(
+                Arrays.asList("col_1", validVectorSpec), desensitizedVecFields.get("auth"));
+        Map<?, ?> desensitizedEmbeddingCol = (Map<?, ?>) desensitizedVecFields.get("embedding_col");
+        Assertions.assertEquals("body_col", desensitizedEmbeddingCol.get("field"));
+        Assertions.assertEquals("******", desensitizedEmbeddingCol.get("secret_key"));
+        Assertions.assertEquals("******", desensitizedVecFields.get("secret_key"));
+    }
+
+    @Test
+    public void testConfigDesensitizationExplicitMasksTakePrecedenceInColumnMaps() {
+        Map<String, Object> authRow = new LinkedHashMap<>();
+        authRow.put("token", "string");
+        authRow.put("scope", "string");
+
+        Map<String, Object> schemaFields = new LinkedHashMap<>();
+        schemaFields.put("password", "string");
+        schemaFields.put("username", "string");
+        schemaFields.put("custom_secret", "string");
+        schemaFields.put("auth", authRow);
+
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("schema", Collections.singletonMap("fields", schemaFields));
+
+        Map<String, Object> fieldMapper = new LinkedHashMap<>();
+        fieldMapper.put("password", "user_pwd");
+        fieldMapper.put("username", "user_name");
+        fieldMapper.put("custom_secret", "secret_col");
+
+        Map<String, Object> fieldMapperPlugin = new LinkedHashMap<>();
+        fieldMapperPlugin.put("plugin_name", "FieldMapper");
+        fieldMapperPlugin.put("field_mapper", fieldMapper);
+
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("source", Collections.singletonList(source));
+        config.put("transform", Collections.singletonList(fieldMapperPlugin));
+
+        Set<String> sensitiveOptions =
+                new HashSet<>(ConfigShadeUtils.getLogDesensitizationOptions(null));
+        sensitiveOptions.add("schema.fields.password");
+        sensitiveOptions.add("schema.fields.auth.token");
+        sensitiveOptions.add("field_mapper.password");
+        sensitiveOptions.add("custom_secret");
+
+        Map<String, Object> desensitized =
+                ConfigBuilder.configDesensitization(config, sensitiveOptions);
+
+        Map<?, ?> desensitizedSource = (Map<?, ?>) ((List<?>) desensitized.get("source")).get(0);
+        Map<?, ?> desensitizedFields =
+                (Map<?, ?>) ((Map<?, ?>) desensitizedSource.get("schema")).get("fields");
+        Assertions.assertEquals("******", desensitizedFields.get("password"));
+        Assertions.assertEquals("string", desensitizedFields.get("username"));
+        Assertions.assertEquals("******", desensitizedFields.get("custom_secret"));
+        Map<?, ?> desensitizedAuthRow = (Map<?, ?>) desensitizedFields.get("auth");
+        Assertions.assertEquals("******", desensitizedAuthRow.get("token"));
+        Assertions.assertEquals("string", desensitizedAuthRow.get("scope"));
+
+        Map<?, ?> desensitizedFieldMapper =
+                (Map<?, ?>)
+                        findPluginByName((List<?>) desensitized.get("transform"), "FieldMapper")
+                                .get("field_mapper");
+        Assertions.assertEquals("******", desensitizedFieldMapper.get("password"));
+        Assertions.assertEquals("user_name", desensitizedFieldMapper.get("username"));
+        Assertions.assertEquals("******", desensitizedFieldMapper.get("custom_secret"));
+    }
+
+    @Test
+    public void testConfigDesensitizationPreservesColumnMappingsInTransforms() {
+        Config hoconConfig =
+                ConfigFactory.parseString(
+                        "source {\n"
+                                + "  Kafka {\n"
+                                + "    password = \"real-kafka-secret\"\n"
+                                + "    schema {\n"
+                                + "      fields {\n"
+                                + "        password = \"string\"\n"
+                                + "        username = \"string\"\n"
+                                + "      }\n"
+                                + "    }\n"
+                                + "  }\n"
+                                + "}\n"
+                                + "transform {\n"
+                                + "  FieldMapper {\n"
+                                + "    field_mapper {\n"
+                                + "      password = \"user_pwd\"\n"
+                                + "      username = \"user_name\"\n"
+                                + "      token = \"auth_token\"\n"
+                                + "    }\n"
+                                + "    table_transform = [\n"
+                                + "      {\n"
+                                + "        table_path = \"db.users\"\n"
+                                + "        field_mapper {\n"
+                                + "          secret_key = \"sk_col\"\n"
+                                + "        }\n"
+                                + "      }\n"
+                                + "    ]\n"
+                                + "  }\n"
+                                + "  Copy {\n"
+                                + "    fields {\n"
+                                + "      password = \"password_copy\"\n"
+                                + "      access_key = \"ak_copy\"\n"
+                                + "    }\n"
+                                + "  }\n"
+                                + "  Metadata {\n"
+                                + "    metadata_fields {\n"
+                                + "      token = \"EventTime\"\n"
+                                + "    }\n"
+                                + "  }\n"
+                                + "  Embedding {\n"
+                                + "    token = \"real-embedding-token\"\n"
+                                + "    vectorization_fields {\n"
+                                + "      password = \"password_vec\"\n"
+                                + "    }\n"
+                                + "  }\n"
+                                + "}\n");
+
+        Map<String, Object> desensitized =
+                ConfigBuilder.configDesensitization(
+                        hoconConfig.root().unwrapped(),
+                        ConfigShadeUtils.getLogDesensitizationOptions(hoconConfig));
+
+        Map<?, ?> kafka = findPluginByName((List<?>) desensitized.get("source"), "Kafka");
+        Assertions.assertEquals("******", kafka.get("password"));
+        Map<?, ?> kafkaFields = (Map<?, ?>) ((Map<?, ?>) kafka.get("schema")).get("fields");
+        Assertions.assertEquals("string", kafkaFields.get("password"));
+        Assertions.assertEquals("string", kafkaFields.get("username"));
+
+        List<?> transforms = (List<?>) desensitized.get("transform");
+        Map<?, ?> fieldMapperPlugin = findPluginByName(transforms, "FieldMapper");
+        Map<?, ?> fieldMapper = (Map<?, ?>) fieldMapperPlugin.get("field_mapper");
+        Assertions.assertEquals("user_pwd", fieldMapper.get("password"));
+        Assertions.assertEquals("user_name", fieldMapper.get("username"));
+        Assertions.assertEquals("auth_token", fieldMapper.get("token"));
+
+        Map<?, ?> tableTransform =
+                (Map<?, ?>) ((List<?>) fieldMapperPlugin.get("table_transform")).get(0);
+        Map<?, ?> tableFieldMapper = (Map<?, ?>) tableTransform.get("field_mapper");
+        Assertions.assertEquals("sk_col", tableFieldMapper.get("secret_key"));
+
+        Map<?, ?> copyFields = (Map<?, ?>) findPluginByName(transforms, "Copy").get("fields");
+        Assertions.assertEquals("password_copy", copyFields.get("password"));
+        Assertions.assertEquals("ak_copy", copyFields.get("access_key"));
+
+        Map<?, ?> metadataFields =
+                (Map<?, ?>) findPluginByName(transforms, "Metadata").get("metadata_fields");
+        Assertions.assertEquals("EventTime", metadataFields.get("token"));
+
+        Map<?, ?> embedding = findPluginByName(transforms, "Embedding");
+        Assertions.assertEquals("******", embedding.get("token"));
+        Map<?, ?> vecFields = (Map<?, ?>) embedding.get("vectorization_fields");
+        Assertions.assertEquals("password_vec", vecFields.get("password"));
+
+        // Ensure similarly named nested maps outside allowed paths are still masked.
+        Map<String, Object> nestedSecret = new LinkedHashMap<>();
+        nestedSecret.put("password", "must-stay-masked");
+        Map<String, Object> sourceWithNestedFieldMapper = new LinkedHashMap<>();
+        sourceWithNestedFieldMapper.put("field_mapper", nestedSecret);
+        Map<String, Object> guardedConfig = new LinkedHashMap<>();
+        guardedConfig.put("source", Collections.singletonList(sourceWithNestedFieldMapper));
+        Map<String, Object> guardedResult =
+                ConfigBuilder.configDesensitization(
+                        guardedConfig, ConfigShadeUtils.getLogDesensitizationOptions(null));
+        Map<?, ?> guardedSource = (Map<?, ?>) ((List<?>) guardedResult.get("source")).get(0);
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) guardedSource.get("field_mapper")).get("password"));
+    }
+
+    @Test
+    public void testConfigDesensitizationScopesExemptionsToRecognizedOwners() {
+        Map<String, Object> schemaLikeFields = new LinkedHashMap<>();
+        schemaLikeFields.put("password", "string");
+        schemaLikeFields.put("token", "bigint");
+        Map<String, Object> schemaLikeMap = Collections.singletonMap("fields", schemaLikeFields);
+
+        Map<String, Object> columnLikeMap = new LinkedHashMap<>();
+        columnLikeMap.put("password", "user_pwd");
+        columnLikeMap.put("token", "auth_token");
+
+        // Unrelated nested payload map reusing schema.fields, direct connector fields map,
+        // non-list tables_configs map, and recognized table_list schema.fields.
+        Map<String, Object> httpSource = new LinkedHashMap<>();
+        httpSource.put("plugin_name", "Http");
+        httpSource.put("payload", Collections.singletonMap("schema", schemaLikeMap));
+        httpSource.put("fields", schemaLikeFields);
+        httpSource.put("tables_configs", Collections.singletonMap("schema", schemaLikeMap));
+        httpSource.put(
+                "table_list",
+                Collections.singletonList(Collections.singletonMap("schema", schemaLikeMap)));
+
+        // Sink with both recognized schema.fields and unrelated nested body.schema.fields.
+        Map<String, Object> sink = new LinkedHashMap<>();
+        sink.put("plugin_name", "TableStore");
+        sink.put("schema", schemaLikeMap);
+        sink.put("body", Collections.singletonMap("schema", schemaLikeMap));
+
+        // Unrelated transform plugin reusing schema.fields and column-mapping option names.
+        Map<String, Object> sqlTransform = new LinkedHashMap<>();
+        sqlTransform.put("plugin_name", "Sql");
+        sqlTransform.put("schema", schemaLikeMap);
+        sqlTransform.put("fields", columnLikeMap);
+        sqlTransform.put("field_mapper", columnLikeMap);
+        sqlTransform.put("metadata_fields", columnLikeMap);
+        sqlTransform.put("vectorization_fields", columnLikeMap);
+
+        // Copy transform with a field_mapper option it does not own.
+        Map<String, Object> copyTransform = new LinkedHashMap<>();
+        copyTransform.put("plugin_name", "Copy");
+        copyTransform.put("field_mapper", columnLikeMap);
+
+        // Transform missing plugin_name must fail closed.
+        Map<String, Object> unnamedTransform = new LinkedHashMap<>();
+        unnamedTransform.put("fields", columnLikeMap);
+
+        Map<String, Object> env = new LinkedHashMap<>();
+        env.put("schema", schemaLikeMap);
+
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("env", env);
+        config.put("schema", schemaLikeMap);
+        config.put("source", Collections.singletonList(httpSource));
+        config.put("transform", Arrays.asList(sqlTransform, copyTransform, unnamedTransform));
+        config.put("sink", Collections.singletonList(sink));
+
+        Map<String, Object> desensitized =
+                ConfigBuilder.configDesensitization(
+                        config, ConfigShadeUtils.getLogDesensitizationOptions(null));
+
+        // Root-level and env schema.fields stay masked.
+        Map<?, ?> rootFields = (Map<?, ?>) ((Map<?, ?>) desensitized.get("schema")).get("fields");
+        Assertions.assertEquals("******", rootFields.get("password"));
+        Assertions.assertEquals("******", rootFields.get("token"));
+        Map<?, ?> envFields =
+                (Map<?, ?>)
+                        ((Map<?, ?>) ((Map<?, ?>) desensitized.get("env")).get("schema"))
+                                .get("fields");
+        Assertions.assertEquals("******", envFields.get("password"));
+        Assertions.assertEquals("******", envFields.get("token"));
+
+        // Source payload.schema.fields, source.fields, and non-list tables_configs stay masked,
+        // while recognized table_list[].schema.fields is preserved.
+        Map<?, ?> desensitizedSource = (Map<?, ?>) ((List<?>) desensitized.get("source")).get(0);
+        Map<?, ?> payloadFields =
+                (Map<?, ?>)
+                        ((Map<?, ?>) ((Map<?, ?>) desensitizedSource.get("payload")).get("schema"))
+                                .get("fields");
+        Assertions.assertEquals("******", payloadFields.get("password"));
+        Assertions.assertEquals("******", payloadFields.get("token"));
+        Map<?, ?> sourceDirectFields = (Map<?, ?>) desensitizedSource.get("fields");
+        Assertions.assertEquals("******", sourceDirectFields.get("password"));
+        Assertions.assertEquals("******", sourceDirectFields.get("token"));
+        Map<?, ?> mapTablesConfigsFields =
+                (Map<?, ?>)
+                        ((Map<?, ?>)
+                                        ((Map<?, ?>) desensitizedSource.get("tables_configs"))
+                                                .get("schema"))
+                                .get("fields");
+        Assertions.assertEquals("******", mapTablesConfigsFields.get("password"));
+        Assertions.assertEquals("******", mapTablesConfigsFields.get("token"));
+        Map<?, ?> tableListFields =
+                (Map<?, ?>)
+                        ((Map<?, ?>)
+                                        ((Map<?, ?>)
+                                                        ((List<?>)
+                                                                        desensitizedSource.get(
+                                                                                "table_list"))
+                                                                .get(0))
+                                                .get("schema"))
+                                .get("fields");
+        Assertions.assertEquals("string", tableListFields.get("password"));
+        Assertions.assertEquals("bigint", tableListFields.get("token"));
+
+        // Sink recognized schema.fields is preserved while nested body.schema.fields stays masked.
+        Map<?, ?> desensitizedSink = (Map<?, ?>) ((List<?>) desensitized.get("sink")).get(0);
+        Map<?, ?> sinkSchemaFields =
+                (Map<?, ?>) ((Map<?, ?>) desensitizedSink.get("schema")).get("fields");
+        Assertions.assertEquals("string", sinkSchemaFields.get("password"));
+        Assertions.assertEquals("bigint", sinkSchemaFields.get("token"));
+        Map<?, ?> sinkBodyFields =
+                (Map<?, ?>)
+                        ((Map<?, ?>) ((Map<?, ?>) desensitizedSink.get("body")).get("schema"))
+                                .get("fields");
+        Assertions.assertEquals("******", sinkBodyFields.get("password"));
+        Assertions.assertEquals("******", sinkBodyFields.get("token"));
+
+        // Unrelated transforms and unnamed transforms stay masked.
+        List<?> transforms = (List<?>) desensitized.get("transform");
+        Map<?, ?> desensitizedSql = (Map<?, ?>) transforms.get(0);
+        Assertions.assertEquals(
+                "******",
+                ((Map<?, ?>) ((Map<?, ?>) desensitizedSql.get("schema")).get("fields"))
+                        .get("password"));
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) desensitizedSql.get("fields")).get("password"));
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) desensitizedSql.get("field_mapper")).get("password"));
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) desensitizedSql.get("metadata_fields")).get("token"));
+        Assertions.assertEquals(
+                "******",
+                ((Map<?, ?>) desensitizedSql.get("vectorization_fields")).get("password"));
+
+        Map<?, ?> desensitizedCopy = (Map<?, ?>) transforms.get(1);
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) desensitizedCopy.get("field_mapper")).get("password"));
+
+        Map<?, ?> desensitizedUnnamed = (Map<?, ?>) transforms.get(2);
+        Assertions.assertEquals(
+                "******", ((Map<?, ?>) desensitizedUnnamed.get("fields")).get("password"));
+    }
+
+    private static Map<?, ?> findPluginByName(List<?> plugins, String pluginName) {
+        return plugins.stream()
+                .map(Map.class::cast)
+                .filter(plugin -> pluginName.equals(plugin.get("plugin_name")))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Plugin not found in config: " + pluginName));
     }
 
     private static void assertWhitespacePaddedKeys(Config config) {
