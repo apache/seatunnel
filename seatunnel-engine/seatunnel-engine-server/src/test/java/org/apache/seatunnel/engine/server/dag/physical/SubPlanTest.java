@@ -24,6 +24,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointCoordinator;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.master.JobMaster;
@@ -314,6 +315,47 @@ class SubPlanTest extends AbstractSeaTunnelServerTest<SubPlanTest> {
             subPlan.getRestoreCauses().clear();
 
             Assertions.assertEquals(1, subPlan.getRestoreCauses().size());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldDropStaleCheckpointErrorFromAnEarlierCoordinatorEpoch() {
+        // A checkpoint failure observed before an automatic restore is queued on the job executor.
+        // When it finally runs, the pipeline may already be running its replacement execution; the
+        // coordinator epoch captured at failure time no longer matches, so the delivery must be
+        // dropped instead of canceling the healthy replacement (the canceled-without-cancel
+        // regression reviewed on PR #14400).
+        CheckpointManager checkpointManager = mock(CheckpointManager.class);
+        JobMaster jobMaster = mock(JobMaster.class);
+        when(jobMaster.getCheckpointManager()).thenReturn(checkpointManager);
+
+        CheckpointCoordinator coordinator = mock(CheckpointCoordinator.class);
+        when(checkpointManager.getCheckpointCoordinatorOrNull(1)).thenReturn(coordinator);
+        when(coordinator.getCoordinatorEpoch()).thenReturn(1L);
+
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        try {
+            SubPlan subPlan =
+                    newSubPlan(
+                            executorService,
+                            Collections.singletonList(mockPhysicalVertex(ExecutionState.FAILED)),
+                            Collections.emptyList());
+            subPlan.setJobMaster(jobMaster);
+            subPlan.setCurrPipelineStatus(PipelineStatus.RUNNING);
+
+            subPlan.handleCheckpointError(0L);
+            Assertions.assertEquals(
+                    PipelineStatus.RUNNING,
+                    subPlan.getPipelineState(),
+                    "a stale callback must not cancel the replacement execution");
+
+            subPlan.handleCheckpointError(1L);
+            Assertions.assertEquals(
+                    PipelineStatus.CANCELING,
+                    subPlan.getPipelineState(),
+                    "the current-epoch checkpoint failure must still cancel the pipeline");
         } finally {
             executorService.shutdownNow();
         }

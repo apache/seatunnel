@@ -82,7 +82,7 @@ class CheckpointCoordinatorScheduledTriggerTest {
                     CheckpointCoordinatorStatus.FAILED, state.getCheckpointCoordinatorStatus());
             Assertions.assertTrue(state.getThrowableMsg().contains("periodic trigger failed"));
             Mockito.verify(checkpointManager, Mockito.timeout(5000))
-                    .handleCheckpointError(1, false);
+                    .handleCheckpointError(1, false, 0L);
         } finally {
             coordinator.cancelCheckpoint();
             executorService.shutdownNow();
