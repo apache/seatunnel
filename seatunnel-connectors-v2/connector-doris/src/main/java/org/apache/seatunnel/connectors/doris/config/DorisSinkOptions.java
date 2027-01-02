@@ -40,6 +40,13 @@ public class DorisSinkOptions extends DorisBaseOptions {
                     .defaultValue(false)
                     .withDescription("enable 2PC while loading");
 
+    public static final Option<Boolean> SINK_CSV_ASYNC_BATCH =
+            Options.key("sink.csv.async-batch")
+                    .booleanType()
+                    .defaultValue(false)
+                    .withDescription(
+                            "Prepare the next non-2PC CSV batch while uploading the preceding batch.");
+
     public static final Option<Integer> SINK_CHECK_INTERVAL =
             Options.key("sink.check-interval")
                     .intType()

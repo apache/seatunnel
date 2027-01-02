@@ -234,7 +234,9 @@ public class DorisSinkWriter
         dorisStreamLoad.writeRecord(serialize);
         if (!dorisSinkConfig.getEnable2PC()
                 && dorisStreamLoad.getRecordCount() >= dorisSinkConfig.getBatchSize()) {
-            flush();
+            if (!dorisStreamLoad.enqueueFixedBatch()) {
+                flush();
+            }
             startLoad(labelGenerator.generateLabel(lastCheckpointId));
         }
     }
@@ -308,6 +310,14 @@ public class DorisSinkWriter
     public List<DorisSinkState> snapshotState(long checkpointId) {
         checkLoadException();
         checkState(dorisStreamLoad != null);
+        // Some non-2PC engine adapters may snapshot without calling prepareCommit first.
+        if (dorisStreamLoad.hasActiveCsvPipeline()) {
+            try {
+                flush();
+            } catch (IOException e) {
+                throw new DorisConnectorException(DorisConnectorErrorCode.STREAM_LOAD_FAILED, e);
+            }
+        }
         startLoad(labelGenerator.generateLabel(checkpointId + 1));
         this.lastCheckpointId = checkpointId;
         return Collections.singletonList(new DorisSinkState(labelPrefix, lastCheckpointId));

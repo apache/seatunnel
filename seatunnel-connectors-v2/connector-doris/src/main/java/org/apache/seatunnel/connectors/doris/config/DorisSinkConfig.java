@@ -58,6 +58,7 @@ import static org.apache.seatunnel.connectors.doris.config.DorisSinkOptions.SAVE
 import static org.apache.seatunnel.connectors.doris.config.DorisSinkOptions.SINK_BUFFER_COUNT;
 import static org.apache.seatunnel.connectors.doris.config.DorisSinkOptions.SINK_BUFFER_SIZE;
 import static org.apache.seatunnel.connectors.doris.config.DorisSinkOptions.SINK_CHECK_INTERVAL;
+import static org.apache.seatunnel.connectors.doris.config.DorisSinkOptions.SINK_CSV_ASYNC_BATCH;
 import static org.apache.seatunnel.connectors.doris.config.DorisSinkOptions.SINK_DATETIME_TIMEZONE;
 import static org.apache.seatunnel.connectors.doris.config.DorisSinkOptions.SINK_ENABLE_2PC;
 import static org.apache.seatunnel.connectors.doris.config.DorisSinkOptions.SINK_ENABLE_DELETE;
@@ -71,6 +72,9 @@ import static org.apache.seatunnel.connectors.doris.config.DorisSinkOptions.SINK
 @ToString
 public class DorisSinkConfig implements Serializable {
 
+    // Preserve the serialized configuration used before the CSV pipeline option was added.
+    private static final long serialVersionUID = 7017340870583510978L;
+
     // common option
     private String frontends;
     private String backends;
@@ -83,6 +87,7 @@ public class DorisSinkConfig implements Serializable {
 
     // sink option
     private Boolean enable2PC;
+    private boolean csvAsyncBatch;
     private Boolean enableDelete;
     private String labelPrefix;
     private Integer checkInterval;
@@ -130,6 +135,7 @@ public class DorisSinkConfig implements Serializable {
 
         // sink option
         dorisSinkConfig.setEnable2PC(config.get(SINK_ENABLE_2PC));
+        dorisSinkConfig.setCsvAsyncBatch(config.get(SINK_CSV_ASYNC_BATCH));
         dorisSinkConfig.setLabelPrefix(config.get(SINK_LABEL_PREFIX));
         dorisSinkConfig.setCheckInterval(config.get(SINK_CHECK_INTERVAL));
         dorisSinkConfig.setMaxRetries(config.get(SINK_MAX_RETRIES));
