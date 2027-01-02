@@ -71,6 +71,7 @@ connector-tiktok-ads
 connector-graphql
 connector-hive
 connector-http-base
+connector-http-clockify
 connector-mem0
 connector-http-aws-cloudtrail
 connector-http-asana
