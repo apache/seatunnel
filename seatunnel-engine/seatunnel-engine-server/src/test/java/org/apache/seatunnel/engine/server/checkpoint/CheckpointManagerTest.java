@@ -30,16 +30,22 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.task.error.StateStoreErrorHandlerCounter;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 
+import com.hazelcast.map.IMap;
+
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.Constant.IMAP_RUNNING_JOB_STATE;
 
@@ -64,6 +70,90 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
         Assertions.assertNull(checkpointCounterStore.get(counterKey));
         checkpointManager.clearCheckpointIfNeed(JobStatus.FINISHED);
         Assertions.assertTrue(checkpointStorage.getAllCheckpoints(jobId + "").isEmpty());
+    }
+
+    @Test
+    public void testPipelineEndStateShouldReleaseOnlyItsOwnErrorHandlerCounters() throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        long otherJobId = jobId + 1000000L;
+        CounterStateStore<String> store =
+                server.getEngineContext().getStateStores().errorHandlerCounterStore();
+        String pipelinePrefix = StateStoreErrorHandlerCounter.pipelineKeyPrefix(jobId, 1);
+        String siblingPipelinePrefix = StateStoreErrorHandlerCounter.pipelineKeyPrefix(jobId, 2);
+        String otherJobPrefix = StateStoreErrorHandlerCounter.pipelineKeyPrefix(otherJobId, 1);
+        try {
+            // Two handled stages in pipeline 1, a sibling pipeline 2 and another job's pipeline 1.
+            new StateStoreErrorHandlerCounter(store, jobId, 1, 3L, "SINK");
+            new StateStoreErrorHandlerCounter(store, jobId, 1, 4L, "TRANSFORM");
+            new StateStoreErrorHandlerCounter(store, jobId, 2, 3L, "SINK");
+            new StateStoreErrorHandlerCounter(store, otherJobId, 1, 3L, "SINK");
+            IMap<String, Long> errorHandlerCounters =
+                    nodeEngine
+                            .getHazelcastInstance()
+                            .getMap(EngineStateStoreNames.ERROR_HANDLER_COUNTER);
+            Assertions.assertEquals(4, keysWithPrefix(errorHandlerCounters, pipelinePrefix).size());
+
+            CheckpointManager checkpointManager =
+                    createCheckpointManager(
+                            jobId, false, createCheckpointStorage(), new CheckpointConfig());
+            checkpointManager.listenPipeline(1, PipelineStatus.FINISHED).join();
+
+            Assertions.assertTrue(
+                    keysWithPrefix(errorHandlerCounters, pipelinePrefix).isEmpty(),
+                    "An ended pipeline must release the threshold counters of all its stages");
+            Assertions.assertEquals(
+                    2,
+                    keysWithPrefix(errorHandlerCounters, siblingPipelinePrefix).size(),
+                    "A sibling pipeline of the same job must keep its counters");
+            Assertions.assertEquals(
+                    2,
+                    keysWithPrefix(errorHandlerCounters, otherJobPrefix).size(),
+                    "Another job must keep its counters");
+        } finally {
+            store.removeByKeyPrefix(StateStoreErrorHandlerCounter.pipelineKeyPrefix(jobId, 0));
+            store.removeByKeyPrefix(siblingPipelinePrefix);
+            store.removeByKeyPrefix(otherJobPrefix);
+        }
+    }
+
+    @Test
+    public void testNonEndPipelineStateShouldKeepErrorHandlerCounters() throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CounterStateStore<String> store =
+                server.getEngineContext().getStateStores().errorHandlerCounterStore();
+        String pipelinePrefix = StateStoreErrorHandlerCounter.pipelineKeyPrefix(jobId, 1);
+        try {
+            StateStoreErrorHandlerCounter counter =
+                    new StateStoreErrorHandlerCounter(store, jobId, 1, 3L, "SINK");
+            IMap<String, Long> errorHandlerCounters =
+                    nodeEngine
+                            .getHazelcastInstance()
+                            .getMap(EngineStateStoreNames.ERROR_HANDLER_COUNTER);
+            Assertions.assertEquals(2, keysWithPrefix(errorHandlerCounters, pipelinePrefix).size());
+            Assertions.assertEquals(1L, counter.incrementErrorRecords());
+
+            CheckpointManager checkpointManager =
+                    createCheckpointManager(
+                            jobId, false, createCheckpointStorage(), new CheckpointConfig());
+            checkpointManager.listenPipeline(1, PipelineStatus.INITIALIZING).join();
+
+            Assertions.assertEquals(
+                    2,
+                    keysWithPrefix(errorHandlerCounters, pipelinePrefix).size(),
+                    "A pipeline that is only restoring must keep its threshold counters");
+            Assertions.assertEquals(
+                    1L,
+                    counter.getErrorRecords(),
+                    "A pipeline that is only restoring must keep its error budget");
+        } finally {
+            store.removeByKeyPrefix(pipelinePrefix);
+        }
+    }
+
+    private static Set<String> keysWithPrefix(IMap<String, Long> counters, String prefix) {
+        return counters.keySet().stream()
+                .filter(key -> key.startsWith(prefix))
+                .collect(Collectors.toSet());
     }
 
     @Test

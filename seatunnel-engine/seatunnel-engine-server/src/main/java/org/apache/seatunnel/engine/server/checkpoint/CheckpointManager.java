@@ -18,8 +18,11 @@
 package org.apache.seatunnel.engine.server.checkpoint;
 
 import org.apache.seatunnel.api.tracing.MDCTracer;
+import org.apache.seatunnel.common.utils.ExceptionUtils;
+import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
@@ -46,6 +49,7 @@ import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
+import org.apache.seatunnel.engine.server.task.error.StateStoreErrorHandlerCounter;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 import org.apache.seatunnel.engine.server.utils.CheckpointRestoreUtils;
@@ -90,6 +94,9 @@ public class CheckpointManager {
     private final JobMaster jobMaster;
 
     private final CheckpointMonitorService checkpointMonitorService;
+
+    /** Store of the row-level error-handler threshold counters owned by the pipelines. */
+    private final CounterStateStore<String> errorHandlerCounterStore;
 
     private final Serializer serializer = new ProtoStuffSerializer();
 
@@ -153,6 +160,7 @@ public class CheckpointManager {
         this.checkpointMonitorService = checkpointMonitorService;
         CounterStateStore<String> checkpointCounterStore =
                 engineContext.getStateStores().checkpointCounterStore();
+        this.errorHandlerCounterStore = engineContext.getStateStores().errorHandlerCounterStore();
 
         this.coordinatorMap =
                 MDCTracer.tracing(checkpointPlanMap.values().parallelStream())
@@ -332,12 +340,74 @@ public class CheckpointManager {
     /**
      * Called by the JobMaster. <br>
      * Listen to the {@link PipelineStatus} of the {@link Pipeline}, which is used to shut down the
-     * running {@link CheckpointIDCounter} at the end of the pipeline.
+     * running {@link CheckpointIDCounter} at the end of the pipeline and to release the row-level
+     * error-handler threshold counters the pipeline owns.
+     *
+     * <p>Both are cluster state owned by the pipeline and are only released when the pipeline
+     * reaches an end state. A non-terminal status keeps them, so a pipeline that is restored
+     * continues from the same checkpoint sequence and with the same error budget.
      */
     public CompletableFuture<Void> listenPipeline(int pipelineId, PipelineStatus pipelineStatus) {
-        return getCheckpointCoordinator(pipelineId)
-                .getCheckpointIdCounter()
-                .shutdown(pipelineStatus);
+        CompletableFuture<Void> checkpointIdCounterShutdown =
+                getCheckpointCoordinator(pipelineId)
+                        .getCheckpointIdCounter()
+                        .shutdown(pipelineStatus);
+        if (!pipelineStatus.isEndState()) {
+            return checkpointIdCounterShutdown;
+        }
+        // The error-handler counters are released once the checkpoint-id counter is gone,
+        // whatever became of that shutdown: the two releases must not depend on each other, and
+        // the returned future must complete in any case because the pipeline end joins it.
+        CompletableFuture<Void> pipelineStateReleased = new CompletableFuture<>();
+        checkpointIdCounterShutdown.whenComplete(
+                (ignored, shutdownFailure) -> {
+                    try {
+                        releaseErrorHandlerCounters(pipelineId);
+                    } finally {
+                        pipelineStateReleased.complete(null);
+                    }
+                });
+        return pipelineStateReleased;
+    }
+
+    /**
+     * Removes every row-level error-handler threshold counter of a pipeline that reached an end
+     * state.
+     *
+     * <p>The counters are created by the tasks of the pipeline's sink and transform stages, keyed
+     * by job, pipeline, action and stage, and the engine keeps no other registry of them: every
+     * counter carrying the pipeline's key prefix belongs to the pipeline, so the prefix is the
+     * exact scope to release. The release runs after the checkpoint-id counter shutdown and is best
+     * effort, like the other terminal cleanups: a failure is logged and never propagated, so it
+     * cannot block the pipeline end.
+     *
+     * @param pipelineId id of the pipeline inside the job
+     */
+    private void releaseErrorHandlerCounters(int pipelineId) {
+        String prefix = StateStoreErrorHandlerCounter.pipelineKeyPrefix(jobId, pipelineId);
+        try {
+            RetryUtils.retryWithException(
+                    () -> {
+                        errorHandlerCounterStore.removeByKeyPrefix(prefix);
+                        return null;
+                    },
+                    new RetryUtils.RetryMaterial(
+                            Constant.OPERATION_RETRY_TIME,
+                            true,
+                            ExceptionUtil::isOperationNeedRetryException,
+                            Constant.OPERATION_RETRY_SLEEP));
+            log.info(
+                    "released the error-handler threshold counters of pipeline {} of job {}",
+                    pipelineId,
+                    jobId);
+        } catch (Exception e) {
+            log.warn(
+                    "Failed to release the error-handler threshold counters of pipeline {} of job {} with prefix {}: {}",
+                    pipelineId,
+                    jobId,
+                    prefix,
+                    ExceptionUtils.getMessage(e));
+        }
     }
 
     /**

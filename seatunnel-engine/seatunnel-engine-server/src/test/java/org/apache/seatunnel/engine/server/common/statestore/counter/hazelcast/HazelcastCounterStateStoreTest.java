@@ -95,4 +95,69 @@ class HazelcastCounterStateStoreTest {
         assertEquals(12L, store.addAndGet("counter", 5L));
         assertEquals(12L, store.get("counter"));
     }
+
+    @Test
+    void removeByKeyPrefixShouldRemoveOnlyTheKeysCarryingThePrefix() {
+        IMap<String, Long> iMap = hazelcastInstance.getMap("counter-state-store-remove-by-prefix");
+        iMap.clear();
+        HazelcastCounterStateStore<String> store = new HazelcastCounterStateStore<>(iMap);
+        store.set("v1:1:0:2:SINK:total", 10L);
+        store.set("v1:1:0:2:SINK:error", 1L);
+        store.set("v1:1:0:3:TRANSFORM:total", 5L);
+        // A sibling pipeline of the same job and two other jobs: one whose id merely starts with
+        // the same digits and one that shares the action id. None of them carries the prefix.
+        store.set("v1:1:1:2:SINK:total", 7L);
+        store.set("v1:10:0:2:SINK:total", 7L);
+        store.set("v1:2:0:2:SINK:total", 7L);
+
+        store.removeByKeyPrefix("v1:1:0:");
+
+        assertNull(store.get("v1:1:0:2:SINK:total"));
+        assertNull(store.get("v1:1:0:2:SINK:error"));
+        assertNull(store.get("v1:1:0:3:TRANSFORM:total"));
+        assertEquals(7L, store.get("v1:1:1:2:SINK:total"));
+        assertEquals(7L, store.get("v1:10:0:2:SINK:total"));
+        assertEquals(7L, store.get("v1:2:0:2:SINK:total"));
+        assertEquals(3, iMap.size());
+    }
+
+    @Test
+    void removeByKeyPrefixShouldMatchPatternCharactersLiterally() {
+        IMap<String, Long> iMap =
+                hazelcastInstance.getMap("counter-state-store-remove-by-literal-prefix");
+        iMap.clear();
+        HazelcastCounterStateStore<String> store = new HazelcastCounterStateStore<>(iMap);
+        // '%' and '_' are pattern characters for LIKE; a prefix must not turn into a pattern.
+        store.set("v1:1:0:a_b%:total", 1L);
+        store.set("v1:1:0:axbxx:total", 1L);
+
+        store.removeByKeyPrefix("v1:1:0:a_");
+
+        assertNull(store.get("v1:1:0:a_b%:total"));
+        assertEquals(1L, store.get("v1:1:0:axbxx:total"));
+    }
+
+    @Test
+    void removeByKeyPrefixOfAnAbsentScopeShouldChangeNothing() {
+        IMap<String, Long> iMap = hazelcastInstance.getMap("counter-state-store-remove-absent");
+        iMap.clear();
+        HazelcastCounterStateStore<String> store = new HazelcastCounterStateStore<>(iMap);
+        store.set("v1:1:0:2:SINK:total", 10L);
+
+        store.removeByKeyPrefix("v1:9:9:");
+
+        assertEquals(10L, store.get("v1:1:0:2:SINK:total"));
+        assertEquals(1, iMap.size());
+    }
+
+    @Test
+    void exclusiveUpperBoundShouldEndTheRangeRightAfterThePrefix() {
+        assertEquals("ac", HazelcastCounterStateStore.exclusiveUpperBound("ab"));
+        assertEquals("v1:1:0;", HazelcastCounterStateStore.exclusiveUpperBound("v1:1:0:"));
+        // A maximal trailing code unit cannot be incremented: the one before it is, so that no
+        // string starting with the prefix lies beyond the bound.
+        assertEquals("b", HazelcastCounterStateStore.exclusiveUpperBound("a\uFFFF"));
+        // Nothing can follow a prefix made of maximal code units: the range is open upwards.
+        assertNull(HazelcastCounterStateStore.exclusiveUpperBound("\uFFFF\uFFFF"));
+    }
 }

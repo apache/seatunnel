@@ -27,6 +27,12 @@ import java.util.Objects;
  * <p>Each row updates the shared state store immediately so stage-wide hard limits such as
  * max_error_records are enforced against the current parallel total instead of checkpoint-delayed
  * local snapshots.
+ *
+ * <p>The counters are cluster state owned by the pipeline, not task state: they are created when a
+ * task of the stage starts, survive every non-terminal pipeline restore because the restored
+ * attempt is the same running job with the same budget, and are released when the pipeline reaches
+ * an end state, by removing every key with the pipeline's {@link #pipelineKeyPrefix(long, int)}
+ * from the store.
  */
 public class StateStoreErrorHandlerCounter implements ErrorHandlerCounter {
 
@@ -50,6 +56,18 @@ public class StateStoreErrorHandlerCounter implements ErrorHandlerCounter {
         this.errorRecordsKey = scopeKey + ":" + ERROR_COUNTER;
         initializeIfAbsent(totalRecordsKey);
         initializeIfAbsent(errorRecordsKey);
+    }
+
+    /**
+     * Returns the key prefix shared by every threshold counter of one pipeline, whatever stages it
+     * has. Removing every counter with this prefix from the store releases the whole pipeline.
+     *
+     * @param jobId id of the job that owns the pipeline
+     * @param pipelineId id of the pipeline inside the job
+     * @return the prefix of the pipeline's counter keys, ending with the scope separator
+     */
+    public static String pipelineKeyPrefix(long jobId, int pipelineId) {
+        return KEY_VERSION + ":" + jobId + ":" + pipelineId + ":";
     }
 
     @Override
@@ -82,13 +100,10 @@ public class StateStoreErrorHandlerCounter implements ErrorHandlerCounter {
     public void notifyCheckpointAborted(long checkpointId) {}
 
     static String buildScopeKey(long jobId, int pipelineId, long actionId, String stageName) {
-        return String.join(
-                ":",
-                KEY_VERSION,
-                String.valueOf(jobId),
-                String.valueOf(pipelineId),
-                String.valueOf(actionId),
-                Objects.requireNonNull(stageName, "stageName"));
+        return pipelineKeyPrefix(jobId, pipelineId)
+                + actionId
+                + ":"
+                + Objects.requireNonNull(stageName, "stageName");
     }
 
     private void initializeIfAbsent(String key) {
