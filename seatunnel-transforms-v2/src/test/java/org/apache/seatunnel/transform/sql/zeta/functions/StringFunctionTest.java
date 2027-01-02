@@ -540,6 +540,35 @@ public class StringFunctionTest {
     }
 
     @Test
+    public void testLocationAndInstrWithNullArguments() {
+        for (String function : Arrays.asList("LOCATE", "POSITION")) {
+            Assertions.assertNull(
+                    StringFunction.location(function, Arrays.asList(null, "hello")), function);
+        }
+        Assertions.assertNull(
+                StringFunction.location("LOCATE", Arrays.asList("lo", "hello", null)));
+        Assertions.assertNull(StringFunction.instr(Arrays.asList("hello", null)));
+        Assertions.assertNull(StringFunction.instr(Arrays.asList("hello", "lo", null)));
+
+        // a NULL text keeps returning 0
+        Assertions.assertEquals(0, StringFunction.location("LOCATE", Arrays.asList(null, null)));
+        Assertions.assertEquals(0, StringFunction.instr(Arrays.asList(null, null)));
+    }
+
+    @Test
+    public void testPadAndRepeatWithNullLength() {
+        for (String function : Arrays.asList("LPAD", "RPAD")) {
+            Assertions.assertNull(
+                    StringFunction.pad(function, Arrays.asList("ab", null, "x")), function);
+            Assertions.assertNull(
+                    StringFunction.pad(function, Arrays.asList("ab", null)), function);
+        }
+        // a NULL padding string still means spaces
+        Assertions.assertEquals("  ab", StringFunction.pad("LPAD", Arrays.asList("ab", 4, null)));
+        Assertions.assertNull(StringFunction.repeat(Arrays.asList("ab", null)));
+    }
+
+    @Test
     public void testTrimAndSplitFunctions() {
         List<Object> args = new ArrayList<>();
         args.add("xxhelloxx");

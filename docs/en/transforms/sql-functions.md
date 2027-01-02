@@ -190,6 +190,8 @@ RIGHT(NAME, 3)
 
 Returns the location of a search string in a string. If a start position is used, the characters before it are ignored. If position is negative, the rightmost location is returned. 0 is returned if the search string is not found. Please note this function is case sensitive, even if the parameters are not.
 
+If the string is **NULL**, the result is 0. If the search string or the start position is **NULL**, the result is **NULL**.
+
 Example:
 
 LOCATE('.', NAME)
@@ -198,7 +200,7 @@ LOCATE('.', NAME)
 
 ```LPAD(string, int[, string]) -> STRING```
 
-Left pad the string to the specified length. If the length is shorter than the string, it will be truncated at the end. If the padding string is not set, spaces will be used.
+Left pad the string to the specified length. If the length is shorter than the string, it will be truncated at the end. If the padding string is not set, spaces will be used. If the string or the length is **NULL**, the result is **NULL**.
 
 Example:
 
@@ -208,7 +210,7 @@ LPAD(AMOUNT, 10, '*')
 
 ```RPAD(string, int[, string]) -> STRING```
 
-Right pad the string to the specified length. If the length is shorter than the string, it will be truncated. If the padding string is not set, spaces will be used.
+Right pad the string to the specified length. If the length is shorter than the string, it will be truncated. If the padding string is not set, spaces will be used. If the string or the length is **NULL**, the result is **NULL**.
 
 Example:
 
@@ -314,7 +316,7 @@ REGEXP_SUBSTR('2020-10-01', '(\d{4})-(\d{2})-(\d{2})', 1, 1, NULL, 2)
 
 ```REPEAT(string, int) -> STRING```
 
-Returns a string repeated some number of times.
+Returns a string repeated some number of times. If any parameter is **NULL**, the result is **NULL**.
 
 Example:
 
