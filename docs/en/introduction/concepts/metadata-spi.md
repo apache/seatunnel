@@ -173,13 +173,15 @@ To enable the Metadata Center, add the following configuration to `seatunnel.yam
 ```yaml
 seatunnel:
   engine:
-     metadata:
+    metadata:
       enabled: true
       kind: gravitino
       gravitino:
         uri: http://127.0.0.1:8090
         metalake: test_metalake
 ```
+
+Within `metadata`, `enabled`, `kind`, and the provider block can appear in any order. Zeta reads only the block whose name matches `kind`, ignoring case.
 
 ### Configuration Options
 

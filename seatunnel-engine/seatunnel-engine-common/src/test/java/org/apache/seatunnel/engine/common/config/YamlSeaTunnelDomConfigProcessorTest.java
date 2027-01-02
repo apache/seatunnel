@@ -20,11 +20,18 @@ package org.apache.seatunnel.engine.common.config;
 import org.apache.seatunnel.api.metadata.MetadataConfig;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.ByteArrayInputStream;
 import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
+import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Unit tests for {@link YamlSeaTunnelDomConfigProcessor} focusing on Metadata config parsing. */
@@ -52,5 +59,57 @@ public class YamlSeaTunnelDomConfigProcessorTest {
         assertEquals("http://127.0.0.1:8090", metadataConfig.getProperties().get("test_config1"));
         assertEquals("test_metalake", metadataConfig.getProperties().get("test_config2"));
         assertEquals("test", metadataConfig.getProperties().get("test_config3"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("metadataKeyOrders")
+    void metadataKeyOrderShouldNotChangeProviderProperties(String settings) {
+        MetadataConfig metadata = parseMetadata(settings + "other:\n  unrelated: ignored\n");
+
+        assertTrue(metadata.isEnabled());
+        assertEquals("gravitino", metadata.getKind());
+        assertEquals(
+                Map.of("uri", "http://127.0.0.1:8090", "metalake", "test_metalake"),
+                metadata.getProperties());
+    }
+
+    private static Stream<String> metadataKeyOrders() {
+        String enabled = "enabled: true\n";
+        String kind = "kind: gravitino\n";
+        String provider = "gravitino:\n  uri: http://127.0.0.1:8090\n  metalake: test_metalake\n";
+        return Stream.of(
+                enabled + kind + provider,
+                enabled + provider + kind,
+                kind + enabled + provider,
+                kind + provider + enabled,
+                provider + enabled + kind,
+                provider + kind + enabled);
+    }
+
+    @Test
+    void providerNameShouldMatchKindIgnoringCase() {
+        MetadataConfig metadata = parseMetadata("custom:\n  region: west\nkind: Custom\n");
+
+        assertEquals("Custom", metadata.getKind());
+        assertEquals(Map.of("region", "west"), metadata.getProperties());
+    }
+
+    @Test
+    void omittedKindShouldKeepDefaultsWithoutLoadingProviderProperties() {
+        MetadataConfig metadata = parseMetadata("gravitino:\n  metalake: test_metalake\n");
+
+        assertFalse(metadata.isEnabled());
+        assertEquals("gravitino", metadata.getKind());
+        assertTrue(metadata.getProperties().isEmpty());
+    }
+
+    private static MetadataConfig parseMetadata(String settings) {
+        String yaml =
+                "seatunnel:\n  engine:\n    metadata:\n      " + settings.replace("\n", "\n      ");
+        return new YamlSeaTunnelConfigBuilder(
+                        new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
+                .build()
+                .getEngineConfig()
+                .getMetadataConfig();
     }
 }
