@@ -48,7 +48,7 @@ public class KuduSinkFactory implements TableSinkFactory {
     @Override
     public OptionRule optionRule() {
         return OptionRule.builder()
-                .required(KuduSinkOptions.MASTER)
+                .required(KuduSinkOptions.MASTER, KuduSinkOptions.nonBlankMasters())
                 .optional(KuduSinkOptions.TABLE_NAME)
                 .optional(KuduSinkOptions.WORKER_COUNT)
                 .optional(KuduSinkOptions.OPERATION_TIMEOUT)

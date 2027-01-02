@@ -44,7 +44,7 @@ public class KuduSourceFactory implements TableSourceFactory {
     @Override
     public OptionRule optionRule() {
         return OptionRule.builder()
-                .required(KuduSourceOptions.MASTER)
+                .required(KuduSourceOptions.MASTER, KuduSourceOptions.nonBlankMasters())
                 .optional(KuduSourceOptions.SCHEMA)
                 .optional(
                         KuduSourceOptions.WORKER_COUNT,

@@ -47,7 +47,7 @@ public class KuduCatalogFactory implements CatalogFactory {
     @Override
     public OptionRule optionRule() {
         return OptionRule.builder()
-                .required(KuduBaseOptions.MASTER)
+                .required(KuduBaseOptions.MASTER, KuduBaseOptions.nonBlankMasters())
                 .optional(KuduBaseOptions.WORKER_COUNT)
                 .optional(KuduBaseOptions.OPERATION_TIMEOUT)
                 .optional(KuduBaseOptions.ADMIN_OPERATION_TIMEOUT)

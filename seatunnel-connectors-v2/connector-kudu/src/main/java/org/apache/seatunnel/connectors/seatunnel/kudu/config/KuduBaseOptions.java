@@ -19,6 +19,10 @@ package org.apache.seatunnel.connectors.seatunnel.kudu.config;
 
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.Condition;
+import org.apache.seatunnel.api.configuration.util.ConditionExtension;
+import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
 
 import org.apache.kudu.client.AsyncKuduClient;
@@ -32,6 +36,30 @@ public class KuduBaseOptions extends ConnectorCommonOptions implements Serializa
                     .stringType()
                     .noDefaultValue()
                     .withDescription("Kudu master address. Separated by ','");
+
+    /** Reject blank master lists without normalizing addresses passed to the Kudu client. */
+    public static Condition<String> nonBlankMasters() {
+        return Conditions.extension(
+                MASTER,
+                new ConditionExtension<String>() {
+                    @Override
+                    public String description() {
+                        return "is not blank";
+                    }
+
+                    @Override
+                    public boolean evaluate(ReadonlyConfig config, String value) {
+                        // Keep the ASCII trim boundary and also reject Unicode whitespace.
+                        return value != null
+                                && value.chars()
+                                        .anyMatch(
+                                                c ->
+                                                        c > ' '
+                                                                && !Character.isWhitespace(c)
+                                                                && !Character.isSpaceChar(c));
+                    }
+                });
+    }
 
     public static final Option<String> TABLE_NAME =
             Options.key("table_name")
