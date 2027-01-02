@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.ipc.IpcChannel;
 import org.apache.seatunnel.engine.ipc.IpcSettings;
 import org.apache.seatunnel.engine.ipc.base.AbstractIpcChannelTest;
+import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.transport.DefaultIpcWriteScheduler;
 
@@ -49,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -146,6 +148,14 @@ class IpcProtocolTest extends AbstractIpcChannelTest {
             writer.profile.verify(wire);
             assertEquals(-1, wire.read());
         }
+    }
+
+    @Test
+    void standaloneDecoderRequiresRoomForOneSegment() {
+        IpcFramingProfile profile = new IpcFramingProfile(SETTINGS);
+        assertThrows(
+                IllegalArgumentException.class, () -> new IpcFrameDecoder(profile, SEGMENT - 1));
+        assertDoesNotThrow(() -> new IpcFrameDecoder(profile, SEGMENT));
     }
 
     @Test

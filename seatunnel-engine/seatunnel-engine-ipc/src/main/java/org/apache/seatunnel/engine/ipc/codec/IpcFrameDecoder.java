@@ -49,6 +49,7 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
     /**
      * @param profile wire rules shared with the writer on this connection
      * @param maxMessageBytes local receive limit, independent of the peer's queue capacity
+     * @throws IllegalArgumentException if the receive limit is smaller than one segment
      */
     public IpcFrameDecoder(IpcFramingProfile profile, int maxMessageBytes) {
         this(profile, maxMessageBytes, type -> Optional.empty());
@@ -58,6 +59,7 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
      * @param profile framing rules verified before any application frame
      * @param maxMessageBytes logical limit checked before consulting the local admission policy
      * @param inboundBudget nonblocking lookup on the reader, including for interleaved frames
+     * @throws IllegalArgumentException if the receive limit is smaller than one segment
      */
     public IpcFrameDecoder(
             IpcFramingProfile profile,
@@ -65,6 +67,9 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
             IntFunction<Optional<IpcBudget>> inboundBudget) {
         this.inboundBudget = Objects.requireNonNull(inboundBudget, "inboundBudget");
         this.profile = Objects.requireNonNull(profile, "profile");
+        if (maxMessageBytes < profile.segmentBytes) {
+            throw new IllegalArgumentException("Expected maxMessageBytes >= segmentBytes");
+        }
         this.maxMessageBytes = maxMessageBytes;
     }
 

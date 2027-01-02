@@ -139,8 +139,12 @@ final class IpcWriter<K> implements AutoCloseable {
         }
     }
 
+    /** Drain the scheduler once, even if several shutdown paths stop the transport. */
     @Override
     public synchronized void close() {
+        if (closed) {
+            return;
+        }
         closed = true;
         // The drain loop owns any frame it has removed, including an interleaved frame.
         notifyAll();

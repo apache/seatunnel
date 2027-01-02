@@ -98,7 +98,8 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame<?>> {
 
     private void read(IpcChannelHandlerContext ctx) {
         try {
-            while (!closed) {
+            // Once admission stops, dispatch returns without reading even if stop() is pending.
+            while (!closed && !ctx.isInactive()) {
                 ctx.fireChannelRead(input);
             }
         } catch (Throwable failure) {

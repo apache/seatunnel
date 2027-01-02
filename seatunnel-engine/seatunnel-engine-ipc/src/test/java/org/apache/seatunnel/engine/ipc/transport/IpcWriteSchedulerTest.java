@@ -162,6 +162,20 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
     }
 
     @Test
+    void repeatedWriterCloseDrainsTheSchedulerOnlyOnce() {
+        KeyScheduler scheduler = new KeyScheduler();
+        IpcWriter<String> writer =
+                new IpcWriter<>(
+                        OutputStream.nullOutputStream(),
+                        new IpcFramingProfile(SETTINGS),
+                        String.class,
+                        scheduler);
+        writer.close();
+        writer.close();
+        assertEquals(1, scheduler.drains);
+    }
+
+    @Test
     void writerProtectsTypedQueueWhenACustomPipelineSkipsEncoderValidation() throws Exception {
         try (WriterFixture writer =
                 new WriterFixture(
@@ -270,6 +284,7 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
     /** FIFO with an exception for independent single-segment frames at segment boundaries. */
     static class KeyScheduler implements IpcWriteScheduler<String> {
         private final ArrayDeque<SchedulableFrame<String>> frames = new ArrayDeque<>();
+        private int drains;
 
         @Override
         public void offer(SchedulableFrame<String> frame) {
@@ -307,6 +322,7 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
 
         @Override
         public void drain(Consumer<? super SchedulableFrame<String>> discard) {
+            drains++;
             frames.forEach(discard);
             frames.clear();
         }

@@ -143,6 +143,25 @@ class IpcChannelTest extends AbstractIpcChannelTest {
     }
 
     @Test
+    void readerExitsWhenAdmissionStopsBeforeTransportShutdown() throws Exception {
+        CompletableFuture<Thread> reader = new CompletableFuture<>();
+        try (IpcChannel channel = loopback(reader::completeExceptionally)) {
+            channel.start(
+                    pipeline ->
+                            pipeline.addLast(
+                                    (ctx, frame) -> {
+                                        pipeline.stopAdmission();
+                                        reader.complete(Thread.currentThread());
+                                    }));
+            channel.write(emptyFrame(1, NORMAL));
+            // Leave the transport open until the reader has exited on its own.
+            Thread thread = await(reader);
+            thread.join(TimeUnit.SECONDS.toMillis(5));
+            assertFalse(thread.isAlive());
+        }
+    }
+
+    @Test
     void closingFromAPriorityHandlerAbandonsTheEnclosingFrame() throws Exception {
         // The stream still serves buffered bytes after close, so a late read is observable.
         ByteArrayInputStream input = interleaved(new byte[0]);
