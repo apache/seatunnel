@@ -970,6 +970,8 @@ seatunnel:
 ]
 ```
 
+多个客户端同时查询同一成员时，每次成功的查询都会得到独立的报告。成员依次读取各项指标，因此采样时间可能略有不同。
+
 每个成员的请求会被并行发出，并共享一个统一截止时间（`seatunnel.engine.health-metrics-timeout-seconds`，默认 `3` 秒）。每个已知成员的条目均包含 `uuid`、`localMember` 和当前的字符串型 `tags`，包括带 `error` 的条目。超时条目还包含 `host`、`port` 和 `error: "timeout"`；分发或响应失败也会带有对应的 `error` 标记。任何能读取该接口的人（包括启用成员 REST 监听时能访问该端口的人）都能看到 tags。tags 只能用于非敏感的调度元数据，不能存放凭据或令牌。
 
 

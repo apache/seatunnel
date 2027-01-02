@@ -201,7 +201,11 @@ public class SeaTunnelHealthMonitor {
             return false;
         }
 
-        public String render() {
+        /**
+         * Concurrent polls on this member share the buffer and sampled heap percentages. Protect
+         * the whole report, from the first sample until the result has been copied to a string.
+         */
+        public synchronized String render() {
             update();
             sb.setLength(0);
             isMasterFlag();
