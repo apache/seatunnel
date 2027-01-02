@@ -28,6 +28,7 @@ import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.reader.external.JdbcSourceFetchTaskContext;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.config.MySqlSourceConfig;
+import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.MySqlDialect;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.source.offset.BinlogOffset;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.utils.MySqlConnectionUtils;
 import org.apache.seatunnel.connectors.seatunnel.cdc.mysql.utils.MySqlUtils;
@@ -63,7 +64,6 @@ import io.debezium.pipeline.metrics.SnapshotChangeEventSourceMetrics;
 import io.debezium.pipeline.source.spi.EventMetadataProvider;
 import io.debezium.pipeline.spi.OffsetContext;
 import io.debezium.pipeline.spi.Offsets;
-import io.debezium.relational.RelationalDatabaseConnectorConfig;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
 import io.debezium.relational.Tables;
@@ -108,12 +108,12 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
     private MySqlPartition mySqlPartition;
     private ChangeEventQueue<DataChangeEvent> queue;
     private MySqlErrorHandler errorHandler;
-    private RelationalDatabaseConnectorConfig dbzConnectorConfig;
+    private MySqlConnectorConfig capturedTablesConnectorConfig;
+    private boolean tableIdCaseInsensitive;
 
     public MySqlSourceFetchTaskContext(
             JdbcSourceConfig sourceConfig, JdbcDataSourceDialect dataSourceDialect) {
         super(sourceConfig, dataSourceDialect);
-        this.dbzConnectorConfig = sourceConfig.getDbzConnectorConfig();
         this.connection = createMySqlConnection(sourceConfig.getDbzConfiguration());
         this.binaryLogClient = createBinaryClient(sourceConfig.getDbzConfiguration());
         this.metadataProvider = new MySqlEventMetadataProvider();
@@ -123,9 +123,15 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
     public void configure(SourceSplitBase sourceSplitBase) {
         super.registerDatabaseHistory(sourceSplitBase, connection);
 
-        // initial stateful objects
+        // Debezium returns true for nonzero lower_case_table_names despite the method name.
+        boolean caseInsensitive = connection.isTableIdCaseSensitive();
+        if (capturedTablesConnectorConfig == null || tableIdCaseInsensitive != caseInsensitive) {
+            capturedTablesConnectorConfig =
+                    ((MySqlDialect) dataSourceDialect)
+                            .createCapturedTablesConnectorConfig(sourceConfig, caseInsensitive);
+            tableIdCaseInsensitive = caseInsensitive;
+        }
         final MySqlConnectorConfig connectorConfig = getDbzConnectorConfig();
-        final boolean tableIdCaseInsensitive = connection.isTableIdCaseSensitive();
         this.topicSelector = MySqlTopicSelector.defaultSelector(connectorConfig);
 
         this.databaseSchema =
@@ -221,9 +227,13 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
         return taskContext;
     }
 
+    public String getTableIncludePattern(TableId tableId) {
+        return MySqlDialect.capturedTablePattern(tableId, tableIdCaseInsensitive);
+    }
+
     @Override
     public MySqlConnectorConfig getDbzConnectorConfig() {
-        return (MySqlConnectorConfig) super.getDbzConnectorConfig();
+        return capturedTablesConnectorConfig;
     }
 
     @Override
@@ -256,7 +266,7 @@ public class MySqlSourceFetchTaskContext extends JdbcSourceFetchTaskContext {
 
     @Override
     public SeaTunnelRowType getSplitType(Table table) {
-        return MySqlUtils.getSplitType(table, dbzConnectorConfig);
+        return MySqlUtils.getSplitType(table, capturedTablesConnectorConfig);
     }
 
     @Override
