@@ -123,10 +123,11 @@ class IpcInboundBudgetTest extends AbstractIpcChannelTest {
         assertRestored(data, SEGMENT + 1);
     }
 
-    @Test
-    void failedNestedAdmissionUnwindsTheOuterReservation() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {NORMAL, PRIORITY})
+    void failedNestedAdmissionUnwindsTheOuterReservation(int insertedType) throws Exception {
         IpcBudget shared = new IpcBudget(1, SEGMENT + 1);
-        ByteArrayInputStream input = interleaved(new byte[] {7});
+        ByteArrayInputStream input = interleaved(insertedType, new byte[] {7});
         Throwable cause = read(input, type -> shared, NO_DELIVERY);
         assertBudgetRejected(Reason.SLOTS_EXHAUSTED, cause);
         // The inserted payload, continuation marker and outer tail must remain unread.

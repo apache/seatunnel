@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
+import org.apache.seatunnel.engine.ipc.transport.DefaultIpcWriteScheduler;
 import org.apache.seatunnel.engine.ipc.transport.IpcWriteScheduler;
 
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,8 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.List;
@@ -59,6 +62,7 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
         OutboundFrame.PayloadWriter payload =
                 transfer ? IpcPayload.takeOwnership(body) : out -> out.write(body);
         assertOrder(
+                new KeyScheduler(),
                 List.of(3L, 1L, 2L),
                 new OutboundFrame<>(1, NORMAL, "A", payload),
                 new OutboundFrame<>(2, PRIORITY, "A", out -> {}),
@@ -68,17 +72,62 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
     @Test
     void priorityCannotPassAnOlderQueuedFrameWithTheSameKey() throws Exception {
         assertOrder(
+                new KeyScheduler(),
                 List.of(1L, 2L, 3L),
                 new OutboundFrame<>(1, NORMAL, "A", out -> out.write(new byte[SEGMENT + 1])),
-                new OutboundFrame<>(2, NORMAL, "B", out -> {}),
+                new OutboundFrame<>(2, NORMAL, "B", out -> out.write(new byte[SEGMENT + 1])),
                 new OutboundFrame<>(3, PRIORITY, "B", out -> {}));
     }
 
-    private static void assertOrder(List<Long> expected, OutboundFrame<?>... frames)
+    @Test
+    void twoIndependentFramesCanInterruptEachTransfer() throws Exception {
+        // Unkeyed 4 and 5 can pass unkeyed 1. Frame 6 waits for the next boundary.
+        // Frame 3 stays behind 2 both while 2 is queued and while it is being written.
+        assertOrder(
+                new KeyScheduler(),
+                List.of(4L, 5L, 1L, 6L, 2L, 3L),
+                normalFrame(1, out -> out.write(new byte[SEGMENT + 1])),
+                new OutboundFrame<>(2, NORMAL, "A", out -> out.write(new byte[SEGMENT + 1])),
+                new OutboundFrame<>(3, PRIORITY, "A", out -> {}),
+                normalFrame(4, out -> out.write(new byte[SEGMENT])),
+                priorityFrame(5, out -> out.write(7)),
+                new OutboundFrame<>(6, PRIORITY, "B", out -> {}));
+    }
+
+    @Test
+    void defaultInsertionsPreserveTheNextPriorityTurnAndNormalFifo() throws Exception {
+        // Insertions 5 and 6 leave 7 its turn after 1. Small normal frame 3 cannot interrupt 2.
+        assertOrder(
+                new DefaultIpcWriteScheduler(),
+                List.of(4L, 5L, 6L, 1L, 7L, 2L, 3L),
+                normalFrame(1, out -> out.write(new byte[SEGMENT + 1])),
+                normalFrame(2, out -> out.write(new byte[SEGMENT + 1])),
+                normalFrame(3, out -> out.write(7)),
+                emptyFrame(4, PRIORITY),
+                emptyFrame(5, PRIORITY),
+                emptyFrame(6, PRIORITY),
+                emptyFrame(7, PRIORITY));
+    }
+
+    private static void assertOrder(
+            IpcWriteScheduler<?> scheduler, List<Long> expected, OutboundFrame<?>... frames)
             throws Exception {
+        IpcSettings settings =
+                IpcSettings.builder()
+                        .segmentBytes(SEGMENT)
+                        .maxInterleavedFrames(2)
+                        .priorityTypes(type -> type == PRIORITY)
+                        .build();
         BlockingQueue<Long> received = new ArrayBlockingQueue<>(frames.length);
+        PipedInputStream input = new PipedInputStream();
         try (IpcChannel channel =
-                loopback(new KeyScheduler(), new DefaultIpcBudgetPolicy(SETTINGS), cause -> {})) {
+                new IpcChannel(
+                        input,
+                        new PipedOutputStream(input),
+                        settings,
+                        scheduler,
+                        new DefaultIpcBudgetPolicy(settings),
+                        cause -> {})) {
             channel.start(
                     pipeline ->
                             pipeline.addLast(enqueueOnActivation(frames))
@@ -191,7 +240,7 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
         };
     }
 
-    /** FIFO with an exception for independent priority frames at segment boundaries. */
+    /** FIFO with an exception for independent single-segment frames at segment boundaries. */
     static class KeyScheduler implements IpcWriteScheduler<String> {
         private final ArrayDeque<SchedulableFrame<String>> frames = new ArrayDeque<>();
 
@@ -218,7 +267,11 @@ class IpcWriteSchedulerTest extends AbstractIpcChannelTest {
             var iterator = frames.iterator();
             while (iterator.hasNext()) {
                 SchedulableFrame<String> frame = iterator.next();
-                if (seen.add(frame.orderingKey()) && frame.isPriority()) {
+                String key = frame.orderingKey();
+                if (key != null && !seen.add(key)) {
+                    continue;
+                }
+                if (frame.header().length <= SEGMENT) {
                     iterator.remove();
                     return frame;
                 }

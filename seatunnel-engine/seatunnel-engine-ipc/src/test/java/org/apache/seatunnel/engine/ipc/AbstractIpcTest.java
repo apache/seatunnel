@@ -63,14 +63,18 @@ abstract class AbstractIpcTest {
         return new OutboundFrame<>(id, type, out -> {});
     }
 
-    /** One ordinary frame interrupted just before its last byte. */
     static ByteArrayInputStream interleaved(byte[] priority) throws IOException {
+        return interleaved(PRIORITY, priority);
+    }
+
+    /** One ordinary frame interrupted just before its last byte. */
+    static ByteArrayInputStream interleaved(int type, byte[] payload) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream data = new DataOutputStream(bytes);
         data.write(new byte[SEGMENT]);
         data.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
-        new IpcFrameHeader(2, PRIORITY, priority.length).writeTo(data);
-        data.write(priority);
+        new IpcFrameHeader(2, type, payload.length).writeTo(data);
+        data.write(payload);
         data.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
         data.writeByte(9);
         return wire(SEGMENT + 1, bytes.toByteArray());
