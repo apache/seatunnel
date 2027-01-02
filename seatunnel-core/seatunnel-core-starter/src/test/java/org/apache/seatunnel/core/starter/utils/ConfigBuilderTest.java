@@ -280,6 +280,25 @@ public class ConfigBuilderTest {
     }
 
     @Test
+    public void testAdvertisingTokensAreMaskedOnlyInLogs() {
+        Map<String, Object> source = new LinkedHashMap<>();
+        source.put("developer_token", "test-developer");
+        source.put("refresh_token", "test-refresh");
+        source.put("client_id", "test-client");
+
+        Map<String, Object> masked =
+                ConfigBuilder.configDesensitization(
+                        source, ConfigShadeUtils.getLogDesensitizationOptions(null));
+        Assertions.assertEquals("******", masked.get("developer_token"));
+        Assertions.assertEquals("******", masked.get("refresh_token"));
+        Assertions.assertEquals("test-client", masked.get("client_id"));
+        Assertions.assertFalse(
+                ConfigShadeUtils.getSensitiveOptions(null).contains("developer_token"));
+        Assertions.assertFalse(
+                ConfigShadeUtils.getSensitiveOptions(null).contains("refresh_token"));
+    }
+
+    @Test
     public void testConfigDesensitizationMasksSalesforceSecretsWithoutAddingEncryptionKeys() {
         Map<String, Object> connector = new LinkedHashMap<>();
         connector.put("client_secret", "private-secret");
