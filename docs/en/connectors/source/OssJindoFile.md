@@ -1,4 +1,4 @@
-import ChangeLog from '../changelog/connector-file-oss-jindo.md';
+import ChangeLog from '../changelog/connector-file-jindo-oss.md';
 
 # OssJindoFile
 

@@ -316,7 +316,7 @@ sink {
         index = "seatunnel-${age}"
         schema_save_mode="IGNORE"
         # CDC required options
-        primary_keys = ["key1", "key2", ...]
+        primary_keys = ["key1", "key2"]
     }
 }
 ```

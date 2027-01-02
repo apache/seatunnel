@@ -98,6 +98,7 @@ semantics (using XA transaction guarantee).
 | custom_sql                                | String  | No       | -                            | When data_save_mode selects CUSTOM_PROCESSING, you should fill in the CUSTOM_SQL parameter. This parameter usually fills in a SQL that can be executed. SQL will be executed before synchronization tasks.                                     |
 | enable_upsert                             | Boolean | No       | true                         | Enable upsert by primary_keys exist, If the task has no key duplicate data, setting this parameter to `false` can speed up data import                                                                                                         |
 | multi_table_sink_replica                  | Int     | No       | 1                            | The number of sink writer replicas used when writing multiple tables.                                                                                                                                                                          |
+| oracle_insert_mode                        | Enum    | No       | CONVENTIONAL                 | Oracle insert mode. `CONVENTIONAL` uses normal insert statements. `APPEND_VALUES` adds the Oracle `APPEND_VALUES` hint for insert-only writes.                                                                                                 |
 
 ### Tips
 
