@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.AbstractTask;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkPrepareCommitOperation;
@@ -301,17 +302,57 @@ class WorkerTaskOperationTest {
     }
 
     @Test
+    void startWaitsForDeploymentButDoesNotRetryTheCallback() {
+        NotifyTaskStartOperation start = new NotifyTaskStartOperation(reader);
+        start.setService(service);
+        AbstractTask task = mock(AbstractTask.class);
+        AbstractTask replacement = mock(AbstractTask.class);
+        TaskGroupContext original = groupWith(reader, task);
+        TaskGroupContext redeployed = groupWith(reader, replacement);
+        when(tasks.getActiveExecutionContext(reader.getTaskGroupLocation()))
+                .thenThrow(new TaskGroupContextNotFoundException("deploying"))
+                .thenReturn(original, redeployed);
+        TaskGroupContextNotFoundException failure =
+                new TaskGroupContextNotFoundException("start callback");
+        doThrow(failure).when(task).startCall();
+
+        assertSame(
+                failure, assertThrows(TaskGroupContextNotFoundException.class, start::runInternal));
+        verify(task).startCall();
+        verifyNoInteractions(replacement);
+    }
+
+    @Test
+    void startDoesNotTreatNullPointerFailureAsMissingDeployment() {
+        NotifyTaskStartOperation start = new NotifyTaskStartOperation(reader);
+        start.setService(service);
+        TaskGroupLocation group = reader.getTaskGroupLocation();
+        NullPointerException failure = new NullPointerException("lookup failed");
+        when(tasks.getActiveExecutionContext(group))
+                .thenThrow(failure)
+                .thenThrow(new AssertionError("retried"));
+
+        assertSame(failure, assertThrows(NullPointerException.class, start::runInternal));
+        verify(tasks).getActiveExecutionContext(group);
+        verify(service, never()).taskIsEnded(any());
+    }
+
+    @Test
     void startDoesNotRetryAfterTheGroupHasEnded() {
         NotifyTaskStartOperation start = new NotifyTaskStartOperation(reader);
         start.setService(service);
+        TaskGroupLocation group = reader.getTaskGroupLocation();
         TaskGroupContextNotFoundException missing =
                 new TaskGroupContextNotFoundException("removed");
-        when(tasks.getTask(reader)).thenThrow(missing).thenThrow(new AssertionError("retried"));
-        when(service.taskIsEnded(reader.getTaskGroupLocation())).thenReturn(true);
+        when(tasks.getActiveExecutionContext(group))
+                .thenThrow(missing)
+                .thenThrow(new AssertionError("retried"));
+        when(service.taskIsEnded(group)).thenReturn(true);
 
         assertSame(
                 missing, assertThrows(TaskGroupContextNotFoundException.class, start::runInternal));
-        verify(tasks).getTask(reader);
+        verify(tasks).getActiveExecutionContext(group);
+        verify(service).taskIsEnded(group);
     }
 
     @Test

@@ -17,14 +17,11 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.AbstractTask;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
 
 import lombok.NoArgsConstructor;
 
@@ -45,24 +42,11 @@ public class NotifyTaskStartOperation extends TaskOperation {
         return CheckpointDataSerializerHook.NOTIFY_TASK_START_OPERATOR;
     }
 
+    /** Waits for deployment, then invokes the start callback once on the resolved task. */
     @Override
     public void runInternal() throws Exception {
-        TaskOperationService service = getService();
-        AbstractTask task =
-                RetryUtils.retryWithException(
-                        () ->
-                                service.getTaskExecutionService()
-                                        .<AbstractTask>getTask(getTargetTaskLocation()),
-                        new RetryUtils.RetryMaterial(
-                                Constant.OPERATION_RETRY_TIME,
-                                true,
-                                exception ->
-                                        (exception instanceof TaskGroupContextNotFoundException
-                                                        || exception
-                                                                instanceof NullPointerException)
-                                                && !service.taskIsEnded(
-                                                        taskLocation.getTaskGroupLocation()),
-                                Constant.OPERATION_RETRY_SLEEP));
+        TaskGroupContext group = awaitActiveGroup();
+        AbstractTask task = group.getTaskGroup().getTask(getTargetTaskLocation().getTaskID());
         task.startCall();
     }
 }
