@@ -74,11 +74,15 @@ class IncrementalSplitAssignerTest {
                 new IncrementalSplitAssigner<>(context, 1, offsetFactory);
         IncrementalSplit restoredSplit = assigner.getNext().get().asIncrementalSplit();
         assertSame(committedOffset, restoredSplit.getStartupOffset());
+        assertEquals("COMPLETED", assigner.getCdcEnumeratorProgress().getPhase());
         IncrementalPhaseState checkpoint = assigner.snapshotState(1L);
         IncrementalSplitAssigner<SourceConfig> restoredAssigner =
                 new IncrementalSplitAssigner<>(
                         createContext(sourceConfig), 1, offsetFactory, checkpoint);
         restoredAssigner.addSplits(Collections.singletonList(restoredSplit));
+        assertEquals("ASSIGNING", restoredAssigner.getCdcEnumeratorProgress().getPhase());
+        assertEquals(
+                1, restoredAssigner.getCdcEnumeratorProgress().getPendingSplitCount().getValue());
         assertSame(
                 committedOffset,
                 restoredAssigner.getNext().get().asIncrementalSplit().getStartupOffset());

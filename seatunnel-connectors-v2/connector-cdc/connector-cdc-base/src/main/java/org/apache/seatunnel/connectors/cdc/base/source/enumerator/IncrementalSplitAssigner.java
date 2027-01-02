@@ -19,6 +19,8 @@ package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
@@ -29,6 +31,7 @@ import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.Incremen
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
+import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcEnumeratorProgressSource;
 import org.apache.seatunnel.connectors.cdc.base.source.split.CompletedSnapshotSplitInfo;
 import org.apache.seatunnel.connectors.cdc.base.source.split.IncrementalSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SnapshotSplit;
@@ -56,7 +59,8 @@ import java.util.stream.Collectors;
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
 /** Assigner for incremental split. */
-public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAssigner {
+public class IncrementalSplitAssigner<C extends SourceConfig>
+        implements SplitAssigner, CdcEnumeratorProgressSource {
 
     private static final Logger LOG = LoggerFactory.getLogger(IncrementalSplitAssigner.class);
     private static final String INCREMENTAL_SPLIT_ID_PREFIX = "incremental-split-";
@@ -83,6 +87,7 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
      */
     private final Map<TableId, Offset> tableStartupOffsets = new HashMap<>();
 
+    private volatile SourceEnumeratorMetrics latestProgress;
     private boolean splitAssigned = false;
 
     private final List<IncrementalSplit> remainingSplits = new ArrayList<>();
@@ -131,6 +136,7 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
                         : context.getSourceConfig().getStartupConfig();
         this.startupOffset =
                 startupConfig == null ? null : startupConfig.getStartupOffset(offsetFactory);
+        publishProgress();
     }
 
     public IncrementalSplitAssigner(
@@ -161,10 +167,13 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
             }
             this.nextSplitIndex = resolveRestoredNextSplitIndex(checkpointState);
         }
+        publishProgress();
     }
 
     @Override
-    public void open() {}
+    public void open() {
+        publishProgress();
+    }
 
     @Override
     public Optional<SourceSplitBase> getNext() {
@@ -190,9 +199,11 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
             IncrementalSplit split = iterator.next();
             iterator.remove();
             assignedSplits.put(split.splitId(), split);
+            publishProgress();
             return Optional.of(split);
         }
         if (splitAssigned) {
+            publishProgress();
             return Optional.empty();
         }
         pendingReturnedTables.clear();
@@ -309,6 +320,7 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
         if (!tableWatermarks.isEmpty()) {
             this.startWithSnapshotMinimumOffset = false;
         }
+        publishProgress();
     }
 
     @Override
@@ -335,6 +347,30 @@ public class IncrementalSplitAssigner<C extends SourceConfig> implements SplitAs
     @Override
     public void notifyCheckpointComplete(long checkpointId) {
         // nothing to do
+    }
+
+    @Override
+    public SourceEnumeratorMetrics getCdcEnumeratorProgress() {
+        return latestProgress;
+    }
+
+    private void publishProgress() {
+        int pending =
+                remainingSplits.size()
+                        + Math.min(
+                                incrementalParallelism,
+                                (splitAssigned ? getPendingTablesToAssign() : getRemainingTables())
+                                        .size());
+        int assigned = assignedSplits.size();
+        latestProgress =
+                new SourceEnumeratorMetrics(
+                        pending > 0 ? "ASSIGNING" : "COMPLETED",
+                        MetricValue.exact(pending),
+                        MetricValue.exact(assigned),
+                        MetricValue.exact(assigned),
+                        MetricValue.unsupported(),
+                        MetricValue.exact(0),
+                        Collections.emptyMap());
     }
 
     // ------------------------------------------------------------------------------------------

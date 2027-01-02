@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.reader.external;
 
+import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.connectors.cdc.base.schema.SchemaChangeResolver;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.Offset;
@@ -448,6 +449,82 @@ public class IncrementalSourceStreamFetcherTest {
                 Collections.singletonMap("heartbeat", "heartbeat"),
                 sourceRecord -> eventRef.set(sourceRecord));
         return eventRef.get();
+    }
+
+    @Test
+    public void testBoundedPollMustObserveCompletionBeforeAnEmptyPoll() throws Exception {
+        IncrementalSourceStreamFetcher fetcher = createFetcher();
+        FetchTask<SourceSplitBase> task = mock(FetchTask.class);
+        when(task.isRunning()).thenReturn(true, false);
+        ChangeEventQueue<DataChangeEvent> queue = mock(ChangeEventQueue.class);
+        setField(fetcher, "streamFetchTask", task);
+        setField(fetcher, "taskStarted", true);
+        setField(fetcher, "executing", true);
+        setField(fetcher, "queue", queue);
+        setField(
+                fetcher,
+                "currentIncrementalSplit",
+                new IncrementalSplit(
+                        "incremental-0",
+                        Collections.emptyList(),
+                        null,
+                        mock(Offset.class),
+                        Collections.emptyList()));
+        when(queue.poll())
+                .thenAnswer(
+                        invocation -> {
+                            // The producer enqueues its last batch just after this empty poll.
+                            setField(fetcher, "executing", false);
+                            return Collections.emptyList();
+                        })
+                .thenReturn(
+                        Collections.singletonList(new DataChangeEvent(createDataEvent())),
+                        Collections.emptyList());
+
+        Iterator<SourceRecords> pending = fetcher.pollSplitRecords();
+        Assertions.assertNotNull(pending);
+        Assertions.assertFalse(pending.hasNext());
+        Assertions.assertEquals(1, fetcher.pollSplitRecords().next().getSourceRecordList().size());
+        Assertions.assertNull(fetcher.pollSplitRecords());
+    }
+
+    @Test
+    public void testStopDuringPollKeepsDequeuedRecords() throws Exception {
+        IncrementalSourceStreamFetcher fetcher = spy(createPlainFetcher());
+        doReturn(true).when(fetcher).shouldEmit(any());
+        FetchTask<SourceSplitBase> task = mock(FetchTask.class);
+        when(task.isRunning()).thenReturn(true, false);
+        ChangeEventQueue<DataChangeEvent> queue = mock(ChangeEventQueue.class);
+        setField(fetcher, "streamFetchTask", task);
+        setField(fetcher, "taskStarted", true);
+        setField(fetcher, "executing", true);
+        setField(fetcher, "queue", queue);
+        when(queue.poll())
+                .thenReturn(Collections.singletonList(new DataChangeEvent(createDataEvent())));
+
+        Assertions.assertEquals(1, fetcher.pollSplitRecords().next().getSourceRecordList().size());
+    }
+
+    @Test
+    public void testFailureDuringPollIsPropagated() throws Exception {
+        IncrementalSourceStreamFetcher fetcher = createFetcher();
+        FetchTask<SourceSplitBase> task = mock(FetchTask.class);
+        when(task.isRunning()).thenReturn(true);
+        ChangeEventQueue<DataChangeEvent> queue = mock(ChangeEventQueue.class);
+        setField(fetcher, "streamFetchTask", task);
+        setField(fetcher, "queue", queue);
+        RuntimeException failure = new RuntimeException("stream read failed");
+        when(queue.poll())
+                .thenAnswer(
+                        invocation -> {
+                            setField(fetcher, "readException", failure);
+                            return Collections.emptyList();
+                        });
+
+        Assertions.assertSame(
+                failure,
+                Assertions.assertThrows(SeaTunnelException.class, fetcher::pollSplitRecords)
+                        .getCause());
     }
 
     @Test

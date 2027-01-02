@@ -19,12 +19,15 @@ package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.HybridPendingSplitsState;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.PendingSplitsState;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
 import org.apache.seatunnel.connectors.cdc.base.source.offset.OffsetFactory;
+import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcEnumeratorProgressSource;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 
 import org.slf4j.Logger;
@@ -40,13 +43,15 @@ import java.util.Optional;
 import java.util.function.Predicate;
 
 /** Assigner for Hybrid split which contains snapshot splits and incremental splits. */
-public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigner {
+public class HybridSplitAssigner<C extends SourceConfig>
+        implements SplitAssigner, CdcEnumeratorProgressSource {
 
     private static final Logger LOG = LoggerFactory.getLogger(HybridSplitAssigner.class);
 
     private final SnapshotSplitAssigner<C> snapshotSplitAssigner;
 
     private final IncrementalSplitAssigner<C> incrementalSplitAssigner;
+    private volatile SourceEnumeratorMetrics latestProgress;
 
     public HybridSplitAssigner(
             SplitAssigner.Context<C> context,
@@ -88,15 +93,24 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
             IncrementalSplitAssigner<C> incrementalSplitAssigner) {
         this.snapshotSplitAssigner = snapshotSplitAssigner;
         this.incrementalSplitAssigner = incrementalSplitAssigner;
+        publishProgress();
     }
 
     @Override
     public void open() {
         snapshotSplitAssigner.open();
+        incrementalSplitAssigner.open();
+        publishProgress();
     }
 
     @Override
     public Optional<SourceSplitBase> getNext() {
+        Optional<SourceSplitBase> split = nextSplit();
+        publishProgress();
+        return split;
+    }
+
+    private Optional<SourceSplitBase> nextSplit() {
         if (!snapshotSplitAssigner.noMoreSplits()) {
             // snapshot assigner still have remaining splits, assign split from it
             return snapshotSplitAssigner.getNext();
@@ -126,6 +140,7 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
     public void onCompletedSplits(List<SnapshotSplitWatermark> completedSplitWatermarks) {
         snapshotSplitAssigner.onCompletedSplits(completedSplitWatermarks);
         incrementalSplitAssigner.onCompletedSplits(completedSplitWatermarks);
+        publishProgress();
     }
 
     @Override
@@ -141,6 +156,7 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
         }
         snapshotSplitAssigner.addSplits(snapshotSplits);
         incrementalSplitAssigner.addSplits(incrementalSplits);
+        publishProgress();
     }
 
     @Override
@@ -154,6 +170,7 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
     public void notifyCheckpointComplete(long checkpointId) {
         snapshotSplitAssigner.notifyCheckpointComplete(checkpointId);
         incrementalSplitAssigner.notifyCheckpointComplete(checkpointId);
+        publishProgress();
     }
 
     @VisibleForTesting
@@ -167,10 +184,44 @@ public class HybridSplitAssigner<C extends SourceConfig> implements SplitAssigne
     }
 
     public boolean completedSnapshotPhase(List<TableId> tableIds) {
-        return Arrays.asList(
-                        snapshotSplitAssigner.completedSnapshotPhase(tableIds),
-                        incrementalSplitAssigner.completedSnapshotPhase(tableIds))
-                .stream()
-                .allMatch(Predicate.isEqual(true));
+        boolean completed =
+                Arrays.asList(
+                                snapshotSplitAssigner.completedSnapshotPhase(tableIds),
+                                incrementalSplitAssigner.completedSnapshotPhase(tableIds))
+                        .stream()
+                        .allMatch(Predicate.isEqual(true));
+        publishProgress();
+        return completed;
+    }
+
+    @Override
+    public SourceEnumeratorMetrics getCdcEnumeratorProgress() {
+        return latestProgress;
+    }
+
+    private void publishProgress() {
+        latestProgress = currentProgress();
+    }
+
+    private SourceEnumeratorMetrics currentProgress() {
+        SourceEnumeratorMetrics snapshot = snapshotSplitAssigner.getCdcEnumeratorProgress();
+        if (!snapshotSplitAssigner.isCompleted()
+                || snapshot.getInFlightSplitCount().getValue() != 0) {
+            return snapshot;
+        }
+        SourceEnumeratorMetrics stream = incrementalSplitAssigner.getCdcEnumeratorProgress();
+        if (snapshot.getAssignedSplitCount().getValue() == 0) {
+            return stream;
+        }
+        int completed = snapshot.getCompletedSplitCount().getValue();
+        int active = stream.getInFlightSplitCount().getValue();
+        return new SourceEnumeratorMetrics(
+                stream.getPhase(),
+                stream.getPendingSplitCount(),
+                MetricValue.exact(completed + active),
+                stream.getInFlightSplitCount(),
+                snapshot.getCompletedSplitCount(),
+                snapshot.getUnsplitUnitCount(),
+                java.util.Collections.emptyMap());
     }
 }
