@@ -32,10 +32,14 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.core.starter.flowcontrol.FlowControlStrategy;
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.runtime.source.ManagedSourceRuntimeMode;
+import org.apache.seatunnel.engine.common.runtime.source.ManagedSourceRuntimeSelection;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.dag.actions.SourceAction;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
@@ -43,6 +47,7 @@ import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelSourceCollector;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.operation.source.RestoredSplitOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 
 import org.awaitility.Awaitility;
@@ -54,6 +59,7 @@ import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -74,6 +80,44 @@ import java.util.concurrent.atomic.AtomicReference;
 public class SourceCheckpointLockHandoffTest {
 
     private static final long JOIN_TIMEOUT_MS = 10_000L;
+
+    @Test
+    void rejectsCoordinatorOnlyPlanBeforeReaderStartup() {
+        Assertions.assertThrows(
+                IllegalStateException.class,
+                () ->
+                        new LifecycleFixture(
+                                new ManagedSourceRuntimeSelection(
+                                        ManagedSourceRuntimeMode.MANAGED_COORDINATOR,
+                                        1,
+                                        1,
+                                        "digest")));
+    }
+
+    @Test
+    void legacyRestoreSendsOneCompleteBatch() throws Exception {
+        LifecycleFixture fixture = new LifecycleFixture();
+        List<byte[]> states = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            states.add(new byte[480 * 1024]);
+        }
+        InvocationFuture<?> response = Mockito.mock(InvocationFuture.class);
+        List<List<byte[]>> attempts = new ArrayList<>();
+        Field splits = RestoredSplitOperation.class.getDeclaredField("splits");
+        splits.setAccessible(true);
+        Mockito.doAnswer(
+                        call -> {
+                            RestoredSplitOperation operation = call.getArgument(0);
+                            attempts.add(new ArrayList<>((List<byte[]>) splits.get(operation)));
+                            return response;
+                        })
+                .when(fixture.execution)
+                .sendToMember(
+                        Mockito.any(RestoredSplitOperation.class), Mockito.any(Address.class));
+        fixture.flow.restoreState(
+                Collections.singletonList(new ActionSubtaskState(null, 0, states)));
+        Assertions.assertEquals(Collections.singletonList(states), attempts);
+    }
 
     @Test
     public void awaitReturnsImmediatelyWhenNoInjectorIsPending() throws InterruptedException {
@@ -458,17 +502,23 @@ public class SourceCheckpointLockHandoffTest {
         private final CheckpointBarrier barrier =
                 new CheckpointBarrier(11L, 0L, CheckpointType.CHECKPOINT_TYPE);
 
-        @SuppressWarnings("unchecked")
+        private final TaskExecutionContext execution = Mockito.mock(TaskExecutionContext.class);
+
         private LifecycleFixture() throws Exception {
+            this(ManagedSourceRuntimeSelection.legacy());
+        }
+
+        @SuppressWarnings("unchecked")
+        private LifecycleFixture(ManagedSourceRuntimeSelection selection) throws Exception {
             TaskLocation location = new TaskLocation(new TaskGroupLocation(1L, 1, 1L), 1L, 0);
             SeaTunnelTask task = Mockito.mock(SeaTunnelTask.class);
-            TaskExecutionContext execution = Mockito.mock(TaskExecutionContext.class);
             TaskExecutionService service = Mockito.mock(TaskExecutionService.class);
             Mockito.when(task.getTaskLocation()).thenReturn(location);
             Mockito.when(task.getTaskID()).thenReturn(location.getTaskID());
             Mockito.when(task.getExecutionContext()).thenReturn(execution);
             Mockito.when(task.isObservabilityEnabled()).thenReturn(true);
             Mockito.when(execution.getTaskExecutionService()).thenReturn(service);
+            Mockito.when(service.getSeaTunnelConfig()).thenReturn(new SeaTunnelConfig());
             InvocationFuture<Object> address = Mockito.mock(InvocationFuture.class);
             Mockito.when(address.get()).thenReturn(new Address("localhost", 5801));
             Mockito.doReturn(address).when(execution).sendToMaster(Mockito.any());
@@ -570,7 +620,8 @@ public class SourceCheckpointLockHandoffTest {
                             location,
                             new CompletableFuture<>(),
                             metrics,
-                            1000L);
+                            1000L,
+                            selection);
             flow.setCollector(collector);
             flow.init();
             flow.hook();

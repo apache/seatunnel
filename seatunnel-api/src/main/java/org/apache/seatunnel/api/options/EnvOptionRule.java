@@ -36,6 +36,7 @@ public class EnvOptionRule implements Factory {
                 .required(EnvCommonOptions.JOB_MODE)
                 .optional(
                         EnvCommonOptions.JOB_NAME,
+                        EnvCommonOptions.SOURCE_RUNTIME_MODE,
                         EnvCommonOptions.PARALLELISM,
                         EnvCommonOptions.JOB_RETRY_TIMES,
                         EnvCommonOptions.JOB_RETRY_INTERVAL_SECONDS,

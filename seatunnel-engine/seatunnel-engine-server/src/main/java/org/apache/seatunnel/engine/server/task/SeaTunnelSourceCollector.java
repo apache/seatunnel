@@ -326,6 +326,61 @@ public class SeaTunnelSourceCollector<T> implements Collector<T> {
         }
     }
 
+    /**
+     * Forwards a record from the managed poll owner and returns its pre-delivery size. Managed
+     * barriers and flush signals run on that same owner, so normal rows do not need to enter the
+     * legacy checkpoint monitor. Keep sampling and non-row handling on the legacy path.
+     *
+     * @param row source record
+     * @return estimated payload bytes, one for non-row records, or zero for a dropped sample
+     */
+    public int collectAndGetSize(T row) {
+        if (dryRunSampleEnabled && dryRunSampleCount >= dryRunSampleLimit) {
+            return 0;
+        }
+        if (!(row instanceof SeaTunnelRow)) {
+            collect(row);
+            return 1;
+        }
+        SeaTunnelRow sourceRow = (SeaTunnelRow) row;
+        String tableId = sourceRow.getTableId();
+        int estimatedBytes = estimateRecordSize(sourceRow, tableId);
+        if (dryRunSampleEnabled) {
+            collect(row);
+            return estimatedBytes;
+        }
+        flowControlGate.audit(sourceRow);
+        connectorMetricsCalcContext.updateMetrics(sourceRow, tableId);
+        tryStainTrace(sourceRow);
+        try {
+            Record<T> record = new Record<>(row);
+            for (OneInputFlowLifeCycle<Record<?>> output : outputs) {
+                output.received(record);
+            }
+            emptyThisPollNext = false;
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        return estimatedBytes;
+    }
+
+    /**
+     * Estimates one source record with the row type already owned by this collector.
+     *
+     * @param row source record
+     * @param tableId table identifier captured before delivery
+     * @return estimated payload bytes
+     */
+    private int estimateRecordSize(SeaTunnelRow row, String tableId) {
+        if (rowType instanceof SeaTunnelRowType) {
+            return row.getBytesSize((SeaTunnelRowType) rowType);
+        }
+        if (rowType instanceof MultipleRowType) {
+            return row.getBytesSize(rowTypeMap.get(tableId));
+        }
+        throw new SeaTunnelEngineException("Unsupported row type: " + rowType.getClass().getName());
+    }
+
     @Override
     public void collect(SchemaChangeEvent event) {
         try {

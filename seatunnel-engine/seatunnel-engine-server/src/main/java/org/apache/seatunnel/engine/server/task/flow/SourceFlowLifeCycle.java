@@ -26,7 +26,9 @@ import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.source.SourceSplit;
 import org.apache.seatunnel.api.source.event.ReaderCloseEvent;
 import org.apache.seatunnel.api.source.event.ReaderOpenEvent;
+import org.apache.seatunnel.api.source.managed.ManagedSourceReader;
 import org.apache.seatunnel.api.table.type.Record;
+import org.apache.seatunnel.engine.common.runtime.source.ManagedSourceRuntimeSelection;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
 import org.apache.seatunnel.engine.core.checkpoint.InternalCheckpointListener;
@@ -46,17 +48,23 @@ import org.apache.seatunnel.engine.server.task.operation.source.SourceNoMoreElem
 import org.apache.seatunnel.engine.server.task.operation.source.SourceReaderEventOperation;
 import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
+import org.apache.seatunnel.engine.server.task.source.ManagedReaderCheckpointState;
+import org.apache.seatunnel.engine.server.task.source.ManagedReaderCheckpointStateSerializer;
+import org.apache.seatunnel.engine.server.task.source.ManagedSourceReaderRuntime;
+import org.apache.seatunnel.engine.server.task.source.SourceCommandAdmissionAck;
+import org.apache.seatunnel.engine.server.task.source.SourceCommandAdmissionStatus;
+import org.apache.seatunnel.engine.server.task.source.SourceCommandEnvelope;
 
 import com.hazelcast.cluster.Address;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
-import lombok.Setter;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -112,7 +120,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
     private final TaskLocation currentTaskLocation;
 
-    @Setter private SeaTunnelSourceCollector<T> collector;
+    private SeaTunnelSourceCollector<T> collector;
 
     private final MetricsContext metricsContext;
     private final EventListener eventListener;
@@ -120,6 +128,8 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
     private transient Counter sourceReadNs;
     private transient Counter sourceIdleNs;
+
+    private transient boolean observabilityEnabled;
 
     private final AtomicReference<SchemaChangePhase> schemaChangePhase = new AtomicReference<>();
 
@@ -133,8 +143,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             new SourceCheckpointLockHandoff();
 
     private final long flushIntervalMs;
+    private final ManagedSourceRuntimeSelection runtimeSelection;
 
     private transient volatile ScheduledFuture<?> flushFuture;
+    private transient ManagedSourceReaderRuntime<T, SplitT> managedReaderRuntime;
 
     public SourceFlowLifeCycle(
             SourceAction<T, SplitT, ?> sourceAction,
@@ -145,6 +157,28 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             CompletableFuture<Void> completableFuture,
             MetricsContext metricsContext,
             long flushIntervalMs) {
+        this(
+                sourceAction,
+                indexID,
+                enumeratorTaskLocation,
+                runningTask,
+                currentTaskLocation,
+                completableFuture,
+                metricsContext,
+                flushIntervalMs,
+                ManagedSourceRuntimeSelection.legacy());
+    }
+
+    public SourceFlowLifeCycle(
+            SourceAction<T, SplitT, ?> sourceAction,
+            int indexID,
+            TaskLocation enumeratorTaskLocation,
+            SeaTunnelTask runningTask,
+            TaskLocation currentTaskLocation,
+            CompletableFuture<Void> completableFuture,
+            MetricsContext metricsContext,
+            long flushIntervalMs,
+            ManagedSourceRuntimeSelection runtimeSelection) {
         super(sourceAction, runningTask, completableFuture);
         this.sourceAction = sourceAction;
         this.indexID = indexID;
@@ -152,6 +186,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         this.currentTaskLocation = currentTaskLocation;
         this.metricsContext = metricsContext;
         this.flushIntervalMs = flushIntervalMs;
+        this.runtimeSelection = runtimeSelection;
         this.eventListener =
                 new JobEventListener(currentTaskLocation, runningTask.getExecutionContext());
     }
@@ -177,8 +212,45 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                         eventListener);
         this.sourceReadNs = metricsContext.counter(SOURCE_READ_NANOS + "#" + sourceAction.getId());
         this.sourceIdleNs = metricsContext.counter(SOURCE_IDLE_NANOS + "#" + sourceAction.getId());
+        observabilityEnabled = runningTask.isObservabilityEnabled();
+        if (runtimeSelection != null
+                && runtimeSelection.getMode().hasManagedCoordinator()
+                && !isManagedReaderRuntime()) {
+            throw new IllegalStateException("A managed coordinator requires a managed Reader");
+        }
         this.reader = sourceAction.getSource().createReader(context);
+        if (isManagedReaderRuntime() && !(reader instanceof ManagedSourceReader)) {
+            throw new IllegalStateException(
+                    "Source "
+                            + sourceAction.getName()
+                            + " selected the managed Reader lane but did not create a ManagedSourceReader");
+        }
         this.enumeratorTaskAddress = getEnumeratorTaskAddress();
+    }
+
+    public void setCollector(SeaTunnelSourceCollector<T> collector) {
+        this.collector = collector;
+        if (isManagedReaderRuntime()) {
+            @SuppressWarnings("unchecked")
+            ManagedSourceReader<T, SplitT> managedReader = (ManagedSourceReader<T, SplitT>) reader;
+            this.managedReaderRuntime =
+                    new ManagedSourceReaderRuntime<>(
+                            runningTask,
+                            sourceAction,
+                            currentTaskLocation,
+                            enumeratorTaskLocation,
+                            enumeratorTaskAddress,
+                            managedReader,
+                            splitSerializer,
+                            collector,
+                            runningTask
+                                    .getExecutionContext()
+                                    .getTaskExecutionService()
+                                    .getSeaTunnelConfig()
+                                    .getEngineConfig()
+                                    .getManagedSourceRuntimeConfig(),
+                            runtimeSelection);
+        }
     }
 
     /**
@@ -192,8 +264,19 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     @Override
     public void open() throws Exception {
         context.getEventListener().onEvent(new ReaderOpenEvent());
+        if (isManagedReaderRuntime()) {
+            ((ManagedSourceReader<?, ?>) reader).activateManagedRuntime();
+        }
         reader.open();
-        register();
+        if (isManagedReaderRuntime()) {
+            if (managedReaderRuntime == null) {
+                throw new IllegalStateException(
+                        "Managed Source Reader runtime was not initialized with a collector");
+            }
+            managedReaderRuntime.start();
+        } else {
+            register();
+        }
     }
 
     @Override
@@ -218,11 +301,18 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
         // busy reader cannot repeatedly reacquire the monitor ahead of the shared timer worker.
         checkpointLockHandoff.injectorArriving();
         try {
-            synchronized (collector.getCheckpointLock()) {
-                // A closing barrier may have acquired the monitor while this tick was waiting.
-                if (!prepareClose) {
-                    collector.sendFlushSignal(
-                            currentTaskLocation.getJobId(), currentTaskLocation.getTaskID());
+            if (isManagedReaderRuntime()) {
+                // The managed owner loop serializes flush signals against barriers itself, so the
+                // legacy checkpoint lock is not taken here.
+                managedReaderRuntime.admitFlushSignal(
+                        currentTaskLocation.getJobId(), currentTaskLocation.getTaskID());
+            } else {
+                synchronized (collector.getCheckpointLock()) {
+                    // A closing barrier may have acquired the monitor while this tick was waiting.
+                    if (!prepareClose) {
+                        collector.sendFlushSignal(
+                                currentTaskLocation.getJobId(), currentTaskLocation.getTaskID());
+                    }
                 }
             }
         } catch (Exception e) {
@@ -243,12 +333,20 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     @Override
     public void close() throws IOException {
         try {
+            if (managedReaderRuntime != null) {
+                managedReaderRuntime.close();
+            }
             context.getEventListener().onEvent(new ReaderCloseEvent());
             reader.close();
             super.close();
         } finally {
             closeFlushTimer();
         }
+    }
+
+    /** Drains managed reader control without polling connector records before the start signal. */
+    public boolean processControlBeforeStart() throws Exception {
+        return isManagedReaderRuntime() && managedReaderRuntime.runOneControlTurn();
     }
 
     @Override
@@ -283,7 +381,27 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * @throws Exception if polling or schema-change triggering fails
      */
     public void collect() throws Exception {
-        boolean metricsEnabled = runningTask != null && runningTask.isObservabilityEnabled();
+        boolean metricsEnabled = observabilityEnabled;
+        if (managedReaderRuntime != null) {
+            long startNs = metricsEnabled ? System.nanoTime() : 0L;
+            boolean progressed = managedReaderRuntime.runOneTurn();
+            if (!progressed) {
+                managedReaderRuntime.awaitProgress();
+            }
+            // Keep the established read/idle counters meaningful on the managed lane: a turn that
+            // made progress (records polled or an ordered control event applied) counts as read
+            // time, a turn without progress plus the following idle wait counts as idle time, the
+            // same boundary the legacy lane uses for empty polls.
+            if (metricsEnabled) {
+                long turnCostNs = System.nanoTime() - startNs;
+                if (progressed) {
+                    sourceReadNs.inc(turnCostNs);
+                } else {
+                    sourceIdleNs.inc(turnCostNs);
+                }
+            }
+            return;
+        }
         if (!prepareClose) {
             if (schemaChanging()) {
                 log.debug("schema is changing, stop reader collect records");
@@ -297,7 +415,7 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
             collector.resetEmptyThisPollNext();
             long startNs = metricsEnabled ? System.nanoTime() : 0L;
             reader.pollNext(collector);
-            long pollCostNs = metricsEnabled ? (System.nanoTime() - startNs) : 0L;
+            long pollCostNs = metricsEnabled ? System.nanoTime() - startNs : 0L;
             if (collector.isEmptyThisPollNext()) {
                 if (metricsEnabled) {
                     sourceIdleNs.inc(pollCostNs);
@@ -361,6 +479,11 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * @throws RuntimeException if the deregistration message fails to send
      */
     public void signalNoMoreElement() {
+        if (isManagedReaderRuntime()) {
+            this.prepareClose = true;
+            managedReaderRuntime.signalNoMoreElement();
+            return;
+        }
         // ready close this reader
         try {
             this.prepareClose = true;
@@ -441,6 +564,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * @throws RuntimeException if the split request fails due to communication errors
      */
     public void requestSplit() {
+        if (isManagedReaderRuntime()) {
+            managedReaderRuntime.requestSplit();
+            return;
+        }
         try {
             runningTask
                     .getExecutionContext()
@@ -455,6 +582,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     }
 
     public void sendSourceEventToEnumerator(SourceEvent sourceEvent) {
+        if (isManagedReaderRuntime()) {
+            managedReaderRuntime.sendSourceEvent(sourceEvent);
+            return;
+        }
         try {
             runningTask
                     .getExecutionContext()
@@ -480,6 +611,9 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      *     splits
      */
     public void receivedSplits(List<SplitT> splits) {
+        if (isManagedReaderRuntime()) {
+            throw new IllegalStateException("Managed Source assignments require a fenced command");
+        }
         if (splits.isEmpty()) {
             reader.handleNoMoreSplits();
         } else {
@@ -498,6 +632,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * @param sourceEvent the event sent by the enumerator
      */
     public void receivedSourceEvent(SourceEvent sourceEvent) {
+        if (isManagedReaderRuntime()) {
+            throw new UnsupportedOperationException(
+                    "Source events are not supported by managed Source protocol 1");
+        }
         reader.handleSourceEvent(sourceEvent);
     }
 
@@ -522,10 +660,13 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      * @throws Exception if state snapshotting or barrier acknowledgment fails
      */
     public void triggerBarrier(Barrier barrier) throws Exception {
+        if (isManagedReaderRuntime()) {
+            managedReaderRuntime.admitBarrier(barrier);
+            return;
+        }
         log.debug("source trigger barrier [{}]", barrier);
 
         long startTime = System.currentTimeMillis();
-
         // Announce before contending for the lock so the reader thread, which re-enters the lock
         // for every poll, stops polling until this barrier has been injected; withdraw in finally
         // so a failed injection can never leave the reader parked.
@@ -603,6 +744,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      */
     @Override
     public void notifyCheckpointComplete(long checkpointId) throws Exception {
+        if (isManagedReaderRuntime()) {
+            managedReaderRuntime.admitCheckpointComplete(checkpointId);
+            return;
+        }
         reader.notifyCheckpointComplete(checkpointId);
     }
 
@@ -620,6 +765,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
      */
     @Override
     public void notifyCheckpointAborted(long checkpointId) throws Exception {
+        if (isManagedReaderRuntime()) {
+            managedReaderRuntime.admitCheckpointAborted(checkpointId);
+            return;
+        }
         reader.notifyCheckpointAborted(checkpointId);
         if (schemaChangePhase.get() != null
                 && schemaChangePhase.get().getCheckpointId() == checkpointId) {
@@ -632,6 +781,10 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
 
     @Override
     public void notifyCheckpointEnd(long checkpointId) throws Exception {
+        if (isManagedReaderRuntime()) {
+            managedReaderRuntime.admitCheckpointEnd(checkpointId);
+            return;
+        }
         if (schemaChangePhase.get() != null
                 && schemaChangePhase.get().getCheckpointId() == checkpointId) {
             log.info(
@@ -653,17 +806,68 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
                         .flatMap(Collection::stream)
                         .filter(Objects::nonNull)
                         .collect(Collectors.toList());
-        try {
-            runningTask
-                    .getExecutionContext()
-                    .sendToMember(
-                            new RestoredSplitOperation(enumeratorTaskLocation, splits, indexID),
-                            enumeratorTaskAddress)
-                    .get();
-        } catch (InterruptedException | ExecutionException e) {
-            log.warn("source request split failed.", e);
-            throw new RuntimeException(e);
+        if (isManagedReaderRuntime()) {
+            if (splits.stream()
+                    .anyMatch(
+                            state ->
+                                    !ManagedReaderCheckpointStateSerializer.isManagedState(
+                                            state))) {
+                throw new IllegalStateException(
+                        "Cannot restore a managed Source Reader from legacy checkpoint state");
+            }
+            List<ManagedReaderCheckpointState> restoredStates = new ArrayList<>();
+            for (byte[] state : splits) {
+                ManagedReaderCheckpointState restored =
+                        ManagedReaderCheckpointStateSerializer.deserialize(state);
+                restoredStates.add(restored);
+            }
+            managedReaderRuntime.restoreMetadata(restoredStates);
+            // The Reader owner installs local splits before sending ownership proofs.
+            return;
+        } else if (splits.stream()
+                .anyMatch(ManagedReaderCheckpointStateSerializer::isManagedState)) {
+            throw new IllegalStateException(
+                    "Cannot silently restore managed Source Reader state in the legacy lane");
         }
+        runningTask
+                .getExecutionContext()
+                .sendToMember(
+                        new RestoredSplitOperation(enumeratorTaskLocation, splits, indexID),
+                        enumeratorTaskAddress)
+                .get();
+    }
+
+    public SourceCommandAdmissionAck admitManagedSourceCommand(SourceCommandEnvelope command) {
+        if (!isManagedReaderRuntime() || managedReaderRuntime == null) {
+            return SourceCommandAdmissionAck.of(
+                    SourceCommandAdmissionStatus.STALE_TARGET,
+                    command,
+                    -1L,
+                    0L,
+                    "Source Reader is in the legacy lane");
+        }
+        return managedReaderRuntime.admitCommand(command);
+    }
+
+    public boolean advanceManagedClose(boolean closeRequested) throws Exception {
+        return managedReaderRuntime.advanceClose(closeRequested);
+    }
+
+    public void finalCheckpointAcknowledged(long checkpointId) {
+        managedReaderRuntime.finalCheckpointAcknowledged(checkpointId);
+    }
+
+    /** Propagates an asynchronous checkpoint transport failure to the managed Reader owner. */
+    public void reportManagedRuntimeFailure(Throwable failure) {
+        if (!isManagedReaderRuntime() || managedReaderRuntime == null) {
+            throw new IllegalStateException(
+                    "Managed Source runtime failure reported to the legacy lane", failure);
+        }
+        managedReaderRuntime.reportAsynchronousFailure(failure);
+    }
+
+    public boolean isManagedReaderRuntime() {
+        return runtimeSelection != null && runtimeSelection.getMode().hasManagedReader();
     }
 
     @Getter

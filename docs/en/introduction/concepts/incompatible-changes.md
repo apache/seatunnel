@@ -26,6 +26,18 @@ These changes apply to the development dirty-data API introduced by #10502.
 - `DirtyRecordCollector.init(Config, CatalogTable)` and `checkThreshold()` are removed. Implement `init(Config)` and enforce custom thresholds inside collection methods. Use the `CatalogTable` passed to collection methods for row metadata.
 - The six-argument `DefaultSinkWriterContext` constructor accepting environment config, sink config and a catalog table is removed. Resolve the collector during planning and pass it to the four-argument constructor `(subtask, parallelism, eventListener, collector)`. Keep the policy serializable and create worker resources lazily; each planning or worker instance owns its resources and must release them in `close()`.
 
+### Zeta managed Source runtime: checkpoints are bound to the selected lane
+
+- **Affected jobs**: jobs restored, failed over, or resubmitted from a savepoint after
+  `seatunnel.engine.managed-source-runtime.enabled` (or a connector's managed capability) changed.
+- **Behavior change**: the Source lane is selected again from the current configuration whenever the
+  physical plan is rebuilt. A checkpoint written by the managed lane cannot be restored into the
+  legacy lane and vice versa; the restore fails instead of switching lanes automatically.
+- **Migration**: keep the managed runtime configuration unchanged on every node while a job may
+  restore from its checkpoints. To change lanes, stop the job and start it from a fresh source
+  position, or restore an earlier checkpoint written by the target lane. See
+  [Managed Source Runtime](../../engines/zeta/managed-source-runtime.md).
+
 ### IoTDB and IoTDBv2: `zone_id` applies to timestamp conversion
 
 - **Behavior change**: An explicit sink `zone_id` now controls conversion of SeaTunnel `TIMESTAMP` (`LocalDateTime`) values to epoch milliseconds as well as the IoTDB client session. Previously, conversion always used UTC even when a different client time zone was configured. This affects the timestamp key in both connectors and the table-model TIME and TIMESTAMP FIELD columns in IoTDBv2. Both sources now accept the optional `zone_id` to convert epoch milliseconds to `TIMESTAMP` using the same zone and configure the client session.

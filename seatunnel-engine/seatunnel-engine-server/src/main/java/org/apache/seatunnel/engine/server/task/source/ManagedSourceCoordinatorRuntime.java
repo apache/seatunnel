@@ -1,0 +1,1679 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.server.task.source;
+
+import org.apache.seatunnel.api.serialization.Serializer;
+import org.apache.seatunnel.api.source.SourceEvent;
+import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.source.managed.ManagedSplitEnumerator;
+import org.apache.seatunnel.api.source.scheduler.AsyncTaskKey;
+import org.apache.seatunnel.api.source.scheduler.Cancellable;
+import org.apache.seatunnel.engine.common.config.server.ManagedSourceRuntimeConfig;
+import org.apache.seatunnel.engine.common.runtime.source.ManagedSourceRuntimeSelection;
+import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
+import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
+import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
+import org.apache.seatunnel.engine.server.task.operation.source.ManagedSourceCommandOperation;
+import org.apache.seatunnel.engine.server.task.record.Barrier;
+
+import com.hazelcast.cluster.Address;
+import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
+
+import java.io.IOException;
+import java.io.Serializable;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+
+/**
+ * Single-owner Source coordinator runtime used only by the managed lane.
+ *
+ * <p>After restore publishes the enumerator, only the task owner invokes its callbacks. Operation
+ * and worker threads may admit commands but never apply them.
+ */
+public final class ManagedSourceCoordinatorRuntime<SplitT extends SourceSplit>
+        implements AutoCloseable {
+    private static final int MAX_CHECKPOINT_HISTORY = 128;
+
+    private final SourceSplitEnumeratorTask<SplitT> task;
+    private final Serializer<SplitT> splitSerializer;
+    private final Serializer<Serializable> enumeratorStateSerializer;
+    private final ManagedSourceRuntimeConfig config;
+    private final ManagedSourceRuntimeSelection selection;
+    private final String coordinatorAttemptId = UUID.randomUUID().toString();
+    private final String coordinatorEpoch = UUID.randomUUID().toString();
+    private final SourceAssignmentTracker assignmentTracker;
+    private final ManagedCoordinatorScheduler scheduler;
+    private final ManagedSourceMemoryBudget outboundMemoryBudget;
+    private final ManagedSourceRuntimeMetrics metrics;
+    private final Queue<ControlEvent> controlEvents = new ArrayDeque<>();
+    private final Map<Integer, ReaderRegistration> readers = new LinkedHashMap<>();
+    private final Map<String, ReaderCommandMailbox> inboundMailboxes = new LinkedHashMap<>();
+    private final Map<Integer, RegistrationFence> registrationFences = new HashMap<>();
+    private final Map<Integer, Cancellable> registrationDeadlineTimers = new HashMap<>();
+    private final Map<Integer, Long> nextReaderCommandSequences = new HashMap<>();
+    private final Map<String, Integer> transportRetries = new HashMap<>();
+    private final Map<String, Long> transportFirstAttemptNanos = new HashMap<>();
+    private final Map<String, CheckpointReportAccumulator> checkpointReports = new HashMap<>();
+    private final Map<String, SplitIdChunkAccumulator> restoredSplitReports = new HashMap<>();
+    private final Set<String> pendingApplicationAcks = new HashSet<>();
+    private final Set<Integer> noMoreSplitsSubtasks = new HashSet<>();
+    private final Set<Integer> deferredSplitRequests = new LinkedHashSet<>();
+    private final Set<Integer> waitingForCredit = new LinkedHashSet<>();
+    private final FinalCheckpointGate finalCheckpoint = new FinalCheckpointGate();
+    private final Set<Long> completedCheckpoints = new HashSet<>();
+    private final Set<Long> abortedCheckpoints = new HashSet<>();
+    private final AtomicReference<Throwable> asynchronousFailure = new AtomicReference<>();
+    private final AtomicBoolean schedulerDrainAdmitted = new AtomicBoolean();
+    private final Object admissionLock = new Object();
+
+    private SourceSplitEnumerator<SplitT, Serializable> enumerator;
+    private Long ownerThreadId;
+    private int normalControlEvents;
+    private long inboundMailboxBytes;
+    private long inboundReservedBytes;
+    private int inboundMailboxCommands;
+    private int inboundReservedCommands;
+    private final SourceEventGateway.Usage outbound = new SourceEventGateway.Usage();
+    private long cachedOldestInboundAgeNanos;
+    private long lastOldestInboundSampleNanos;
+    private long assignmentBackpressureStartNanos;
+    private boolean allReadersNoMoreSplits;
+    private long nextNoMoreSplitsGeneration;
+    private volatile boolean closed;
+
+    public ManagedSourceCoordinatorRuntime(
+            SourceSplitEnumeratorTask<SplitT> task,
+            Serializer<SplitT> splitSerializer,
+            Serializer<Serializable> enumeratorStateSerializer,
+            ManagedSourceRuntimeConfig config,
+            ManagedSourceRuntimeSelection selection,
+            ClassLoader connectorClassLoader) {
+        this.task = task;
+        this.splitSerializer = splitSerializer;
+        this.enumeratorStateSerializer = enumeratorStateSerializer;
+        this.config = config;
+        if (!selection.getMode().hasManagedReader()) {
+            throw new IllegalArgumentException("A managed coordinator requires a managed Reader");
+        }
+        this.selection = selection;
+        this.metrics =
+                new ManagedSourceRuntimeMetrics(
+                        task.getMetricsContext(),
+                        task.getSourceAction().getId(),
+                        task.getExecutionContext().getExecutionId());
+        this.assignmentTracker =
+                new SourceAssignmentTracker(
+                        config.getAssignmentTrackerMaxEntries(),
+                        config.getAssignmentTrackerMaxBytes(),
+                        selection.isCheckpointEnabled());
+        this.outboundMemoryBudget =
+                task.getExecutionContext().getTaskExecutionService().getManagedSourceMemoryBudget();
+        this.scheduler =
+                new ManagedCoordinatorScheduler(
+                        task.getExecutionContext().getTaskExecutionService(),
+                        coordinatorEpoch,
+                        connectorClassLoader,
+                        config.getCoordinatorAsyncMaxConcurrency(),
+                        config.getReaderMailboxMaxCommands(),
+                        config.getReaderReservedControlCommands(),
+                        this::reportAsynchronousFailure,
+                        this::admitSchedulerCallback);
+    }
+
+    public String getCoordinatorAttemptId() {
+        return coordinatorAttemptId;
+    }
+
+    public String getCoordinatorEpoch() {
+        return coordinatorEpoch;
+    }
+
+    public ManagedCoordinatorScheduler getScheduler() {
+        return scheduler;
+    }
+
+    /** Returns whether new split discovery is below the assignment tracker's soft watermark. */
+    public boolean canAcceptAssignments() {
+        checkOwner();
+        return !finalCheckpoint.isClosing() && !assignmentTracker.isNearCapacity();
+    }
+
+    /**
+     * Returns readers whose managed epoch handshake has completed on the coordinator owner loop.
+     */
+    public Set<Integer> readyReaderSubtasks() {
+        checkOwner();
+        return readers.entrySet().stream()
+                .filter(entry -> entry.getValue().ready)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toSet());
+    }
+
+    /** Restore publishes the instance to the owner through the task's restoreComplete signal. */
+    public void setEnumerator(SourceSplitEnumerator<SplitT, Serializable> enumerator) {
+        if (!(enumerator instanceof ManagedSplitEnumerator)) {
+            throw new IllegalStateException(
+                    "Managed Source enumerator must support pending split restore: "
+                            + enumerator.getClass().getName());
+        }
+        this.enumerator = enumerator;
+    }
+
+    public SourceCommandAdmissionStatus admitRegistration(ManagedSourceRegistration registration) {
+        if (registration == null
+                || registration.getReaderLocation() == null
+                || registration.getReaderAddress() == null
+                || registration.getReaderAttemptId() == null
+                || registration.getReaderAttemptId().trim().isEmpty()
+                || registration.getReaderAttemptId().length()
+                        > SourceCommandEnvelope.MAX_IDENTIFIER_LENGTH) {
+            return registrationStatus(SourceCommandAdmissionStatus.INVALID_PAYLOAD);
+        }
+        if (registration.getRuntimeProtocolVersion() != selection.getRuntimeProtocolVersion()) {
+            return registrationStatus(SourceCommandAdmissionStatus.UNSUPPORTED_PROTOCOL);
+        }
+        if (registration.getReaderLocation().getJobId() != task.getTaskLocation().getJobId()
+                || registration.getReaderLocation().getTaskIndex() < 0
+                || registration.getReaderLocation().getTaskIndex()
+                        >= task.getSourceAction().getParallelism()
+                || registration.getReaderExecutionId() <= 0
+                || !selection.getCapabilityDigest().equals(registration.getCapabilityDigest())
+                || registration.getFirstReaderCommandSequence() <= 0
+                || registration.getRestoredAppliedWatermark() < 0
+                || registration.getRestoredNoMoreSplitsGeneration() < 0) {
+            return registrationStatus(SourceCommandAdmissionStatus.INVALID_PAYLOAD);
+        }
+        int subtask = registration.getReaderLocation().getTaskIndex();
+        synchronized (admissionLock) {
+            RegistrationFence current = registrationFences.get(subtask);
+            if (current != null) {
+                if (registration.getReaderExecutionId() < current.executionId
+                        || (registration.getReaderExecutionId() == current.executionId
+                                && !registration.getReaderAttemptId().equals(current.attemptId))) {
+                    return registrationStatus(SourceCommandAdmissionStatus.STALE_TARGET);
+                }
+                if (registration.getReaderAttemptId().equals(current.attemptId)) {
+                    return registrationStatus(SourceCommandAdmissionStatus.DUPLICATE);
+                }
+            }
+            if (!admitControl(
+                    () -> applyRegistration(registration),
+                    "reader-registration-" + registration.getReaderAttemptId(),
+                    true)) {
+                return registrationStatus(SourceCommandAdmissionStatus.RETRY_LATER);
+            }
+            registrationFences.put(
+                    subtask,
+                    new RegistrationFence(
+                            registration.getReaderExecutionId(),
+                            registration.getReaderAttemptId()));
+            return registrationStatus(SourceCommandAdmissionStatus.ACCEPTED);
+        }
+    }
+
+    public SourceCommandAdmissionAck admitReaderCommand(SourceCommandEnvelope command) {
+        long startedNanos = System.nanoTime();
+        try {
+            return admitReaderCommandInternal(command);
+        } finally {
+            metrics.recordAdmissionDuration(
+                    System.nanoTime() - startedNanos,
+                    Duration.ofMillis(config.getAdmissionBudgetMillis()).toNanos());
+        }
+    }
+
+    private SourceCommandAdmissionAck admitReaderCommandInternal(SourceCommandEnvelope command) {
+        if (command.getProtocolVersion() != selection.getRuntimeProtocolVersion()) {
+            return ack(
+                    SourceCommandAdmissionStatus.UNSUPPORTED_PROTOCOL,
+                    command,
+                    -1L,
+                    "Source command protocol mismatch");
+        }
+        if (command.getJobId() != task.getTaskLocation().getJobId()
+                || command.getSourceRuntimeId() != task.getTaskLocation().getTaskID()
+                || !coordinatorEpoch.equals(command.getCoordinatorEpoch())
+                || !coordinatorAttemptId.equals(command.getTargetAttemptId())) {
+            return ack(
+                    SourceCommandAdmissionStatus.STALE_TARGET,
+                    command,
+                    -1L,
+                    "Stale Source coordinator epoch or attempt");
+        }
+        if (!command.hasValidChecksum()
+                || command.getPayloadSize() > config.getMaxCommandPayloadBytes()
+                || !hasValidReaderCommandHeader(command)) {
+            return ack(
+                    SourceCommandAdmissionStatus.INVALID_PAYLOAD,
+                    command,
+                    -1L,
+                    "Invalid Source coordinator command payload");
+        }
+        synchronized (admissionLock) {
+            boolean reserved = command.usesReservedCapacity();
+            if (!hasControlCapacity(reserved)) {
+                return ack(
+                        command.capacityExceededStatus(),
+                        command,
+                        -1L,
+                        "Source coordinator control mailbox capacity exhausted");
+            }
+            ReaderCommandMailbox mailbox = inboundMailboxes.get(command.getSenderAttemptId());
+            if (mailbox == null) {
+                return ack(
+                        SourceCommandAdmissionStatus.STALE_TARGET,
+                        command,
+                        -1L,
+                        "Reader attempt is not registered");
+            }
+            SourceCommandAdmissionAck admission = mailbox.offer(command);
+            metrics.recordAdmission(admission.getStatus());
+            if (admission.getStatus() == SourceCommandAdmissionStatus.ACCEPTED) {
+                int commandBytes = command.estimatedSizeBytes();
+                inboundMailboxCommands++;
+                inboundMailboxBytes += commandBytes;
+                if (reserved) {
+                    inboundReservedCommands++;
+                    inboundReservedBytes += commandBytes;
+                }
+                controlEvents.add(
+                        new ControlEvent(
+                                () -> applyNextReaderCommand(command.getSenderAttemptId()),
+                                "reader-command-" + command.getCommandId(),
+                                reserved));
+                admissionLock.notifyAll();
+                if (!reserved) {
+                    normalControlEvents++;
+                }
+            }
+            return admission;
+        }
+    }
+
+    public void admitBarrier(Barrier barrier) {
+        requireControlAdmission(() -> applyBarrier(barrier), "barrier-" + barrier.getId(), true);
+    }
+
+    public void admitCheckpointComplete(long checkpointId) {
+        requireControlAdmission(
+                () -> applyCheckpointComplete(checkpointId),
+                "checkpoint-complete-" + checkpointId,
+                true);
+    }
+
+    public void admitCheckpointAborted(long checkpointId) {
+        requireControlAdmission(
+                () -> applyCheckpointAborted(checkpointId),
+                "checkpoint-aborted-" + checkpointId,
+                true);
+    }
+
+    public void bindOwner() {
+        checkOwner();
+        scheduler.bindOwner();
+    }
+
+    public boolean advanceClose(boolean closeRequested) throws Exception {
+        boolean progressed = runOneTurn();
+        if (finalCheckpoint.canClose(System.nanoTime())
+                && closeRequested
+                && asynchronousFailure.get() == null) {
+            return true;
+        }
+        if (!progressed) {
+            awaitProgress(config.getIdleWaitMillis());
+        }
+        return false;
+    }
+
+    /** Executes one connector callback, scheduler result, or admitted Reader command. */
+    public boolean runOneTurn() throws Exception {
+        checkOwner();
+        try {
+            return runOneTurnInternal();
+        } finally {
+            updateMetrics();
+        }
+    }
+
+    public void awaitProgress(long timeoutMillis) throws InterruptedException {
+        synchronized (admissionLock) {
+            if (controlEvents.isEmpty() && !closed && asynchronousFailure.get() == null) {
+                admissionLock.wait(timeoutMillis);
+            }
+        }
+    }
+
+    private boolean runOneTurnInternal() throws Exception {
+        Throwable failure = asynchronousFailure.getAndSet(null);
+        if (failure != null) {
+            throw new IllegalStateException(
+                    "Managed Source coordinator asynchronous operation failed", failure);
+        }
+        ControlEvent control;
+        synchronized (admissionLock) {
+            control = controlEvents.poll();
+            if (control != null && !control.reserved) {
+                normalControlEvents--;
+            }
+        }
+        if (control != null) {
+            control.action.run();
+            return true;
+        }
+        return resumeOneAssignment();
+    }
+
+    public void dispatchSplits(int subtask, List<SplitT> splits) {
+        int offset = 0;
+        while (offset < splits.size()) {
+            int accepted = offerBatch(subtask, splits.subList(offset, splits.size()));
+            if (accepted == 0) {
+                throw new IllegalStateException(
+                        "Full Source assignment exceeds capacity; use tryAssignSplits");
+            }
+            offset += accepted;
+        }
+    }
+
+    /** A rejected suffix remains in the enumerator snapshot, never in a second runtime queue. */
+    public int tryAssignSplits(int subtask, List<SplitT> splits) {
+        checkOwner();
+        if (splits.isEmpty() || finalCheckpoint.isClosing()) {
+            return 0;
+        }
+        int accepted = offerBatch(subtask, splits);
+        if (accepted < splits.size()) {
+            deferRequest(subtask, accepted == 0 || assignmentTracker.isNearCapacity());
+        }
+        return accepted;
+    }
+
+    private int offerBatch(int subtask, List<SplitT> splits) {
+        checkOwner();
+        ReaderRegistration reader = requireReadyReader(subtask);
+        if (finalCheckpoint.isClosing()
+                || assignmentTracker.size() >= config.getAssignmentTrackerMaxEntries()) {
+            return 0;
+        }
+        SourceAssignmentBatch batch =
+                new SourceAssignmentBatch(
+                        splits,
+                        splitSerializer,
+                        reader.attemptId,
+                        config,
+                        assignmentTracker.trackedBytes());
+        if (batch.ids.isEmpty()) {
+            return 0;
+        }
+        assignmentTracker.recordDispatched(
+                batch.commandId,
+                batch.groupId,
+                nextSequence(reader),
+                subtask,
+                reader.attemptId,
+                0,
+                1,
+                batch.ids,
+                batch.payloads);
+        enqueueAssignment(reader, batch.commandId);
+        return batch.ids.size();
+    }
+
+    public void signalNoMoreSplits(int subtask) {
+        checkOwner();
+        if (finalCheckpoint.isClosing()) {
+            return;
+        }
+        ReaderRegistration reader = requireReadyReader(subtask);
+        noMoreSplitsSubtasks.add(subtask);
+        if (noMoreSplitsSubtasks.size() >= task.getSourceAction().getParallelism()) {
+            allReadersNoMoreSplits = true;
+        }
+        if (reader.noMoreSplitsGenerationSent > 0) {
+            return;
+        }
+        sendNoMoreSplits(reader);
+    }
+
+    private void sendNoMoreSplits(ReaderRegistration reader) {
+        long generation =
+                Math.max(
+                        Math.addExact(nextNoMoreSplitsGeneration, 1L),
+                        Math.addExact(reader.restoredNoMoreSplitsGeneration, 1L));
+        nextNoMoreSplitsGeneration = generation;
+        SourceCommandEnvelope command =
+                newReaderCommand(
+                        reader,
+                        SourceCommandKind.NO_MORE_SPLITS,
+                        SourceCommandDurability.RECONSTRUCTABLE,
+                        SourceCommandCodec.NO_MORE_SPLITS_CODEC,
+                        "",
+                        0,
+                        1,
+                        SourceCommandCodec.encodeNoMoreSplits(generation));
+        reader.noMoreSplitsGenerationSent = generation;
+        reader.endCommandId = command.getCommandId();
+        pendingApplicationAcks.add(reader.endCommandId);
+        sendReaderCommand(reader, command);
+    }
+
+    public void sendEventToReader(int subtask, SourceEvent event) {
+        checkOwner();
+        throw new UnsupportedOperationException(
+                "Managed Source custom events require a versioned event codec, which protocol version 1 does not expose");
+    }
+
+    /** Rebuilds the ledger before restoreComplete publishes it to the task owner. */
+    public ManagedCoordinatorCheckpointState restoreRuntimeState(byte[] serialized)
+            throws IOException {
+        ManagedCoordinatorCheckpointState restored =
+                ManagedCoordinatorCheckpointStateSerializer.deserialize(serialized);
+        selection.validateRestore(
+                restored.getRuntimeMode(),
+                restored.getRuntimeProtocolVersion(),
+                restored.getConnectorStateVersion(),
+                restored.getCapabilityDigest());
+        assignmentTracker.restore(
+                SourceAssignmentTrackerSerializer.deserialize(
+                        restored.getAssignmentTrackerState()));
+        int currentParallelism = task.getSourceAction().getParallelism();
+        boolean sameParallelism = restored.getSourceParallelism() == currentParallelism;
+        nextReaderCommandSequences.clear();
+        if (sameParallelism) {
+            nextReaderCommandSequences.putAll(restored.getNextReaderCommandSequences());
+        }
+        noMoreSplitsSubtasks.clear();
+        // Terminal signals belong to the prior registration, not to the restored partition set.
+        allReadersNoMoreSplits = false;
+        nextNoMoreSplitsGeneration = restored.getNextNoMoreSplitsGeneration();
+        return restored;
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        scheduler.close();
+        synchronized (admissionLock) {
+            inboundMailboxes.values().forEach(ReaderCommandMailbox::close);
+            inboundMailboxes.clear();
+            controlEvents.forEach(ControlEvent::discard);
+            controlEvents.clear();
+            normalControlEvents = 0;
+            inboundMailboxCommands = 0;
+            inboundMailboxBytes = 0L;
+            inboundReservedCommands = 0;
+            inboundReservedBytes = 0L;
+            registrationFences.clear();
+        }
+        schedulerDrainAdmitted.set(false);
+        readers.values().forEach(this::releaseAllOutbound);
+        readers.clear();
+        registrationDeadlineTimers.clear();
+        checkpointReports.values().forEach(CheckpointReportAccumulator::close);
+        checkpointReports.clear();
+        restoredSplitReports.values().forEach(SplitIdChunkAccumulator::close);
+        restoredSplitReports.clear();
+        pendingApplicationAcks.clear();
+        deferredSplitRequests.clear();
+        waitingForCredit.clear();
+        transportRetries.clear();
+        transportFirstAttemptNanos.clear();
+    }
+
+    private void applyRegistration(ManagedSourceRegistration registration) throws Exception {
+        checkOwner();
+        if (closed) {
+            return;
+        }
+        int subtask = registration.getReaderLocation().getTaskIndex();
+        synchronized (admissionLock) {
+            RegistrationFence fence = registrationFences.get(subtask);
+            if (fence == null
+                    || fence.executionId != registration.getReaderExecutionId()
+                    || !fence.attemptId.equals(registration.getReaderAttemptId())) {
+                return;
+            }
+        }
+        ReaderRegistration existing = readers.get(subtask);
+        if (existing != null) {
+            if (registration.getReaderExecutionId() < existing.executionId
+                    || (registration.getReaderExecutionId() == existing.executionId
+                            && !existing.attemptId.equals(registration.getReaderAttemptId()))) {
+                return;
+            }
+            if (existing.attemptId.equals(registration.getReaderAttemptId())) {
+                return;
+            }
+            if (!selection.isCheckpointEnabled()) {
+                throw new IllegalStateException(
+                        "Non-periodic Source requires pipeline restore on reader replacement: "
+                                + subtask);
+            }
+            deferredSplitRequests.remove(subtask);
+            waitingForCredit.remove(subtask);
+            releaseAllOutbound(existing);
+            clearCheckpointReportsForReader(existing.attemptId);
+            SplitIdChunkAccumulator oldRestore = restoredSplitReports.remove(existing.attemptId);
+            if (oldRestore != null) {
+                oldRestore.close();
+            }
+            synchronized (admissionLock) {
+                ReaderCommandMailbox old = inboundMailboxes.remove(existing.attemptId);
+                if (old != null) {
+                    removeInboundMailboxAccounting(old);
+                    old.close();
+                }
+            }
+        }
+        Cancellable deadline = registrationDeadlineTimers.remove(subtask);
+        if (deadline != null) {
+            deadline.cancel();
+        }
+        ReaderRegistration reader =
+                new ReaderRegistration(
+                        registration.getReaderLocation(),
+                        registration.getReaderAddress(),
+                        registration.getReaderExecutionId(),
+                        registration.getReaderAttemptId(),
+                        registration.getRestoredAppliedWatermark(),
+                        registration.getRestoredNoMoreSplitsGeneration(),
+                        new SourceEventGateway<>(
+                                config, outboundMemoryBudget, outbound, command -> command));
+        readers.put(subtask, reader);
+        nextReaderCommandSequences.put(subtask, 1L);
+        synchronized (admissionLock) {
+            inboundMailboxes.put(
+                    reader.attemptId,
+                    new ReaderCommandMailbox(
+                            config,
+                            task.getExecutionContext()
+                                    .getTaskExecutionService()
+                                    .getManagedSourceMemoryBudget(),
+                            registration.getFirstReaderCommandSequence()));
+        }
+        task.addTaskMemberMapping(reader.location, reader.address);
+        sendEpochStart(reader);
+    }
+
+    private void sendEpochStart(ReaderRegistration reader) {
+        SourceCommandEnvelope epochStart =
+                newReaderCommand(
+                        reader,
+                        SourceCommandKind.READER_EPOCH_START,
+                        SourceCommandDurability.CHECKPOINT_COUPLED,
+                        SourceCommandCodec.EMPTY_CODEC,
+                        "",
+                        0,
+                        1,
+                        new byte[0]);
+        reader.epochCommandId = epochStart.getCommandId();
+        reader.ready = false;
+        sendReaderCommand(reader, epochStart);
+    }
+
+    private void applyReaderCommand(SourceCommandEnvelope command) throws Exception {
+        ReaderRegistration reader = findReader(command.getSenderAttemptId());
+        switch (command.getKind()) {
+            case REQUEST_SPLIT:
+                if (!finalCheckpoint.isClosing()) {
+                    deferRequest(
+                            reader.location.getTaskIndex(), assignmentTracker.isNearCapacity());
+                }
+                break;
+            case READER_SOURCE_EVENT:
+                throw new UnsupportedOperationException(
+                        "Managed Source protocol version 1 does not support custom Reader events");
+            case READER_FINISHED:
+                task.managedReaderFinished(reader.location);
+                break;
+            case COMMAND_APPLIED:
+                SourceCommandCodec.CommandApplied applied =
+                        SourceCommandCodec.decodeCommandApplied(command.getPayload());
+                if (applied.getCommandId().equals(reader.epochCommandId)) {
+                    if (restoredSplitReports.containsKey(reader.attemptId)) {
+                        throw new IllegalStateException(
+                                "Managed Source Reader applied its epoch before all restore chunks");
+                    }
+                    reader.epochApplied = true;
+                    completeManagedRegistrationsIfReady();
+                } else if (assignmentTracker.contains(applied.getCommandId())) {
+                    int before = assignmentTracker.size();
+                    assignmentTracker.markApplied(
+                            applied.getCommandId(), reader.attemptId, applied.getSplitIds());
+                    onCreditReleased(before);
+                } else if (!pendingApplicationAcks.remove(applied.getCommandId())) {
+                    throw new IllegalStateException(
+                            "Unknown managed Source command application " + applied.getCommandId());
+                }
+                break;
+            case READER_CHECKPOINT_REPORT:
+                applyReaderCheckpointReport(reader.location.getTaskIndex(), command);
+                break;
+            case RESTORED_SPLITS:
+                applyRestoredSplits(reader, command);
+                break;
+            default:
+                throw new IllegalArgumentException(
+                        "Unsupported Reader-to-coordinator Source command " + command.getKind());
+        }
+    }
+
+    // A reader must finish its report before forwarding the barrier. Its FIFO therefore
+    // needs one accumulator per fenced attempt, independent of the assignment credit limit.
+    void applyReaderCheckpointReport(int subtask, SourceCommandEnvelope command)
+            throws IOException {
+        String attemptId = command.getSenderAttemptId();
+        SourceCommandCodec.ReaderCheckpointReport report =
+                SourceCommandCodec.decodeReaderCheckpointReport(command.getPayload());
+        if (completedCheckpoints.contains(report.getCheckpointId())
+                || abortedCheckpoints.contains(report.getCheckpointId())) {
+            return;
+        }
+        CheckpointReportAccumulator accumulator =
+                checkpointReports.computeIfAbsent(
+                        attemptId,
+                        ignored -> {
+                            if (checkpointReports.size()
+                                    >= task.getSourceAction().getParallelism()) {
+                                throw new IllegalStateException(
+                                        "Managed Source checkpoint report exceeds reader count");
+                            }
+                            return new CheckpointReportAccumulator(
+                                    command.getAssignmentGroupId(),
+                                    command.getChunkCount(),
+                                    report.getCheckpointId(),
+                                    report.getAppliedWatermark(),
+                                    config.getAssignmentTrackerMaxBytes(),
+                                    outboundMemoryBudget);
+                        });
+        accumulator.add(
+                command.getAssignmentGroupId(),
+                command.getChunkCount(),
+                report.getCheckpointId(),
+                report.getAppliedWatermark(),
+                command.getChunkIndex(),
+                report.getSplitIds());
+        if (accumulator.complete()) {
+            try {
+                assignmentTracker.markReaderCheckpointIncluded(
+                        subtask,
+                        attemptId,
+                        accumulator.checkpointId,
+                        accumulator.appliedWatermark,
+                        accumulator.splitIds());
+            } finally {
+                checkpointReports.remove(attemptId);
+                accumulator.close();
+            }
+        }
+    }
+
+    private void applyRestoredSplits(ReaderRegistration reader, SourceCommandEnvelope command)
+            throws Exception {
+        List<String> restored = SourceCommandCodec.decodeRestoreProof(command.getPayload());
+        SplitIdChunkAccumulator accumulator =
+                restoredSplitReports.computeIfAbsent(
+                        reader.attemptId,
+                        ignored ->
+                                new SplitIdChunkAccumulator(
+                                        command.getAssignmentGroupId(),
+                                        command.getChunkCount(),
+                                        config.getAssignmentTrackerMaxBytes(),
+                                        outboundMemoryBudget));
+        accumulator.add(
+                command.getAssignmentGroupId(),
+                command.getChunkCount(),
+                command.getChunkIndex(),
+                restored);
+        if (accumulator.complete()) {
+            try {
+                assignmentTracker.markRestoredSplitsIncluded(accumulator.splitIds());
+            } finally {
+                restoredSplitReports.remove(reader.attemptId);
+                accumulator.close();
+            }
+        }
+    }
+
+    /** Only participating readers will acknowledge the FIFO prefix of this barrier. */
+    private void validateBatchSnapshotOwnership(Barrier barrier) {
+        if (readers.size() != task.getSourceAction().getParallelism()) {
+            throw new IllegalStateException("Batch Source snapshot requires all readers");
+        }
+        for (ReaderRegistration reader : readers.values()) {
+            int subtask = reader.location.getTaskIndex();
+            boolean skipped = barrier.closedTasks().contains(reader.location);
+            if (!reader.ready
+                    || (skipped && !assignmentTracker.replayIdsForReader(subtask).isEmpty())) {
+                throw new IllegalStateException(
+                        "Unresolved batch Source ownership for reader " + reader.location);
+            }
+        }
+    }
+
+    private void applyBarrier(Barrier barrier) throws Exception {
+        checkOwner();
+        if (barrier.prepareClose(task.getTaskLocation())) {
+            finalCheckpoint.begin(
+                    barrier.getId(),
+                    task.getExecutionContext()
+                            .getTaskExecutionService()
+                            .getSeaTunnelConfig()
+                            .getEngineConfig()
+                            .getCheckpointConfig()
+                            .getCheckpointTimeout());
+            deferredSplitRequests.clear();
+            waitingForCredit.clear();
+            task.managedPrepareCloseTriggered(barrier.getId());
+        }
+        Serializable connectorSnapshot = null;
+        byte[] connectorState = new byte[0];
+        if (barrier.snapshot()) {
+            if (!selection.isCheckpointEnabled()) {
+                validateBatchSnapshotOwnership(barrier);
+            }
+            connectorSnapshot = enumerator.snapshotState(barrier.getId());
+            connectorState = enumeratorStateSerializer.serialize(connectorSnapshot);
+        }
+
+        for (ReaderRegistration reader : readers.values()) {
+            if (barrier.closedTasks().contains(reader.location)) {
+                continue;
+            }
+            sendReaderCommand(
+                    reader,
+                    newReaderCommand(
+                            reader,
+                            SourceCommandKind.BARRIER,
+                            SourceCommandDurability.CHECKPOINT_COUPLED,
+                            SourceCommandCodec.BARRIER_CODEC,
+                            "",
+                            0,
+                            1,
+                            SourceCommandCodec.encodeBarrier(barrier)));
+        }
+
+        if (barrier.snapshot()) {
+            // In non-periodic batches every ready reader must apply its FIFO prefix before
+            // acknowledging the barrier. Only active reader progress and enumerator pending
+            // work are restartable. Replaying the captured in-flight ledger would duplicate work.
+            byte[] trackerState =
+                    SourceAssignmentTrackerSerializer.serialize(
+                            selection.isCheckpointEnabled()
+                                    ? assignmentTracker.entries()
+                                    : Collections.emptyList());
+            ManagedCoordinatorCheckpointState runtimeState =
+                    new ManagedCoordinatorCheckpointState(
+                            selection.getMode(),
+                            selection.getRuntimeProtocolVersion(),
+                            selection.getConnectorStateVersion(),
+                            selection.getCapabilityDigest(),
+                            task.getSourceAction().getParallelism(),
+                            connectorState,
+                            trackerState,
+                            nextReaderCommandSequences,
+                            noMoreSplitsSubtasks,
+                            allReadersNoMoreSplits,
+                            nextNoMoreSplitsGeneration);
+            byte[] serialized = ManagedCoordinatorCheckpointStateSerializer.serialize(runtimeState);
+            task.getExecutionContext()
+                    .sendToMaster(
+                            new TaskAcknowledgeOperation(
+                                    task.getTaskLocation(),
+                                    (CheckpointBarrier) barrier,
+                                    Collections.singletonList(
+                                            new ActionSubtaskState(
+                                                    ActionStateKey.of(task.getSourceAction()),
+                                                    -1,
+                                                    Collections.singletonList(serialized)))))
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null) {
+                                    reportAsynchronousFailure(failure);
+                                } else {
+                                    finalCheckpoint.acknowledged(barrier.getId());
+                                }
+                            });
+        }
+    }
+
+    private void applyCheckpointComplete(long checkpointId) throws Exception {
+        if (abortedCheckpoints.contains(checkpointId) || !completedCheckpoints.add(checkpointId)) {
+            return;
+        }
+        trimCheckpointHistory();
+        clearCheckpointReportsThrough(checkpointId);
+        enumerator.notifyCheckpointComplete(checkpointId);
+        int before = assignmentTracker.size();
+        assignmentTracker.checkpointCompleted(checkpointId);
+        onCreditReleased(before);
+        // The master already sends the same result to every reader task.
+        finalCheckpoint.applied(checkpointId);
+        task.managedCheckpointCallbackFinished(checkpointId);
+    }
+
+    private void applyCheckpointAborted(long checkpointId) throws Exception {
+        if (completedCheckpoints.contains(checkpointId) || !abortedCheckpoints.add(checkpointId)) {
+            return;
+        }
+        trimCheckpointHistory();
+        clearCheckpointReportsThrough(checkpointId);
+        enumerator.notifyCheckpointAborted(checkpointId);
+        finalCheckpoint.aborted(checkpointId);
+    }
+
+    private void applyNextReaderCommand(String readerAttemptId) throws Exception {
+        SourceCommandEnvelope command;
+        synchronized (admissionLock) {
+            ReaderCommandMailbox mailbox = inboundMailboxes.get(readerAttemptId);
+            if (mailbox == null) {
+                return;
+            }
+            command = mailbox.pollNext();
+            if (command != null) {
+                int commandBytes = command.estimatedSizeBytes();
+                inboundMailboxCommands--;
+                inboundMailboxBytes -= commandBytes;
+                if (command.usesReservedCapacity()) {
+                    inboundReservedCommands--;
+                    inboundReservedBytes -= commandBytes;
+                }
+                checkInboundAccounting();
+            }
+        }
+        if (command == null) {
+            throw new IllegalStateException(
+                    "Managed Source coordinator command sequence has a gap for reader attempt "
+                            + readerAttemptId);
+        }
+        long startedNanos = System.nanoTime();
+        try {
+            applyReaderCommand(command);
+        } finally {
+            metrics.recordCommand(
+                    command.getAdmittedNanos() <= 0
+                            ? 0L
+                            : Math.max(0L, startedNanos - command.getAdmittedNanos()),
+                    Math.max(0L, System.nanoTime() - startedNanos));
+        }
+    }
+
+    private long nextSequence(ReaderRegistration reader) {
+        return nextReaderCommandSequences.compute(
+                        reader.location.getTaskIndex(),
+                        (ignored, current) -> current == null ? 2L : Math.addExact(current, 1L))
+                - 1L;
+    }
+
+    private SourceCommandEnvelope newReaderCommand(
+            ReaderRegistration reader,
+            SourceCommandKind kind,
+            SourceCommandDurability durability,
+            int codecId,
+            String groupId,
+            int chunkIndex,
+            int chunkCount,
+            byte[] payload) {
+        long commandSequence = nextSequence(reader);
+        return SourceCommandEnvelope.create(
+                task.getTaskLocation().getJobId(),
+                task.getTaskLocation().getTaskID(),
+                coordinatorEpoch,
+                coordinatorAttemptId,
+                reader.attemptId,
+                commandSequence,
+                kind,
+                durability,
+                SourceCommandCodec.PAYLOAD_VERSION,
+                codecId,
+                groupId,
+                chunkIndex,
+                chunkCount,
+                payload);
+    }
+
+    private void sendReaderCommand(ReaderRegistration reader, SourceCommandEnvelope command) {
+        reader.gateway.enqueue(command);
+        sendNextReaderCommand(reader);
+    }
+
+    private void sendNextReaderCommand(ReaderRegistration reader) {
+        SourceCommandEnvelope next = reader.gateway.poll();
+        if (next != null) {
+            invokeReaderCommand(reader, next);
+        }
+    }
+
+    private void invokeReaderCommand(ReaderRegistration reader, SourceCommandEnvelope command) {
+        transportFirstAttemptNanos.putIfAbsent(command.getCommandId(), System.nanoTime());
+        InvocationFuture<?> future =
+                task.getExecutionContext()
+                        .sendToMember(
+                                new ManagedSourceCommandOperation(reader.location, command),
+                                reader.address);
+        future.whenComplete(
+                (result, failure) ->
+                        requireControlAdmission(
+                                () ->
+                                        handleTransportResult(
+                                                reader.attemptId,
+                                                command,
+                                                result instanceof SourceCommandAdmissionAck
+                                                        ? (SourceCommandAdmissionAck) result
+                                                        : null,
+                                                failure),
+                                "transport-result-" + command.getCommandId(),
+                                true));
+    }
+
+    private void completeOutboundCommand(ReaderRegistration reader, SourceCommandEnvelope command) {
+        if (reader.gateway.inFlight() == null
+                || !reader.gateway.inFlight().getCommandId().equals(command.getCommandId())) {
+            return;
+        }
+        reader.gateway.complete(command);
+        sendNextReaderCommand(reader);
+    }
+
+    private void releaseAllOutbound(ReaderRegistration reader) {
+        pendingApplicationAcks.remove(reader.endCommandId);
+        if (reader.gateway.inFlight() != null) {
+            clearTransportRetryState(reader.gateway.inFlight().getCommandId());
+        }
+        reader.gateway.close();
+    }
+
+    private void clearTransportRetryState(String commandId) {
+        transportRetries.remove(commandId);
+        transportFirstAttemptNanos.remove(commandId);
+    }
+
+    private void handleTransportResult(
+            String readerAttemptId,
+            SourceCommandEnvelope command,
+            SourceCommandAdmissionAck ack,
+            Throwable failure) {
+        checkOwner();
+        ReaderRegistration reader = readers.get(commandTargetSubtask(readerAttemptId));
+        if (reader == null || !reader.attemptId.equals(readerAttemptId)) {
+            return;
+        }
+        if (reader.gateway.inFlight() == null
+                || !reader.gateway.inFlight().getCommandId().equals(command.getCommandId())) {
+            return;
+        }
+        if (failure != null || ack == null) {
+            scheduleTransportRetry(reader, command, config.getRetryInitialBackoffMillis());
+            return;
+        }
+        switch (ack.getStatus()) {
+            case ACCEPTED:
+            case DUPLICATE:
+                transportRetries.remove(command.getCommandId());
+                transportFirstAttemptNanos.remove(command.getCommandId());
+                if (command.getKind() == SourceCommandKind.ASSIGN_SPLITS) {
+                    int before = assignmentTracker.size();
+                    assignmentTracker.markAdmitted(command.getCommandId(), reader.attemptId);
+                    onCreditReleased(before);
+                }
+                completeOutboundCommand(reader, command);
+                return;
+            case RETRY_LATER:
+                scheduleTransportRetry(
+                        reader,
+                        command,
+                        Math.max(config.getRetryInitialBackoffMillis(), ack.getRetryAfterMillis()));
+                return;
+            case STALE_TARGET:
+                transportRetries.remove(command.getCommandId());
+                transportFirstAttemptNanos.remove(command.getCommandId());
+                reader.ready = false;
+                metrics.recordAdmission(SourceCommandAdmissionStatus.STALE_TARGET);
+                scheduleRegistrationDeadline(reader);
+                return;
+            case TERMINAL_REJECTED:
+            case UNSUPPORTED_PROTOCOL:
+            case INVALID_PAYLOAD:
+                throw new IllegalStateException(
+                        "Managed Source command "
+                                + command.getCommandId()
+                                + " rejected: "
+                                + ack.getStatus()
+                                + " "
+                                + ack.getDetail());
+            default:
+                throw new IllegalArgumentException(
+                        "Unknown managed Source admission status " + ack.getStatus());
+        }
+    }
+
+    private void scheduleTransportRetry(
+            ReaderRegistration reader, SourceCommandEnvelope command, long suggestedBackoffMillis) {
+        long nowNanos = System.nanoTime();
+        long firstAttemptNanos =
+                transportFirstAttemptNanos.computeIfAbsent(
+                        command.getCommandId(), ignored -> nowNanos);
+        long elapsedMillis =
+                Duration.ofNanos(Math.max(0L, nowNanos - firstAttemptNanos)).toMillis();
+        if (elapsedMillis >= config.getCommandRetryDeadlineMillis()) {
+            transportRetries.remove(command.getCommandId());
+            transportFirstAttemptNanos.remove(command.getCommandId());
+            if (command.getDurability() == SourceCommandDurability.EPHEMERAL) {
+                completeOutboundCommand(reader, command);
+                return;
+            }
+            throw new IllegalStateException(
+                    "Managed Source command "
+                            + command.getCommandId()
+                            + " exceeded retry deadline after "
+                            + elapsedMillis
+                            + " ms");
+        }
+        int retry = transportRetries.merge(command.getCommandId(), 1, Integer::sum);
+        metrics.recordTransportRetry();
+        long exponential =
+                config.getRetryInitialBackoffMillis()
+                        * (1L << Math.min(20, Math.max(0, retry - 1)));
+        long computedBackoff =
+                Math.min(
+                        config.getRetryMaxBackoffMillis(),
+                        Math.max(suggestedBackoffMillis, exponential));
+        long backoff =
+                jitterBackoff(Math.min(computedBackoff, suggestedBackoffMillis), computedBackoff);
+        scheduler.scheduleInCoordinatorThread(
+                AsyncTaskKey.of("transport-retry-" + command.getCommandId()),
+                Duration.ofMillis(backoff),
+                () -> {
+                    ReaderRegistration current = readers.get(reader.location.getTaskIndex());
+                    if (current != null
+                            && current.attemptId.equals(reader.attemptId)
+                            && current.gateway.inFlight() != null
+                            && current.gateway
+                                    .inFlight()
+                                    .getCommandId()
+                                    .equals(command.getCommandId())
+                            && !closed) {
+                        invokeReaderCommand(current, command);
+                    }
+                });
+    }
+
+    /**
+     * Completes managed registration only after every current Reader has applied its epoch.
+     *
+     * <p>Each Reader sends restore chunks before its epoch application proof. Waiting for all
+     * proofs prevents a rescaled Reader from replaying an assignment whose checkpoint state is
+     * still in transit from another old subtask.
+     */
+    private void completeManagedRegistrationsIfReady() throws Exception {
+        if (readers.size() != task.getSourceAction().getParallelism()
+                || readers.values().stream()
+                        .anyMatch(reader -> !reader.ready && !reader.epochApplied)) {
+            return;
+        }
+        long startedNanos = System.nanoTime();
+        reconcileAssignmentsForMissingReaders();
+        List<ReaderRegistration> pending =
+                readers.values().stream()
+                        .filter(reader -> !reader.ready)
+                        .collect(Collectors.toList());
+        pending.forEach(reader -> reader.ready = true);
+        for (ReaderRegistration reader : pending) {
+            // Registration can synchronously issue new assignments or an end signal.
+            replayAssignments(reader);
+            enumerator.registerReader(reader.location.getTaskIndex());
+        }
+        task.managedReaderRegistered(
+                (int) readers.values().stream().filter(value -> value.ready).count());
+        metrics.recordRegistrationReconciliation(Math.max(0L, System.nanoTime() - startedNanos));
+    }
+
+    /** Returns uncheckpointed assignments for removed subtasks to the connector enumerator. */
+    private void reconcileAssignmentsForMissingReaders() throws Exception {
+        Set<Integer> activeSubtasks = new HashSet<>(readers.keySet());
+        for (SourceAssignmentTracker.Entry entry :
+                assignmentTracker.takeAssignmentsForMissingReaders(activeSubtasks)) {
+            List<byte[]> splitPayloads = entry.getSplitPayloads();
+            List<SplitT> splits = new ArrayList<>(splitPayloads.size());
+            for (int i = 0; i < splitPayloads.size(); i++) {
+                SplitT split = splitSerializer.deserialize(splitPayloads.get(i));
+                if (!entry.getSplitIds().get(i).equals(split.splitId())) {
+                    throw new IOException(
+                            "Orphaned managed Source assignment split identifier mismatch");
+                }
+                splits.add(split);
+            }
+            int reassignmentSubtask =
+                    Math.floorMod(
+                            entry.getTargetSubtask(), task.getSourceAction().getParallelism());
+            enumerator.addSplitsBack(splits, reassignmentSubtask);
+        }
+    }
+
+    private void replayAssignments(ReaderRegistration reader) {
+        for (String commandId :
+                assignmentTracker.replayIdsForReader(reader.location.getTaskIndex())) {
+            assignmentTracker.rebindForReplay(commandId, reader.attemptId, nextSequence(reader));
+            enqueueAssignment(reader, commandId);
+        }
+    }
+
+    private void enqueueAssignment(ReaderRegistration reader, String commandId) {
+        reader.gateway.enqueueAssignment(
+                () -> {
+                    SourceAssignmentTracker.Entry entry = assignmentTracker.requireEntry(commandId);
+                    byte[] payload = entry.encodeAssignment();
+                    return new SourceCommandEnvelope(
+                            selection.getRuntimeProtocolVersion(),
+                            task.getTaskLocation().getJobId(),
+                            task.getTaskLocation().getTaskID(),
+                            coordinatorEpoch,
+                            coordinatorAttemptId,
+                            reader.attemptId,
+                            entry.getSenderSequence(),
+                            entry.getCommandId(),
+                            SourceCommandKind.ASSIGN_SPLITS,
+                            SourceCommandDurability.CHECKPOINT_COUPLED,
+                            SourceCommandCodec.PAYLOAD_VERSION,
+                            SourceCommandCodec.SPLIT_ASSIGNMENT_CODEC,
+                            entry.getAssignmentGroupId(),
+                            entry.getChunkIndex(),
+                            entry.getChunkCount(),
+                            checksum(payload),
+                            payload,
+                            0L);
+                });
+        sendNextReaderCommand(reader);
+    }
+
+    private void deferRequest(int subtask, boolean blocked) {
+        if (assignmentBackpressureStartNanos == 0L) {
+            assignmentBackpressureStartNanos = System.nanoTime();
+        }
+        if (blocked) {
+            deferredSplitRequests.remove(subtask);
+            waitingForCredit.add(subtask);
+        } else if (!waitingForCredit.contains(subtask)) {
+            deferredSplitRequests.add(subtask);
+        }
+    }
+
+    /** Whichever acknowledgement actually frees the entry must wake its waiters. */
+    private void onCreditReleased(int previousSize) {
+        if (assignmentTracker.size() < previousSize) {
+            deferredSplitRequests.addAll(waitingForCredit);
+            waitingForCredit.clear();
+        }
+    }
+
+    private boolean resumeOneAssignment() {
+        if (deferredSplitRequests.isEmpty()
+                || assignmentTracker.isNearCapacity()
+                || finalCheckpoint.isClosing()) {
+            return false;
+        }
+        int subtask = deferredSplitRequests.iterator().next();
+        deferredSplitRequests.remove(subtask);
+        ReaderRegistration reader = readers.get(subtask);
+        if (reader != null && reader.ready) {
+            enumerator.handleSplitRequest(subtask);
+        }
+        if (deferredSplitRequests.isEmpty()
+                && waitingForCredit.isEmpty()
+                && assignmentBackpressureStartNanos != 0L) {
+            metrics.recordAssignmentBackpressure(
+                    Math.max(0L, System.nanoTime() - assignmentBackpressureStartNanos));
+            assignmentBackpressureStartNanos = 0L;
+        }
+        return true;
+    }
+
+    /** Bounds duplicate and stale checkpoint callback tracking. */
+    private void trimCheckpointHistory() {
+        while (completedCheckpoints.size() > MAX_CHECKPOINT_HISTORY) {
+            completedCheckpoints.remove(Collections.min(completedCheckpoints));
+        }
+        while (abortedCheckpoints.size() > MAX_CHECKPOINT_HISTORY) {
+            abortedCheckpoints.remove(Collections.min(abortedCheckpoints));
+        }
+    }
+
+    private List<SplitT> deserializeSplits(SourceCommandCodec.SplitAssignment assignment)
+            throws Exception {
+        List<SplitT> splits = new ArrayList<>(assignment.getSplitBytes().size());
+        for (int i = 0; i < assignment.getSplitBytes().size(); i++) {
+            SplitT split = splitSerializer.deserialize(assignment.getSplitBytes().get(i));
+            if (!assignment.getSplitIds().get(i).equals(split.splitId())) {
+                throw new IOException("Restored Source split identifier mismatch");
+            }
+            splits.add(split);
+        }
+        return splits;
+    }
+
+    private ReaderRegistration requireReadyReader(int subtask) {
+        ReaderRegistration reader = readers.get(subtask);
+        if (reader == null || !reader.ready) {
+            throw new IllegalStateException(
+                    "Source reader " + subtask + " has no ready managed attempt");
+        }
+        return reader;
+    }
+
+    private ReaderRegistration findReader(String attemptId) {
+        for (ReaderRegistration reader : readers.values()) {
+            if (reader.attemptId.equals(attemptId)) {
+                return reader;
+            }
+        }
+        throw new IllegalStateException("Stale managed Source Reader attempt " + attemptId);
+    }
+
+    private int commandTargetSubtask(String readerAttemptId) {
+        for (Map.Entry<Integer, ReaderRegistration> entry : readers.entrySet()) {
+            if (entry.getValue().attemptId.equals(readerAttemptId)) {
+                return entry.getKey();
+            }
+        }
+        return -1;
+    }
+
+    private boolean admitControl(CheckedRunnable action, String description, boolean reserved) {
+        return admitControl(action, description, reserved, () -> {});
+    }
+
+    private boolean admitControl(
+            CheckedRunnable action, String description, boolean reserved, Runnable discardAction) {
+        synchronized (admissionLock) {
+            if (closed || !hasControlCapacity(reserved)) {
+                return false;
+            }
+            controlEvents.add(new ControlEvent(action, description, reserved, discardAction));
+            admissionLock.notifyAll();
+            if (!reserved) {
+                normalControlEvents++;
+            }
+            return true;
+        }
+    }
+
+    private boolean admitControl(CheckedRunnable action, String description) {
+        return admitControl(action, description, false);
+    }
+
+    private boolean hasControlCapacity(boolean reserved) {
+        int maxCommands = config.getReaderMailboxMaxCommands();
+        int normalMaxCommands = maxCommands - config.getReaderReservedControlCommands();
+        return controlEvents.size() < maxCommands
+                && (reserved || normalControlEvents < normalMaxCommands);
+    }
+
+    private void admitSchedulerCallback(boolean ignoredReserved) {
+        if (!schedulerDrainAdmitted.compareAndSet(false, true)) {
+            return;
+        }
+        if (!admitControl(
+                this::drainSchedulerCallback, "managed-coordinator-scheduler-callback", true)) {
+            schedulerDrainAdmitted.set(false);
+            reportAsynchronousFailure(
+                    new IllegalStateException(
+                            "Managed Source coordinator reserved control mailbox exhausted: "
+                                    + "managed-coordinator-scheduler-callback"));
+        }
+    }
+
+    private void drainSchedulerCallback() {
+        schedulerDrainAdmitted.set(false);
+        scheduler.drainOneCallback();
+        if (scheduler.hasPendingCallbacks()) {
+            admitSchedulerCallback(true);
+        }
+    }
+
+    private void requireControlAdmission(CheckedRunnable action, String description) {
+        if (!admitControl(action, description)) {
+            reportAsynchronousFailure(
+                    new IllegalStateException(
+                            "Managed Source coordinator control mailbox exhausted: "
+                                    + description));
+        }
+    }
+
+    private void requireControlAdmission(
+            CheckedRunnable action, String description, boolean reserved) {
+        if (!admitControl(action, description, reserved) && !closed) {
+            reportAsynchronousFailure(
+                    new IllegalStateException(
+                            "Managed Source coordinator reserved control mailbox exhausted: "
+                                    + description));
+        }
+    }
+
+    private void reportAsynchronousFailure(Throwable throwable) {
+        asynchronousFailure.compareAndSet(null, throwable);
+    }
+
+    /**
+     * Validates Reader-to-coordinator payload identity without deserializing connector objects on
+     * the Hazelcast operation thread.
+     */
+    private boolean hasValidReaderCommandHeader(SourceCommandEnvelope command) {
+        if (command.getPayloadVersion() != SourceCommandCodec.PAYLOAD_VERSION) {
+            return false;
+        }
+        switch (command.getKind()) {
+            case REQUEST_SPLIT:
+            case READER_FINISHED:
+                return command.getCodecId() == SourceCommandCodec.EMPTY_CODEC
+                        && command.getPayloadSize() == 0;
+            case COMMAND_APPLIED:
+                return command.getCodecId() == SourceCommandCodec.COMMAND_APPLIED_CODEC;
+            case READER_CHECKPOINT_REPORT:
+                return command.getCodecId() == SourceCommandCodec.READER_CHECKPOINT_REPORT_CODEC
+                        && !command.getAssignmentGroupId().isEmpty();
+            case RESTORED_SPLITS:
+                return command.getCodecId() == SourceCommandCodec.RESTORE_PROOF_CODEC
+                        && !command.getAssignmentGroupId().isEmpty();
+            case READER_SOURCE_EVENT:
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    private void checkOwner() {
+        long current = Thread.currentThread().getId();
+        if (ownerThreadId == null) {
+            ownerThreadId = current;
+        } else if (ownerThreadId != current) {
+            throw new IllegalStateException(
+                    "Managed Source coordinator state accessed outside its event loop");
+        }
+    }
+
+    private SourceCommandAdmissionAck ack(
+            SourceCommandAdmissionStatus status,
+            SourceCommandEnvelope command,
+            long expectedSequence,
+            String detail) {
+        metrics.recordAdmission(status);
+        return SourceCommandAdmissionAck.of(
+                status, command, expectedSequence, config.getRetryInitialBackoffMillis(), detail);
+    }
+
+    private static long checksum(byte[] payload) {
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(payload);
+        return crc.getValue();
+    }
+
+    private static long jitterBackoff(long lowerBound, long upperBound) {
+        if (upperBound <= lowerBound) {
+            return upperBound;
+        }
+        if (upperBound == Long.MAX_VALUE) {
+            long candidate = ThreadLocalRandom.current().nextLong(lowerBound, upperBound);
+            return ThreadLocalRandom.current().nextBoolean() ? candidate : upperBound;
+        }
+        return ThreadLocalRandom.current().nextLong(lowerBound, upperBound + 1L);
+    }
+
+    private SourceCommandAdmissionStatus registrationStatus(SourceCommandAdmissionStatus status) {
+        metrics.recordAdmission(status);
+        return status;
+    }
+
+    private void scheduleRegistrationDeadline(ReaderRegistration reader) {
+        int subtask = reader.location.getTaskIndex();
+        if (registrationDeadlineTimers.containsKey(subtask)) {
+            return;
+        }
+        Cancellable deadline =
+                scheduler.scheduleInCoordinatorThread(
+                        AsyncTaskKey.of("reader-registration-deadline-" + subtask),
+                        Duration.ofMillis(config.getCommandRetryDeadlineMillis()),
+                        () -> {
+                            registrationDeadlineTimers.remove(subtask);
+                            ReaderRegistration current = readers.get(subtask);
+                            if (current != null
+                                    && current.attemptId.equals(reader.attemptId)
+                                    && !current.ready) {
+                                reportAsynchronousFailure(
+                                        new IllegalStateException(
+                                                "Managed Source Reader attempt was not replaced before the registration deadline: subtask="
+                                                        + subtask));
+                            }
+                        });
+        registrationDeadlineTimers.put(subtask, deadline);
+    }
+
+    private void removeInboundMailboxAccounting(ReaderCommandMailbox mailbox) {
+        inboundMailboxCommands -= mailbox.size();
+        inboundMailboxBytes -= mailbox.bytes();
+        inboundReservedCommands -= mailbox.reservedCommands();
+        inboundReservedBytes -= mailbox.reservedBytes();
+        checkInboundAccounting();
+    }
+
+    private void checkInboundAccounting() {
+        if (inboundMailboxCommands < 0
+                || inboundMailboxBytes < 0
+                || inboundReservedCommands < 0
+                || inboundReservedBytes < 0) {
+            throw new IllegalStateException(
+                    "Managed Source aggregate inbound accounting underflow");
+        }
+    }
+
+    private void clearCheckpointReportsForReader(String readerAttemptId) {
+        CheckpointReportAccumulator report = checkpointReports.remove(readerAttemptId);
+        if (report != null) {
+            report.close();
+        }
+    }
+
+    private void clearCheckpointReportsThrough(long checkpointId) {
+        checkpointReports.values().stream()
+                .filter(accumulator -> accumulator.checkpointId <= checkpointId)
+                .forEach(CheckpointReportAccumulator::close);
+        checkpointReports
+                .entrySet()
+                .removeIf(entry -> entry.getValue().checkpointId <= checkpointId);
+    }
+
+    private void updateMetrics() {
+        int controlCommandCount;
+        int reservedControlCommandCount;
+        long currentInboundBytes;
+        long currentInboundReservedBytes;
+        long oldestAgeNanos;
+        synchronized (admissionLock) {
+            controlCommandCount = controlEvents.size();
+            reservedControlCommandCount = controlEvents.size() - normalControlEvents;
+            currentInboundBytes = inboundMailboxBytes;
+            currentInboundReservedBytes = inboundReservedBytes;
+            long nowNanos = System.nanoTime();
+            if (lastOldestInboundSampleNanos == 0L
+                    || nowNanos - lastOldestInboundSampleNanos
+                            >= java.util.concurrent.TimeUnit.SECONDS.toNanos(1L)) {
+                cachedOldestInboundAgeNanos =
+                        inboundMailboxes.values().stream()
+                                .mapToLong(mailbox -> mailbox.oldestCommandAgeNanos(nowNanos))
+                                .max()
+                                .orElse(0L);
+                lastOldestInboundSampleNanos = nowNanos;
+            }
+            oldestAgeNanos = cachedOldestInboundAgeNanos;
+        }
+        metrics.updateCoordinatorState(
+                controlCommandCount,
+                currentInboundBytes,
+                oldestAgeNanos,
+                reservedControlCommandCount,
+                currentInboundReservedBytes,
+                outbound.commands,
+                outbound.bytes,
+                assignmentTracker,
+                scheduler);
+    }
+
+    private static final class ReaderRegistration {
+        private final TaskLocation location;
+        private final Address address;
+        /** Monotonic task deployment identity used to fence delayed registration attempts. */
+        private final long executionId;
+
+        private final String attemptId;
+        private final long restoredAppliedWatermark;
+        private final long restoredNoMoreSplitsGeneration;
+        private final SourceEventGateway<SourceCommandEnvelope> gateway;
+        private String endCommandId;
+        private boolean ready;
+        private boolean epochApplied;
+        private String epochCommandId = "";
+        private long noMoreSplitsGenerationSent;
+
+        private ReaderRegistration(
+                TaskLocation location,
+                Address address,
+                long executionId,
+                String attemptId,
+                long restoredAppliedWatermark,
+                long restoredNoMoreSplitsGeneration,
+                SourceEventGateway<SourceCommandEnvelope> gateway) {
+            this.gateway = gateway;
+            this.location = location;
+            this.address = address;
+            this.executionId = executionId;
+            this.attemptId = attemptId;
+            this.restoredAppliedWatermark = restoredAppliedWatermark;
+            this.restoredNoMoreSplitsGeneration = restoredNoMoreSplitsGeneration;
+        }
+    }
+
+    private static final class RegistrationFence {
+        private final long executionId;
+        private final String attemptId;
+
+        private RegistrationFence(long executionId, String attemptId) {
+            this.executionId = executionId;
+            this.attemptId = attemptId;
+        }
+    }
+
+    private static final class ControlEvent {
+        private final CheckedRunnable action;
+
+        @SuppressWarnings("unused")
+        private final String description;
+
+        private final boolean reserved;
+        private final Runnable discardAction;
+
+        private ControlEvent(CheckedRunnable action, String description, boolean reserved) {
+            this(action, description, reserved, () -> {});
+        }
+
+        private ControlEvent(
+                CheckedRunnable action,
+                String description,
+                boolean reserved,
+                Runnable discardAction) {
+            this.action = action;
+            this.description = description;
+            this.reserved = reserved;
+            this.discardAction = discardAction;
+        }
+
+        private void discard() {
+            discardAction.run();
+        }
+    }
+
+    private static final class CheckpointReportAccumulator implements AutoCloseable {
+        private final long checkpointId;
+        private final long appliedWatermark;
+        private final SplitIdChunkAccumulator splitIds;
+
+        private CheckpointReportAccumulator(
+                String groupId,
+                int chunkCount,
+                long checkpointId,
+                long appliedWatermark,
+                long maxBytes,
+                ManagedSourceMemoryBudget workerBudget) {
+            this.checkpointId = checkpointId;
+            this.appliedWatermark = appliedWatermark;
+            this.splitIds =
+                    new SplitIdChunkAccumulator(groupId, chunkCount, maxBytes, workerBudget);
+        }
+
+        private void add(
+                String currentGroupId,
+                int currentChunkCount,
+                long currentCheckpointId,
+                long currentAppliedWatermark,
+                int chunkIndex,
+                List<String> splitIds) {
+            if (currentCheckpointId != checkpointId
+                    || currentAppliedWatermark != appliedWatermark) {
+                throw new IllegalStateException(
+                        "Inconsistent managed Source checkpoint report chunks");
+            }
+            this.splitIds.add(currentGroupId, currentChunkCount, chunkIndex, splitIds);
+        }
+
+        private boolean complete() {
+            return splitIds.complete();
+        }
+
+        private Set<String> splitIds() {
+            return splitIds.splitIds();
+        }
+
+        @Override
+        public void close() {
+            splitIds.close();
+        }
+    }
+
+    @FunctionalInterface
+    private interface CheckedRunnable {
+        void run() throws Exception;
+    }
+}

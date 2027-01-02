@@ -26,6 +26,18 @@ public class KafkaSourceState implements Serializable {
 
     private static final long serialVersionUID = 2554717972821706108L;
     private Set<KafkaSourceSplit> assignedSplit;
+    // Null in legacy snapshots and managed v1. Never recompute these offsets on recovery.
+    private Set<KafkaSourceSplit> pendingSplits;
+
+    public KafkaSourceState(
+            Set<KafkaSourceSplit> assignedSplit, Set<KafkaSourceSplit> pendingSplits) {
+        this.assignedSplit = assignedSplit;
+        this.pendingSplits = pendingSplits;
+    }
+
+    public Set<KafkaSourceSplit> getPendingSplits() {
+        return pendingSplits;
+    }
 
     public KafkaSourceState(Set<KafkaSourceSplit> assignedSplit) {
         this.assignedSplit = assignedSplit;

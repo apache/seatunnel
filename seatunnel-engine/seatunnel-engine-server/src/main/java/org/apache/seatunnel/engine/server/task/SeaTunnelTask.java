@@ -278,7 +278,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
             case READY_START:
                 if (startCalled) {
                     currState = STARTING;
-                } else {
+                } else if (!processControlBeforeStart()) {
                     Thread.sleep(100);
                 }
                 break;
@@ -295,10 +295,8 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 }
                 break;
             case PREPARE_CLOSE:
-                if (closeCalled) {
+                if (advancePrepareClose()) {
                     currState = CLOSED;
-                } else {
-                    Thread.sleep(100);
                 }
                 break;
             case CLOSED:
@@ -314,6 +312,21 @@ public abstract class SeaTunnelTask extends AbstractTask {
             default:
                 throw new IllegalArgumentException("Unknown Enumerator State: " + currState);
         }
+    }
+
+    /** Managed sources override this to drain controls without polling new records. */
+    protected boolean advancePrepareClose() throws Exception {
+        if (closeCalled) {
+            return true;
+        }
+        Thread.sleep(100);
+        return false;
+    }
+
+    /** Advances the managed Source handshake on the reader task before the pipeline can start. */
+    private boolean processControlBeforeStart() throws Exception {
+        return startFlowLifeCycle instanceof SourceFlowLifeCycle
+                && ((SourceFlowLifeCycle<?, ?>) startFlowLifeCycle).processControlBeforeStart();
     }
 
     public void setTaskGroup(TaskGroup group) {
@@ -527,15 +540,47 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 this.prepareCloseBarrierId.set(barrier.getId());
             }
             if (barrier.snapshot()) {
-                this.getExecutionContext()
-                        .sendToMaster(
-                                new TaskAcknowledgeOperation(
-                                        this.taskLocation,
-                                        (CheckpointBarrier) barrier,
-                                        checkpointStates.remove(barrier.getId())))
-                        .join();
+                InvocationFuture<?> acknowledgeFuture =
+                        this.getExecutionContext()
+                                .sendToMaster(
+                                        new TaskAcknowledgeOperation(
+                                                this.taskLocation,
+                                                (CheckpointBarrier) barrier,
+                                                checkpointStates.remove(barrier.getId())));
+                if (waitForCheckpointAcknowledge()) {
+                    acknowledgeFuture.join();
+                } else {
+                    acknowledgeFuture.whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null) {
+                                    onCheckpointAcknowledgeFailure(barrier.getId(), failure);
+                                } else if (barrier.prepareClose(taskLocation)) {
+                                    onFinalCheckpointAcknowledged(barrier.getId());
+                                }
+                            });
+                }
             }
         }
+    }
+
+    protected void onFinalCheckpointAcknowledged(long checkpointId) {}
+
+    /** Legacy tasks retain synchronous checkpoint acknowledgement semantics. */
+    protected boolean waitForCheckpointAcknowledge() {
+        return true;
+    }
+
+    /**
+     * Handles an asynchronous checkpoint acknowledgement failure.
+     *
+     * <p>Legacy tasks never use this callback because they wait synchronously.
+     */
+    protected void onCheckpointAcknowledgeFailure(long checkpointId, Throwable failure) {
+        log.error(
+                "Checkpoint acknowledgement failed for task {} and barrier {}",
+                taskLocation,
+                checkpointId,
+                failure);
     }
 
     /**

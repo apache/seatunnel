@@ -88,6 +88,10 @@ public class RestoredSplitOperation extends TaskOperation {
                 () -> {
                     SourceSplitEnumeratorTask<SourceSplit> task =
                             taskExecutionService.getTask(taskLocation);
+                    if (task.isManagedCoordinatorRuntime()) {
+                        throw new IllegalStateException(
+                                "Managed Reader split state must be restored locally");
+                    }
                     ClassLoader taskClassLoader =
                             taskExecutionService
                                     .getExecutionContext(taskLocation.getTaskGroupLocation())
