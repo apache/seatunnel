@@ -28,6 +28,7 @@ import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.api.table.type.VectorType;
 import org.apache.seatunnel.common.utils.VectorUtils;
 import org.apache.seatunnel.transform.calcite.engine.CalciteSQLEngine;
+import org.apache.seatunnel.transform.calcite.udf.DesDecryptFunction;
 import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Assertions;
@@ -4310,6 +4311,34 @@ class CalciteSQLEngineTest {
             }
         } finally {
             Locale.setDefault(original);
+        }
+    }
+
+    @Test
+    void testDesEncryptionUsesFreshIvForRepeatedRowsAndLiterals() {
+        CalciteSQLEngine engine =
+                createAndInit(
+                        "SELECT DES_ENCRYPT('password123', name) AS encrypted_name, "
+                                + "DES_ENCRYPT('password123', 'fixed-input') AS encrypted_literal, "
+                                + "DES_ENCRYPT('password123', name) AS repeated_name "
+                                + "FROM test_table",
+                        "test_table",
+                        buildRowType());
+        try {
+            List<SeaTunnelRow> first = exec(engine, new Object[] {1, "same-input", 25});
+            List<SeaTunnelRow> second = exec(engine, new Object[] {2, "same-input", 25});
+            // Equal projections may share a Calcite expression. Validate both values without
+            // requiring either sharing or independent evaluations in the same row.
+            for (int column = 0; column < 3; column++) {
+                String expected = column == 1 ? "fixed-input" : "same-input";
+                String a = (String) first.get(0).getField(column);
+                String b = (String) second.get(0).getField(column);
+                Assertions.assertEquals(expected, DesDecryptFunction.eval("password123", a));
+                Assertions.assertEquals(expected, DesDecryptFunction.eval("password123", b));
+                Assertions.assertNotEquals(a, b);
+            }
+        } finally {
+            engine.close();
         }
     }
 }

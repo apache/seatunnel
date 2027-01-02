@@ -98,7 +98,7 @@ SELECT MASK_HASH(phone) AS phone_hash FROM t
 
 ```DES_ENCRYPT(password, data) -> STRING```
 
-使用 `password`（不少于 8 字符）对 `data` 进行 DES 加密（CBC/PKCS5Padding），返回 Base64 编码密文。
+使用 `password`（不少于 8 字符）对 `data` 进行 DES 加密（CBC/PKCS5Padding），每次实际求值都返回带有随机 IV 的版本化密文。Calcite 可能在同一行内复用相同表达式的结果。格式和迁移要求参见[不兼容变更](../introduction/concepts/incompatible-changes.md)。
 
 示例：
 
@@ -110,7 +110,7 @@ SELECT DES_ENCRYPT('12345678', secret) AS encrypted FROM t
 
 ```DES_DECRYPT(password, data) -> STRING```
 
-使用相同密码解密 Base64 编码的密文。
+使用相同密码解密版本化密文或历史 Base64 密文。
 
 示例：
 
