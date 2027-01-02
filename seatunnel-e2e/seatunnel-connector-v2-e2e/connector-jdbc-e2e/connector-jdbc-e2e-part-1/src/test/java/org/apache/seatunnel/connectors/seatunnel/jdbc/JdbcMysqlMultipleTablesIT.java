@@ -60,6 +60,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -94,6 +95,46 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
 
     private static final List<String> SINK_TABLES =
             TABLES.stream().map(table -> SINK_DATABASE + "." + table).collect(Collectors.toList());
+    // Dedicated fixture for the multi_table_config phase. Its key columns are NOT NULL because
+    // MySQL rejects a column that is explicitly declared NULL and is part of a PRIMARY KEY; the
+    // shared source.table1/source.table2 fixture used by the other tests is left untouched.
+    private static final List<String> MULTI_TABLE_CONFIG_TABLES =
+            Arrays.asList("mtc_table1", "mtc_table2");
+    private static final List<String> MULTI_TABLE_CONFIG_SOURCE_TABLES =
+            MULTI_TABLE_CONFIG_TABLES.stream()
+                    .map(table -> SOURCE_DATABASE + "." + table)
+                    .collect(Collectors.toList());
+    private static final int MULTI_TABLE_CONFIG_ROW_COUNT = 3;
+    private static final String CREATE_MULTI_TABLE_CONFIG_TABLE_SQL =
+            "CREATE TABLE IF NOT EXISTS %s\n"
+                    + "(\n"
+                    + "    `id`          bigint(20)   NOT NULL,\n"
+                    + "    `c_int`       int(11)      NOT NULL,\n"
+                    + "    `c_integer`   int(11)      NOT NULL,\n"
+                    + "    `c_mediumint` mediumint(9) NOT NULL,\n"
+                    + "    `c_varchar`   varchar(64)  DEFAULT NULL\n"
+                    + ");";
+    // Dedicated fixture for the narrower source unique-key reproduction: two source databases each
+    // hold a table with the same name and a single-column UNIQUE key on id_txn_ctrl. The mapped
+    // composite primary key (id_txn_ctrl, DATA_SOURCE) must not keep that narrower unique key on
+    // the auto-created target table, otherwise an upsert from one source overwrites the other.
+    private static final String UPSERT_SOURCE_DATABASE_A = "source_upsert_a";
+    private static final String UPSERT_SOURCE_DATABASE_B = "source_upsert_b";
+    private static final String UPSERT_SOURCE_TABLE = "mtc_upsert_src";
+    // Dedicated fixture for the legacy path: a table whose source UNIQUE(id_txn_ctrl) must still be
+    // copied when only the top-level primary_keys option is used (no multi_table_config match).
+    private static final String LEGACY_UNIQUE_KEY_TABLE = "mtc_legacy_src";
+    private static final int UPSERT_ROWS_PER_SOURCE = 2;
+    private static final String CREATE_UPSERT_SOURCE_TABLE_SQL =
+            "CREATE TABLE IF NOT EXISTS %s\n"
+                    + "(\n"
+                    + "    `id`          bigint(20)  NOT NULL,\n"
+                    + "    `id_txn_ctrl` int(11)     NOT NULL,\n"
+                    + "    `DATA_SOURCE` int(11)     NOT NULL,\n"
+                    + "    `c_varchar`   varchar(64) DEFAULT NULL,\n"
+                    + "    PRIMARY KEY (`id`),\n"
+                    + "    UNIQUE KEY `uk_id_txn_ctrl` (`id_txn_ctrl`)\n"
+                    + ");";
     private static final String CREATE_TABLE_SQL =
             "CREATE TABLE IF NOT EXISTS %s\n"
                     + "(\n"
@@ -172,6 +213,9 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
         initSourceTablesData();
         createUnicodeTables();
         initUnicodeTableData();
+        createMultiTableConfigSourceTables();
+        initMultiTableConfigSourceTablesData();
+        createMultiTableUpsertSourceTables();
     }
 
     @TestTemplate
@@ -221,6 +265,115 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
                 container.executeJob("/jdbc_mysql_source_and_sink_with_multiple_tables.sql");
         Assertions.assertEquals(
                 0, sqlConfEexecResult.getExitCode(), sqlConfEexecResult.getStderr());
+
+        // The dedicated sink tables are dropped so that the job creates them itself: only then the
+        // primary keys resolved from multi_table_config.primary_keys end up in the generated
+        // create-table DDL and can be asserted below.
+        dropMultiTableConfigSinkTables();
+        try {
+            Container.ExecResult multiTableConfigExecResult =
+                    container.executeJob(
+                            "/jdbc_mysql_source_and_sink_with_multi_table_config.conf");
+            Assertions.assertEquals(
+                    0,
+                    multiTableConfigExecResult.getExitCode(),
+                    multiTableConfigExecResult.getStderr());
+
+            // The catch-all pattern is declared last on purpose, so first-match-wins gives
+            // mtc_table1 a composite key and mtc_table2 a single key instead of the catch-all or
+            // the fallback key.
+            Assertions.assertAll(
+                    () ->
+                            Assertions.assertIterableEquals(
+                                    Arrays.asList("c_int", "c_integer"),
+                                    queryPrimaryKeyColumns(SINK_DATABASE, "mtc_table1")),
+                    () ->
+                            Assertions.assertIterableEquals(
+                                    Arrays.asList("c_mediumint"),
+                                    queryPrimaryKeyColumns(SINK_DATABASE, "mtc_table2")),
+                    () ->
+                            Assertions.assertEquals(
+                                    MULTI_TABLE_CONFIG_ROW_COUNT,
+                                    queryRowCount(SINK_DATABASE, "mtc_table1")),
+                    () ->
+                            Assertions.assertEquals(
+                                    MULTI_TABLE_CONFIG_ROW_COUNT,
+                                    queryRowCount(SINK_DATABASE, "mtc_table2")));
+        } finally {
+            dropMultiTableConfigSinkTables();
+        }
+    }
+
+    /**
+     * Full reproduction of the narrower source unique-key data loss: two source databases each hold
+     * a table with the same name whose rows share {@code id_txn_ctrl} but differ in {@code
+     * DATA_SOURCE}. The sink maps the primary key of the auto-created target table to {@code
+     * (id_txn_ctrl, DATA_SOURCE)}. The copied source {@code UNIQUE(id_txn_ctrl)} must not survive
+     * on the target, otherwise the second source's upsert collides on it and overwrites the first
+     * source's row; with the narrower unique key dropped, all rows are kept.
+     */
+    @TestTemplate
+    public void testMysqlJdbcMultiTableConfigDropsNarrowerSourceUniqueKeyE2e(
+            TestContainer container) throws IOException, InterruptedException, SQLException {
+        dropTable(SINK_DATABASE, UPSERT_SOURCE_TABLE);
+        try {
+            Container.ExecResult execResult =
+                    container.executeJob(
+                            "/jdbc_mysql_source_and_sink_multi_table_config_upsert_unique_key.conf");
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+            Assertions.assertAll(
+                    () ->
+                            Assertions.assertIterableEquals(
+                                    Arrays.asList("id_txn_ctrl", "DATA_SOURCE"),
+                                    queryPrimaryKeyColumns(SINK_DATABASE, UPSERT_SOURCE_TABLE)),
+                    () ->
+                            Assertions.assertEquals(
+                                    UPSERT_ROWS_PER_SOURCE * 2,
+                                    queryRowCount(SINK_DATABASE, UPSERT_SOURCE_TABLE)),
+                    () ->
+                            Assertions.assertTrue(
+                                    queryUniqueIndexes(SINK_DATABASE, UPSERT_SOURCE_TABLE)
+                                            .isEmpty(),
+                                    "The narrower source UNIQUE(id_txn_ctrl) must not be copied to"
+                                            + " the target table"));
+        } finally {
+            dropTable(SINK_DATABASE, UPSERT_SOURCE_TABLE);
+        }
+    }
+
+    /**
+     * The legacy top-level {@code primary_keys} path keeps the original DDL behaviour: when the
+     * sink auto-creates the target table, the source {@code UNIQUE(id_txn_ctrl)} is still copied
+     * even though the new primary key {@code (id_txn_ctrl, DATA_SOURCE)} covers it. Only a
+     * multi_table_config mapping hit drops the narrower unique key.
+     */
+    @TestTemplate
+    public void testMysqlJdbcLegacyPrimaryKeysKeepsSourceUniqueKeyE2e(TestContainer container)
+            throws IOException, InterruptedException, SQLException {
+        dropTable(SINK_DATABASE, LEGACY_UNIQUE_KEY_TABLE);
+        try {
+            Container.ExecResult execResult =
+                    container.executeJob(
+                            "/jdbc_mysql_source_and_sink_legacy_primary_keys_unique_key.conf");
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+
+            Assertions.assertAll(
+                    () ->
+                            Assertions.assertIterableEquals(
+                                    Arrays.asList("id_txn_ctrl", "DATA_SOURCE"),
+                                    queryPrimaryKeyColumns(SINK_DATABASE, LEGACY_UNIQUE_KEY_TABLE)),
+                    () ->
+                            Assertions.assertEquals(
+                                    2, queryRowCount(SINK_DATABASE, LEGACY_UNIQUE_KEY_TABLE)),
+                    () ->
+                            Assertions.assertIterableEquals(
+                                    Collections.singletonList("uk_id_txn_ctrl"),
+                                    queryUniqueIndexes(SINK_DATABASE, LEGACY_UNIQUE_KEY_TABLE),
+                                    "The legacy fallback must keep copying the source unique key"));
+        } finally {
+            dropTable(SINK_DATABASE, LEGACY_UNIQUE_KEY_TABLE);
+        }
     }
 
     @TestTemplate
@@ -558,6 +711,90 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
         }
     }
 
+    private void createMultiTableConfigSourceTables() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("create database if not exists " + SOURCE_DATABASE);
+            for (String table : MULTI_TABLE_CONFIG_TABLES) {
+                statement.execute(
+                        String.format(
+                                CREATE_MULTI_TABLE_CONFIG_TABLE_SQL,
+                                SOURCE_DATABASE + "." + table));
+            }
+        }
+    }
+
+    private void initMultiTableConfigSourceTablesData() throws SQLException {
+        String sql =
+                "INSERT INTO %s (`id`, `c_int`, `c_integer`, `c_mediumint`, `c_varchar`)"
+                        + " VALUES (?, ?, ?, ?, ?)";
+        for (String table : MULTI_TABLE_CONFIG_SOURCE_TABLES) {
+            try (PreparedStatement statement =
+                    connection.prepareStatement(String.format(sql, table))) {
+                for (int i = 0; i < MULTI_TABLE_CONFIG_ROW_COUNT; i++) {
+                    statement.setLong(1, i + 1);
+                    statement.setInt(2, 100 + i);
+                    statement.setInt(3, 200 + i);
+                    statement.setInt(4, 300 + i);
+                    statement.setString(5, "row_" + i);
+                    statement.addBatch();
+                }
+                statement.executeBatch();
+            }
+        }
+    }
+
+    private void dropMultiTableConfigSinkTables() throws SQLException {
+        for (String table : MULTI_TABLE_CONFIG_TABLES) {
+            dropTable(SINK_DATABASE, table);
+        }
+    }
+
+    private void createMultiTableUpsertSourceTables() throws SQLException {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("create database if not exists " + UPSERT_SOURCE_DATABASE_A);
+            statement.execute("create database if not exists " + UPSERT_SOURCE_DATABASE_B);
+            statement.execute(
+                    String.format(
+                            CREATE_UPSERT_SOURCE_TABLE_SQL,
+                            UPSERT_SOURCE_DATABASE_A + "." + UPSERT_SOURCE_TABLE));
+            statement.execute(
+                    String.format(
+                            CREATE_UPSERT_SOURCE_TABLE_SQL,
+                            UPSERT_SOURCE_DATABASE_B + "." + UPSERT_SOURCE_TABLE));
+            statement.execute(
+                    String.format(
+                            "INSERT INTO %s.%s (`id`, `id_txn_ctrl`, `DATA_SOURCE`, `c_varchar`)"
+                                    + " VALUES (1, 7, 1, 'source_a_7'), (2, 8, 1, 'source_a_8')",
+                            UPSERT_SOURCE_DATABASE_A, UPSERT_SOURCE_TABLE));
+            statement.execute(
+                    String.format(
+                            "INSERT INTO %s.%s (`id`, `id_txn_ctrl`, `DATA_SOURCE`, `c_varchar`)"
+                                    + " VALUES (3, 7, 2, 'source_b_7'), (4, 8, 2, 'source_b_8')",
+                            UPSERT_SOURCE_DATABASE_B, UPSERT_SOURCE_TABLE));
+            statement.execute(
+                    String.format(
+                            CREATE_UPSERT_SOURCE_TABLE_SQL,
+                            SOURCE_DATABASE + "." + LEGACY_UNIQUE_KEY_TABLE));
+            statement.execute(
+                    String.format(
+                            "INSERT INTO %s.%s (`id`, `id_txn_ctrl`, `DATA_SOURCE`, `c_varchar`)"
+                                    + " VALUES (1, 7, 1, 'legacy_7_1'), (2, 8, 1, 'legacy_8_1')",
+                            SOURCE_DATABASE, LEGACY_UNIQUE_KEY_TABLE));
+        }
+    }
+
+    private List<String> queryUniqueIndexes(String database, String table) {
+        return query(
+                        String.format(
+                                "SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS"
+                                        + " WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = '%s'"
+                                        + " AND NON_UNIQUE = 0 AND INDEX_NAME <> 'PRIMARY'",
+                                database, table))
+                .stream()
+                .map(row -> String.valueOf(row.get(0)))
+                .collect(Collectors.toList());
+    }
+
     private List<List<Object>> query(String sql) {
         try (Statement statement = connection.createStatement();
                 ResultSet resultSet = statement.executeQuery(sql)) {
@@ -575,6 +812,24 @@ public class JdbcMysqlMultipleTablesIT extends TestSuiteBase implements TestReso
         } catch (SQLException e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private List<String> queryPrimaryKeyColumns(String database, String table) {
+        return query(
+                        String.format(
+                                "SELECT COLUMN_NAME FROM information_schema.STATISTICS"
+                                        + " WHERE TABLE_SCHEMA = '%s' AND TABLE_NAME = '%s'"
+                                        + " AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX",
+                                database, table))
+                .stream()
+                .map(row -> String.valueOf(row.get(0)))
+                .collect(Collectors.toList());
+    }
+
+    private int queryRowCount(String database, String table) {
+        List<List<Object>> result =
+                query(String.format("SELECT COUNT(*) FROM %s.%s", database, table));
+        return Integer.parseInt(String.valueOf(result.get(0).get(0)));
     }
 
     private void clearSinkTables() throws SQLException {
