@@ -46,6 +46,7 @@ import org.apache.seatunnel.api.sink.SupportMultiTableSink;
 import org.apache.seatunnel.api.sink.SupportSaveMode;
 import org.apache.seatunnel.api.source.SeaTunnelSource;
 import org.apache.seatunnel.api.source.SourceSplit;
+import org.apache.seatunnel.api.source.SupportParallelismInfer;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.factory.ChangeStreamTableSourceCheckpoint;
@@ -61,6 +62,7 @@ import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.core.starter.utils.ConfigBuilder;
 import org.apache.seatunnel.engine.common.config.DryRunSampleConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
+import org.apache.seatunnel.engine.common.config.server.ParallelismInferConfig;
 import org.apache.seatunnel.engine.common.exception.JobDefineCheckException;
 import org.apache.seatunnel.engine.common.loader.SeaTunnelChildFirstClassLoader;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
@@ -99,6 +101,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -137,6 +140,7 @@ public class MultipleTableJobConfigParser {
     private final List<MultiTableFailedTable> sourceFailedTables = new ArrayList<>();
 
     private final MetadataConfig metaDataConfig;
+    private final ParallelismInferConfig parallelismInferConfig;
 
     @VisibleForTesting
     public MultipleTableJobConfigParser(
@@ -154,7 +158,8 @@ public class MultipleTableJobConfigParser {
                 Collections.emptyList(),
                 false,
                 Collections.emptyList(),
-                new MetadataConfig());
+                new MetadataConfig(),
+                new ParallelismInferConfig());
     }
 
     @VisibleForTesting
@@ -172,7 +177,8 @@ public class MultipleTableJobConfigParser {
                 commonPluginJars,
                 isStartWithSavePoint,
                 Collections.emptyList(),
-                new MetadataConfig());
+                new MetadataConfig(),
+                new ParallelismInferConfig());
     }
 
     public MultipleTableJobConfigParser(
@@ -185,13 +191,36 @@ public class MultipleTableJobConfigParser {
             List<JobPipelineCheckpointData> pipelineCheckpoints,
             MetadataConfig metaDataConfig) {
         this(
+                jobDefineFilePath,
+                variables,
+                idGenerator,
+                jobConfig,
+                commonPluginJars,
+                isStartWithSavePoint,
+                pipelineCheckpoints,
+                metaDataConfig,
+                new ParallelismInferConfig());
+    }
+
+    public MultipleTableJobConfigParser(
+            String jobDefineFilePath,
+            List<String> variables,
+            IdGenerator idGenerator,
+            JobConfig jobConfig,
+            List<URL> commonPluginJars,
+            boolean isStartWithSavePoint,
+            List<JobPipelineCheckpointData> pipelineCheckpoints,
+            MetadataConfig metaDataConfig,
+            ParallelismInferConfig parallelismInferConfig) {
+        this(
                 ConfigBuilder.of(Paths.get(jobDefineFilePath), variables),
                 idGenerator,
                 jobConfig,
                 commonPluginJars,
                 isStartWithSavePoint,
                 pipelineCheckpoints,
-                metaDataConfig);
+                metaDataConfig,
+                parallelismInferConfig);
     }
 
     public MultipleTableJobConfigParser(
@@ -202,6 +231,26 @@ public class MultipleTableJobConfigParser {
             boolean isStartWithSavePoint,
             List<JobPipelineCheckpointData> pipelineCheckpoints,
             MetadataConfig metaDataConfig) {
+        this(
+                seaTunnelJobConfig,
+                idGenerator,
+                jobConfig,
+                commonPluginJars,
+                isStartWithSavePoint,
+                pipelineCheckpoints,
+                metaDataConfig,
+                new ParallelismInferConfig());
+    }
+
+    public MultipleTableJobConfigParser(
+            Config seaTunnelJobConfig,
+            IdGenerator idGenerator,
+            JobConfig jobConfig,
+            List<URL> commonPluginJars,
+            boolean isStartWithSavePoint,
+            List<JobPipelineCheckpointData> pipelineCheckpoints,
+            MetadataConfig metaDataConfig,
+            ParallelismInferConfig parallelismInferConfig) {
         this.idGenerator = idGenerator;
         this.jobConfig = jobConfig;
         this.commonPluginJars = commonPluginJars;
@@ -210,7 +259,26 @@ public class MultipleTableJobConfigParser {
         this.envOptions = ReadonlyConfig.fromConfig(seaTunnelJobConfig.getConfig("env"));
         this.pipelineCheckpoints = pipelineCheckpoints;
         this.metaDataConfig = metaDataConfig;
+        this.parallelismInferConfig =
+                parallelismInferConfig != null
+                        ? parallelismInferConfig
+                        : new ParallelismInferConfig();
         ConfigValidator.of(this.envOptions).validate(new EnvOptionRule().optionRule());
+        validateParallelismInferOptions();
+    }
+
+    private void validateParallelismInferOptions() {
+        envOptions
+                .getOptional(EnvCommonOptions.PARALLELISM_INFER_MAX_PARALLELISM)
+                .ifPresent(
+                        maxParallelism -> {
+                            if (maxParallelism <= 0) {
+                                throw new IllegalArgumentException(
+                                        EnvCommonOptions.PARALLELISM_INFER_MAX_PARALLELISM.key()
+                                                + " must be > 0, but got "
+                                                + maxParallelism);
+                            }
+                        });
     }
 
     public ImmutablePair<List<Action>, Set<URL>> parse(ClassLoaderService classLoaderService) {
@@ -375,15 +443,63 @@ public class MultipleTableJobConfigParser {
         log.info("add common jar in plugins :{}", commonPluginJars);
     }
 
-    private int getParallelism(ReadonlyConfig config) {
+    @VisibleForTesting
+    public int getParallelism(ReadonlyConfig config, SeaTunnelSource<?, ?, ?> source) {
         if (DryRunSampleConfig.isEnabled(jobConfig.getEnvOptions())) {
             // Keep task-local sample counters source-wide and the preview output deterministic.
             return 1;
         }
-        return Math.max(
-                1,
-                config.getOptional(EnvCommonOptions.PARALLELISM)
-                        .orElse(envOptions.get(EnvCommonOptions.PARALLELISM)));
+        if (config.getOptional(EnvCommonOptions.PARALLELISM).isPresent()) {
+            return Math.max(1, config.get(EnvCommonOptions.PARALLELISM));
+        }
+        if (envOptions.getOptional(EnvCommonOptions.PARALLELISM).isPresent()) {
+            return Math.max(1, envOptions.get(EnvCommonOptions.PARALLELISM));
+        }
+        boolean inferEnabled =
+                envOptions
+                        .getOptional(EnvCommonOptions.PARALLELISM_INFER_ENABLED)
+                        .orElse(parallelismInferConfig.isEnabled());
+        if (inferEnabled && source instanceof SupportParallelismInfer) {
+            try {
+                int inferredParallelism = ((SupportParallelismInfer) source).inferParallelism();
+                if (inferredParallelism > 0) {
+                    int maxParallelism =
+                            envOptions
+                                    .getOptional(EnvCommonOptions.PARALLELISM_INFER_MAX_PARALLELISM)
+                                    .orElse(parallelismInferConfig.getMaxParallelism());
+                    int finalParallelism = Math.min(inferredParallelism, maxParallelism);
+                    log.info(
+                            "Using inferred parallelism {} for source {} (inferred={}, max={})",
+                            finalParallelism,
+                            source.getPluginName(),
+                            inferredParallelism,
+                            maxParallelism);
+                    return finalParallelism;
+                }
+                log.warn(
+                        "Source {} returned invalid inferred parallelism {}, falling back to default parallelism {}",
+                        source.getPluginName(),
+                        inferredParallelism,
+                        EnvCommonOptions.PARALLELISM.defaultValue());
+            } catch (CancellationException e) {
+                throw e;
+            } catch (Exception e) {
+                if (Thread.currentThread().isInterrupted()) {
+                    CancellationException cancelled =
+                            new CancellationException(
+                                    "Interrupted while inferring parallelism for source "
+                                            + source.getPluginName());
+                    cancelled.initCause(e);
+                    throw cancelled;
+                }
+                log.warn(
+                        "Failed to infer parallelism for source {}, falling back to default parallelism {}",
+                        source.getPluginName(),
+                        EnvCommonOptions.PARALLELISM.defaultValue(),
+                        e);
+            }
+        }
+        return EnvCommonOptions.PARALLELISM.defaultValue();
     }
 
     public Tuple2<String, List<Tuple2<CatalogTable, Action>>> parseSource(
@@ -394,8 +510,6 @@ public class MultipleTableJobConfigParser {
         final String factoryId = getFactoryId(readonlyConfig);
         final String tableId =
                 readonlyConfig.getOptional(ConnectorCommonOptions.PLUGIN_OUTPUT).orElse(DEFAULT_ID);
-
-        final int parallelism = getParallelism(readonlyConfig);
 
         Function<PluginIdentifier, SeaTunnelSource> fallbackCreateSource =
                 pluginIdentifier -> {
@@ -429,7 +543,7 @@ public class MultipleTableJobConfigParser {
         FactoryUtil.ensureJobModeMatch(jobConfig.getJobContext(), source);
         SourceAction<Object, SourceSplit, Serializable> action =
                 new SourceAction<>(id, actionName, tuple2._1(), factoryUrls, new HashSet<>());
-        action.setParallelism(parallelism);
+        action.setParallelism(getParallelism(readonlyConfig, source));
         for (CatalogTable catalogTable : tuple2._2()) {
             actions.add(new Tuple2<>(catalogTable, action));
         }

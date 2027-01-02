@@ -159,7 +159,8 @@ public class ClientJobExecutionEnvironment extends AbstractJobEnvironment {
                 commonPluginJars,
                 restoreMode.isRestore(),
                 pipelineCheckpoints,
-                metaDataConfig);
+                metaDataConfig,
+                seaTunnelConfig.getEngineConfig().getParallelismInferConfig());
     }
 
     @VisibleForTesting

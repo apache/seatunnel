@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.CoordinatorServiceConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.common.config.server.ParallelismInferConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
@@ -106,6 +107,8 @@ public class EngineConfig {
 
     private HttpConfig httpConfig =
             ServerConfigOptions.MasterServerConfigOptions.HTTP.defaultValue();
+
+    private ParallelismInferConfig parallelismInferConfig = new ParallelismInferConfig();
 
     private int healthMetricsTimeoutSeconds =
             ServerConfigOptions.MasterServerConfigOptions.HEALTH_METRICS_TIMEOUT_SECONDS
@@ -296,5 +299,15 @@ public class EngineConfig {
                 stainTraceFileFlushIntervalSeconds,
                 ServerConfigOptions.STAIN_TRACE_FILE_FLUSH_INTERVAL_SECONDS + " must be > 0");
         this.stainTraceFileFlushIntervalSeconds = stainTraceFileFlushIntervalSeconds;
+    }
+
+    public void setParallelismInferConfig(ParallelismInferConfig parallelismInferConfig) {
+        checkNotNull(parallelismInferConfig);
+        checkPositive(
+                parallelismInferConfig.getMaxParallelism(),
+                ServerConfigOptions.MasterServerConfigOptions.PARALLELISM_INFER_MAX_PARALLELISM
+                                .key()
+                        + " must be > 0");
+        this.parallelismInferConfig = parallelismInferConfig;
     }
 }

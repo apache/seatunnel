@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.kafka.source;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
@@ -39,6 +40,8 @@ import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
+import org.apache.seatunnel.connectors.seatunnel.kafka.KafkaClientUtils;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.MessageFormat;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.MessageFormatErrorHandleWay;
@@ -60,18 +63,30 @@ import org.apache.seatunnel.format.protobuf.SchemaRegistryAwareProtobufDeseriali
 import org.apache.seatunnel.format.text.TextDeserializationSchema;
 import org.apache.seatunnel.format.text.constant.TextFormatConstant;
 
+import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.TopicPartition;
 
 import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
 import java.io.Serializable;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaBaseConstants.HEADERS;
@@ -105,9 +120,11 @@ import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSource
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.STRIP_SCHEMA_REGISTRY_HEADER;
 import static org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSourceOptions.TOPIC;
 
+@Slf4j
 public class KafkaSourceConfig implements Serializable {
 
     private static final long serialVersionUID = 1L;
+    private static final long DEFAULT_PARALLELISM_INFER_TIMEOUT_MS = 30_000L;
 
     @Getter private final String bootstrap;
     @Getter private final Map<TablePath, ConsumerMetadata> mapMetadata;
@@ -539,5 +556,134 @@ public class KafkaSourceConfig implements Serializable {
                         PhysicalColumn.of(
                                 VALUE, PrimitiveByteArrayType.INSTANCE, 0, false, null, null))
                 .build();
+    }
+
+    /**
+     * Queries Kafka topic metadata to sum the number of readable partitions across all configured
+     * topics.
+     *
+     * @return total partition count, or {@code 1} when metadata cannot be resolved
+     */
+    public int getTotalPartitionCount() {
+        Properties props = new Properties();
+        props.putAll(this.properties);
+        props.setProperty(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, this.bootstrap);
+        if (!props.containsKey(ConsumerConfig.CLIENT_ID_CONFIG)) {
+            props.setProperty(
+                    ConsumerConfig.CLIENT_ID_CONFIG,
+                    "seatunnel-parallelism-infer-" + UUID.randomUUID());
+        }
+        long timeoutMs = resolveInferTimeoutMs(props);
+        try (TemporaryClassLoaderContext ignored =
+                        TemporaryClassLoaderContext.of(KafkaClientUtils.class.getClassLoader());
+                AdminClient adminClient = AdminClient.create(props)) {
+            return getTotalPartitionCount(adminClient, timeoutMs);
+        } catch (CancellationException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("Failed to infer parallelism from Kafka partitions, falling back to 1", e);
+            return 1;
+        }
+    }
+
+    @VisibleForTesting
+    public int getTotalPartitionCount(AdminClient adminClient) {
+        return getTotalPartitionCount(adminClient, resolveInferTimeoutMs(this.properties));
+    }
+
+    @VisibleForTesting
+    int getTotalPartitionCount(AdminClient adminClient, long timeoutMs) {
+        try {
+            Set<String> topics = new LinkedHashSet<>();
+            Set<String> availableTopics = null;
+            for (ConsumerMetadata metadata : mapMetadata.values()) {
+                if (StringUtils.isBlank(metadata.getTopic())) {
+                    continue;
+                }
+                if (metadata.isPattern()) {
+                    if (availableTopics == null) {
+                        availableTopics =
+                                adminClient
+                                        .listTopics()
+                                        .names()
+                                        .get(timeoutMs, TimeUnit.MILLISECONDS);
+                    }
+                    Pattern pattern = Pattern.compile(metadata.getTopic());
+                    availableTopics.stream()
+                            .filter(topic -> pattern.matcher(topic).matches())
+                            .forEach(topics::add);
+                } else {
+                    Arrays.stream(metadata.getTopic().split(","))
+                            .map(String::trim)
+                            .filter(StringUtils::isNotEmpty)
+                            .forEach(topics::add);
+                }
+            }
+
+            if (topics.isEmpty()) {
+                log.warn("No topics found for Kafka parallelism inference, falling back to 1");
+                return 1;
+            }
+
+            Map<String, TopicDescription> descriptions =
+                    adminClient
+                            .describeTopics(topics)
+                            .allTopicNames()
+                            .get(timeoutMs, TimeUnit.MILLISECONDS);
+            int totalPartitions =
+                    descriptions.values().stream()
+                            .filter(Objects::nonNull)
+                            .mapToInt(
+                                    desc ->
+                                            (int)
+                                                    desc.partitions().stream()
+                                                            .filter(
+                                                                    partitionInfo ->
+                                                                            !this
+                                                                                            .ignoreNoLeaderPartition
+                                                                                    || partitionInfo
+                                                                                                    .leader()
+                                                                                            != null)
+                                                            .count())
+                            .sum();
+
+            log.info(
+                    "Inferred parallelism from Kafka partitions: {} (topics: {})",
+                    totalPartitions,
+                    topics);
+            return totalPartitions > 0 ? totalPartitions : 1;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            CancellationException cancelled =
+                    new CancellationException(
+                            "Interrupted while inferring parallelism from Kafka partitions");
+            cancelled.initCause(e);
+            throw cancelled;
+        } catch (CancellationException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("Failed to infer parallelism from Kafka partitions, falling back to 1", e);
+            return 1;
+        }
+    }
+
+    private static long resolveInferTimeoutMs(Properties props) {
+        for (String key :
+                Arrays.asList(
+                        AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG,
+                        AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG)) {
+            Object raw = props.get(key);
+            if (raw != null) {
+                try {
+                    long parsed = Long.parseLong(raw.toString().trim());
+                    if (parsed > 0) {
+                        return parsed;
+                    }
+                } catch (NumberFormatException ignored) {
+                    // ignore invalid override and fall back to default timeout
+                }
+            }
+        }
+        return DEFAULT_PARALLELISM_INFER_TIMEOUT_MS;
     }
 }

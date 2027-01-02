@@ -20,6 +20,7 @@ package org.apache.seatunnel.engine.common.config;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.common.config.server.ParallelismInferConfig;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 
 import org.junit.jupiter.api.Assertions;
@@ -207,5 +208,38 @@ public class YamlSeaTunnelConfigParserTest {
                 config.getEngineConfig().getHttpConfig().getKeyStorePath());
         Assertions.assertEquals(
                 "123456", config.getEngineConfig().getHttpConfig().getKeyStorePassword());
+    }
+
+    @Test
+    public void testParallelismInferConfig() throws IOException {
+        YamlSeaTunnelConfigLocator yamlConfigLocator = new YamlSeaTunnelConfigLocator();
+        ReflectionUtils.invoke(
+                yamlConfigLocator,
+                "loadDefaultConfigurationFromClasspath",
+                "seatunnel-parallelism-infer.yaml");
+        SeaTunnelConfig config =
+                new YamlSeaTunnelConfigBuilder(yamlConfigLocator).setProperties(null).build();
+        ParallelismInferConfig parallelismInferConfig =
+                config.getEngineConfig().getParallelismInferConfig();
+        Assertions.assertNotNull(parallelismInferConfig);
+        Assertions.assertTrue(parallelismInferConfig.isEnabled());
+        Assertions.assertEquals(256, parallelismInferConfig.getMaxParallelism());
+
+        // Validation and instance isolation across EngineConfig instances
+        EngineConfig first = new EngineConfig();
+        EngineConfig second = new EngineConfig();
+        Assertions.assertFalse(first.getParallelismInferConfig().isEnabled());
+        Assertions.assertEquals(64, first.getParallelismInferConfig().getMaxParallelism());
+        first.getParallelismInferConfig().setEnabled(true);
+        first.getParallelismInferConfig().setMaxParallelism(16);
+        Assertions.assertFalse(second.getParallelismInferConfig().isEnabled());
+        Assertions.assertEquals(64, second.getParallelismInferConfig().getMaxParallelism());
+
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> first.getParallelismInferConfig().setMaxParallelism(0));
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () -> first.getParallelismInferConfig().setMaxParallelism(-5));
     }
 }

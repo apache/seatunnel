@@ -90,7 +90,8 @@ public final class ApplicationJobExecutionEnvironment extends AbstractJobEnviron
                 commonPluginJars,
                 restoreMode.isRestore(),
                 checkpoints,
-                server.getSeaTunnelConfig().getEngineConfig().getMetadataConfig());
+                server.getSeaTunnelConfig().getEngineConfig().getMetadataConfig(),
+                server.getSeaTunnelConfig().getEngineConfig().getParallelismInferConfig());
     }
 
     /** Builds the DAG using the application distribution's local connector and plugin jars. */

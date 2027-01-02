@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfi
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageMode;
 import org.apache.seatunnel.engine.common.config.server.CoordinatorServiceConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.common.config.server.ParallelismInferConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
@@ -139,6 +140,31 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
             }
         }
         return coordinatorServiceConfig;
+    }
+
+    private ParallelismInferConfig parseParallelismInferConfig(Node parallelismInferNode) {
+        ParallelismInferConfig parallelismInferConfig = new ParallelismInferConfig();
+        for (Node node : childElements(parallelismInferNode)) {
+            String name = cleanNodeName(node);
+            if (ServerConfigOptions.MasterServerConfigOptions.PARALLELISM_INFER_ENABLED
+                    .key()
+                    .equals(name)) {
+                parallelismInferConfig.setEnabled(getBooleanValue(getTextContent(node)));
+            } else if (ServerConfigOptions.MasterServerConfigOptions
+                    .PARALLELISM_INFER_MAX_PARALLELISM
+                    .key()
+                    .equals(name)) {
+                parallelismInferConfig.setMaxParallelism(
+                        getIntegerValue(
+                                ServerConfigOptions.MasterServerConfigOptions
+                                        .PARALLELISM_INFER_MAX_PARALLELISM
+                                        .key(),
+                                getTextContent(node)));
+            } else {
+                LOGGER.warning("Unrecognized element: " + name);
+            }
+        }
+        return parallelismInferConfig;
     }
 
     /**
@@ -343,6 +369,10 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                     .key()
                     .equals(name)) {
                 engineConfig.setCoordinatorServiceConfig(parseCoordinatorServiceConfig(node));
+            } else if (ServerConfigOptions.MasterServerConfigOptions.PARALLELISM_INFER
+                    .key()
+                    .equals(name)) {
+                engineConfig.setParallelismInferConfig(parseParallelismInferConfig(node));
             } else {
                 LOGGER.warning("Unrecognized element: " + name);
             }

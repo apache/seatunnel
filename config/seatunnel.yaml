@@ -48,3 +48,8 @@ seatunnel:
       # enable-basic-auth: true
       # basic-auth-username: admin
       # basic-auth-password: admin
+    # Default parallelism inference settings: CLI reads its local seatunnel.yaml, while REST API
+    # and Application mode read the server's seatunnel.yaml. Job env options always take precedence.
+    parallelism-infer:
+      enabled: false
+      max-parallelism: 64

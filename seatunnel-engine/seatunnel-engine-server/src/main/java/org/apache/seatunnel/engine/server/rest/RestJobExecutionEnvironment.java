@@ -168,7 +168,8 @@ public class RestJobExecutionEnvironment extends AbstractJobEnvironment {
                 commonPluginJars,
                 restoreMode.isRestore(),
                 pipelineCheckpoints,
-                metaDataConfig);
+                metaDataConfig,
+                seaTunnelServer.getSeaTunnelConfig().getEngineConfig().getParallelismInferConfig());
     }
 
     private List<JobPipelineCheckpointData> loadPipelineCheckpointsFromMasterNode() {
