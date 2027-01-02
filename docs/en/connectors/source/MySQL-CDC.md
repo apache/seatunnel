@@ -246,6 +246,25 @@ int_type_narrowing = false
 |------------|-----------|
 | TINYINT(1) | TINYINT   |
 
+### MySQL 8.4 tagged GTIDs and recovery
+
+With `startup.mode = "specific"`, provide both the binlog file and position. The optional GTID set lists transactions already consumed. For example:
+
+```hocon
+startup.mode = "specific"
+startup.specific-offset.file = "mysql-bin.000012"
+startup.specific-offset.pos = 157
+startup.specific-offset.gtid-set = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-12:blue:1-9:green:1-4"
+```
+
+Use coordinates from the same source position. Separate UUID entries with commas. Each tag must start with an ASCII letter or underscore and contain at most 32 ASCII letters, digits or underscores. Use positive sequence numbers up to 9223372036854775806 and inclusive, ascending ranges. Blank sets, malformed UUIDs, missing intervals and invalid ranges fail startup validation.
+
+For a tagged source, a timestamp or file/position start without an explicit GTID set reads the selected file from its header. The reader uses `PREVIOUS_GTIDS` and complete transactions before the requested position, including tags with no later activity. This can increase startup time for positions deep in a large file. Use a transaction boundary. A missing header, inconsistent transaction length or position inside a transaction stops startup.
+
+Each UUID and tag has its own sequence. If `blue:1-200` and `blue:300` occurred before startup, recovery still requests 201–299. It does not infer progress from higher sequence numbers. Explicit GTID sets and restored checkpoints must include the transactions to skip. For a single untagged sequence, a positional start can omit the prefix. When neither set contains the other and each contains one continuous range for the same UUID, the range ends determine order. Other divergent histories fail comparison.
+
+Keep the original startup settings when restoring. A server missing required checkpoint GTIDs or one that purged unread transactions cannot safely resume the tagged stream. Use a server with the required history or plan a new snapshot and reconcile the sink.
+
 ## Task Example
 
 ### Simple
