@@ -25,19 +25,25 @@ import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.file.util.LocalFileSystemConf;
+import org.apache.seatunnel.connectors.seatunnel.file.writer.OrcWriteStrategyTest;
 
 import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FileSystem;
 import org.apache.orc.OrcFile;
 import org.apache.orc.Reader;
 import org.apache.orc.RecordReader;
 import org.apache.orc.TypeDescription;
+import org.apache.orc.Writer;
 import org.apache.orc.storage.common.type.HiveDecimal;
 import org.apache.orc.storage.ql.exec.vector.ColumnVector;
 import org.apache.orc.storage.ql.exec.vector.DecimalColumnVector;
+import org.apache.orc.storage.ql.exec.vector.DoubleColumnVector;
+import org.apache.orc.storage.ql.exec.vector.ListColumnVector;
 import org.apache.orc.storage.ql.exec.vector.VectorizedRowBatch;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -74,6 +80,74 @@ public class OrcReadStrategyTest {
             Assertions.assertEquals(row.getField(0).getClass(), Boolean.class);
             Assertions.assertEquals(row.getField(1).getClass(), Byte.class);
             Assertions.assertEquals(row.getField(16).getClass(), SeaTunnelRow.class);
+        }
+    }
+
+    @Test
+    public void testReadFloatAndDoubleArrays(@TempDir File directory) throws Exception {
+        File file = new File(directory, "arrays.orc");
+        TypeDescription schema =
+                TypeDescription.fromString("struct<f:array<float>,d:array<double>>");
+        VectorizedRowBatch batch = schema.createRowBatch();
+        batch.size = 3;
+        for (ColumnVector column : batch.cols) {
+            ListColumnVector lists = (ListColumnVector) column;
+            lists.offsets[0] = 0;
+            lists.lengths[0] = 2;
+            lists.offsets[1] = 2;
+            lists.lengths[1] = 3;
+            lists.offsets[2] = 5;
+            lists.lengths[2] = 0;
+            lists.childCount = 5;
+            DoubleColumnVector elements = (DoubleColumnVector) lists.child;
+            elements.vector[0] = 1.25;
+            elements.vector[1] = -2.5;
+            elements.vector[2] = 3.5;
+            elements.noNulls = false;
+            elements.isNull[3] = true;
+            elements.vector[4] = 4.75;
+        }
+        LocalFileSystemConf.LocalConf hadoopConf =
+                new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT) {
+                    @Override
+                    public String getFsHdfsImpl() {
+                        return OrcWriteStrategyTest.JavaLocalFileSystem.class.getName();
+                    }
+                };
+        Configuration configuration = hadoopConf.toConfiguration();
+        org.apache.hadoop.fs.Path path = new org.apache.hadoop.fs.Path(file.toURI());
+        try (FileSystem fileSystem = FileSystem.get(configuration)) {
+            fileSystem.setWriteChecksum(false);
+            OrcFile.WriterOptions options = OrcFile.writerOptions(configuration);
+            options.fileSystem(fileSystem);
+            options.overwrite(true);
+            options.setSchema(schema);
+            try (Writer writer = OrcFile.createWriter(path, options)) {
+                writer.addRowBatch(batch);
+            }
+        }
+
+        String fileUri = file.toURI().toString();
+        TestCollector collector = new TestCollector();
+        SeaTunnelRowType rowType;
+        try (OrcReadStrategy strategy = new OrcReadStrategy()) {
+            strategy.init(hadoopConf);
+            rowType = strategy.getSeaTunnelRowTypeInfo(fileUri);
+            strategy.read(fileUri, "", collector);
+        }
+
+        List<SeaTunnelRow> rows = collector.getRows();
+        Assertions.assertEquals(3, rows.size());
+        Float[][] floats = {{1.25f, -2.5f}, {3.5f, null, 4.75f}, {}};
+        Double[][] doubles = {{1.25, -2.5}, {3.5, null, 4.75}, {}};
+        int[] sizes = {24, 24, 0};
+        for (int index = 0; index < rows.size(); index++) {
+            SeaTunnelRow row = rows.get(index);
+            Assertions.assertEquals(sizes[index], row.getBytesSize(rowType));
+            Assertions.assertArrayEquals(
+                    floats[index], Assertions.assertInstanceOf(Float[].class, row.getField(0)));
+            Assertions.assertArrayEquals(
+                    doubles[index], Assertions.assertInstanceOf(Double[].class, row.getField(1)));
         }
     }
 

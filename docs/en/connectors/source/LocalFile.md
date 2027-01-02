@@ -167,6 +167,8 @@ connector will generate data as the following:
 
 If you assign file type to `parquet` or `orc`, the schema option is not required because the connector can read the schema from the file metadata.
 
+For ORC files, schema inference preserves the element type of `ARRAY<FLOAT>` and `ARRAY<DOUBLE>`, even for empty arrays and arrays with null elements.
+
 If you assign file type to `json`, `excel`, or `xml`, you must specify the schema because these formats do not provide the field types required by SeaTunnel.
 
 For `text` and `csv`, the schema is optional. Without a schema, the connector reads each input line into a single `content` field of type string; `read_columns` is not supported in this mode. Configure a schema when you need typed fields or column mapping.

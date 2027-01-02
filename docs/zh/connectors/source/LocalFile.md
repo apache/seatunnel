@@ -167,6 +167,8 @@ schema {
 
 如果您将文件类型指定为 `parquet` 或 `orc`，则不需要 schema 选项，因为连接器可以从文件元数据中读取 schema。
 
+读取 ORC 文件时，连接器会根据文件元数据区分 `ARRAY<FLOAT>` 和 `ARRAY<DOUBLE>`，即使数组为空或包含 null 元素，也会保留相应的元素类型。
+
 如果您将文件类型指定为 `json`、`excel` 或 `xml`，则必须指定 schema，因为这些格式不提供 SeaTunnel 所需的字段类型。
 
 对于 `text` 和 `csv`，schema 是可选的。未配置 schema 时，连接器会将每个输入行读取为一个 string 类型的 `content` 字段；此模式不支持 `read_columns`。如果需要有类型的字段或列映射，请配置 schema。
