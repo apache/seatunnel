@@ -317,6 +317,86 @@ public class ArrowRowConverterTest {
     }
 
     @Test
+    void testReadFieldUnsignedArrayElementsDoNotWrap() {
+        // ListVector.getObject materializes elements through the child vector's default
+        // getObject: unsigned elements used to wrap negative (UInt1/UInt4) or arrive as
+        // Character (UInt2), failing the Number cast inside toArray.
+        ListVector u32List = ListVector.empty("c_u32_list", allocator);
+        UnionListWriter u32Writer = u32List.getWriter();
+        u32Writer.allocate();
+        u32Writer.setPosition(0);
+        u32Writer.startList();
+        u32Writer.writeUInt4((int) 3000000000L);
+        u32Writer.writeUInt4(-1); // 4294967295 stored as all-ones bits
+        u32Writer.endList();
+        u32List.setValueCount(1);
+
+        ListVector u16List = ListVector.empty("c_u16_list", allocator);
+        UnionListWriter u16Writer = u16List.getWriter();
+        u16Writer.allocate();
+        u16Writer.setPosition(0);
+        u16Writer.startList();
+        u16Writer.writeUInt2((char) 60000);
+        u16Writer.writeUInt2((char) 65535);
+        u16Writer.endList();
+        u16List.setValueCount(1);
+
+        ListVector u8List = ListVector.empty("c_u8_list", allocator);
+        UnionListWriter u8Writer = u8List.getWriter();
+        u8Writer.allocate();
+        u8Writer.setPosition(0);
+        u8Writer.startList();
+        u8Writer.writeUInt1((byte) 200);
+        u8Writer.writeUInt1((byte) 255);
+        u8Writer.writeNull();
+        u8Writer.endList();
+        u8List.setValueCount(2); // row 1 is never written: a null list cell
+
+        try {
+            // Unsigned array elements widen to bigint arrays: values above the signed range
+            // must keep their true magnitude and null elements must stay null.
+            Assertions.assertArrayEquals(
+                    new Long[] {3000000000L, 4294967295L},
+                    (Long[])
+                            ArrowRowConverter.readField(
+                                    u32List, 0, ArrayType.of(BasicType.LONG_TYPE)));
+            Assertions.assertArrayEquals(
+                    new Long[] {60000L, 65535L},
+                    (Long[])
+                            ArrowRowConverter.readField(
+                                    u16List, 0, ArrayType.of(BasicType.LONG_TYPE)));
+            Assertions.assertArrayEquals(
+                    new Long[] {200L, 255L, null},
+                    (Long[])
+                            ArrowRowConverter.readField(
+                                    u8List, 0, ArrayType.of(BasicType.LONG_TYPE)));
+            // A list cell that was never written is null, not an empty array.
+            Assertions.assertNull(
+                    ArrowRowConverter.readField(u8List, 1, ArrayType.of(BasicType.LONG_TYPE)));
+        } finally {
+            u32List.close();
+            u16List.close();
+            u8List.close();
+        }
+    }
+
+    @Test
+    void testListWithUnsigned64ElementRejectedAtInferenceTime() {
+        // UInt64 elements widen to decimal(20,0), which is outside the array element
+        // whitelist; the schema read must reject the column instead of reading bad rows.
+        Field u64List =
+                new Field(
+                        "c_u64_list",
+                        FieldType.nullable(new ArrowType.List()),
+                        Collections.singletonList(field("element", new ArrowType.Int(64, false))));
+        LanceConnectorException error =
+                Assertions.assertThrows(
+                        LanceConnectorException.class,
+                        () -> ArrowRowConverter.toSeaTunnelType(u64List));
+        Assertions.assertTrue(error.getMessage().contains("c_u64_list"), error.getMessage());
+    }
+
+    @Test
     void testReadFieldScalarNormalization() {
         IntVector intVector =
                 new IntVector("c_int", FieldType.nullable(new ArrowType.Int(32, true)), allocator);

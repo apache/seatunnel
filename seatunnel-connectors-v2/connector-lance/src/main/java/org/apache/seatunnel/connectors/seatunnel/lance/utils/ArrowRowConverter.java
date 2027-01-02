@@ -35,6 +35,7 @@ import org.apache.arrow.vector.UInt2Vector;
 import org.apache.arrow.vector.UInt4Vector;
 import org.apache.arrow.vector.UInt8Vector;
 import org.apache.arrow.vector.VectorSchemaRoot;
+import org.apache.arrow.vector.complex.ListVector;
 import org.apache.arrow.vector.types.FloatingPointPrecision;
 import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.pojo.ArrowType;
@@ -209,12 +210,22 @@ public class ArrowRowConverter {
     }
 
     /**
-     * Reads a cell from an unsigned int vector via its no-overflow accessor; other vectors fall
-     * back to the standard getObject. Arrow 15's unsigned vectors otherwise reinterpret their bit
-     * pattern as the next-wider signed type and lose the true magnitude. UInt2Vector has no
-     * no-overflow accessor, but its getObject Character already carries the unsigned value.
+     * Reads a cell from an unsigned int vector via its no-overflow accessor; list vectors get their
+     * elements read through the same accessors; other vectors fall back to the standard getObject.
+     * Arrow 15's unsigned vectors otherwise reinterpret their bit pattern as the next-wider signed
+     * type and lose the true magnitude. UInt2Vector has no no-overflow accessor, but its getObject
+     * Character already carries the unsigned value.
      */
     private static Object unsignedAwareGetObject(FieldVector vector, int rowIndex) {
+        if (vector instanceof ListVector) {
+            ListVector listVector = (ListVector) vector;
+            if (listVector.isNull(rowIndex)) {
+                return null;
+            }
+            // getObject would materialize the elements through the child vector's default
+            // getObject, so unsigned ints inside lists would wrap (or arrive as Character).
+            return readListElements(listVector, rowIndex);
+        }
         if (vector instanceof UInt4Vector) {
             return ((UInt4Vector) vector).getObjectNoOverflow(rowIndex);
         }
@@ -229,6 +240,23 @@ public class ArrowRowConverter {
             return value == null ? null : (int) value;
         }
         return vector.getObject(rowIndex);
+    }
+
+    /**
+     * Reads the elements of one list cell from the list's child vector, element by element through
+     * {@link #unsignedAwareGetObject}, so unsigned ints inside arrays keep their true magnitude
+     * instead of wrapping (UInt1/UInt4) or failing the Number cast inside toArray (UInt2's default
+     * getObject returns Character).
+     */
+    private static List<Object> readListElements(ListVector vector, int rowIndex) {
+        FieldVector child = vector.getDataVector();
+        int start = vector.getElementStartIndex(rowIndex);
+        int end = vector.getElementEndIndex(rowIndex);
+        List<Object> elements = new ArrayList<>(end - start);
+        for (int i = start; i < end; i++) {
+            elements.add(unsignedAwareGetObject(child, i));
+        }
+        return elements;
     }
 
     private static LocalDate toLocalDate(Object value) {
