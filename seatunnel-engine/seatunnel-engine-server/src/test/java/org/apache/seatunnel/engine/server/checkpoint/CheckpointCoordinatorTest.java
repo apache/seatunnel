@@ -29,9 +29,15 @@ import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOperation;
 import org.apache.seatunnel.engine.server.common.SeaTunnelEngineContext;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
+import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
@@ -142,10 +148,11 @@ public class CheckpointCoordinatorTest
                 .triggerCheckpoint(Mockito.any(CheckpointBarrier.class));
         Mockito.doReturn(new InvocationFuture<?>[0])
                 .when(coordinator)
-                .notifyCheckpointCompleted(Mockito.any(CompletedCheckpoint.class));
+                .notifyCheckpointCompleted(
+                        Mockito.any(CompletedCheckpoint.class), Mockito.anyMap());
         Mockito.doReturn(new InvocationFuture<?>[0])
                 .when(coordinator)
-                .notifyCheckpointEnd(Mockito.any(CompletedCheckpoint.class));
+                .notifyCheckpointEnd(Mockito.any(CompletedCheckpoint.class), Mockito.anyMap());
         CompletableFuture<CompletedCheckpoint> completed = new CompletableFuture<>();
         Mockito.doAnswer(
                         invocation -> {
@@ -405,10 +412,12 @@ public class CheckpointCoordinatorTest
 
                             Mockito.doReturn(new InvocationFuture[0])
                                     .when(spyCheckpointCoordinator)
-                                    .notifyCheckpointCompleted(completedCheckpoint);
+                                    .notifyCheckpointCompleted(
+                                            Mockito.same(completedCheckpoint), Mockito.anyMap());
                             Mockito.doReturn(new InvocationFuture[0])
                                     .when(spyCheckpointCoordinator)
-                                    .notifyCheckpointEnd(completedCheckpoint);
+                                    .notifyCheckpointEnd(
+                                            Mockito.same(completedCheckpoint), Mockito.anyMap());
 
                             ReflectionUtils.setField(
                                     spyCheckpointCoordinator,
@@ -416,6 +425,12 @@ public class CheckpointCoordinatorTest
                                     completedCheckpoint);
 
                             return spyCheckpointCoordinator;
+                        }
+
+                        @Override
+                        Map<TaskGroupLocation, Long> snapshotExecutions(CheckpointPlan plan) {
+                            return Collections.singletonMap(
+                                    taskLocation.getTaskGroupLocation(), 1L);
                         }
                     };
 
@@ -1006,6 +1021,11 @@ public class CheckpointCoordinatorTest
      * mocked, so the test never touches Hazelcast / Hadoop I/O.
      */
     private CheckpointCoordinator buildMinimalCoordinator(ExecutorService executorService) {
+        return buildMinimalCoordinator(executorService, Mockito.mock(CheckpointManager.class));
+    }
+
+    private CheckpointCoordinator buildMinimalCoordinator(
+            ExecutorService executorService, CheckpointManager mockManager) {
         CheckpointConfig checkpointConfig = new CheckpointConfig();
         checkpointConfig.setStorage(new CheckpointStorageConfig());
 
@@ -1017,7 +1037,6 @@ public class CheckpointCoordinatorTest
                         .startingSubtasks(Collections.singleton(taskLocation))
                         .build();
 
-        CheckpointManager mockManager = Mockito.mock(CheckpointManager.class);
         CheckpointStorage mockStorage = Mockito.mock(CheckpointStorage.class);
         CheckpointIDCounter mockIdCounter = Mockito.mock(CheckpointIDCounter.class);
         @SuppressWarnings("unchecked")
@@ -1035,6 +1054,66 @@ public class CheckpointCoordinatorTest
                 mockIMap,
                 false,
                 null);
+    }
+
+    @Test
+    void notificationPhasesShareOneSnapshotAndRestoreCapturesANewExecution() {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        CheckpointManager manager = Mockito.mock(CheckpointManager.class);
+        JobMaster master = Mockito.mock(JobMaster.class);
+        PhysicalPlan plan = Mockito.mock(PhysicalPlan.class);
+        SubPlan pipeline = Mockito.mock(SubPlan.class);
+        PhysicalVertex vertex = Mockito.mock(PhysicalVertex.class);
+        Mockito.when(master.getPhysicalPlan()).thenReturn(plan);
+        Mockito.when(plan.getPipelineList()).thenReturn(Collections.singletonList(pipeline));
+        Mockito.when(pipeline.getPipelineId()).thenReturn(1);
+        Mockito.when(pipeline.getPhysicalVertexList())
+                .thenReturn(Collections.singletonList(vertex));
+        Mockito.when(vertex.getTaskGroupLocation()).thenReturn(new TaskGroupLocation(1L, 1, 1));
+        Mockito.when(vertex.currentDeploymentId()).thenReturn(100L, 200L, null);
+        ReflectionUtils.setField(manager, CheckpointManager.class, "jobMaster", master);
+        Mockito.doCallRealMethod().when(manager).snapshotExecutions(Mockito.any());
+        CompletedCheckpoint checkpoint = Mockito.mock(CompletedCheckpoint.class);
+        Mockito.when(checkpoint.getCheckpointType())
+                .thenReturn(CheckpointType.SCHEMA_CHANGE_BEFORE_POINT_TYPE);
+        try {
+            CheckpointCoordinator coordinator =
+                    Mockito.spy(buildMinimalCoordinator(executor, manager));
+            // Build and capture the real commands, omitting only the asynchronous transport wait.
+            Mockito.doAnswer(
+                            invocation -> {
+                                invocation.callRealMethod();
+                                return new InvocationFuture<?>[0];
+                            })
+                    .when(coordinator)
+                    .notifyCheckpointCompleted(Mockito.any(), Mockito.anyMap());
+            Mockito.doAnswer(
+                            invocation -> {
+                                invocation.callRealMethod();
+                                return new InvocationFuture<?>[0];
+                            })
+                    .when(coordinator)
+                    .notifyCheckpointEnd(Mockito.any(), Mockito.anyMap());
+
+            Assertions.assertTrue(coordinator.notifyCompleted(checkpoint));
+            Assertions.assertTrue(coordinator.notifyCompleted(checkpoint));
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> coordinator.notifyCheckpointCompleted(checkpoint));
+            ArgumentCaptor<TaskOperation> sent = ArgumentCaptor.forClass(TaskOperation.class);
+            Mockito.verify(manager, Mockito.times(4)).sendOperationToMemberNode(sent.capture());
+            List<TaskOperation> commands = sent.getAllValues();
+            Assertions.assertEquals(
+                    100L, ((CheckpointFinishedOperation) commands.get(0)).getExecutionId());
+            Assertions.assertEquals(
+                    100L, ((CheckpointEndOperation) commands.get(1)).getExecutionId());
+            Assertions.assertEquals(
+                    200L, ((CheckpointFinishedOperation) commands.get(2)).getExecutionId());
+            Assertions.assertEquals(
+                    200L, ((CheckpointEndOperation) commands.get(3)).getExecutionId());
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @Test

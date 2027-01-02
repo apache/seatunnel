@@ -17,67 +17,54 @@
 
 package org.apache.seatunnel.engine.server.checkpoint.operation;
 
+import org.apache.seatunnel.engine.server.execution.Task;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
 
-import com.hazelcast.nio.ObjectDataInput;
-import com.hazelcast.nio.ObjectDataOutput;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
+public class CheckpointFinishedOperation extends CheckpointNotificationOperation {
 
-import java.io.IOException;
-
-@Getter
-@NoArgsConstructor
-public class CheckpointFinishedOperation extends TaskOperation {
-
-    private long checkpointId;
-
-    private boolean successful;
-
-    public CheckpointFinishedOperation(
-            TaskLocation taskLocation, long checkpointId, boolean successful) {
-        super(taskLocation);
-        this.checkpointId = checkpointId;
-        this.successful = successful;
+    /** Creates a reader for the original location-only notification. */
+    public CheckpointFinishedOperation() {
+        this(false);
     }
 
-    @Override
-    public int getFactoryId() {
-        return CheckpointDataSerializerHook.FACTORY_ID;
+    /** @param includesExecutionId whether the serialized type carries an execution ID */
+    public CheckpointFinishedOperation(boolean includesExecutionId) {
+        super(includesExecutionId);
+    }
+
+    /** Preserves the original notification for callers without a slot assignment. */
+    public CheckpointFinishedOperation(
+            TaskLocation taskLocation, long checkpointId, boolean successful) {
+        super(taskLocation, checkpointId, successful, null);
+    }
+
+    /**
+     * Binds this notification to one execution, including when delivered after a retry.
+     *
+     * @param taskLocation logical subtask location
+     * @param checkpointId checkpoint being reported
+     * @param successful whether the checkpoint completed successfully
+     * @param executionId deployment selected at the start of this notification round
+     */
+    public CheckpointFinishedOperation(
+            TaskLocation taskLocation, long checkpointId, boolean successful, long executionId) {
+        super(taskLocation, checkpointId, successful, executionId);
     }
 
     @Override
     public int getClassId() {
-        return CheckpointDataSerializerHook.CHECKPOINT_FINISHED_OPERATOR;
+        return operationType(
+                CheckpointDataSerializerHook.CHECKPOINT_FINISHED_OPERATOR,
+                CheckpointDataSerializerHook.CHECKPOINT_FINISHED_EXECUTION);
     }
 
     @Override
-    protected void writeInternal(ObjectDataOutput out) throws IOException {
-        super.writeInternal(out);
-        out.writeLong(checkpointId);
-        out.writeBoolean(successful);
-    }
-
-    @Override
-    protected void readInternal(ObjectDataInput in) throws IOException {
-        super.readInternal(in);
-        checkpointId = in.readLong();
-        successful = in.readBoolean();
-    }
-
-    @Override
-    public void runInternal() throws Exception {
-        resolveCheckpointGroup()
-                .runCheckpointCallback(
-                        taskLocation.getTaskID(),
-                        task -> {
-                            if (successful) {
-                                task.notifyCheckpointComplete(checkpointId);
-                            } else {
-                                task.notifyCheckpointAborted(checkpointId);
-                            }
-                        });
+    void notifyTask(Task task) throws Exception {
+        if (successful) {
+            task.notifyCheckpointComplete(checkpointId);
+        } else {
+            task.notifyCheckpointAborted(checkpointId);
+        }
     }
 }
