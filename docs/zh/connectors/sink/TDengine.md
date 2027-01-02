@@ -94,6 +94,74 @@ Sink 插件通用参数，请参考 [Sink Common Options](../common-options/sink
 
 ## 示例
 
+### 开箱即用作业示例
+
+下面的作业配置完整、可直接运行：用 FakeSource 生成 5 行示例数据，写入一张 TDengine 超级表。输入行的结构遵循[输入行结构](#输入行结构)：第一个字段是子表名，其后是 `write_columns` 声明的列。本例使用的超级表不包含 TAGS。
+
+1. 在 `${SEATUNNEL_HOME}/config/plugin_config` 中加入连接器并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-tdengine
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 在 TDengine 中创建超级表（连接器会按需创建子表，不会创建超级表）：
+
+```sql
+CREATE DATABASE power;
+CREATE STABLE power.meters (ts TIMESTAMP, current FLOAT, voltage INT);
+```
+
+3. 将下面的作业保存为 `${SEATUNNEL_HOME}/config/fake-to-tdengine.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    string.template = ["d1001"]
+    schema = {
+      fields {
+        device = "string"
+        ts = "timestamp"
+        current = "float"
+        voltage = "int"
+      }
+    }
+  }
+}
+
+sink {
+  TDengine {
+    url = "jdbc:TAOS-RS://localhost:6041/"
+    username = "root"
+    password = "taosdata"
+    database = "power"
+    stable = "meters"
+    write_columns = ["ts", "current", "voltage"]
+  }
+}
+```
+
+4. 运行作业：
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/fake-to-tdengine.conf -m local
+```
+
+作业结束后，日志中的 `Job Statistic Information` 会显示写入的行数，`SELECT COUNT(*) FROM power.meters;` 可以查到已写入的数据。
+
 ### 写入单个超级表
 
 ```hocon

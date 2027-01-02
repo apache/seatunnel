@@ -133,6 +133,66 @@ SeaTunnel 支持加密配置值，详情请参阅
 
 ## 任务示例
 
+### 开箱即用作业示例
+
+下面的作业配置完整、可直接运行：用 FakeSource 生成示例数据，并以 `c_id` 字段为主键 upsert 成 Couchbase 文档。下方的连接信息仅适用于本地开发环境，部署前请阅读[安全](#安全)一节。
+
+1. 在 `${SEATUNNEL_HOME}/config/plugin_config` 中加入连接器并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-couchbase
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 将下面的作业保存为 `${SEATUNNEL_HOME}/config/fake-to-couchbase.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        c_id = "string"
+        c_name = "string"
+        c_score = "int"
+      }
+    }
+  }
+}
+
+sink {
+  Couchbase {
+    connection.string = "couchbase://127.0.0.1"
+    username = "Administrator"
+    password = "password"
+    bucket = "my_bucket"
+    collection = "my_collection"
+    primary-key = ["c_id"]
+    upsert-enable = true
+  }
+}
+```
+
+3. 运行作业：
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/fake-to-couchbase.conf -m local
+```
+
+作业结束后，日志中的 `Job Statistic Information` 会显示写入的文档数。开启 `upsert-enable = true` 后，重复运行作业会用相同主键覆盖旧文档，而不会报错。
+
 ### 简单示例 *(仅供开发使用)*
 
 > ⚠️ 以下连接字符串和凭据**仅适用于本地开发环境**。

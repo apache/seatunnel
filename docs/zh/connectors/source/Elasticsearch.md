@@ -264,6 +264,55 @@ Source 插件常用参数，具体请参考 [Source 常用选项](../common-opti
 
 ## 使用案例
 
+### 开箱即用作业示例
+
+下面的作业配置完整、可直接运行：读取一个索引的全部文档，并将每行数据打印到 SeaTunnel 日志。
+
+1. 在 `${SEATUNNEL_HOME}/config/plugin_config` 中加入连接器并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-elasticsearch
+connector-console
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 将下面的作业保存为 `${SEATUNNEL_HOME}/config/es-to-console.conf`，并把地址和凭据替换为你的实际值：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Elasticsearch {
+    hosts = ["https://localhost:9200"]
+    auth_type = "basic"
+    username = "elastic"
+    password = "your_password"
+    index = "my_index"
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/es-to-console.conf -m local
+```
+
+作业结束后，日志中的 `Job Statistic Information` 会显示读写的行数。
+
 案例一
 
 > 案例一会从满足seatunnel-*匹配的索引中按照query读取数据，查询只会返回文档的`id`、`name`、`age`、`tags`、`phones` 五个字段。在这个例子中，使用了source字段配置应该读取哪些字段,使用`array_column`指定了`tags`，`phones`应该被当做数组处理。

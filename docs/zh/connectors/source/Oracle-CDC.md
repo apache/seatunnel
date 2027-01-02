@@ -263,6 +263,59 @@ exit;
 
 ## 任务示例
 
+### 开箱即用作业示例
+
+下面的作业配置完整、可直接运行：捕获一张 Oracle 表的变更事件，并将每个事件打印到 SeaTunnel 日志。运行前请先完成 [注意事项](#注意事项) 和[数据库依赖](#数据库依赖)中的数据库前置条件（归档日志模式、日志挖掘权限）。
+
+1. 在 `${SEATUNNEL_HOME}/config/plugin_config` 中加入连接器并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-cdc-oracle
+connector-console
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 将下面的作业保存为 `${SEATUNNEL_HOME}/config/oracle-cdc-to-console.conf`，并把连接信息替换为你的实际值：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "STREAMING"
+}
+
+source {
+  Oracle-CDC {
+    username = "dbzuser"
+    password = "your_password"
+    database-names = ["ORCLCDB"]
+    schema-names = ["DEBEZIUM"]
+    table-names = ["ORCLCDB.DEBEZIUM.FULL_TYPES"]
+    url = "jdbc:oracle:thin:@//localhost:1521/ORCLCDB"
+    debezium {
+      database.oracle.jdbc.timezoneAsRegion = "false"
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/oracle-cdc-to-console.conf -m local
+```
+
+作业会持续运行：被监听表上的每一条 INSERT/UPDATE/DELETE 事件都会实时打印到日志。本地模式下按 `Ctrl+C` 停止作业。
+
 ### 简单示例
 
 > 支持多表读取

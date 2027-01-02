@@ -171,6 +171,65 @@ be_host_port_mapping = [
 
 ## 示例 1
 
+### 开箱即用作业示例
+
+下面的作业配置完整、可直接运行：读取一张 StarRocks 表，并将每行数据打印到 SeaTunnel 日志。
+
+1. 在 `${SEATUNNEL_HOME}/config/plugin_config` 中加入连接器并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-starrocks
+connector-console
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 将下面的作业保存为 `${SEATUNNEL_HOME}/config/starrocks-to-console.conf`，并把地址和凭据替换为你的实际值：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  StarRocks {
+    nodeUrls = ["localhost:8030"]
+    username = "root"
+    password = "your_password"
+    database = "test"
+    table = "my_table"
+    schema {
+      fields {
+        id = bigint
+        name = string
+        score = double
+        created_at = timestamp
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/starrocks-to-console.conf -m local
+```
+
+作业结束后，日志中的 `Job Statistic Information` 会显示读写的行数。
+
+### 单表读取
+
 ```
 source {
   StarRocks {

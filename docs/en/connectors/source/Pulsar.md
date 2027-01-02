@@ -182,6 +182,64 @@ Source plugin common parameters, please refer to [Source Common Options](../comm
 
 ## Example
 
+### Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it consumes JSON messages from one Pulsar topic and prints every row to the SeaTunnel log.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-pulsar
+connector-console
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/pulsar-to-console.conf`, replacing the service addresses and topic with your own values:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Pulsar {
+    topic = "persistent://public/default/my-topic"
+    subscription.name = "seatunnel"
+    client.service-url = "pulsar://localhost:6650"
+    admin.service-url = "http://localhost:8080"
+    cursor.startup.mode = "EARLIEST"
+    cursor.stop.mode = "LATEST"
+    format = json
+    schema = {
+      fields {
+        id = int
+        name = string
+        score = double
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/pulsar-to-console.conf -m local
+```
+
+When the job finishes, the `Job Statistic Information` block in the log shows how many messages were read.
+
 ### Single-Topic Batch Read
 
 ```hocon

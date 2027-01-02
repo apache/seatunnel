@@ -117,6 +117,74 @@ TAGS values and the first input field is the sub table name.
 
 ## Examples
 
+### Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates five sample rows with FakeSource and writes them to one TDengine super table. The input row shape follows [Input Row Shape](#input-row-shape): the first field is the sub table name, followed by the columns declared in `write_columns`. This example uses a super table without TAGS.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-tdengine
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Create the super table once in TDengine (the connector creates sub tables on demand, not super tables):
+
+```sql
+CREATE DATABASE power;
+CREATE STABLE power.meters (ts TIMESTAMP, current FLOAT, voltage INT);
+```
+
+3. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-tdengine.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    string.template = ["d1001"]
+    schema = {
+      fields {
+        device = "string"
+        ts = "timestamp"
+        current = "float"
+        voltage = "int"
+      }
+    }
+  }
+}
+
+sink {
+  TDengine {
+    url = "jdbc:TAOS-RS://localhost:6041/"
+    username = "root"
+    password = "taosdata"
+    database = "power"
+    stable = "meters"
+    write_columns = ["ts", "current", "voltage"]
+  }
+}
+```
+
+4. Run the job:
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/fake-to-tdengine.conf -m local
+```
+
+When the job finishes, the `Job Statistic Information` block in the log shows how many rows were written, and `SELECT COUNT(*) FROM power.meters;` returns the written rows.
+
 ### Write to one super table
 
 ```hocon

@@ -80,6 +80,68 @@ import ChangeLog from '../changelog/connector-iotdb.md';
 
 ## 示例
 
+### 开箱即用作业示例
+
+下面的作业配置完整、可直接运行：用 FakeSource 生成示例数据并写入 IoTDB。显式设置 `batch_size` 后，数据会按批量大小刷写，而不是等到 checkpoint 才落盘。
+
+1. 在 `${SEATUNNEL_HOME}/config/plugin_config` 中加入连接器并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-iotdb
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 将下面的作业保存为 `${SEATUNNEL_HOME}/config/fake-to-iotdb.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 16
+    bigint.template = [1664035200001]
+    schema = {
+      fields {
+        device_name = "string"
+        temperature = "float"
+        moisture = "int"
+        event_ts = "bigint"
+      }
+    }
+  }
+}
+
+sink {
+  IoTDB {
+    node_urls = ["localhost:6667"]
+    username = "root"
+    password = "root"
+    key_device = "device_name"
+    key_timestamp = "event_ts"
+    batch_size = 1024
+  }
+}
+```
+
+3. 运行作业：
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/fake-to-iotdb.conf -m local
+```
+
+作业结束后，日志中的 `Job Statistic Information` 会显示写入的行数。每行数据会按 `device_name` 字段对应的设备路径写入 IoTDB 时序。
+
+### 使用 FakeSource 写入 IoTDB
 ```hocon
 env {
   parallelism = 2

@@ -126,6 +126,61 @@ Common parameters for Source plugins, refer to [Common Source Options](../common
 
 ## Example
 
+### Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it reads one HBase table and prints every row to the SeaTunnel log.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-hbase
+connector-console
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/hbase-to-console.conf`, replacing the ZooKeeper address, table, and column families with your own values:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Hbase {
+    zookeeper_quorum = "localhost:2181"
+    table = "seatunnel_test"
+    caching = 1000
+    batch = 100
+    schema = {
+      columns = [
+        { name = rowkey, type = string },
+        { name = "info:name", type = string },
+        { name = "info:score", type = double }
+      ]
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/hbase-to-console.conf -m local
+```
+
+When the job finishes, the `Job Statistic Information` block in the log shows how many rows were read and written.
+
 ### Read by Row Key and Time Range
 
 ```hocon

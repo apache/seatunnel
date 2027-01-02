@@ -264,6 +264,59 @@ exit;
 
 ## Task Example
 
+### Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it captures change events from one Oracle table and prints every event to the SeaTunnel log. Before running it, complete the database prerequisites described in [Notice](#notice) and [Database Dependency](#database-dependency) (archivelog mode, log mining privileges).
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-cdc-oracle
+connector-console
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/oracle-cdc-to-console.conf`, replacing the connection settings with your own values:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "STREAMING"
+}
+
+source {
+  Oracle-CDC {
+    username = "dbzuser"
+    password = "your_password"
+    database-names = ["ORCLCDB"]
+    schema-names = ["DEBEZIUM"]
+    table-names = ["ORCLCDB.DEBEZIUM.FULL_TYPES"]
+    url = "jdbc:oracle:thin:@//localhost:1521/ORCLCDB"
+    debezium {
+      database.oracle.jdbc.timezoneAsRegion = "false"
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/oracle-cdc-to-console.conf -m local
+```
+
+The job keeps running: every INSERT/UPDATE/DELETE event on the watched table is printed to the log as it happens. Stop it with `Ctrl+C` in local mode.
+
 ### Simple
 
 > Support multi-table reading

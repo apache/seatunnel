@@ -282,6 +282,55 @@ During checkpoint recovery, if a reader has not yet registered, the source holds
 
 ## Examples
 
+### Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it reads all documents of one index and prints every row to the SeaTunnel log.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-elasticsearch
+connector-console
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/es-to-console.conf`, replacing the address and credentials with your own values:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  Elasticsearch {
+    hosts = ["https://localhost:9200"]
+    auth_type = "basic"
+    username = "elastic"
+    password = "your_password"
+    index = "my_index"
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+cd "${SEATUNNEL_HOME}"
+./bin/seatunnel.sh --config ./config/es-to-console.conf -m local
+```
+
+When the job finishes, the `Job Statistic Information` block in the log shows how many rows were read and written.
+
 Demo 1
 
 > This case will read data from indices matching the seatunnel-* pattern based on a query. The query will only return documents containing the id, name, age, tags, and phones fields. In this example, the source field configuration is used to specify which fields should be read, and the array_column is used to indicate that tags and phones should be treated as arrays.
