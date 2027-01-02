@@ -430,6 +430,11 @@ public abstract class SeaTunnelTask extends AbstractTask {
         }
     }
 
+    /** Queue writers may run on a Disruptor thread that the task executor does not interrupt. */
+    public boolean isCancelRequested() {
+        return cancelRequested;
+    }
+
     @Override
     public Set<URL> getJarsUrl() {
         return getFlowInfo((action, set) -> set.addAll(action.getJarUrls()));

@@ -51,7 +51,8 @@ public class IntermediateDisruptor extends AbstractIntermediateQueue<Disruptor<R
         this.flushSignalQueueFailureTotal = flushSignalQueueFailureTotal;
     }
 
-    private volatile boolean isExecuted;
+    private boolean consumerRegistered;
+    private volatile boolean started;
 
     @Override
     public void received(Record<?> record) {
@@ -66,26 +67,40 @@ public class IntermediateDisruptor extends AbstractIntermediateQueue<Disruptor<R
                 flushSignalQueueFailureTotal);
     }
 
+    /** Disruptor initializes a new consumer at the current cursor, skipping earlier records. */
+    @Override
+    public void registerConsumer(Collector<Record<?>> collector) {
+        if (consumerRegistered) {
+            return;
+        }
+        getIntermediateQueue()
+                .handleEventsWith(
+                        new RecordEventHandler(
+                                getRunningTask(),
+                                collector,
+                                getIntermediateQueueFlowLifeCycle(),
+                                totalIntermediateQueueSize,
+                                intermediateQueueSize));
+        consumerRegistered = true;
+    }
+
     @Override
     public void collect(Collector<Record<?>> collector) throws Exception {
-        if (!isExecuted) {
-            getIntermediateQueue()
-                    .handleEventsWith(
-                            new RecordEventHandler(
-                                    getRunningTask(),
-                                    collector,
-                                    getIntermediateQueueFlowLifeCycle(),
-                                    totalIntermediateQueueSize,
-                                    intermediateQueueSize));
-            getIntermediateQueue().start();
-            isExecuted = true;
-        } else {
+        if (started) {
             Thread.sleep(100);
+            return;
         }
+        // Standalone callers can still start consumption directly through collect().
+        registerConsumer(collector);
+        getIntermediateQueue().start();
+        started = true;
     }
 
     @Override
     public void close() throws IOException {
-        getIntermediateQueue().shutdown();
+        // Both ends share the Disruptor. Only the consumer that started it can drain the backlog.
+        if (started) {
+            getIntermediateQueue().shutdown();
+        }
     }
 }
