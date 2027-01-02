@@ -18,14 +18,23 @@
 package org.apache.seatunnel.e2e.connector.hbase;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.source.Collector;
+import org.apache.seatunnel.api.source.SourceReader;
 import org.apache.seatunnel.api.table.catalog.Catalog;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.exception.TableAlreadyExistException;
 import org.apache.seatunnel.api.table.catalog.exception.TableNotExistException;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.hbase.catalog.HbaseCatalog;
+import org.apache.seatunnel.connectors.seatunnel.hbase.client.HbaseClient;
 import org.apache.seatunnel.connectors.seatunnel.hbase.config.HbaseBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.hbase.config.HbaseParameters;
 import org.apache.seatunnel.connectors.seatunnel.hbase.config.HbaseSinkOptions;
+import org.apache.seatunnel.connectors.seatunnel.hbase.source.HbaseSourceReader;
+import org.apache.seatunnel.connectors.seatunnel.hbase.source.HbaseSourceSplit;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
@@ -53,11 +62,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestTemplate;
+import org.mockito.MockedStatic;
 import org.testcontainers.containers.Container;
 
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -69,6 +80,15 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 @Slf4j
 @DisabledOnContainer(
         value = {},
@@ -77,6 +97,8 @@ import java.util.UUID;
 public class HbaseIT extends TestSuiteBase implements TestResource {
 
     private static final String TABLE_NAME = "seatunnel_test";
+
+    private static final String REPLAY_TABLE_NAME = "seatunnel_replayed_rows";
 
     private static final String ASSIGN_CF_TABLE_NAME = "assign_cf_table";
 
@@ -117,6 +139,7 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
         // Create table for hbase sink test
         log.info("initial");
         hbaseCluster.createTable(TABLE_NAME, Arrays.asList(FAMILY_NAME));
+        hbaseCluster.createTable(REPLAY_TABLE_NAME, Collections.singletonList(FAMILY_NAME));
         // Create table for hbase assign cf table sink test
         hbaseCluster.createTable(ASSIGN_CF_TABLE_NAME, Arrays.asList("cf1", "cf2"));
         table = TableName.valueOf(TABLE_NAME);
@@ -489,12 +512,80 @@ public class HbaseIT extends TestSuiteBase implements TestResource {
     }
 
     @TestTemplate
-    public void testHbaseSourceWithBatchQuery(TestContainer container)
-            throws IOException, InterruptedException {
+    public void testHbaseSourceWithBatchQuery(TestContainer container) throws Exception {
         fakeToHbase(container);
+        TableName destination = TableName.valueOf(REPLAY_TABLE_NAME);
+        deleteData(destination);
+        List<Result> expected = readData(table);
+        interruptFirstRow(expected.get(0));
+
+        // A bounded scan restarts at the split boundary. The Assert sink counts every emission,
+        // including duplicates that a put to the same HBase key would overwrite.
         Container.ExecResult sourceExecResult =
                 container.executeJob("/hbase-source-to-assert-with-batch-query.conf");
-        Assertions.assertEquals(0, sourceExecResult.getExitCode());
+        Assertions.assertEquals(0, sourceExecResult.getExitCode(), sourceExecResult.getStderr());
+        List<Result> actual = readData(destination);
+        Assertions.assertEquals(expected.size(), actual.size());
+        for (int i = 0; i < expected.size(); i++) {
+            Result source = expected.get(i);
+            Result replay = actual.get(i);
+            Assertions.assertArrayEquals(source.getRow(), replay.getRow());
+            Assertions.assertEquals(7, source.size());
+            Assertions.assertEquals(source.size(), replay.size());
+            for (Cell cell : source.rawCells()) {
+                String field = FAMILY_NAME + ":" + Bytes.toString(CellUtil.cloneQualifier(cell));
+                Assertions.assertArrayEquals(
+                        CellUtil.cloneValue(cell),
+                        replay.getValue(Bytes.toBytes(FAMILY_NAME), Bytes.toBytes(field)),
+                        Bytes.toString(source.getRow()) + " " + field);
+            }
+        }
+    }
+
+    private void interruptFirstRow(Result expected) throws Exception {
+        HbaseParameters parameters = HbaseParameters.builder().table(TABLE_NAME).batch(2).build();
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {
+                            "rowkey", "info:age", "info:c_double", "info:c_boolean",
+                            "info:c_bigint", "info:c_smallint", "info:c_tinyint", "info:c_float"
+                        },
+                        new SeaTunnelDataType<?>[] {
+                            BasicType.STRING_TYPE,
+                            BasicType.INT_TYPE,
+                            BasicType.DOUBLE_TYPE,
+                            BasicType.BOOLEAN_TYPE,
+                            BasicType.LONG_TYPE,
+                            BasicType.SHORT_TYPE,
+                            BasicType.BYTE_TYPE,
+                            BasicType.FLOAT_TYPE
+                        });
+        HbaseClient client = mock(HbaseClient.class);
+        ResultScanner interrupted = mock(ResultScanner.class, CALLS_REAL_METHODS);
+        try (Table source = hbaseConnection.getTable(table);
+                ResultScanner scanner = source.getScanner(new Scan().setBatch(2));
+                MockedStatic<HbaseClient> factory = mockStatic(HbaseClient.class)) {
+            Result fragment = scanner.next();
+            Assertions.assertArrayEquals(expected.getRow(), fragment.getRow());
+            Assertions.assertEquals(2, fragment.size());
+            Assertions.assertTrue(fragment.mayHaveMoreCellsInRow());
+            when(interrupted.next())
+                    .thenReturn(fragment)
+                    .thenThrow(new IOException("scan interrupted"));
+            when(client.scan(any(), any(), anyList())).thenReturn(interrupted);
+            factory.when(() -> HbaseClient.createInstance(parameters)).thenReturn(client);
+            try (HbaseSourceReader reader =
+                    new HbaseSourceReader(parameters, mock(SourceReader.Context.class), rowType)) {
+                reader.addSplits(
+                        Collections.singletonList(
+                                new HbaseSourceSplit(0, new byte[0], new byte[0])));
+                Collector<SeaTunnelRow> output = mock(Collector.class);
+                when(output.getCheckpointLock()).thenReturn(new Object());
+                Assertions.assertThrows(UncheckedIOException.class, () -> reader.pollNext(output));
+                verify(interrupted).close();
+                verify(output, never()).collect(any(SeaTunnelRow.class));
+            }
+        }
     }
 
     @TestTemplate

@@ -91,6 +91,6 @@ public class HbaseSourceOptions extends HbaseBaseOptions {
                     .intType()
                     .defaultValue(-1)
                     .withDescription(
-                            "Set the batch size to control the maximum number of cells returned each time, "
-                                    + "thereby controlling the amount of data returned by a single RPC call. The default value is -1.");
+                            "Maximum number of cells per HBase scan result. The source combines "
+                                    + "results for the same row before emitting it. The default value is -1.");
 }
