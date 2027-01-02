@@ -166,6 +166,10 @@ SeaTunnel Engine 使用 Hazelcast IMap 作为分布式内存键值存储。引�
 除非启用了 MapStore 持久化。启用后，Hazelcast MapStore 会将 IMap 条目写入外部文件系统（HDFS、S3，
 或通过 HDFS API 访问的本地文件），使数据在整个集群重启后仍然可用。这与 Checkpoint 存储**相互独立**。
 
+当 Hazelcast 从内存中驱逐已持久化的条目后，`IMap.get` 和 `IMap.getAll` 都可以重新加载该条目，
+并保留原来的过期时间。已删除或已过期的条目不会重新加载。单键查询会扫描该 IMap 的预写日志，
+只反序列化与查询匹配且仍然有效的键和值。
+
 持久化在 `hazelcast.yaml` 中配置（详见[Zeta 集群分离式部署](separated-cluster-deployment.md)）：
 
 ```yaml

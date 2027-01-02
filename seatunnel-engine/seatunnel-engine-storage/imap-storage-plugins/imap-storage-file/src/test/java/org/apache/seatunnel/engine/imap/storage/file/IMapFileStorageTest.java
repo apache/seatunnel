@@ -22,6 +22,8 @@ package org.apache.seatunnel.engine.imap.storage.file;
 
 import org.apache.seatunnel.engine.imap.storage.api.ExpirableValue;
 import org.apache.seatunnel.engine.imap.storage.file.common.FileConstants;
+import org.apache.seatunnel.engine.serializer.api.Serializer;
+import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileSystem;
@@ -125,12 +127,41 @@ public class IMapFileStorageTest {
         Assertions.assertEquals(
                 new ExpirableValue(3L, expirationTime), loaded.get("batch-expiring"));
         Assertions.assertEquals(new ExpirableValue(4L), loaded.get("batch-never-expiring"));
+        Assertions.assertEquals(loaded.get("expiring"), STORAGE.loadWithExpirationTime("expiring"));
+        Assertions.assertEquals(
+                loaded.get("batch-never-expiring"),
+                STORAGE.loadWithExpirationTime("batch-never-expiring"));
+        Assertions.assertNull(STORAGE.loadWithExpirationTime("expired"));
         Assertions.assertFalse(loaded.containsKey("expired"));
         Assertions.assertFalse(STORAGE.loadAll().containsKey("expired"));
         Assertions.assertFalse(STORAGE.loadAllKeys().contains("expired"));
 
         STORAGE.deleteAll(
                 Arrays.asList("expiring", "expired", "batch-expiring", "batch-never-expiring"));
+        Assertions.assertNull(STORAGE.loadWithExpirationTime("expiring"));
+    }
+
+    @Test
+    void testSingleKeyLookupSkipsUnrelatedKeysAndValues() {
+        Assertions.assertTrue(STORAGE.store(101L, 42L));
+        Assertions.assertTrue(STORAGE.store("requested", "value"));
+        Serializer original = STORAGE.serializer;
+        try {
+            STORAGE.serializer =
+                    new ProtoStuffSerializer() {
+                        @Override
+                        public <T> T deserialize(byte[] data, Class<T> type) {
+                            Assertions.assertNotEquals(Long.class, type);
+                            return super.deserialize(data, type);
+                        }
+                    };
+            Assertions.assertNull(STORAGE.loadWithExpirationTime("missing"));
+            Assertions.assertEquals(
+                    new ExpirableValue("value"), STORAGE.loadWithExpirationTime("requested"));
+        } finally {
+            STORAGE.serializer = original;
+            STORAGE.deleteAll(Arrays.asList(101L, "requested"));
+        }
     }
 
     @Test
