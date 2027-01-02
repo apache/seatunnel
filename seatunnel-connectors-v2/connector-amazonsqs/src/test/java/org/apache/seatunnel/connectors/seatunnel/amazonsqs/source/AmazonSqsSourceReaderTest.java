@@ -311,6 +311,42 @@ class AmazonSqsSourceReaderTest {
     }
 
     @Test
+    void shouldReadDebeziumStringDecimalsWhenConfigured() throws Exception {
+        // decimal.handling.mode=string: a digits-only literal is also valid base64
+        String body =
+                "{\"schema\":{},\"payload\":{\"before\":null,\"after\":{\"value\":\"1234\"},"
+                        + "\"op\":\"c\",\"ts_ms\":1}}";
+        RecordingSqsClient sqsClient = new RecordingSqsClient(message(body, "receipt-1"));
+        RecordingReaderContext context = new RecordingReaderContext();
+        AmazonSqsSourceReader reader =
+                createReaderFromFactory(
+                        context,
+                        "debezium_json",
+                        true,
+                        false,
+                        "decimal(10, 2)",
+                        Collections.singletonMap("debezium_decimal_handling_mode", "string"),
+                        sqsClient);
+        RecordingCollector collector = new RecordingCollector();
+
+        reader.pollNext(collector);
+
+        Assertions.assertEquals(Collections.singletonList("1234"), collector.values());
+
+        // the default precise mode decodes the same text as base64 unscaled bytes
+        RecordingCollector precise = new RecordingCollector();
+        createReaderFromFactory(
+                        new RecordingReaderContext(),
+                        "debezium_json",
+                        true,
+                        false,
+                        "decimal(10, 2)",
+                        new RecordingSqsClient(message(body, "receipt-2")))
+                .pollNext(precise);
+        Assertions.assertEquals(Collections.singletonList("-26588.24"), precise.values());
+    }
+
+    @Test
     void shouldDeleteCanalMessageThatProducesNoRows() throws Exception {
         RecordingSqsClient sqsClient =
                 new RecordingSqsClient(message(CANAL_QUERY_MESSAGE, "receipt-1"));
@@ -421,6 +457,25 @@ class AmazonSqsSourceReaderTest {
             String fieldType,
             RecordingSqsClient sqsClient)
             throws Exception {
+        return createReaderFromFactory(
+                context,
+                format,
+                deleteMessage,
+                ignoreParseErrors,
+                fieldType,
+                Collections.emptyMap(),
+                sqsClient);
+    }
+
+    private static AmazonSqsSourceReader createReaderFromFactory(
+            RecordingReaderContext context,
+            String format,
+            boolean deleteMessage,
+            boolean ignoreParseErrors,
+            String fieldType,
+            Map<String, Object> extraOptions,
+            RecordingSqsClient sqsClient)
+            throws Exception {
         Map<String, Object> fields = new HashMap<>();
         fields.put("value", fieldType);
         Map<String, Object> schema = new HashMap<>();
@@ -432,6 +487,7 @@ class AmazonSqsSourceReaderTest {
         options.put("format", format);
         options.put("delete_message", deleteMessage);
         options.put("ignore_parse_errors", ignoreParseErrors);
+        options.putAll(extraOptions);
 
         TableSource<?, ?, ?> tableSource =
                 new AmazonSqsSourceFactory()

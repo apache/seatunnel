@@ -25,6 +25,7 @@ SeaTunnel 还支持将 SeaTunnel 中的 INSERT/UPDATE/DELETE 消息解析为 Deb
 | format                            | json   | 是    | 指定要使用的格式，这里应该是 'debezium_json'.      |
 | debezium_record_include_schema    | true   | 否    | Kafka 和 Amazon SQS 数据源选项。Debezium JSON 记录是否携带 schema 信封。消费不带 schema 的 Debezium JSON 时设置为 `false`。 |
 | debezium_record_table_filter      | (none) | 否    | Kafka 数据源选项。按表标识过滤 Debezium 记录。      |
+| debezium_decimal_handling_mode    | precise | 否   | Kafka 与 Amazon SQS 数据源选项。Debezium 连接器对 `DECIMAL` 列的编码方式：`precise`、`double` 或 `string`。参见 [Decimal 处理](#decimal-处理)。 |
 
 > **注意：** 带前缀的 `debezium-json.ignore-parse-errors` 不是有效的配置项，配置后不会生效。是否跳过无法解析的记录由各连接器自行决定（例如 Kafka 读取 Debezium JSON 时始终跳过）。
 
@@ -35,6 +36,20 @@ SeaTunnel 还支持将 SeaTunnel 中的 INSERT/UPDATE/DELETE 消息解析为 Deb
 schema 由连接器自己的选项控制（例如 Kafka source 的 `debezium_record_include_schema`），而不是 `debezium-json.*` 选项。
 
 :::
+
+## Decimal 处理
+
+Debezium 按照其 `decimal.handling.mode` 对 `DECIMAL` 和 `NUMERIC` 列进行编码。请把 source 的
+`debezium_decimal_handling_mode` 设为相同的值：
+
+| Debezium `decimal.handling.mode` | JSON 值                               | `debezium_decimal_handling_mode` |
+|----------------------------------|---------------------------------------|----------------------------------|
+| `precise`（默认）                 | base64 编码的无标度字节，例如 `"MDk="`  | `precise`（默认）                 |
+| `double`                         | 数字，例如 `123.45`                    | `double`                         |
+| `string`                         | 十进制字面量，例如 `"123.45"`           | `string`                         |
+
+仅由数字组成的字面量（例如 `"1234"`）同时也是合法的 base64，读取端无法自行区分这两种编码：
+`precise` 会把它当作字节解码，`string` 会把它读作数字 1234。在 `precise` 下，不是合法 base64 的文本会报解析错误。
 
 # 如何使用
 

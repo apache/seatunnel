@@ -47,6 +47,7 @@ import java.io.Serializable;
 import static org.apache.seatunnel.api.configuration.util.Conditions.notBlank;
 import static org.apache.seatunnel.api.options.ConnectorCommonOptions.SCHEMA;
 import static org.apache.seatunnel.connectors.seatunnel.amazonsqs.config.AmazonSqsSourceOptions.ACCESS_KEY_ID;
+import static org.apache.seatunnel.connectors.seatunnel.amazonsqs.config.AmazonSqsSourceOptions.DEBEZIUM_DECIMAL_HANDLING_MODE;
 import static org.apache.seatunnel.connectors.seatunnel.amazonsqs.config.AmazonSqsSourceOptions.DEBEZIUM_RECORD_INCLUDE_SCHEMA;
 import static org.apache.seatunnel.connectors.seatunnel.amazonsqs.config.AmazonSqsSourceOptions.DEFAULT_FIELD_DELIMITER;
 import static org.apache.seatunnel.connectors.seatunnel.amazonsqs.config.AmazonSqsSourceOptions.DELETE_MESSAGE;
@@ -79,7 +80,8 @@ public class AmazonSqsSourceFactory implements TableSourceFactory {
                         IGNORE_PARSE_ERRORS,
                         FORMAT,
                         FIELD_DELIMITER,
-                        DEBEZIUM_RECORD_INCLUDE_SCHEMA)
+                        DEBEZIUM_RECORD_INCLUDE_SCHEMA,
+                        DEBEZIUM_DECIMAL_HANDLING_MODE)
                 .build();
     }
 
@@ -137,7 +139,11 @@ public class AmazonSqsSourceFactory implements TableSourceFactory {
                     includeSchema = config.getBoolean(DEBEZIUM_RECORD_INCLUDE_SCHEMA.key());
                 }
                 deserializationSchema =
-                        new DebeziumJsonDeserializationSchema(catalogTable, false, includeSchema);
+                        new DebeziumJsonDeserializationSchema(
+                                catalogTable,
+                                false,
+                                includeSchema,
+                                readonlyConfig.get(DEBEZIUM_DECIMAL_HANDLING_MODE));
                 break;
             default:
                 throw new SeaTunnelJsonFormatException(

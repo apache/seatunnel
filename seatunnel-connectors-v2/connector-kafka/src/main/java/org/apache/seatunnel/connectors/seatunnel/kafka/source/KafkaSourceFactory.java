@@ -68,6 +68,7 @@ public class KafkaSourceFactory implements TableSourceFactory, SupportSourceDryR
                         KafkaSourceOptions.AVRO_SCHEMA,
                         AvroFormatOptions.AVRO_ROW_NULLABLE,
                         KafkaSourceOptions.DEBEZIUM_RECORD_INCLUDE_SCHEMA,
+                        KafkaSourceOptions.DEBEZIUM_DECIMAL_HANDLING_MODE,
                         KafkaSourceOptions.DEBEZIUM_RECORD_TABLE_FILTER,
                         KafkaSourceOptions.KEY_PARTITION_DISCOVERY_INTERVAL_MILLIS,
                         KafkaSourceOptions.READER_CACHE_QUEUE_SIZE,

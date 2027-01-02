@@ -44,6 +44,7 @@ Each receive request asks SQS for up to 10 messages. If more messages are waitin
 | delete_message                 | Boolean | No       | false   | Whether to delete a message from the queue after it is read and deserialized successfully.                                                                   |
 | message_group_id               | String  | No       | -       | Message group ID option kept for compatibility. It is not required for normal SQS reads.                                                                     |
 | debezium_record_include_schema | Boolean | No       | true    | Whether Debezium JSON messages include a schema. This option is used only when `format = debezium_json`.                                                     |
+| debezium_decimal_handling_mode | Enum    | No       | precise | How the Debezium connector encoded `DECIMAL` columns, the same value as its `decimal.handling.mode`: `precise`, `double` or `string`. Used only when `format = debezium_json`. |
 | common-options                 |         | No       | -       | Source plugin common parameters. For details, see [Source Common Options](../common-options/source-common-options.md).                                      |
 
 `url` can point to AWS SQS or to an SQS-compatible local service, for example `http://sqs-host:4566/000000000000/source_queue`.
@@ -166,6 +167,8 @@ sink {
 When the upstream system (such as Debezium or a CDC source) publishes change
 events as Debezium envelopes, set `format = debezium_json` and use
 `debezium_record_include_schema` to control whether the schema field is expected.
+If the Debezium connector runs with `decimal.handling.mode = string` or `double`, set
+`debezium_decimal_handling_mode` to the same value; the default `precise` expects base64 bytes.
 
 ```hocon
 source {

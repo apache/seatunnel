@@ -21,6 +21,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
 
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
+import org.apache.seatunnel.format.json.debezium.DebeziumDecimalHandlingMode;
 
 import java.util.List;
 import java.util.Map;
@@ -63,6 +64,13 @@ public class KafkaSourceOptions extends KafkaBaseOptions {
                     .booleanType()
                     .defaultValue(true)
                     .withDescription("Does the debezium record carry a schema.");
+
+    public static final Option<DebeziumDecimalHandlingMode> DEBEZIUM_DECIMAL_HANDLING_MODE =
+            Options.key("debezium_decimal_handling_mode")
+                    .enumType(DebeziumDecimalHandlingMode.class)
+                    .defaultValue(DebeziumDecimalHandlingMode.PRECISE)
+                    .withDescription(
+                            "How the Debezium connector encoded DECIMAL columns, the same value as its decimal.handling.mode: precise (base64 unscaled bytes), double or string.");
 
     public static final Option<TableIdentifierConfig> DEBEZIUM_RECORD_TABLE_FILTER =
             Options.key("debezium_record_table_filter")

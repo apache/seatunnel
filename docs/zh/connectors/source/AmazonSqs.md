@@ -43,6 +43,7 @@ Amazon SQS 源连接器用于从一个 Amazon SQS 队列 URL 读取消息。连�
 | delete_message                 | Boolean | 否    | false | 读取并成功解析消息后，是否从队列中删除该消息。                                                                                              |
 | message_group_id               | String  | 否    | -     | 为兼容保留的消息分组 ID 选项，普通 SQS 读取不需要配置。                                                                                       |
 | debezium_record_include_schema | Boolean | 否    | true  | Debezium JSON 消息是否包含 schema。仅在 `format = debezium_json` 时使用。                                                        |
+| debezium_decimal_handling_mode | Enum    | 否    | precise | Debezium 连接器对 `DECIMAL` 列的编码方式，与其 `decimal.handling.mode` 取相同的值：`precise`、`double` 或 `string`。仅在 `format = debezium_json` 时使用。 |
 | common-options                 |         | 否    | -     | 源插件通用参数，详见 [Source Common Options](../common-options/source-common-options.md)。                                          |
 
 `url` 可以指向 AWS SQS，也可以指向兼容 SQS 的本地服务，例如 `http://sqs-host:4566/000000000000/source_queue`。
@@ -158,7 +159,7 @@ sink {
 
 ### 读取 Debezium JSON 消息
 
-当上游系统（例如 Debezium 或其他 CDC 源）以 Debezium 信封形式发布变更事件时，把 `format` 设为 `debezium_json`，并通过 `debezium_record_include_schema` 控制消息中是否包含 schema 字段。
+当上游系统（例如 Debezium 或其他 CDC 源）以 Debezium 信封形式发布变更事件时，把 `format` 设为 `debezium_json`，并通过 `debezium_record_include_schema` 控制消息中是否包含 schema 字段。如果 Debezium 连接器使用 `decimal.handling.mode = string` 或 `double`，请把 `debezium_decimal_handling_mode` 设为相同的值；默认值 `precise` 期望 base64 编码的字节。
 
 ```hocon
 source {
