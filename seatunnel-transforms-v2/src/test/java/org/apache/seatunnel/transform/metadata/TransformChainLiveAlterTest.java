@@ -34,6 +34,7 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.CommonOptions;
 import org.apache.seatunnel.api.table.type.MetadataUtil;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.transform.SeaTunnelTransform;
 import org.apache.seatunnel.transform.filter.FilterFieldTransform;
 import org.apache.seatunnel.transform.filterrowkind.FilterRowKindTransform;
 import org.apache.seatunnel.transform.rowkind.RowKindExtractorTransform;
@@ -384,5 +385,87 @@ public class TransformChainLiveAlterTest {
                 10.00d, postSql.getField(2), "discount_pct must survive SQL after live ALTER");
         Assertions.assertEquals(
                 Boolean.TRUE, postSql.getField(3), "is_featured must survive SQL after live ALTER");
+    }
+
+    /**
+     * Mirrors TransformFlowLifeCycle#received: before mapping the event on transform {@code i > 0},
+     * the engine hands that transform the produced tables of transform {@code i - 1}.
+     *
+     * <p>Both transforms here are plain single-table transforms. Before {@code
+     * AbstractSeaTunnelTransform} bridged the plural hand-off to its singular {@code
+     * setInputCatalogTable}, the engine's {@code setInputCatalogTables} call hit the interface's
+     * no-op: the metadata transform re-derived its produced schema after the ALTER while the SQL
+     * transform kept its pre-ALTER input catalog. The source row is {@code [id, name, new_col]},
+     * the metadata transform appends {@code c_event_time} at index 3, yet the SQL transform read
+     * {@code c_event_time} at index 2 and projected {@code new_col} into {@code et}.
+     */
+    @Test
+    void engineHandOffKeepsNameProjectionAlignedAfterAddColumn() {
+        CatalogTable baseTable = buildBaseTable();
+
+        // Transform A: plain single-table transform appending EventTime at the tail of its output.
+        Map<String, String> metaMapping = new LinkedHashMap<>();
+        metaMapping.put("EventTime", "c_event_time");
+        Map<String, Object> metaCfg = new HashMap<>();
+        metaCfg.put("metadata_fields", metaMapping);
+        MetadataTransform metadata =
+                new MetadataTransform(ReadonlyConfig.fromMap(metaCfg), baseTable);
+        metadata.initRowContainerGenerator();
+
+        // Transform B: name-based projection over A's output.
+        CatalogTable metadataOutput = metadata.getProducedCatalogTable();
+        Map<String, Object> sqlCfg = new HashMap<>();
+        sqlCfg.put(
+                "query",
+                "select id, c_event_time as et from " + metadataOutput.getTableId().getTableName());
+        SQLTransform sqlTransform =
+                new SQLTransform(ReadonlyConfig.fromMap(sqlCfg), metadataOutput);
+        sqlTransform.getProducedCatalogTable();
+
+        // ============ Live ALTER ADD COLUMN new_col STRING ============
+        TableIdentifier tableId = baseTable.getTableId();
+        SchemaChangeEvent alter =
+                new AlterTableColumnsEvent(tableId)
+                        .addEvent(
+                                AlterTableAddColumnEvent.add(
+                                        tableId,
+                                        PhysicalColumn.of(
+                                                "new_col",
+                                                BasicType.STRING_TYPE,
+                                                (Long) null,
+                                                true,
+                                                null,
+                                                null)));
+
+        // Replay the engine loop: hand over upstream's post-event produced tables first, then map.
+        List<SeaTunnelTransform<SeaTunnelRow>> chain = Arrays.asList(metadata, sqlTransform);
+        SchemaChangeEvent event = alter;
+        for (int i = 0; i < chain.size() && event != null; i++) {
+            SeaTunnelTransform<SeaTunnelRow> transform = chain.get(i);
+            if (i > 0) {
+                transform.setInputCatalogTables(chain.get(i - 1).getProducedCatalogTables());
+            }
+            event = transform.mapSchemaChangeEvent(event);
+        }
+
+        // ============ Post-ALTER row as the upstream source produces it ============
+        SeaTunnelRow postRow = new SeaTunnelRow(new Object[] {2L, "Premium A", "OfficeWorld"});
+        postRow.setTableId(TBL.getFullName());
+        MetadataUtil.setEventTime(postRow, 1700000010000L);
+
+        SeaTunnelRow afterMetadata = metadata.map(postRow);
+        Assertions.assertArrayEquals(
+                new Object[] {2L, "Premium A", "OfficeWorld", 1700000010000L},
+                afterMetadata.getFields(),
+                "the metadata transform appends c_event_time after the altered physical column");
+
+        List<SeaTunnelRow> projected = sqlTransform.flatMap(afterMetadata);
+        Assertions.assertEquals(1, projected.size());
+        Assertions.assertEquals(
+                1700000010000L,
+                projected.get(0).getField(1),
+                "the projection must read c_event_time by name. A String here means the SQL "
+                        + "transform still reads the pre-ALTER slot because the engine's plural "
+                        + "setInputCatalogTables hand-off never reached it.");
     }
 }
