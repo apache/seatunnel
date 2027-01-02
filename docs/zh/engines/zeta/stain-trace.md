@@ -118,13 +118,15 @@ open report.html
 |-----|------|--------|------|
 | stain-trace-enabled | boolean | false | 启用追踪的主开关 |
 | stain-trace-sample-rate | int | 100000 | 每 N 条记录采样 1 条。旧名称 `stain-trace-sample-interval` 仍作为兼容别名被接受 |
-| stain-trace-max-traces-per-second-per-worker | int | 50 | 每个 Worker 每秒最大追踪数 |
+| stain-trace-max-traces-per-second-per-worker | int | 50 | 每个 Worker 每秒的最大追踪数。配额按自然秒重置，Worker 会跳过时间戳早于当前窗口的延迟采样。 |
 | stain-trace-max-entries-per-trace | int | 32 | 每条追踪最大阶段条目数 |
 | stain-trace-propagate-to-all-splits | boolean | false | 是否传播到所有分裂输出 |
 | stain-trace-file-base-path | string | 无 | 文件存储根目录。未显式配置该路径时，本地文件写入保持关闭 |
 | stain-trace-file-max-events-per-file | int | 10000 | 每个文件最大事件数 |
 | stain-trace-file-max-size-mb | int | 10 | 文件最大大小（MB） |
 | stain-trace-file-flush-interval-seconds | int | 10 | 刷盘间隔（秒） |
+
+如果 Worker 的系统时钟回拨到更早的自然秒，Worker 会暂停追踪采样，直到时钟追上上次采样所在的秒。此时可以继续使用该秒的剩余配额。如果配额已用完，则要等到下一秒才能恢复采样。采样暂停期间，数据行仍会正常传递。
 
 > **注意 - 文件路径与 Checkpoint 的一致性**：建议将 `stain-trace-file-base-path` 与 `checkpoint.storage.plugin-config.namespace` 配置在同一存储根路径下。例如，若 Checkpoint 使用 `/data/seatunnel/checkpoint_snapshot/`，则建议将 Trace 路径配置为 `/data/seatunnel/traces`。在生产环境使用 HDFS 时，两者均应指向同一 HDFS 路径前缀，以保证存储一致性。
 >

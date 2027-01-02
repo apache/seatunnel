@@ -120,13 +120,15 @@ open report.html
 |-----------|------|---------|-------------|
 | stain-trace-enabled | boolean | false | Master switch to enable tracing |
 | stain-trace-sample-rate | int | 100000 | Sample 1 out of every N records. The legacy name `stain-trace-sample-interval` is still accepted as a backward-compatible alias |
-| stain-trace-max-traces-per-second-per-worker | int | 50 | Max traces per worker per second |
+| stain-trace-max-traces-per-second-per-worker | int | 50 | Maximum traces per worker per wall-clock second. Once a worker advances to a new second, it skips delayed samples from earlier seconds. |
 | stain-trace-max-entries-per-trace | int | 32 | Max stage entries per trace |
 | stain-trace-propagate-to-all-splits | boolean | false | Propagate to all split outputs |
 | stain-trace-file-base-path | string | none | File storage base directory. Local file writing stays disabled until this path is configured explicitly |
 | stain-trace-file-max-events-per-file | int | 10000 | Max events per file |
 | stain-trace-file-max-size-mb | int | 10 | Max file size in MB |
 | stain-trace-file-flush-interval-seconds | int | 10 | Flush interval in seconds |
+
+If a worker's clock moves back to an earlier second, the worker skips trace samples until the clock reaches the last second it sampled. Sampling can then use any quota left in that second. If the worker has already used the entire quota, sampling resumes in the next second. Rows continue to flow during the gap.
 
 > **Note — Path Consistency with Checkpoint Storage**: It is recommended to configure `stain-trace-file-base-path` under the same storage root as `checkpoint.storage.plugin-config.namespace`. For example, if the checkpoint uses `/data/seatunnel/checkpoint_snapshot/`, set the trace path to `/data/seatunnel/traces`. For production HDFS deployments, both should point to the same HDFS path prefix to ensure storage consistency.
 >
