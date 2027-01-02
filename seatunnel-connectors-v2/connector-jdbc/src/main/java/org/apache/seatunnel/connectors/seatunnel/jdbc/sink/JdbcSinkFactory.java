@@ -240,6 +240,7 @@ public class JdbcSinkFactory implements TableSinkFactory, SupportSinkDryRunValid
                         JdbcSinkOptions.SUPPORT_UPSERT_BY_INSERT_ONLY,
                         JdbcSinkOptions.UPSERT_BATCH_KEY_ORDERED,
                         JdbcSinkOptions.USE_COPY_STATEMENT,
+                        JdbcSinkOptions.DUCKDB_USE_APPENDER,
                         JdbcSinkOptions.COMPATIBLE_MODE,
                         JdbcSinkOptions.ENABLE_UPSERT,
                         JdbcSinkOptions.FIELD_IDE,
