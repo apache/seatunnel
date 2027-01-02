@@ -141,6 +141,7 @@ public final class EncodedFrame<K> implements SchedulableFrame<K> {
         writeSegment(output, offset, header.length - offset);
     }
 
+    /** Only the final buffered page can have unused capacity. */
     private void writeSegment(DataOutputStream output, int offset, int length) throws IOException {
         if (transferred != null) {
             transferred.writeTo(output, offset, length);
@@ -156,6 +157,7 @@ public final class EncodedFrame<K> implements SchedulableFrame<K> {
         reservation.close();
     }
 
+    /** Segmented serializer output. Completed pages stay in place as the tail grows. */
     private static final class Buffer extends OutputStream {
         private static final byte[] EMPTY = new byte[0];
         private final int limit;
@@ -196,13 +198,17 @@ public final class EncodedFrame<K> implements SchedulableFrame<K> {
             }
         }
 
+        /** Reject late or oversized writes before changing any page or budget. */
         private void checkLength(int additional) throws IOException {
-            if (sealed || additional > limit - length) {
-                throw new IOException(
-                        sealed ? "IPC frame already encoded" : "IPC payload too large");
+            if (sealed) {
+                throw new IOException("IPC frame already encoded");
+            }
+            if (additional > limit - length) {
+                throw new IOException("IPC payload too large");
             }
         }
 
+        /** Charge the increase in allocated capacity before expanding the current page. */
         private void ensureSpace(int count) {
             if (position == segmentBytes) {
                 if (full == null) {
@@ -214,13 +220,9 @@ public final class EncodedFrame<K> implements SchedulableFrame<K> {
             }
             if (tail.length < segmentBytes && count > tail.length - position) {
                 // Cap the last allocation at the remaining frame limit, even for a short tail.
-                int max = Math.min(segmentBytes, limit - length + position);
-                int capacity =
-                        (int)
-                                Math.min(
-                                        max,
-                                        Math.max(
-                                                position + count, Math.max(32L, 2L * tail.length)));
+                int pageLimit = Math.min(segmentBytes, limit - length + position);
+                long growthTarget = Math.max(32L, 2L * tail.length);
+                int capacity = (int) Math.min(pageLimit, Math.max(position + count, growthTarget));
                 reservation.grow(capacity - tail.length);
                 tail = Arrays.copyOf(tail, capacity);
             }

@@ -31,7 +31,10 @@ public final class IpcInboundReservation implements AutoCloseable {
 
     /** Reserve a slot and the declared bytes, or return null if no pool was selected. */
     public static IpcInboundReservation acquire(IpcBudget pool, int length) {
-        return pool == null ? null : new IpcInboundReservation(pool, length);
+        if (pool == null) {
+            return null;
+        }
+        return new IpcInboundReservation(pool, length);
     }
 
     /**

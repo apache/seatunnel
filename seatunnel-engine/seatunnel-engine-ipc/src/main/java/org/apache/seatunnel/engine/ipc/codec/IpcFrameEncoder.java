@@ -60,45 +60,55 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame<?
         return IpcOutboundHandler.match(OutboundFrame.class, message);
     }
 
+    /**
+     * Charge transferred storage up front or let the encoder reserve pages as it writes. The
+     * submitting thread owns the reservation until the transport accepts the frame.
+     *
+     * @param ctx next step towards the transport
+     * @param message frame to encode on the submitting thread
+     * @throws Exception if validation, admission, serialization or enqueueing fails
+     */
     @Override
     public void write(IpcChannelHandlerContext ctx, OutboundFrame<?> message) throws Exception {
         keyType.cast(message.orderingKey);
         TrafficClass trafficClass = settings.trafficClass(message.type);
-        int limit =
-                trafficClass == TrafficClass.PRIORITY
-                        ? settings.segmentBytes
-                        : settings.maxMessageBytes;
-        IpcPayload transferred =
-                message.payload instanceof IpcPayload ? (IpcPayload) message.payload : null;
-        // The peer sees the logical length, but the writer retains the complete arrays.
-        if (transferred != null && transferred.length() > limit) {
-            throw new IOException("IPC payload too large");
-        }
-        IpcBudget budget =
-                Objects.requireNonNull(budgetPolicy.outboundBudget(message.type), "outboundBudget");
-        IpcBudget.Reservation reservation =
-                transferred == null
-                        ? budget.acquire()
-                        : budget.acquire(transferred.retainedBytes());
-        boolean submitted = false;
+        int limit = payloadLimit(trafficClass);
+        IpcBudget.Reservation pending = null;
         try {
-            EncodedFrame<?> frame =
-                    transferred == null
-                            ? EncodedFrame.encode(
-                                    message,
-                                    trafficClass,
-                                    limit,
-                                    settings.segmentBytes,
-                                    reservation)
-                            : EncodedFrame.transfer(
-                                    message, trafficClass, transferred, reservation);
+            EncodedFrame<?> frame;
+            if (message.payload instanceof IpcPayload) {
+                IpcPayload payload = (IpcPayload) message.payload;
+                // The peer sees the logical length, but the writer retains the complete arrays.
+                if (payload.length() > limit) {
+                    throw new IOException("IPC payload too large");
+                }
+                pending = outboundBudget(message.type).acquire(payload.retainedBytes());
+                frame = EncodedFrame.transfer(message, trafficClass, payload, pending);
+            } else {
+                pending = outboundBudget(message.type).acquire();
+                frame =
+                        EncodedFrame.encode(
+                                message, trafficClass, limit, settings.segmentBytes, pending);
+            }
             ctx.write(frame);
-            submitted = true;
+            pending = null; // The writer now releases the reservation on flush or discard.
         } finally {
-            // Ownership changes only after the writer has accepted the frame.
-            if (!submitted) {
-                reservation.close();
+            if (pending != null) {
+                pending.close();
             }
         }
+    }
+
+    /** Priority frames must fit between two segments of an ordinary frame. */
+    private int payloadLimit(TrafficClass trafficClass) {
+        if (trafficClass == TrafficClass.PRIORITY) {
+            return settings.segmentBytes;
+        }
+        return settings.maxMessageBytes;
+    }
+
+    /** Resolve the pool only after validating the key and any known payload length. */
+    private IpcBudget outboundBudget(int type) {
+        return Objects.requireNonNull(budgetPolicy.outboundBudget(type), "outboundBudget");
     }
 }

@@ -80,8 +80,10 @@ public final class IpcBudget {
         return new Reservation(initial);
     }
 
-    // Compare against the full class budget before narrowing to Semaphore's int permits.
-    // Subtracting the existing charge also avoids overflow when a composite grows a reservation.
+    /**
+     * Check the full pool capacity before narrowing to the semaphore's integer permits. Subtract
+     * the existing charge to avoid overflow when a composite grows a reservation.
+     */
     private int checkGrowth(int reserved, long amount) {
         if (amount < 0) {
             throw new IllegalArgumentException("IPC byte charge must be non-negative");

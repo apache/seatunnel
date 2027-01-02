@@ -39,8 +39,12 @@ import java.util.function.IntFunction;
  * <pre>{@code
  * IpcBudget isolated = new IpcBudget(2, settings.maxMessageBytes);
  * IpcBudgetPolicy defaults = new DefaultIpcBudgetPolicy(settings);
- * IpcBudgetPolicy policy = type -> type == isolatedType
- *         ? isolated : defaults.outboundBudget(type);
+ * IpcBudgetPolicy policy = type -> {
+ *     if (type == isolatedType) {
+ *         return isolated;
+ *     }
+ *     return defaults.outboundBudget(type);
+ * };
  * IpcBudget receive = new IpcBudget(4, settings.maxMessageBytes);
  * IpcBudgetPolicy duplex = policy.withInbound(type -> Optional.of(receive));
  * }</pre>
