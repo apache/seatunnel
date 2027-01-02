@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.transform.calcite;
 
+import org.apache.seatunnel.shade.org.apache.calcite.DataContext;
+
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
@@ -26,22 +28,31 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.api.table.type.VectorType;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.common.utils.VectorUtils;
+import org.apache.seatunnel.transform.calcite.adapter.SeaTunnelDataContext;
 import org.apache.seatunnel.transform.calcite.engine.CalciteSQLEngine;
 import org.apache.seatunnel.transform.exception.TransformException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
 
 class CalciteSQLEngineTest {
 
@@ -2564,6 +2575,148 @@ class CalciteSQLEngineTest {
         SeaTunnelRowType outType = engine.getOutputRowType();
         Assertions.assertEquals("t_now", outType.getFieldName(0));
         engine.close();
+    }
+
+    @Test
+    @ResourceLock(Resources.TIME_ZONE)
+    void testComputedTimestampIgnoresJvmTimeZone() {
+        TimeZone original = TimeZone.getDefault();
+        try {
+            for (String zone : new String[] {"UTC", "Asia/Kolkata", "America/New_York"}) {
+                TimeZone.setDefault(TimeZone.getTimeZone(zone));
+                CalciteSQLEngine engine =
+                        createAndInit(
+                                "SELECT CAST(name AS TIMESTAMP) AS a, "
+                                        + "TIMESTAMP '1969-12-31 23:59:59.123' AS b, "
+                                        + "TIMESTAMPADD(HOUR, 1, CAST(name AS TIMESTAMP)) AS c "
+                                        + "FROM test_table",
+                                "test_table",
+                                buildRowType());
+                // 02:30 does not exist in New York on this day.
+                SeaTunnelRow row = exec(engine, new Object[] {1, "2024-03-10 02:30:00", 20}).get(0);
+                engine.close();
+                Assertions.assertEquals(
+                        LocalDateTime.of(2024, 3, 10, 2, 30), row.getField(0), zone);
+                Assertions.assertEquals(
+                        LocalDateTime.of(1969, 12, 31, 23, 59, 59, 123_000_000),
+                        row.getField(1),
+                        zone);
+                Assertions.assertEquals(
+                        LocalDateTime.of(2024, 3, 10, 3, 30), row.getField(2), zone);
+            }
+        } finally {
+            TimeZone.setDefault(original);
+        }
+    }
+
+    @Test
+    @ResourceLock(Resources.TIME_ZONE)
+    void testCurrentDateAndTimeUseJvmTimeZone() {
+        TimeZone original = TimeZone.getDefault();
+        try {
+            // These zones are 26 hours apart, so one of them is always on another day than UTC.
+            for (String zone : new String[] {"GMT+14:00", "GMT-12:00"}) {
+                TimeZone.setDefault(TimeZone.getTimeZone(zone));
+                CalciteSQLEngine engine =
+                        createAndInit(
+                                "SELECT CURRENT_TIMESTAMP AS a, LOCALTIMESTAMP AS b, "
+                                        + "CURRENT_DATE AS c, CURRENT_TIME AS d FROM test_table",
+                                "test_table",
+                                buildRowType());
+                LocalDateTime before = LocalDateTime.now().minusSeconds(1);
+                SeaTunnelRow row = exec(engine, new Object[] {1, "a", 20}).get(0);
+                LocalDateTime after = LocalDateTime.now().plusSeconds(1);
+                engine.close();
+                LocalDateTime now = (LocalDateTime) row.getField(0);
+                Assertions.assertTrue(now.isAfter(before) && now.isBefore(after), zone);
+                Assertions.assertEquals(now, row.getField(1), zone);
+                Assertions.assertEquals(now.toLocalDate(), row.getField(2), zone);
+                Assertions.assertEquals(now.toLocalTime(), row.getField(3), zone);
+            }
+        } finally {
+            TimeZone.setDefault(original);
+        }
+    }
+
+    @Test
+    void testCurrentTimeFunctionsAtFixedInstant() {
+        for (String zone : new String[] {"UTC", "Asia/Kolkata", "America/New_York"}) {
+            for (String instant :
+                    new String[] {
+                        // The next day in Kolkata, and the previous day in New York.
+                        "2023-12-31T20:00:00Z",
+                        "2024-01-01T02:30:00Z",
+                        // The last millisecond before and the first one after the DST change.
+                        "2024-03-10T06:59:59.999Z",
+                        "2024-03-10T07:00:00Z"
+                    }) {
+                Instant now = Instant.parse(instant);
+                TimeZone timeZone = TimeZone.getTimeZone(zone);
+                CalciteSQLEngine engine =
+                        createAndInit(
+                                "SELECT CURRENT_TIMESTAMP AS a, LOCALTIMESTAMP AS b, "
+                                        + "CURRENT_DATE AS c, CURRENT_TIME AS d FROM test_table",
+                                "test_table",
+                                buildRowType());
+                DataContext context = useFixedClock(engine, now, timeZone);
+                SeaTunnelRow row = exec(engine, new Object[] {1, "a", 20}).get(0);
+                engine.close();
+
+                String message = zone + " " + instant;
+                LocalDateTime expected = LocalDateTime.ofInstant(now, timeZone.toZoneId());
+                Assertions.assertEquals(expected, row.getField(0), message);
+                Assertions.assertEquals(expected, row.getField(1), message);
+                Assertions.assertEquals(expected.toLocalDate(), row.getField(2), message);
+                Assertions.assertEquals(expected.toLocalTime(), row.getField(3), message);
+                Assertions.assertEquals(
+                        now.toEpochMilli(),
+                        context.get(DataContext.Variable.UTC_TIMESTAMP.camelName),
+                        message);
+            }
+        }
+    }
+
+    @Test
+    @ResourceLock(Resources.TIME_ZONE)
+    void testTimestampInputColumnsIgnoreJvmTimeZone() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"ts", "ts_tz"},
+                        new SeaTunnelDataType[] {
+                            LocalTimeType.LOCAL_DATE_TIME_TYPE, LocalTimeType.OFFSET_DATE_TIME_TYPE
+                        });
+        LocalDateTime ts = LocalDateTime.of(2024, 6, 15, 10, 30, 0, 123_456_789);
+        OffsetDateTime tsTz = OffsetDateTime.of(ts, ZoneOffset.ofHours(8));
+        TimeZone original = TimeZone.getDefault();
+        try {
+            for (String zone : new String[] {"UTC", "Asia/Kolkata", "America/New_York"}) {
+                TimeZone.setDefault(TimeZone.getTimeZone(zone));
+                CalciteSQLEngine engine = createAndInit("SELECT ts, ts_tz FROM t", "t", rowType);
+                SeaTunnelRow row = exec(engine, new Object[] {ts, tsTz}).get(0);
+                engine.close();
+                Assertions.assertEquals(ts, row.getField(0), zone);
+                Assertions.assertEquals(
+                        tsTz.toInstant(), ((OffsetDateTime) row.getField(1)).toInstant(), zone);
+            }
+        } finally {
+            TimeZone.setDefault(original);
+        }
+    }
+
+    private DataContext useFixedClock(CalciteSQLEngine engine, Instant now, TimeZone timeZone) {
+        DataContext current =
+                (DataContext) ReflectionUtils.getField(engine, "dataContext").orElse(null);
+        Assertions.assertNotNull(current);
+        SeaTunnelDataContext fixed =
+                new SeaTunnelDataContext(
+                        current.getRootSchema(),
+                        current.getTypeFactory(),
+                        timeZone,
+                        Locale.ROOT,
+                        "",
+                        Clock.fixed(now, ZoneOffset.UTC));
+        ReflectionUtils.setField(engine, "dataContext", fixed);
+        return fixed;
     }
 
     @Test
