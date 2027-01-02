@@ -122,6 +122,8 @@ import ChangeLog from '../changelog/connector-file-local.md';
 
 `text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf`
 
+读取 ORC 文件时，SeaTunnel 会将 `MAP<DATE, STRING>` 中的日期键和 `MAP<STRING, DATE>` 中的日期值读为 `java.time.LocalDate`，与普通 `DATE` 列一致。
+
 如果您将文件类型指定为 `json`，您还应该指定 schema 选项来告诉连接器如何将数据解析为您想要的行。
 
 使用 `path` 读取单表时必填。使用 `tables_configs` 读取多表时，每个表条目都会定义自己的 `file_format_type`，无需在顶层配置该选项。

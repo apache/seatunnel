@@ -573,6 +573,18 @@ public class LocalFileIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    @DisabledOnContainer(
+            value = {},
+            type = {EngineType.FLINK, EngineType.SPARK},
+            disabledReason = "Both jobs must share the same local filesystem for ORC readback.")
+    public void testLocalFileOrcMapDates(TestContainer container)
+            throws IOException, InterruptedException {
+        TestHelper helper = new TestHelper(container);
+        helper.execute("/orc/fake_to_local_file_orc_map_dates.conf");
+        helper.execute("/orc/local_file_orc_map_dates_to_assert.conf");
+    }
+
+    @TestTemplate
     public void testLocalFileCompressed(TestContainer container)
             throws IOException, InterruptedException {
         TestHelper helper = new TestHelper(container);

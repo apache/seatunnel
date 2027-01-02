@@ -34,6 +34,7 @@ import org.apache.orc.TypeDescription;
 import org.apache.orc.storage.common.type.HiveDecimal;
 import org.apache.orc.storage.ql.exec.vector.ColumnVector;
 import org.apache.orc.storage.ql.exec.vector.DecimalColumnVector;
+import org.apache.orc.storage.ql.exec.vector.LongColumnVector;
 import org.apache.orc.storage.ql.exec.vector.VectorizedRowBatch;
 
 import org.junit.jupiter.api.Assertions;
@@ -47,6 +48,7 @@ import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.net.URL;
 import java.nio.file.Paths;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -174,6 +176,33 @@ public class OrcReadStrategyTest {
         Assertions.assertInstanceOf(
                 String.class, unionResult0.getRight(), "UNION string branch should return String");
         Assertions.assertEquals("seatunnel_union_string", unionResult0.getRight());
+    }
+
+    @Test
+    public void testReadDateMapVectorWithNonZeroOffset() throws Exception {
+        LocalDate leapDay = LocalDate.of(2024, 2, 29);
+        LocalDate beforeEpoch = LocalDate.of(1969, 12, 31);
+        LongColumnVector dates = new LongColumnVector(4);
+        dates.vector[1] = leapDay.toEpochDay();
+        dates.noNulls = false;
+        dates.isNull[2] = true;
+        dates.vector[3] = beforeEpoch.toEpochDay();
+
+        Method readMapVector =
+                OrcReadStrategy.class.getDeclaredMethod(
+                        "readMapVector",
+                        ColumnVector.class,
+                        TypeDescription.class,
+                        int.class,
+                        int.class);
+        readMapVector.setAccessible(true);
+        Object[] actual =
+                (Object[])
+                        readMapVector.invoke(
+                                new OrcReadStrategy(), dates, TypeDescription.createDate(), 1, 3);
+
+        Assertions.assertInstanceOf(LocalDate[].class, actual);
+        Assertions.assertArrayEquals(new LocalDate[] {leapDay, null, beforeEpoch}, actual);
     }
 
     @Test
