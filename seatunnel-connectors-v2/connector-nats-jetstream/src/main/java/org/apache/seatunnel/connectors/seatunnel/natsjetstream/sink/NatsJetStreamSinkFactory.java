@@ -18,6 +18,7 @@
 package org.apache.seatunnel.connectors.seatunnel.natsjetstream.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.configuration.util.Conditions;
 import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.connector.TableSink;
@@ -39,7 +40,9 @@ public class NatsJetStreamSinkFactory implements TableSinkFactory {
     @Override
     public OptionRule optionRule() {
         return OptionRule.builder()
-                .required(NatsJetStreamSinkOptions.URL)
+                .required(
+                        NatsJetStreamSinkOptions.URL,
+                        Conditions.notBlank(NatsJetStreamSinkOptions.URL))
                 .optional(
                         NatsJetStreamSinkOptions.USERNAME,
                         NatsJetStreamSinkOptions.PASSWORD,

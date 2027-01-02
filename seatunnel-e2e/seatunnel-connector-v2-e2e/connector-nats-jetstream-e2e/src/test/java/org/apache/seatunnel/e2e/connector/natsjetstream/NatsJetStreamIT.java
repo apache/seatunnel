@@ -211,6 +211,17 @@ public class NatsJetStreamIT extends TestSuiteBase implements TestResource {
         }
     }
 
+    @TestTemplate
+    public void testBlankUrlRejectedByOptionRule(TestContainer container) throws Exception {
+        Container.ExecResult execResult =
+                container.executeJob("/fake_to_nats_jetstream_blank_url.conf");
+        String output = execResult.getStdout() + execResult.getStderr();
+        Assertions.assertNotEquals(0, execResult.getExitCode(), output);
+        Assertions.assertTrue(output.contains("Option validation failed"), output);
+        Assertions.assertTrue(output.contains("'url' is not blank"), output);
+        Assertions.assertFalse(output.contains("Invalid NATS JetStream sink option `url`"), output);
+    }
+
     private Connection createClientConnection() throws IOException, InterruptedException {
         Options options =
                 new Options.Builder()
