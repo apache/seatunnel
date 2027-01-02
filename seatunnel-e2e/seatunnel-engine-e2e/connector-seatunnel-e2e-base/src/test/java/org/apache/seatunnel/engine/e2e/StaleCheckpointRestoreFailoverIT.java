@@ -356,6 +356,23 @@ public class StaleCheckpointRestoreFailoverIT {
                     expectedCurrentWrite,
                     "the superseded attempt's highest-id state");
 
+            // Give the two current checkpoints the same filename timestamp while writes are
+            // paused. The job-wide query and the recovering master must both pick the higher ID.
+            Path latest = Path.of(expectedCurrentWrite.getLocation());
+            String timestamp = latest.getFileName().toString().split("-")[0];
+            Files.move(
+                    Path.of(firstCurrentAttemptWrite.getLocation()),
+                    latest.resolveSibling(
+                            timestamp
+                                    + "-999-"
+                                    + PIPELINE_ID
+                                    + "-"
+                                    + firstCurrentAttemptWrite.getCheckpointId()
+                                    + ".ser"));
+            Assertions.assertEquals(
+                    currentAttemptHighestId,
+                    jobClient.getCheckpointData(jobId, RestoreMode.NONE).get(0).getCheckpointId());
+
             // ---- Kill the active master. The new master must resume from the current attempt's
             // newest checkpoint, not from the superseded attempt's higher ids.
             long sequenceBeforeShutdown = StaleCheckpointStorageProbe.sequenceCursor();

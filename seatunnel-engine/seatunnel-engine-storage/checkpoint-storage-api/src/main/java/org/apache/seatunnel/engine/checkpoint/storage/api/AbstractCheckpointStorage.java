@@ -33,15 +33,12 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -123,21 +120,16 @@ public abstract class AbstractCheckpointStorage implements CheckpointStorage {
     }
 
     public Set<String> getLatestPipelineNames(Collection<String> fileNames) {
-        Map<String, String> latestPipelineMap = new HashMap<>();
-        Map<String, Long> latestPipelineVersionMap = new HashMap<>();
-        fileNames.forEach(
-                fileName -> {
-                    String[] fileNameSegments = getFileNameSegments(fileName);
-                    long fileVersion = Long.parseLong(fileNameSegments[FILE_SORT_ID_INDEX]);
-                    String filePipelineId = fileNameSegments[FILE_NAME_PIPELINE_ID_INDEX];
-                    Long oldVersion = latestPipelineVersionMap.get(filePipelineId);
-                    if (Objects.isNull(oldVersion) || fileVersion > oldVersion) {
-                        latestPipelineVersionMap.put(filePipelineId, fileVersion);
-                        latestPipelineMap.put(filePipelineId, fileName);
-                    }
-                });
-        return latestPipelineMap.entrySet().stream()
-                .map(Map.Entry::getValue)
+        Map<String, LatestCheckpoint> latestByPipeline = new HashMap<>();
+        for (String fileName : fileNames) {
+            String[] segments = getFileNameSegments(fileName);
+            latestByPipeline
+                    .computeIfAbsent(
+                            segments[FILE_NAME_PIPELINE_ID_INDEX], id -> new LatestCheckpoint())
+                    .consider(fileName, Long.parseLong(segments[FILE_SORT_ID_INDEX]));
+        }
+        return latestByPipeline.values().stream()
+                .map(latest -> latest.name)
                 .collect(Collectors.toSet());
     }
 
@@ -149,19 +141,34 @@ public abstract class AbstractCheckpointStorage implements CheckpointStorage {
      */
     public String getLatestCheckpointFileNameByJobIdAndPipelineId(
             List<String> fileNames, String pipelineId) {
-        AtomicReference<String> latestFileName = new AtomicReference<>();
-        AtomicLong latestVersion = new AtomicLong();
-        fileNames.forEach(
-                fileName -> {
-                    String[] fileNameSegments = getFileNameSegments(fileName);
-                    long fileVersion = Long.parseLong(fileNameSegments[FILE_SORT_ID_INDEX]);
-                    String filePipelineId = fileNameSegments[FILE_NAME_PIPELINE_ID_INDEX];
-                    if (pipelineId.equals(filePipelineId) && fileVersion > latestVersion.get()) {
-                        latestVersion.set(fileVersion);
-                        latestFileName.set(fileName);
-                    }
-                });
-        return latestFileName.get();
+        LatestCheckpoint latest = new LatestCheckpoint();
+        for (String fileName : fileNames) {
+            String[] segments = getFileNameSegments(fileName);
+            if (pipelineId.equals(segments[FILE_NAME_PIPELINE_ID_INDEX])) {
+                latest.consider(fileName, Long.parseLong(segments[FILE_SORT_ID_INDEX]));
+            }
+        }
+        return latest.name;
+    }
+
+    /** Checkpoint IDs can rewind across restore attempts, so the write timestamp takes priority. */
+    private final class LatestCheckpoint {
+        private String name;
+        private long timestamp;
+
+        private void consider(String candidate, long candidateTimestamp) {
+            if (name == null
+                    || candidateTimestamp > timestamp
+                    || (candidateTimestamp == timestamp && hasHigherCheckpointId(candidate))) {
+                name = candidate;
+                timestamp = candidateTimestamp;
+            }
+        }
+
+        private boolean hasHigherCheckpointId(String candidate) {
+            return Long.parseLong(getCheckpointIdByFileName(candidate))
+                    > Long.parseLong(getCheckpointIdByFileName(name));
+        }
     }
 
     private String[] getFileNameSegments(String fileName) {

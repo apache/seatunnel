@@ -28,7 +28,11 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.condition.OS.LINUX;
@@ -74,6 +78,23 @@ public class LocalFileStorageTest {
     public void testGetLatestCheckpointByJobIdAndPipelineId() throws CheckpointStorageException {
         PipelineState state = STORAGE.getLatestCheckpointByJobIdAndPipelineId(JOB_ID, "1");
         Assertions.assertEquals(2, state.getCheckpointId());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "1000-7-1-9.ser, 1000-8-1-10.ser",
+        "1000-999-1-3.ser, 1000-1-1-4.ser",
+        "1000-999-1-9.ser, 1000-1-1-2147483648.ser",
+        "1000-999-1-10.ser, 1001-1-1-3.ser"
+    })
+    public void testLatestCheckpointInBothListingOrders(String other, String expected) {
+        for (List<String> names :
+                Arrays.asList(Arrays.asList(other, expected), Arrays.asList(expected, other))) {
+            Assertions.assertEquals(
+                    Collections.singleton(expected), STORAGE.getLatestPipelineNames(names));
+            Assertions.assertEquals(
+                    expected, STORAGE.getLatestCheckpointFileNameByJobIdAndPipelineId(names, "1"));
+        }
     }
 
     @Test

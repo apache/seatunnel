@@ -38,6 +38,9 @@ Checkpoint 在某一时间点捕获所有流水线算子状态的一致性快照
 
 每次 checkpoint 都会以单个状态文件的形式直接写入 `<namespace>/<job-id>/` 目录下，不存在按 pipeline、checkpoint 或 task 划分的子目录。默认 namespace 取决于 `storage.type`：默认的 `localfile` 后端在 Linux 上使用 `/tmp/seatunnel/checkpoint/`，在 Windows 上使用 `C:\ProgramData\seatunnel\checkpoint\`；`hdfs` 后端（以及通过 `plugin-config` 配置的其他后端）在未设置 `namespace` 时回退到 `/seatunnel/checkpoint/`。
 
+新 Master 接管作业时，会为每个 pipeline 选择文件名中时间戳最新的文件。
+如果两个文件的毫秒时间戳相同，则选择 Checkpoint ID 数值较大的文件。
+
 ### 配置参考
 
 ```yaml
