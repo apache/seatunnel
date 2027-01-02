@@ -34,6 +34,7 @@ seatunnel:
     http:
       enable-http: true
       port: 8080
+      context-path: /st
       enable-dynamic-port: false
     telemetry:
       metric:

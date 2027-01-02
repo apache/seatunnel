@@ -41,6 +41,7 @@ seatunnel:
 Optional settings commonly used in production:
 
 - `context-path`: prefix all HTTP endpoints under a custom path
+- `public-url` sets the external base for log links returned by `/logs` (HTML and JSON). By default, links use each member’s own address and HTTP port. For example, set `public-url: https://logs.example.org/gateway/` and `context-path: /st` to get links under `https://logs.example.org/gateway/st/logs/`. Omit the context path from `public-url`. The server still lists files directly on each member. A shared URL cannot distinguish identical file names on different members. Use it only if the proxy can reach the correct file, or leave it unset for per-member links.
 - `enable-dynamic-port`: scan for an available port when the configured one is occupied
 - `enable-https`: expose HTTPS instead of plain HTTP
 - `enable-basic-auth`: protect the endpoints with HTTP Basic authentication

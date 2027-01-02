@@ -422,6 +422,14 @@ public class ServerConfigOptions {
                         .defaultValue("admin")
                         .withDescription("The password for basic authentication.");
 
+        public static final Option<String> PUBLIC_URL =
+                Options.key("public-url")
+                        .stringType()
+                        .noDefaultValue()
+                        .withDescription(
+                                "External base URL for returned log links, excluding context-path. "
+                                        + "Member discovery uses internal addresses.");
+
         public static final Option<Integer> UPLOAD_MAX_FILE_SIZE_MB =
                 Options.key("upload-max-file-size-mb")
                         .intType()

@@ -94,6 +94,7 @@ public class LogService extends BaseLogService {
                 continue;
             }
 
+            // Discover files on their owning member, even when links use an external proxy.
             String url = "http://" + host + ":" + nodeHttpPort + contextPath;
             String logUrl = url + REST_URL_GET_ALL_LOG_NAME;
 
@@ -115,6 +116,11 @@ public class LogService extends BaseLogService {
             }
             ArrayNode jsonNodes = JsonUtils.parseArray(allName);
 
+            String linkBase =
+                    StringUtils.isBlank(httpConfig.getPublicUrl())
+                            ? url
+                            : StringUtils.stripEnd(httpConfig.getPublicUrl().trim(), "/")
+                                    + contextPath;
             final String nodeId = host + ":" + nodeHttpPort;
             jsonNodes.forEach(
                     jsonNode -> {
@@ -124,7 +130,9 @@ public class LogService extends BaseLogService {
                         }
                         allLogNameList.add(
                                 new Tuple3<>(
-                                        nodeId, url + REST_URL_LOGS + "/" + fileName, fileName));
+                                        nodeId,
+                                        linkBase + REST_URL_LOGS + "/" + fileName,
+                                        fileName));
                     });
         }
 
