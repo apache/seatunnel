@@ -80,13 +80,15 @@ public class IcebergCatalog implements Catalog {
     private final String catalogName;
     private final ReadonlyConfig readonlyConfig;
     private final IcebergCatalogLoader icebergCatalogLoader;
+    private final boolean caseSensitive;
     private org.apache.iceberg.catalog.Catalog catalog;
 
     public IcebergCatalog(String catalogName, ReadonlyConfig readonlyConfig) {
         this.readonlyConfig = readonlyConfig;
         this.catalogName = catalogName;
-        this.icebergCatalogLoader =
-                new IcebergCatalogLoader(new IcebergCommonConfig(readonlyConfig));
+        IcebergCommonConfig commonConfig = new IcebergCommonConfig(readonlyConfig);
+        this.caseSensitive = commonConfig.isCaseSensitive();
+        this.icebergCatalogLoader = new IcebergCatalogLoader(commonConfig);
     }
 
     @Override
@@ -248,7 +250,49 @@ public class IcebergCatalog implements Catalog {
 
         TableIdentifier icebergTableIdentifier = toIcebergTableIdentifier(targetTablePath);
         Table table = catalog.loadTable(icebergTableIdentifier);
-        Expression expression = ExpressionUtils.convert(delete.getWhere(), table.schema());
+        // Bind the predicate against the resolved target path, not the name
+        // as written in the SQL: DELETE FROM object_id still targets
+        // test.object_id, so a predicate qualified as
+        // test.object_id.TRADEDATE must strip that full prefix.
+        String resolvedDeleteTarget =
+                targetTablePath.getDatabaseName() == null
+                        ? targetTablePath.getTableName()
+                        : targetTablePath.getDatabaseName()
+                                + "."
+                                + targetTablePath.getTableName();
+        // An explicit alias replaces the table name as the only valid
+        // qualifier (DELETE FROM test.events AS object_id ... WHERE
+        // object_id.TRADEDATE ...), so bind against the alias when one is
+        // present. Without this, an alias that matches a scalar column
+        // (OBJECT_ID) is misread as a nested reference under that column
+        // and the predicate never resolves.
+        if (delete.getTable().getAlias() != null
+                && delete.getTable().getAlias().getName() != null) {
+            String alias =
+                    delete.getTable()
+                            .getAlias()
+                            .getName()
+                            .replaceAll("^[`\"\\[]|[`\"\\]]$", "");
+            if (!alias.isEmpty()) {
+                resolvedDeleteTarget = alias;
+            }
+        }
+        Expression expression;
+        try {
+            expression =
+                    ExpressionUtils.convert(
+                            delete.getWhere(),
+                            table.schema(),
+                            caseSensitive,
+                            resolvedDeleteTarget);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(
+                    "Failed to resolve delete predicate for table "
+                            + targetTablePath
+                            + ": "
+                            + e.getMessage(),
+                    e);
+        }
         catalog.loadTable(icebergTableIdentifier)
                 .newDelete()
                 .deleteFromRowFilter(expression)
