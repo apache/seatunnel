@@ -48,6 +48,8 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 @Slf4j
@@ -276,6 +278,7 @@ public class SinkErrorToMysqlIT extends TestSuiteBase implements TestResource {
                         2, errorCount, "Should have 2 error rows in sink error table");
             }
         }
+        Assertions.assertEquals(2L, summaryCount(result, "Total Failed Count"));
     }
 
     @TestTemplate
@@ -406,6 +409,60 @@ public class SinkErrorToMysqlIT extends TestSuiteBase implements TestResource {
     }
 
     @TestTemplate
+    public void testJobSummaryDoesNotCountRowsFilteredByTransform(TestContainer container)
+            throws Exception {
+        Container.ExecResult result =
+                container.executeJob("/error-handling/summary_sql_filter_no_failure.conf");
+
+        Assertions.assertEquals(
+                0,
+                result.getExitCode(),
+                "SeaTunnel job should exit with code 0, stderr: " + result.getStderr());
+        Assertions.assertEquals(4L, summaryCount(result, "Total Read Count"));
+        Assertions.assertEquals(3L, summaryCount(result, "Total Write Count"));
+        Assertions.assertEquals(0L, summaryCount(result, "Total Failed Count"));
+    }
+
+    @TestTemplate
+    public void testJobSummaryCountsSinkErrorsAcrossSinks(TestContainer container)
+            throws Exception {
+        Container.ExecResult result =
+                container.executeJob(
+                        "/error-handling/sink_error_handler_summary_filter_two_sinks.conf");
+
+        Assertions.assertEquals(
+                0,
+                result.getExitCode(),
+                "SeaTunnel job should exit with code 0, stderr: " + result.getStderr());
+
+        try (Connection connection =
+                DriverManager.getConnection(
+                        mysqlContainer.getJdbcUrl(),
+                        mysqlContainer.getUsername(),
+                        mysqlContainer.getPassword())) {
+            try (Statement statement = connection.createStatement()) {
+                Assertions.assertEquals(
+                        Arrays.asList("2,ok2,20"),
+                        queryRows(statement, "SELECT id, name, age FROM orders_from_sink"));
+                assertRoutedRows(statement, "too_long_name_1", "too_long_name_2");
+            }
+        }
+        // 4 rows read, 1 filtered out, Console writes 3 and Jdbc writes 1 and routes 2.
+        Assertions.assertEquals(4L, summaryCount(result, "Total Read Count"));
+        Assertions.assertEquals(4L, summaryCount(result, "Total Write Count"));
+        Assertions.assertEquals(2L, summaryCount(result, "Total Failed Count"));
+    }
+
+    /** Reads one count from the job statistic table that the client prints when a job ends. */
+    private static long summaryCount(Container.ExecResult result, String label) {
+        Matcher matcher =
+                Pattern.compile(Pattern.quote(label) + "\\s*:\\s*(\\d+)")
+                        .matcher(result.getStdout());
+        Assertions.assertTrue(matcher.find(), "The job summary should print " + label);
+        return Long.parseLong(matcher.group(1));
+    }
+
+    @TestTemplate
     public void testSinkErrorLogMode(TestContainer container) throws Exception {
         Container.ExecResult result =
                 container.executeJob("/error-handling/sink_error_handler_log_mode.conf");
@@ -430,6 +487,8 @@ public class SinkErrorToMysqlIT extends TestSuiteBase implements TestResource {
                         "In LOG mode, 2 normal rows should still be written to main sink table");
             }
         }
+        // LOG mode drops the failing rows after logging them.
+        Assertions.assertEquals(2L, summaryCount(result, "Total Failed Count"));
     }
 
     @TestTemplate

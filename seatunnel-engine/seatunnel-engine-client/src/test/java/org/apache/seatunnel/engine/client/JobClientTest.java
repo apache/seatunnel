@@ -232,4 +232,54 @@ public class JobClientTest {
         Assertions.assertEquals(0L, summary.getSinkWriteCount());
         Assertions.assertEquals(0L, summary.getSinkCommittedCount());
     }
+
+    @Test
+    public void testRowsFilteredByTransformAreNotSinkErrors() {
+        // A SQL WHERE keeps 4 of 7 rows: reads and writes differ, but no row failed.
+        String metricsJson =
+                "{"
+                        + "\"SourceReceivedCount\": [{\"value\": 7}],"
+                        + "\"SinkWriteCount\": [{\"value\": 4}],"
+                        + "\"SinkCommittedCount\": [{\"value\": 4}],"
+                        + "\"SinkErrorRecordsRouted#2\": [{\"value\": 0}],"
+                        + "\"SinkErrorRecordsDropped#2\": [{\"value\": 0}]"
+                        + "}";
+
+        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any()))
+                .thenReturn(metricsJson);
+
+        JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
+
+        Assertions.assertEquals(7L, summary.getSourceReadCount());
+        Assertions.assertEquals(4L, summary.getSinkWriteCount());
+        Assertions.assertEquals(0L, summary.getSinkErrorRecordsRouted());
+        Assertions.assertEquals(0L, summary.getSinkErrorRecordsDropped());
+        Assertions.assertEquals(0L, summary.getSinkErrorRecordsCount());
+    }
+
+    @Test
+    public void testSinkErrorRecordsSummedOverSinksAndTasks() {
+        // Two sinks (ids 2 and 3), each counter reported once per parallel task.
+        String metricsJson =
+                "{"
+                        + "\"SourceReceivedCount\": [{\"value\": 10}],"
+                        + "\"SinkWriteCount\": [{\"value\": 8}, {\"value\": 7}],"
+                        + "\"SinkErrorRecordsRouted#2\": [{\"value\": 1}, {\"value\": 1}],"
+                        + "\"SinkErrorRecordsRouted#3\": [{\"value\": 0}, {\"value\": 3}],"
+                        + "\"SinkErrorRecordsDropped#2\": [{\"value\": 0}, {\"value\": 0}],"
+                        + "\"SinkErrorRecordsDropped#3\": [{\"value\": 2}],"
+                        + "\"SinkWriteCount#fake.table\": [{\"value\": 15}]"
+                        + "}";
+
+        when(hazelcastClient.requestOnMasterAndDecodeResponse(any(), any()))
+                .thenReturn(metricsJson);
+
+        JobMetricsRunner.JobMetricsSummary summary = jobClient.getJobMetricsSummary(123456L);
+
+        Assertions.assertEquals(10L, summary.getSourceReadCount());
+        Assertions.assertEquals(15L, summary.getSinkWriteCount());
+        Assertions.assertEquals(5L, summary.getSinkErrorRecordsRouted());
+        Assertions.assertEquals(2L, summary.getSinkErrorRecordsDropped());
+        Assertions.assertEquals(7L, summary.getSinkErrorRecordsCount());
+    }
 }

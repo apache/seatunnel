@@ -106,5 +106,24 @@ public class JobMetricsRunner implements Runnable {
         private long sourceReadCount;
         private long sinkWriteCount;
         private long sinkCommittedCount;
+
+        /** Rows that sink row-error handling routed to the error sink, summed over all sinks. */
+        private long sinkErrorRecordsRouted;
+
+        /** Rows that sink row-error handling dropped after logging, summed over all sinks. */
+        private long sinkErrorRecordsDropped;
+
+        public JobMetricsSummary(
+                long sourceReadCount, long sinkWriteCount, long sinkCommittedCount) {
+            this(sourceReadCount, sinkWriteCount, sinkCommittedCount, 0L, 0L);
+        }
+
+        /**
+         * Rows that failed at a sink and were handled by sink row-error handling, routed or
+         * dropped. Rows that a transform filters out or drops are not counted.
+         */
+        public long getSinkErrorRecordsCount() {
+            return sinkErrorRecordsRouted + sinkErrorRecordsDropped;
+        }
     }
 }
