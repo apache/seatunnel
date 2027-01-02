@@ -425,7 +425,7 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
                             capturedTables,
                             checkpointSnapshotState.getAssignedSplits(),
                             checkpointSnapshotState.getSplitCompletedOffsets());
-            splitAssigner =
+            HybridSplitAssigner<C> hybridSplitAssigner =
                     new HybridSplitAssigner<>(
                             assignerContext,
                             enumeratorContext.currentParallelism(),
@@ -433,6 +433,15 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
                             hybridCheckpointState,
                             dataSourceDialect,
                             offsetFactory);
+            if (isRuntimeTableDiscoveryEnabled()) {
+                hybridSplitAssigner.reconcileRuntimeTablesOnRestore(
+                        dataSourceDialect,
+                        hybridCheckpointState.getIncrementalPhaseState() != null
+                                && hybridCheckpointState
+                                        .getIncrementalPhaseState()
+                                        .isSplitAssigned());
+            }
+            splitAssigner = hybridSplitAssigner;
         } else if (checkpointState instanceof IncrementalPhaseState) {
             Set<TableId> capturedTables =
                     new HashSet<>(dataSourceDialect.discoverDataCollections(sourceConfig));
@@ -534,7 +543,10 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
         SnapshotPhaseState checkpointSnapshotState = checkpointState.getSnapshotPhaseState();
         Set<TableId> checkpointCapturedTables =
                 getCheckpointCapturedTables(checkpointSnapshotState);
-        Set<TableId> newTables = Sets.difference(capturedTables, checkpointCapturedTables);
+        Set<TableId> newTables =
+                isScanNewlyAddedTableEnabledOnRestore()
+                        ? Sets.difference(capturedTables, checkpointCapturedTables)
+                        : Collections.emptySet();
         Set<TableId> deletedTables = Sets.difference(checkpointCapturedTables, capturedTables);
 
         checkpointSnapshotState.getRemainingTables().addAll(newTables);
@@ -600,5 +612,19 @@ public abstract class IncrementalSource<T, C extends SourceConfig>
             return new HybridPendingSplitsState(checkpointSnapshotState, incrementalPhaseState);
         }
         return checkpointState;
+    }
+
+    /**
+     * Returns whether newly discovered tables should be appended to the restored snapshot phase.
+     *
+     * <p>The base default keeps the existing SeaTunnel restore behavior. Connectors can override it
+     * when they expose a connector-specific compatibility switch.
+     */
+    protected boolean isScanNewlyAddedTableEnabledOnRestore() {
+        return true;
+    }
+
+    protected boolean isRuntimeTableDiscoveryEnabled() {
+        return false;
     }
 }
