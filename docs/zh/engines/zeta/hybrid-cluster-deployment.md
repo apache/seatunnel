@@ -252,7 +252,9 @@ SeaTunnel Engine 使用以下发现机制。
 
 您可以将 SeaTunnel Engine 配置为完整的 TCP/IP 集群。有关配置详细信息，请参阅 [Discovering Members By TCP Section](tcp.md)。
 
-一个示例如下 `hazelcast.yaml`
+对于地址固定的三节点混合集群，建议在三台节点的 `hazelcast.yaml` 中配置相同的 `member-list`。
+如果只配置第一台节点的地址，它下线后，另外两台节点一旦断开连接，即使网络恢复也可能无法重新发现彼此。
+列出全部三台节点的地址后，即使第一台仍然离线，其余两台也能直接探测对方。
 
 ```yaml
 hazelcast:
@@ -262,7 +264,9 @@ hazelcast:
       tcp-ip:
         enabled: true
         member-list:
-          - hostname1
+          - hostname1:5801
+          - hostname2:5801
+          - hostname3:5801
     port:
       auto-increment: false
       port: 5801

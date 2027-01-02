@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.e2e.connector.file.hdfs;
 
+import org.apache.seatunnel.connectors.seatunnel.file.hdfs.config.HdfsFileHadoopConfig;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.EngineType;
@@ -26,11 +27,16 @@ import org.apache.seatunnel.e2e.common.junit.TestContainerExtension;
 import org.apache.seatunnel.e2e.common.util.ContainerUtil;
 import org.apache.seatunnel.e2e.common.util.JobIdGenerator;
 
+import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FileSystem;
+
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.containers.wait.strategy.Wait;
@@ -43,6 +49,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -125,6 +132,25 @@ public class HdfsFileIT extends TestSuiteBase implements TestResource {
         if (nameNode != null) {
             nameNode.stop();
             log.info("HDFS NameNode stopped");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"abfs", "abfss"})
+    void azureReadersOwnIndependentFileSystems(String scheme) throws IOException {
+        String uri = scheme + "://container@account.dfs.core.windows.net";
+        Configuration conf = new HdfsFileHadoopConfig(uri).toConfiguration();
+        // Declare namespace capabilities locally so initialization never probes an Azure account.
+        conf.setBoolean("fs.azure.account.hns.enabled", true);
+        conf.setBoolean("fs.azure.createRemoteFileSystemDuringInitialization", false);
+        conf.setBoolean("fs.azure.skipUserGroupMetadataDuringInitialization", true);
+        conf.set(
+                "fs.azure.account.key.account.dfs.core.windows.net",
+                Base64.getEncoder().encodeToString(new byte[64]));
+        try (FileSystem first = FileSystem.get(conf);
+                FileSystem second = FileSystem.get(conf)) {
+            Assertions.assertNotSame(first, second);
+            Assertions.assertEquals(scheme, second.getScheme());
         }
     }
 

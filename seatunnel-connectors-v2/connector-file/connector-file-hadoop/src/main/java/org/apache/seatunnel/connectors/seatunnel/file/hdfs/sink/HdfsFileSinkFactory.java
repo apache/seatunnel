@@ -31,6 +31,7 @@ import org.apache.seatunnel.connectors.seatunnel.file.config.FileFormat;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileSystemType;
 import org.apache.seatunnel.connectors.seatunnel.file.config.HadoopConf;
 import org.apache.seatunnel.connectors.seatunnel.file.factory.BaseMultipleTableFileSinkFactory;
+import org.apache.seatunnel.connectors.seatunnel.file.hdfs.config.HdfsFileHadoopConfig;
 import org.apache.seatunnel.connectors.seatunnel.file.hdfs.config.HdfsFileSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.commit.FileAggregatedCommitInfo;
 import org.apache.seatunnel.connectors.seatunnel.file.sink.commit.FileCommitInfo;
@@ -152,7 +153,11 @@ public class HdfsFileSinkFactory extends BaseMultipleTableFileSinkFactory {
 
     public HadoopConf initHadoopConf(ReadonlyConfig readonlyConfig) {
         Config pluginConfig = readonlyConfig.toConfig();
-        HadoopConf hadoopConf = new HadoopConf(pluginConfig.getString(FS_DEFAULT_NAME_KEY));
+        String defaultFs = pluginConfig.getString(FS_DEFAULT_NAME_KEY);
+        HadoopConf hadoopConf =
+                defaultFs.startsWith("abfs://") || defaultFs.startsWith("abfss://")
+                        ? new HdfsFileHadoopConfig(defaultFs)
+                        : new HadoopConf(defaultFs);
 
         if (pluginConfig.hasPath(HdfsFileSinkOptions.HDFS_SITE_PATH.key())) {
             hadoopConf.setHdfsSitePath(

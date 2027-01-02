@@ -134,6 +134,7 @@ public class RestApiHttpsTest extends AbstractSeaTunnelServerTest {
 
         try (BufferedReader in = new BufferedReader(new InputStreamReader(conn.getInputStream()))) {
             Assertions.assertEquals(200, conn.getResponseCode());
+            Assertions.assertNull(conn.getHeaderField("Server"));
             String response = in.lines().collect(Collectors.joining());
             Assertions.assertTrue(response.contains("projectVersion"));
         } finally {

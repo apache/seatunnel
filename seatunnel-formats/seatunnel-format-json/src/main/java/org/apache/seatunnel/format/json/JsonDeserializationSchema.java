@@ -19,6 +19,7 @@
 package org.apache.seatunnel.format.json;
 
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.JsonProcessingException;
+import org.apache.seatunnel.shade.com.fasterxml.jackson.core.StreamReadConstraints;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.core.json.JsonReadFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.DeserializationFeature;
 import org.apache.seatunnel.shade.com.fasterxml.jackson.databind.JsonNode;
@@ -65,7 +66,25 @@ public class JsonDeserializationSchema implements DeserializationSchema<SeaTunne
     private JsonToRowConverters.JsonToObjectConverter runtimeConverter;
 
     /** Object mapper for parsing the JSON. */
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = createObjectMapper();
+
+    /**
+     * Keep long keys readable before projection without changing Jackson defaults for other
+     * parsers.
+     */
+    private static ObjectMapper createObjectMapper() {
+        ObjectMapper mapper = new ObjectMapper();
+        StreamReadConstraints limits = mapper.getFactory().streamReadConstraints();
+        mapper.getFactory()
+                .setStreamReadConstraints(
+                        limits.rebuild()
+                                .maxNameLength(
+                                        Math.max(
+                                                limits.getMaxNameLength(),
+                                                limits.getMaxStringLength()))
+                                .build());
+        return mapper;
+    }
 
     private CatalogTable catalogTable;
 

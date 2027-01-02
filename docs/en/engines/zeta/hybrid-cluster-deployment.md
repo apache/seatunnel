@@ -256,7 +256,10 @@ The SeaTunnel Engine utilizes the following discovery mechanisms:
 
 You can configure the SeaTunnel Engine as a full TCP/IP cluster. For detailed configuration information, please refer to the [Discovering Members by TCP section](tcp.md).
 
-An example `hazelcast.yaml` file is as follows:
+For a three-node hybrid cluster with stable addresses, use the same `member-list` on all three nodes.
+If the only listed node goes offline and the other two lose contact, they may be unable to discover
+each other when connectivity returns. Listing all three addresses lets the surviving nodes probe
+each other while the first node is still offline.
 
 ```yaml
 hazelcast:
@@ -266,7 +269,9 @@ hazelcast:
       tcp-ip:
         enabled: true
         member-list:
-          - hostname1
+          - hostname1:5801
+          - hostname2:5801
+          - hostname3:5801
     port:
       auto-increment: false
       port: 5801

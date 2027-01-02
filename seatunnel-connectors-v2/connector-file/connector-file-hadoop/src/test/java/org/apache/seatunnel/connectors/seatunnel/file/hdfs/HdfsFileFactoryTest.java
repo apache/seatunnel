@@ -24,16 +24,51 @@ import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.file.config.FileBaseSourceOptions;
+import org.apache.seatunnel.connectors.seatunnel.file.config.HadoopConf;
+import org.apache.seatunnel.connectors.seatunnel.file.hdfs.config.HdfsFileHadoopConfig;
 import org.apache.seatunnel.connectors.seatunnel.file.hdfs.sink.HdfsFileSinkFactory;
 import org.apache.seatunnel.connectors.seatunnel.file.hdfs.source.HdfsFileSourceFactory;
 
+import org.apache.hadoop.conf.Configuration;
+import org.apache.hadoop.fs.FileSystem;
+
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.HashMap;
 import java.util.Map;
 
 class HdfsFileFactoryTest {
+
+    @ParameterizedTest
+    @CsvSource({
+        "abfs,AzureBlobFileSystem",
+        "abfss,SecureAzureBlobFileSystem",
+        "hdfs,DistributedFileSystem",
+        "viewfs,ViewFileSystem"
+    })
+    void isolateSourceAndSinkFileSystems(String scheme, String implementation) throws Exception {
+        Map<String, Object> config = sourceConfig();
+        String uri = scheme + "://container@account.dfs.core.windows.net";
+        config.put(FileBaseSourceOptions.DEFAULT_FS.key(), uri);
+        config.put(FileBaseSourceOptions.FILE_FORMAT_TYPE.key(), "json");
+        ReadonlyConfig options = ReadonlyConfig.fromMap(config);
+        for (HadoopConf conf :
+                new HadoopConf[] {
+                    HdfsFileHadoopConfig.buildWithConfig(options),
+                    new HdfsFileSinkFactory().initHadoopConf(options)
+                }) {
+            Configuration configuration = conf.toConfiguration();
+            Assertions.assertEquals(uri, FileSystem.getDefaultUri(configuration).toString());
+            Assertions.assertTrue(
+                    configuration.getBoolean("fs." + scheme + ".impl.disable.cache", false));
+            Assertions.assertEquals(
+                    implementation,
+                    FileSystem.getFileSystemClass(scheme, configuration).getSimpleName());
+        }
+    }
 
     @Test
     void optionRule() {

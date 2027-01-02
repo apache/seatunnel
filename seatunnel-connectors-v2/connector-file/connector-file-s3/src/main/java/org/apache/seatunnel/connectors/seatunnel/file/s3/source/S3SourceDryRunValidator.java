@@ -34,21 +34,26 @@ import org.apache.hadoop.fs.s3a.AWSCredentialProviderList;
 import org.apache.hadoop.fs.s3a.Constants;
 import org.apache.hadoop.fs.s3a.DefaultS3ClientFactory;
 import org.apache.hadoop.fs.s3a.S3AUtils;
+import org.apache.hadoop.fs.s3a.S3ClientFactory.S3ClientCreationParameters;
+import org.apache.hadoop.fs.s3a.auth.CredentialProviderListFactory;
 
-import com.amazonaws.ClientConfiguration;
-import com.amazonaws.auth.AWSCredentialsProvider;
-import com.amazonaws.services.s3.AmazonS3;
-import com.amazonaws.services.s3.model.AmazonS3Exception;
-import com.amazonaws.services.s3.model.ListObjectsRequest;
-import com.amazonaws.services.s3.model.ListObjectsV2Request;
-import com.amazonaws.services.s3.model.ListObjectsV2Result;
-import com.amazonaws.services.s3.model.ObjectListing;
+import software.amazon.awssdk.awscore.AwsRequestOverrideConfiguration;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsResponse;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.URI;
+import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 final class S3SourceDryRunValidator {
     private static final int NETWORK_TIMEOUT_MILLIS = 5000;
@@ -88,17 +93,66 @@ final class S3SourceDryRunValidator {
         URI bucket = bucketUri(options);
         Path path = sourcePath(options, bucket);
         Configuration configuration = validationConfiguration(options, bucket);
-        // Validate pure SDK settings before Hadoop creates any credential providers.
-        DefaultS3ClientFactory.createAwsConf(configuration);
-        try (DryRunClientFactory factory = new DryRunClientFactory()) {
-            factory.setConf(configuration);
-            AmazonS3 client = factory.createS3Client(bucket);
+        S3AUtils.intOption(
+                configuration,
+                Constants.MAXIMUM_CONNECTIONS,
+                Constants.DEFAULT_MAXIMUM_CONNECTIONS,
+                1);
+        try (AWSCredentialProviderList credentials =
+                        CredentialProviderListFactory.createAWSCredentialProviderList(
+                                bucket, configuration);
+                S3Client client = createClient(bucket, configuration, credentials)) {
+            // S3A 3.4 enforces a 15-second minimum on socket and connection timeouts.
+            // Bound each metadata call independently without changing S3A process-wide defaults.
+            int timeout =
+                    Math.min(
+                            configuration.getInt(Constants.SOCKET_TIMEOUT, NETWORK_TIMEOUT_MILLIS),
+                            configuration.getInt(
+                                    Constants.ESTABLISH_TIMEOUT, NETWORK_TIMEOUT_MILLIS));
             validatePath(
                     client,
                     bucket.getHost(),
                     path,
                     options.get(FileBaseSourceOptions.DISCOVERY_MODE),
-                    configuration.getInt(Constants.LIST_VERSION, Constants.DEFAULT_LIST_VERSION));
+                    configuration.getInt(Constants.LIST_VERSION, Constants.DEFAULT_LIST_VERSION),
+                    AwsRequestOverrideConfiguration.builder()
+                            .apiCallTimeout(Duration.ofMillis(timeout))
+                            .build());
+        }
+    }
+
+    private static S3Client createClient(
+            URI bucket, Configuration configuration, AWSCredentialProviderList credentials)
+            throws IOException {
+        DefaultS3ClientFactory factory = new DefaultS3ClientFactory();
+        factory.setConf(configuration);
+        try {
+            return factory.createS3Client(
+                    bucket,
+                    new S3ClientCreationParameters()
+                            .withCredentialSet(credentials)
+                            .withPathUri(bucket)
+                            .withEndpoint(
+                                    configuration.getTrimmed(
+                                            Constants.ENDPOINT, Constants.DEFAULT_ENDPOINT))
+                            .withRegion(configuration.getTrimmed(Constants.AWS_REGION))
+                            .withPathStyleAccess(
+                                    configuration.getBoolean(Constants.PATH_STYLE_ACCESS, false))
+                            .withRequesterPays(
+                                    configuration.getBoolean(
+                                            Constants.ALLOW_REQUESTER_PAYS,
+                                            Constants.DEFAULT_ALLOW_REQUESTER_PAYS))
+                            .withFipsEnabled(
+                                    configuration.getBoolean(
+                                            Constants.FIPS_ENDPOINT,
+                                            Constants.ENDPOINT_FIPS_DEFAULT)));
+        } catch (IllegalArgumentException e) {
+            if (e.getCause() instanceof URISyntaxException) {
+                // A URI syntax error can echo the complete endpoint, including user info.
+                throw new IllegalArgumentException(
+                        "S3File connect dry-run requires a valid fs.s3a.endpoint.");
+            }
+            throw e;
         }
     }
 
@@ -171,7 +225,9 @@ final class S3SourceDryRunValidator {
                 || "SSE-C"
                         .equalsIgnoreCase(
                                 configuration.getTrimmed(
-                                        Constants.SERVER_SIDE_ENCRYPTION_ALGORITHM, ""))) {
+                                        Constants.S3_ENCRYPTION_ALGORITHM,
+                                        configuration.getTrimmed(
+                                                Constants.SERVER_SIDE_ENCRYPTION_ALGORITHM, "")))) {
             throw new IllegalArgumentException(
                     "S3File connect dry-run does not support SSE-C or fs.s3a.security.credential.provider.path.");
         }
@@ -190,7 +246,8 @@ final class S3SourceDryRunValidator {
 
     /** Caps each network wait at five seconds for preflight, retaining stricter user limits. */
     private static void clampTimeout(Configuration configuration, URI bucket, String key) {
-        int configured = configuration.getInt(key, NETWORK_TIMEOUT_MILLIS);
+        long configured =
+                configuration.getTimeDuration(key, NETWORK_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
         if (configured < 0) {
             throw new IllegalArgumentException(
                     "S3File connect dry-run requires non-negative " + key);
@@ -200,7 +257,7 @@ final class S3SourceDryRunValidator {
                 key,
                 configured == 0
                         ? NETWORK_TIMEOUT_MILLIS
-                        : Math.min(configured, NETWORK_TIMEOUT_MILLIS));
+                        : (int) Math.min(configured, NETWORK_TIMEOUT_MILLIS));
     }
 
     /**
@@ -209,19 +266,25 @@ final class S3SourceDryRunValidator {
      * absence.
      */
     static void validatePath(
-            AmazonS3 client,
+            S3Client client,
             String bucket,
             Path path,
             FileDiscoveryMode discoveryMode,
-            int listVersion)
+            int listVersion,
+            AwsRequestOverrideConfiguration overrides)
             throws IOException {
         String key = path.toUri().getPath().substring(1);
         if (!key.isEmpty()) {
             try {
-                client.getObjectMetadata(bucket, key);
+                client.headObject(
+                        HeadObjectRequest.builder()
+                                .bucket(bucket)
+                                .key(key)
+                                .overrideConfiguration(overrides)
+                                .build());
                 return;
-            } catch (AmazonS3Exception e) {
-                if (e.getStatusCode() != 404) {
+            } catch (S3Exception e) {
+                if (e.statusCode() != 404) {
                     throw e;
                 }
             }
@@ -229,56 +292,32 @@ final class S3SourceDryRunValidator {
         String prefix = key.isEmpty() || key.endsWith("/") ? key : key + "/";
         boolean empty;
         if (listVersion == 1) {
-            ObjectListing result =
+            ListObjectsResponse result =
                     client.listObjects(
-                            new ListObjectsRequest()
-                                    .withBucketName(bucket)
-                                    .withPrefix(prefix)
-                                    .withDelimiter("/")
-                                    .withMaxKeys(1));
-            empty = result.getObjectSummaries().isEmpty() && result.getCommonPrefixes().isEmpty();
+                            ListObjectsRequest.builder()
+                                    .overrideConfiguration(overrides)
+                                    .bucket(bucket)
+                                    .prefix(prefix)
+                                    .delimiter("/")
+                                    .maxKeys(1)
+                                    .build());
+            empty = result.contents().isEmpty() && result.commonPrefixes().isEmpty();
         } else {
-            ListObjectsV2Result result =
+            ListObjectsV2Response result =
                     client.listObjectsV2(
-                            new ListObjectsV2Request()
-                                    .withBucketName(bucket)
-                                    .withPrefix(prefix)
-                                    .withDelimiter("/")
-                                    .withMaxKeys(1));
-            empty = result.getObjectSummaries().isEmpty() && result.getCommonPrefixes().isEmpty();
+                            ListObjectsV2Request.builder()
+                                    .overrideConfiguration(overrides)
+                                    .bucket(bucket)
+                                    .prefix(prefix)
+                                    .delimiter("/")
+                                    .maxKeys(1)
+                                    .build());
+            empty = result.contents().isEmpty() && result.commonPrefixes().isEmpty();
         }
         // Only a successful empty listing proves an accessible prefix awaiting its first file.
         if (empty && !key.isEmpty() && discoveryMode != FileDiscoveryMode.CONTINUOUS) {
             throw new FileNotFoundException(
                     "S3File connect dry-run could not find the configured batch source path.");
-        }
-    }
-
-    /** Owns the client and credential chain without creating a shared S3A filesystem. */
-    private static final class DryRunClientFactory extends DefaultS3ClientFactory
-            implements AutoCloseable {
-        private AmazonS3 client;
-        private AWSCredentialProviderList credentials;
-
-        @Override
-        protected AmazonS3 newAmazonS3Client(
-                AWSCredentialsProvider credentials, ClientConfiguration configuration) {
-            this.credentials = (AWSCredentialProviderList) credentials;
-            this.client = super.newAmazonS3Client(credentials, configuration);
-            return client;
-        }
-
-        @Override
-        public void close() {
-            try {
-                if (client != null) {
-                    client.shutdown();
-                }
-            } finally {
-                if (credentials != null) {
-                    credentials.close();
-                }
-            }
         }
     }
 }

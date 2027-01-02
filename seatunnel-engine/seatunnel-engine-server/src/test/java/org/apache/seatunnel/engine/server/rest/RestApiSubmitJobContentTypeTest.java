@@ -188,6 +188,7 @@ public class RestApiSubmitJobContentTypeTest {
         }
 
         int code = conn.getResponseCode();
+        Assertions.assertNull(conn.getHeaderField("Server"));
         try (BufferedReader in =
                 new BufferedReader(
                         new InputStreamReader(
