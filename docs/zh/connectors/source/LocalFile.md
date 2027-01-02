@@ -335,6 +335,8 @@ PDF 特有的解析行为如下：
 
 上游数据的 schema 信息。更多详情请参考 [Schema 特性](../../introduction/concepts/schema-feature.md)。
 
+读取 CSV 的 `ARRAY` 字段时，空元素会解析为 `null`，包括数组末尾的空元素。例如，`ARRAY<INT>` 字段中 `1` 后面紧跟两个数组分隔符（每个分隔符为字节 `0x02`）时，读取结果为 `[1, null, null]`。
+
 #### metadata_table_id [string]
 
 元数据服务中的表标识符，用于获取表结构。对于 Gravitino，格式应为 `{catalog}.{database}.{table}`，例如 `mysql-catalog.test_db.users`。

@@ -456,7 +456,7 @@ public class CsvDeserializationSchema implements Serializable {
         switch (fieldType.getSqlType()) {
             case ARRAY:
                 SeaTunnelDataType<?> elementType = ((ArrayType<?, ?>) fieldType).getElementType();
-                String[] elements = field.split(separators[level + 1]);
+                String[] elements = field.split(separators[level + 1], -1);
                 ArrayList<Object> objectArrayList = new ArrayList<>();
                 for (String element : elements) {
                     objectArrayList.add(

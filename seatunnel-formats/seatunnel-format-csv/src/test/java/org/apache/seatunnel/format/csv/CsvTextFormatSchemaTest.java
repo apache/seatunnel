@@ -254,6 +254,25 @@ public class CsvTextFormatSchemaTest {
     }
 
     @Test
+    void testArrayRoundTripPreservesTrailingNulls() throws IOException {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"numbers"},
+                        new SeaTunnelDataType<?>[] {ArrayType.INT_ARRAY_TYPE});
+        CsvSerializationSchema serializer =
+                CsvSerializationSchema.builder().seaTunnelRowType(rowType).delimiter(",").build();
+        CsvDeserializationSchema deserializer =
+                CsvDeserializationSchema.builder().seaTunnelRowType(rowType).delimiter(",").build();
+
+        Integer[][] cases = {{1, null, 2, null, null}, {null, 1, null}, {null, null}, {1, 2, 3}};
+        for (Integer[] numbers : cases) {
+            SeaTunnelRow row = new SeaTunnelRow(new Object[] {numbers});
+            SeaTunnelRow result = deserializer.deserialize(serializer.serialize(row));
+            Assertions.assertArrayEquals(numbers, (Integer[]) result.getField(0));
+        }
+    }
+
+    @Test
     public void testNestedValuesWithSpecialCharactersRoundTrip() throws IOException {
         SeaTunnelRowType rowType = nestedRowType();
         for (CsvStringQuoteMode quoteMode :
