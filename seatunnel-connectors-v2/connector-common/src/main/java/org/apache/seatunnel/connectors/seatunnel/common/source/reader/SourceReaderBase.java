@@ -148,9 +148,15 @@ public abstract class SourceReaderBase<E, T, SplitT extends SourceSplit, SplitSt
     }
 
     protected boolean isNoMoreElement() {
-        return splitFetcherManager.maybeShutdownFinishedFetchers()
-                && elementsQueue.isEmpty()
-                && currentFetch == null;
+        boolean noMoreElement =
+                splitFetcherManager.maybeShutdownFinishedFetchers()
+                        && elementsQueue.isEmpty()
+                        && currentFetch == null;
+        if (noMoreElement) {
+            // A failed fetcher is gone too, and it may have failed after the last error check.
+            splitFetcherManager.checkErrors();
+        }
+        return noMoreElement;
     }
 
     @Override
