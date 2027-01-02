@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
 
 class CalciteSQLEngineTest {
 
@@ -1040,6 +1041,107 @@ class CalciteSQLEngineTest {
         Assertions.assertInstanceOf(LocalDate.class, result.get(0).getField(1));
         Assertions.assertEquals(date, result.get(0).getField(1));
         engine.close();
+    }
+
+    @Test
+    void testDateFilters() {
+        LocalDate date = LocalDate.of(2024, 6, 15);
+        Assertions.assertTrue(dateMatches("dt = DATE '2024-06-15'", date));
+        Assertions.assertTrue(dateMatches("dt = '2024-06-15'", date));
+        Assertions.assertFalse(dateMatches("dt <> DATE '2024-06-15'", date));
+        Assertions.assertFalse(dateMatches("dt > DATE '2024-06-15'", date));
+        Assertions.assertTrue(
+                dateMatches("dt BETWEEN DATE '2024-01-01' AND DATE '2024-12-31'", date));
+        Assertions.assertTrue(dateMatches("dt IN (DATE '2024-06-15')", date));
+
+        LocalDate beforeEpoch = LocalDate.of(1969, 12, 31);
+        Assertions.assertTrue(dateMatches("dt = DATE '1969-12-31'", beforeEpoch));
+        Assertions.assertTrue(dateMatches("dt < DATE '1970-01-01'", beforeEpoch));
+
+        Assertions.assertTrue(dateMatches("dt IS NULL", null));
+        Assertions.assertFalse(dateMatches("dt IS NULL", date));
+        Assertions.assertFalse(dateMatches("dt = DATE '2024-06-15'", null));
+    }
+
+    @Test
+    void testSelectOnlyDate() {
+        for (LocalDate date :
+                new LocalDate[] {
+                    LocalDate.of(2024, 6, 15),
+                    LocalDate.of(1970, 1, 1),
+                    LocalDate.of(1969, 12, 31),
+                    LocalDate.of(1582, 10, 10),
+                    LocalDate.of(1, 1, 1),
+                    LocalDate.of(9999, 12, 31),
+                    null
+                }) {
+            Assertions.assertEquals(date, evalDate("dt", date));
+        }
+    }
+
+    @Test
+    void testDateFunctions() {
+        LocalDate date = LocalDate.of(2024, 2, 28);
+        Assertions.assertEquals(2024L, evalDate("EXTRACT(YEAR FROM dt)", date));
+        Assertions.assertEquals(LocalDate.of(2024, 2, 29), evalDate("dt + INTERVAL '1' DAY", date));
+        Assertions.assertEquals(LocalDate.of(2024, 2, 29), evalDate("LAST_DAY(dt)", date));
+        Assertions.assertEquals("2024-02-28", evalDate("CAST(dt AS VARCHAR)", date));
+        Assertions.assertEquals(
+                date, evalDate("CASE WHEN dt > DATE '2024-01-01' THEN dt END", date));
+        Assertions.assertNull(evalDate("EXTRACT(YEAR FROM dt)", null));
+    }
+
+    @Test
+    void testDateIgnoresJvmTimeZone() {
+        TimeZone original = TimeZone.getDefault();
+        try {
+            for (String zone : new String[] {"UTC", "Asia/Kolkata", "America/New_York"}) {
+                TimeZone.setDefault(TimeZone.getTimeZone(zone));
+                for (LocalDate date :
+                        new LocalDate[] {LocalDate.of(2024, 3, 10), LocalDate.of(1969, 12, 31)}) {
+                    Assertions.assertEquals(date, evalDate("dt", date), zone);
+                    Assertions.assertTrue(dateMatches("dt = DATE '" + date + "'", date), zone);
+
+                    CalciteSQLEngine engine =
+                            createAndInit("SELECT id, dt FROM t WHERE id > 0", "t", dateRowType());
+                    Assertions.assertEquals(
+                            LocalTimeType.LOCAL_DATE_TYPE,
+                            engine.getOutputRowType().getFieldType(1),
+                            zone);
+                    Assertions.assertEquals(
+                            date, exec(engine, new Object[] {1, date}).get(0).getField(1), zone);
+                    engine.close();
+                }
+            }
+        } finally {
+            TimeZone.setDefault(original);
+        }
+    }
+
+    private boolean dateMatches(String condition, LocalDate date) {
+        CalciteSQLEngine engine =
+                createAndInit("SELECT id FROM t WHERE " + condition, "t", dateRowType());
+        try {
+            return !exec(engine, new Object[] {1, date}).isEmpty();
+        } finally {
+            engine.close();
+        }
+    }
+
+    private Object evalDate(String expression, LocalDate date) {
+        CalciteSQLEngine engine =
+                createAndInit("SELECT " + expression + " AS v FROM t", "t", dateRowType());
+        try {
+            return singleField(engine, new Object[] {1, date});
+        } finally {
+            engine.close();
+        }
+    }
+
+    private SeaTunnelRowType dateRowType() {
+        return new SeaTunnelRowType(
+                new String[] {"id", "dt"},
+                new SeaTunnelDataType[] {BasicType.INT_TYPE, LocalTimeType.LOCAL_DATE_TYPE});
     }
 
     @Test
