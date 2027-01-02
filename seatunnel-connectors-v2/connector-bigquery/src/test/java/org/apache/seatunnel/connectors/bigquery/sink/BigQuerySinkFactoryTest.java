@@ -60,6 +60,60 @@ class BigQuerySinkFactoryTest {
     }
 
     @Test
+    void testSequenceNumberColumnIsAcceptedInStreamingMode() {
+        Config config =
+                ConfigFactory.parseString(
+                        requiredOptions()
+                                + BigQuerySinkOptions.WRITE_MODE.key()
+                                + " = \"streaming\"\\n"
+                                + BigQuerySinkOptions.SEQUENCE_NUMBER_COLUMN.key()
+                                + " = \"updated_at\"\\n");
+
+        BigQuerySinkFactory factory = new BigQuerySinkFactory();
+
+        assertDoesNotThrow(
+                () ->
+                        ConfigValidator.of(ReadonlyConfig.fromConfig(config))
+                                .validate(factory.optionRule()));
+    }
+
+    @Test
+    void testSequenceNumberColumnRejectedWhenWriteModeDefaultsToBatch() {
+        Config config =
+                ConfigFactory.parseString(
+                        requiredOptions()
+                                + BigQuerySinkOptions.SEQUENCE_NUMBER_COLUMN.key()
+                                + " = \"updated_at\"\\n");
+
+        BigQuerySinkFactory factory = new BigQuerySinkFactory();
+
+        assertThrows(
+                OptionValidationException.class,
+                () ->
+                        ConfigValidator.of(ReadonlyConfig.fromConfig(config))
+                                .validate(factory.optionRule()));
+    }
+
+    @Test
+    void testSequenceNumberColumnRejectedInExplicitBatchMode() {
+        Config config =
+                ConfigFactory.parseString(
+                        requiredOptions()
+                                + BigQuerySinkOptions.WRITE_MODE.key()
+                                + " = \"batch\"\\n"
+                                + BigQuerySinkOptions.SEQUENCE_NUMBER_COLUMN.key()
+                                + " = \"updated_at\"\\n");
+
+        BigQuerySinkFactory factory = new BigQuerySinkFactory();
+
+        assertThrows(
+                OptionValidationException.class,
+                () ->
+                        ConfigValidator.of(ReadonlyConfig.fromConfig(config))
+                                .validate(factory.optionRule()));
+    }
+
+    @Test
     void testSchemaEvolutionCapabilityIsOptInAndAddOnly() {
         Map<String, Object> options = new HashMap<>();
         options.put(BigQuerySinkOptions.PROJECT_ID.key(), "test-project");
