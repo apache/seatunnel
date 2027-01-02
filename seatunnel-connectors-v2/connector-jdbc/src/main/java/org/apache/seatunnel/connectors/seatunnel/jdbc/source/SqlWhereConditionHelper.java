@@ -229,13 +229,79 @@ public class SqlWhereConditionHelper {
         return Character.isWhitespace(c) || c == '(' || c == ';' || c == ')';
     }
 
+    // PostgreSQL accepts any non-ASCII character in an unquoted identifier,
+    // so a combining mark (all + U+0301) or a currency sign (t\u20AC) continues
+    // the identifier exactly as a letter, digit, '_' or '$' does. The same
+    // continuation rule decides keyword boundaries and wildcard qualifiers.
+    private static boolean isIdentifierContinuation(char c) {
+        return c >= 128 || Character.isLetterOrDigit(c) || c == '_' || c == '$';
+    }
+
+    // A keyword ends where an identifier cannot continue: anything other than
+    // an identifier continuation character (for example the '-', '\'' or '*'
+    // in select-1, select'v' and select*) is a token boundary. A combining
+    // mark after ALL is not: all + U+0301 is one identifier, not the ALL
+    // keyword followed by a qualifier.
+    private static boolean hasTokenBoundaryAfter(String s, int index) {
+        return index >= s.length() || !isIdentifierContinuation(s.charAt(index));
+    }
+
+    // Blank out quoted text with a single left-to-right scan. The previous
+    // regex chain ('([^']|'')*' and friends) recursed once per character on
+    // some JDKs and threw StackOverflowError on a long string literal during
+    // split enumeration; this scan uses constant stack space. String
+    // literals become '' and quoted identifiers become the placeholder
+    // identifier " x " (spaces on both sides, so select"t".* does not merge
+    // into the keyword and U&"t"UESCAPE '!'.* does not merge into xUESCAPE).
+    // Unterminated quotes are left untouched, as before.
+    private static String blankQuotedText(String sql) {
+        StringBuilder cleaned = new StringBuilder(sql.length());
+        int i = 0;
+        while (i < sql.length()) {
+            char c = sql.charAt(i);
+            if (c != '\'' && c != '"' && c != '`' && c != '[') {
+                cleaned.append(c);
+                i++;
+                continue;
+            }
+            char close = c == '[' ? ']' : c;
+            int j = i + 1;
+            boolean closed = false;
+            while (j < sql.length()) {
+                if (sql.charAt(j) == close) {
+                    // A doubled quote is an escaped quote inside the text.
+                    if (close != ']' && j + 1 < sql.length() && sql.charAt(j + 1) == close) {
+                        j += 2;
+                        continue;
+                    }
+                    closed = true;
+                    break;
+                }
+                j++;
+            }
+            if (!closed) {
+                cleaned.append(sql, i, sql.length());
+                break;
+            }
+            cleaned.append(c == '\'' ? "''" : " x ");
+            i = j + 1;
+        }
+        return cleaned.toString();
+    }
+
     /**
      * Check if SELECT clause has top-level wildcard (* or table.*). Does NOT match wildcards inside
      * expressions like COUNT(*), col*2, SUM(a*b).
      */
     public static boolean hasTopLevelSelectWildcard(String sql) {
-        // Remove string literals to avoid false positives
-        String cleaned = sql.replaceAll("'[^']*'|\"[^\"]*\"", "");
+        // Remove string literals to avoid false positives. Quoted identifiers are
+        // replaced by a placeholder identifier instead of being removed, so a
+        // quoted qualifier in "t".* or `t`.* still reads as a qualified wildcard
+        // (and a quoted literal such as "a.*" does not).
+        // The placeholder keeps a leading space so a quoted qualifier that
+        // directly follows a keyword (select"t".*) does not merge into it
+        // (selectx.*) and hide the SELECT keyword.
+        String cleaned = blankQuotedText(sql);
 
         // Find the column list between SELECT and FROM.
         // Keywords are matched on the original string so the indices stay aligned with the
@@ -249,11 +315,12 @@ public class SqlWhereConditionHelper {
             if (c == '(') parenCount++;
             else if (c == ')') parenCount--;
             else if (parenCount == 0 && matchesAsciiKeyword(cleaned, i, "SELECT")) {
-                // Check it's a keyword, not part of another word
-                if (i == 0 || !Character.isLetterOrDigit(cleaned.charAt(i - 1))) {
-                    int nextIdx = i + 6;
-                    if (nextIdx >= cleaned.length()
-                            || Character.isWhitespace(cleaned.charAt(nextIdx))) {
+                // Check it's a keyword, not part of another word. Any token
+                // boundary after SELECT counts, not only whitespace: select*,
+                // select(1), select-1 and select'v' all start the column list
+                // exactly as their spaced forms do.
+                if (i == 0 || !isIdentifierContinuation(cleaned.charAt(i - 1))) {
+                    if (hasTokenBoundaryAfter(cleaned, i + 6)) {
                         selectIdx = i;
                         break;
                     }
@@ -278,10 +345,16 @@ public class SqlWhereConditionHelper {
 
         // Skip DISTINCT/ALL keywords. The offsets are applied to the same string they were
         // matched against, so an expanding code point cannot shorten the payload.
-        if (matchesAsciiKeyword(columnList, 0, "DISTINCT ")) {
-            columnList = columnList.substring(9).trim();
-        } else if (matchesAsciiKeyword(columnList, 0, "ALL ")) {
-            columnList = columnList.substring(4).trim();
+        // Any token boundary after DISTINCT/ALL counts (select all* ...,
+        // select distinct-1 ...), not only whitespace.
+        if (matchesAsciiKeyword(columnList, 0, "DISTINCT")
+                && columnList.length() > 8
+                && hasTokenBoundaryAfter(columnList, 8)) {
+            columnList = columnList.substring(8).trim();
+        } else if (matchesAsciiKeyword(columnList, 0, "ALL")
+                && columnList.length() > 3
+                && hasTokenBoundaryAfter(columnList, 3)) {
+            columnList = columnList.substring(3).trim();
         }
 
         // Check for standalone * or table.*
@@ -294,13 +367,157 @@ public class SqlWhereConditionHelper {
             if (trimmed.equals("*")) {
                 return true;
             }
-            // Check for table.* pattern
-            if (trimmed.matches("[a-zA-Z_][a-zA-Z0-9_]*\\.\\*")) {
+            // Check for table.* pattern, allowing spaces around the dot,
+            // multi-part qualifiers such as schema.table.* or t . *, and
+            // non-ASCII qualifiers such as 表.* (valid unquoted identifiers
+            // in PostgreSQL and other databases), including combining marks
+            // (for example cafe + U+0301 in café.*)
+            if (isQualifiedWildcard(trimmed)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    // Recognize a qualified wildcard (qualifier.*) with a single iterative
+    // scan. The previous regex repeated an alternation once per identifier
+    // character and overflowed the stack on a very long alias. A qualifier
+    // segment is an unquoted identifier, a quoted identifier (blanked to the
+    // placeholder "x" by blankQuotedText), a Unicode-escaped quoted
+    // identifier (U&"t", blanked to U& x , optionally followed by
+    // UESCAPE ''), or a parenthesized qualifier ((t).*), which PostgreSQL
+    // accepts for composite-type expansion. Segments may be chained with
+    // dots (schema.table.*) and spaces may surround the dots.
+    private static boolean isQualifiedWildcard(String column) {
+        int[] pos = {0};
+        if (!parseQualifier(column, pos)) {
+            return false;
+        }
+        skipSpaces(column, pos);
+        if (pos[0] >= column.length() || column.charAt(pos[0]) != '.') {
+            return false;
+        }
+        pos[0]++;
+        skipSpaces(column, pos);
+        return pos[0] == column.length() - 1 && column.charAt(pos[0]) == '*';
+    }
+
+    // Parse qualifier segments separated by dots, stopping before the final
+    // ".*" (handled by the caller). Parenthesized qualifiers are scanned
+    // iteratively with an explicit depth counter instead of recursion, so
+    // nesting depth (32, 33 or far more pairs) neither overflows the stack
+    // nor changes the projection.
+    private static boolean parseQualifier(String s, int[] pos) {
+        boolean any = false;
+        int depth = 0;
+        while (true) {
+            skipSpaces(s, pos);
+            if (pos[0] < s.length() && s.charAt(pos[0]) == '(') {
+                depth++;
+                pos[0]++;
+                continue;
+            }
+            if (!parseQualifierSegment(s, pos)) {
+                return false;
+            }
+            any = true;
+            int save = pos[0];
+            skipSpaces(s, pos);
+            if (pos[0] < s.length() && s.charAt(pos[0]) == '.') {
+                int afterDot = pos[0] + 1;
+                while (afterDot < s.length() && Character.isWhitespace(s.charAt(afterDot))) {
+                    afterDot++;
+                }
+                if (depth == 0 && afterDot < s.length() && s.charAt(afterDot) == '*') {
+                    pos[0] = save;
+                    return any;
+                }
+                pos[0]++;
+                continue;
+            }
+            // Close any parenthesized qualifier, then allow chaining such as
+            // (t).u.* ; a missing ')' or a stray one rejects the qualifier.
+            while (depth > 0) {
+                skipSpaces(s, pos);
+                if (pos[0] >= s.length() || s.charAt(pos[0]) != ')') {
+                    return false;
+                }
+                depth--;
+                pos[0]++;
+            }
+            save = pos[0];
+            skipSpaces(s, pos);
+            if (pos[0] < s.length() && s.charAt(pos[0]) == '.') {
+                int afterDot = pos[0] + 1;
+                while (afterDot < s.length() && Character.isWhitespace(s.charAt(afterDot))) {
+                    afterDot++;
+                }
+                if (afterDot < s.length() && s.charAt(afterDot) == '*') {
+                    pos[0] = save;
+                    return any;
+                }
+                pos[0]++;
+                continue;
+            }
+            pos[0] = save;
+            return any;
+        }
+    }
+
+    private static boolean parseQualifierSegment(String s, int[] pos) {
+        skipSpaces(s, pos);
+        if (pos[0] >= s.length()) {
+            return false;
+        }
+        char c = s.charAt(pos[0]);
+        // U&"t" is blanked to "U& x "; an optional UESCAPE '' may follow, with
+        // or without a space before it (the placeholder keeps the boundary).
+        if ((c == 'U' || c == 'u')
+                && pos[0] + 1 < s.length()
+                && s.charAt(pos[0] + 1) == '&') {
+            int i = pos[0] + 2;
+            while (i < s.length() && Character.isWhitespace(s.charAt(i))) {
+                i++;
+            }
+            if (i < s.length()
+                    && s.charAt(i) == 'x'
+                    && (i + 1 >= s.length() || !isIdentifierContinuation(s.charAt(i + 1)))) {
+                pos[0] = i + 1;
+                int save = pos[0];
+                skipSpaces(s, pos);
+                if (matchesAsciiKeyword(s, pos[0], "UESCAPE")
+                        && hasTokenBoundaryAfter(s, pos[0] + 7)) {
+                    pos[0] += 7;
+                    skipSpaces(s, pos);
+                    if (pos[0] + 1 < s.length()
+                            && s.charAt(pos[0]) == '\''
+                            && s.charAt(pos[0] + 1) == '\'') {
+                        pos[0] += 2;
+                    } else {
+                        return false;
+                    }
+                } else {
+                    pos[0] = save;
+                }
+                return true;
+            }
+            return false;
+        }
+        if (!(c >= 128 || Character.isLetter(c) || c == '_')) {
+            return false;
+        }
+        pos[0]++;
+        while (pos[0] < s.length() && isIdentifierContinuation(s.charAt(pos[0]))) {
+            pos[0]++;
+        }
+        return true;
+    }
+
+    private static void skipSpaces(String s, int[] pos) {
+        while (pos[0] < s.length() && Character.isWhitespace(s.charAt(pos[0]))) {
+            pos[0]++;
+        }
     }
 
     /** Split column list by commas, respecting nested parentheses. */
@@ -538,8 +755,11 @@ public class SqlWhereConditionHelper {
                         // expands it to two characters and would shift every later index.
                         if (matchesAsciiKeyword(sql, i, "FROM")) {
                             int nextCharIdx = i + 4;
+                            // "FROM(" (derived table with no space) is legal SQL and
+                            // common in generated/minified statements.
                             if (nextCharIdx >= length
-                                    || Character.isWhitespace(sql.charAt(nextCharIdx))) {
+                                    || Character.isWhitespace(sql.charAt(nextCharIdx))
+                                    || sql.charAt(nextCharIdx) == '(') {
                                 return i;
                             }
                         }

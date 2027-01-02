@@ -1560,6 +1560,138 @@ public class SqlWhereConditionHelperTest {
         }
     }
 
+    @Test
+    public void testFromParenWithoutSpaceInjectsMissingOuterColumn() {
+        // "FROM(" hides the main FROM clause unless '(' is accepted after the keyword:
+        // the missing-column check then scans the whole statement and judges a column
+        // that only exists in the subquery as already selected.
+        String result =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select id from(select id, name from t) t", "name = 'x'", true);
+        Assertions.assertEquals(
+                "SELECT * FROM (select id , name from(select id, name from t) t) tmp"
+                        + " WHERE name = 'x'",
+                result);
+    }
+
+    @Test
+    public void testFromParenWithAndWithoutSpaceRewriteIdentically() {
+        String noSpace =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select id from(select id, name from t) t", "name = 'x'", true);
+        String spaced =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select id from (select id, name from t) t", "name = 'x'", true);
+        Assertions.assertEquals(spaced.replace("from (", "from("), noSpace);
+    }
+
+    @Test
+    public void testFromParenWithoutSpaceKeepsQualifiedWildcard() {
+        String result =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select t.* from(select id, name from t) t", "name = 'x'", true);
+        Assertions.assertEquals(
+                "SELECT * FROM (select t.* from(select id, name from t) t) tmp WHERE name = 'x'",
+                result);
+    }
+
+    @Test
+    public void testQuotedAndSpacedQualifiedWildcardIsKept() {
+        // A quoted qualifier or spaces around the dot must still read as a
+        // qualified wildcard; otherwise the missing-column scan adds the
+        // where-condition column again and the query becomes ambiguous.
+        for (String sql :
+                new String[] {
+                    "select \"t\".* from(select id, name from t) \"t\"",
+                    "select t . * from(select id, name from t) t",
+                    "select \"t\" . * from(select id, name from t) \"t\"",
+                    "select `t`.* from(select id, name from t) t",
+                    "select s.t.* from(select id, name from t) t"
+                }) {
+            Assertions.assertTrue(
+                    SqlWhereConditionHelper.hasTopLevelSelectWildcard(sql), sql);
+            Assertions.assertEquals(
+                    "SELECT * FROM (" + sql + ") tmp WHERE name = 'x'",
+                    SqlWhereConditionHelper.applyWhereConditionWithWrap(sql, "name = 'x'", true),
+                    sql);
+        }
+        // A quoted literal is not a wildcard.
+        Assertions.assertFalse(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select \"a.*\" from t"));
+    }
+
+    @Test
+    public void testNonAsciiQualifierAndSelectStarWithoutSpaceAreKept() {
+        // A non-ASCII qualifier is a valid unquoted identifier (e.g. in
+        // PostgreSQL), SELECT may be followed directly by '*' or by a quoted
+        // qualifier, and ALL/DISTINCT may be followed directly by '*'; missing
+        // either wildcard adds the where-condition column again and makes
+        // the query ambiguous.
+        for (String sql :
+                new String[] {
+                    "select 表.* from(select id,name from t) 表",
+                    "select* from(select id,name from t) t",
+                    "select\"t\".* from(select id,name from t) \"t\"",
+                    "select all* from(select id,name from t) t",
+                    "select distinct* from(select id,name from t) t",
+                    "select(1) as extra, t.* from(select id,name from t) t",
+                    "select cafe\u0301.* from(select id,name from t) cafe\u0301",
+                    "select-1 as extra, t.* from(select id,name from t) t",
+                    "select'v' as extra, t.* from(select id,name from t) t",
+                    "select distinct-1 as extra, t.* from(select id,name from t) t"
+                }) {
+            Assertions.assertTrue(
+                    SqlWhereConditionHelper.hasTopLevelSelectWildcard(sql), sql);
+            Assertions.assertEquals(
+                    "SELECT * FROM (" + sql + ") tmp WHERE name = 'x'",
+                    SqlWhereConditionHelper.applyWhereConditionWithWrap(sql, "name = 'x'", true),
+                    sql);
+        }
+        // An identifier character right after SELECT means it is not the
+        // keyword at all, so no wildcard is recognized.
+        Assertions.assertFalse(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "selectx.* from(select id,name from t) t"));
+        Assertions.assertFalse(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select_1 as extra, t.* from(select id,name from t) t"));
+    }
+
+    @Test
+    public void testFromParenWithoutSpaceKeepsPlainWildcard() {
+        String result =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select * from(select id, name from t) t", "name = 'x'", true);
+        Assertions.assertEquals(
+                "SELECT * FROM (select * from(select id, name from t) t) tmp WHERE name = 'x'",
+                result);
+    }
+
+    @Test
+    public void testFromParenWithoutSpaceNestedSubqueryInsertsBeforeOuterFrom() {
+        String result =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select a from(select a from(select a from t) s) u", "b = 1", true);
+        Assertions.assertEquals(
+                "SELECT * FROM (select a , b from(select a from(select a from t) s) u) tmp"
+                        + " WHERE b = 1",
+                result);
+    }
+
+    @Test
+    public void testFromParenWildcardDoesNotInjectColumnAbsentFromStatement() {
+        // Discriminating case for the wildcard path: "age" appears nowhere in the
+        // statement, so without recognizing "FROM(" the missing-column scan injects
+        // it in front of t.*; with the fix the wildcard is kept and nothing injected.
+        String result =
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(
+                        "select t.* from(select id, name from t) t", "age = 1", true);
+        Assertions.assertEquals(
+                "SELECT * FROM (select t.* from(select id, name from t) t) tmp WHERE age = 1",
+                result);
+    }
+
     // ==================== Tests for Unicode uppercase expansion (#12998) ====================
 
     @Test
@@ -1641,5 +1773,106 @@ public class SqlWhereConditionHelperTest {
         Assertions.assertFalse(
                 SqlWhereConditionHelper.hasTopLevelSelectWildcard("select diﬅinct  t.* from t"),
                 "A ligature inside DISTINCT should not be treated as the DISTINCT keyword");
+    }
+
+    @Test
+    public void testHasTopLevelSelectWildcard_CombiningMarkAliasIsNotAllKeyword() {
+        // Both aliases end in U+0301: "all" + combining mark is one
+        // identifier, so the ALL keyword skip must not strip it and hide
+        // the qualified wildcard.
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select all\u0301.* from(select id,name from t) all\u0301"),
+                "all + U+0301 .* should be detected as a qualified wildcard");
+    }
+
+    @Test
+    public void testHasTopLevelSelectWildcard_NonAsciiQualifierCharacters() {
+        // PostgreSQL accepts any non-ASCII character in an unquoted
+        // identifier, including a currency sign such as t\u20AC.
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select t\u20AC.* from(select id,name from t) t\u20AC"),
+                "t\u20AC.* should be detected as a qualified wildcard");
+    }
+
+    @Test
+    public void testHasTopLevelSelectWildcard_LongStringLiteralDoesNotOverflow() {
+        // Blanking quoted text must use constant stack space: the old regex
+        // threw StackOverflowError on an 8192-character literal.
+        StringBuilder literal = new StringBuilder();
+        for (int i = 0; i < 8192; i++) {
+            literal.append('a');
+        }
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select length('"
+                                + literal
+                                + "') as extra, t.* from(select id,name from t) t"),
+                "t.* after a long string literal should be detected");
+    }
+
+    @Test
+    public void testHasTopLevelSelectWildcard_UnicodeQuotedAndParenthesizedQualifier() {
+        // PostgreSQL accepts U&"t".* and (t).* as qualified wildcards; missing
+        // either makes the rewrite add an ambiguous second column.
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select U&\"t\".* from(select id,name from t) t"),
+                "U&\"t\".* should be detected as a qualified wildcard");
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select (t).* from(select id,name from t) t"),
+                "(t).* should be detected as a qualified wildcard");
+        String sql = "select U&\"t\".* from(select id,name from t) t";
+        Assertions.assertEquals(
+                "SELECT * FROM (" + sql + ") tmp WHERE name = 'x'",
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(sql, "name = 'x'", true),
+                "The wildcard projection already provides name, so no field should be added");
+        // No space before UESCAPE: blanking the quoted identifier must keep
+        // the token boundary instead of producing xUESCAPE.
+        String uescapeSql = "select U&\"t\"UESCAPE '!'.* from(select id,name from t) t";
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(uescapeSql),
+                "U&\"t\"UESCAPE '!'.* should be detected as a qualified wildcard");
+        Assertions.assertEquals(
+                "SELECT * FROM (" + uescapeSql + ") tmp WHERE name = 'x'",
+                SqlWhereConditionHelper.applyWhereConditionWithWrap(uescapeSql, "name = 'x'", true),
+                "The wildcard projection already provides name, so no field should be added");
+        // Parenthesized qualifiers are scanned iteratively: nesting depth
+        // must not change the projection (33 pairs, and far beyond).
+        for (int pairs : new int[] {33, 4096}) {
+            StringBuilder qualifier = new StringBuilder();
+            for (int i = 0; i < pairs; i++) {
+                qualifier.append('(');
+            }
+            qualifier.append('t');
+            for (int i = 0; i < pairs; i++) {
+                qualifier.append(')');
+            }
+            String nestedSql = "select " + qualifier + ".* from(select id,name from t) t";
+            Assertions.assertTrue(
+                    SqlWhereConditionHelper.hasTopLevelSelectWildcard(nestedSql),
+                    pairs + " parenthesis pairs should still be a qualified wildcard");
+            Assertions.assertEquals(
+                    "SELECT * FROM (" + nestedSql + ") tmp WHERE name = 'x'",
+                    SqlWhereConditionHelper.applyWhereConditionWithWrap(nestedSql, "name = 'x'", true),
+                    "The wildcard projection already provides name, so no field should be added");
+        }
+    }
+
+    @Test
+    public void testHasTopLevelSelectWildcard_VeryLongAliasDoesNotOverflow() {
+        // Qualifier recognition must use constant stack space: the old regex
+        // repeated an alternation per identifier character and overflowed on
+        // a 4096-character alias.
+        StringBuilder alias = new StringBuilder();
+        for (int i = 0; i < 4096; i++) {
+            alias.append('a');
+        }
+        Assertions.assertTrue(
+                SqlWhereConditionHelper.hasTopLevelSelectWildcard(
+                        "select " + alias + ".* from(select id,name from t) " + alias),
+                "A qualified wildcard with a very long alias should be detected");
     }
 }
