@@ -118,6 +118,9 @@ Sink plugin common parameters. For details, see [Sink Common Options](../common-
 ## Notes
 
 - The target keyspace and table must already exist before the job starts.
+- Values in `list`, `set` and `map` columns are converted like scalar columns. For example, an
+  `ARRAY<STRING>` field can be written to a `list<uuid>`, `set<inet>` or `list<varint>` column.
+  If two keys of a `map` become equal after the conversion, the job fails.
 - `fields` is useful when the upstream row has extra columns. It is not a schema creation option.
 - `async_write = true` (default) sends each row as an individual async statement, and the sink waits for the writes in flight once `batch_size` rows have been sent. With `async_write = false`, rows are grouped into one `batch_type` batch of at most `batch_size` statements per flush.
   At each checkpoint the sink writes the buffered rows and waits for the writes in flight, so the

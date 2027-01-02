@@ -50,6 +50,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -313,14 +314,7 @@ public class TypeConvertUtil {
                 statement = statement.setUuid(index, UUID.fromString((String) fileValue));
                 return statement;
             case ProtocolConstants.DataType.INET:
-                try {
-                    statement =
-                            statement.setInetAddress(
-                                    index, InetAddress.getByName((String) fileValue));
-                } catch (UnknownHostException e) {
-                    throw new CassandraConnectorException(
-                            CassandraConnectorErrorCode.PARSE_IP_ADDRESS_FAILED, e);
-                }
+                statement = statement.setInetAddress(index, parseInetAddress((String) fileValue));
                 return statement;
             case ProtocolConstants.DataType.TINYINT:
                 statement = statement.setByte(index, (Byte) fileValue);
@@ -370,25 +364,95 @@ public class TypeConvertUtil {
                                 index, ByteBuffer.wrap(ArrayUtils.toPrimitive((Byte[]) fileValue)));
                 return statement;
             case ProtocolConstants.DataType.MAP:
-                statement = statement.set(index, (Map<?, ?>) fileValue, Map.class);
+                statement =
+                        statement.set(index, (Map<?, ?>) toDriverValue(type, fileValue), Map.class);
                 return statement;
             case ProtocolConstants.DataType.LIST:
                 statement =
-                        statement.set(
-                                index,
-                                Arrays.stream((Object[]) fileValue).collect(Collectors.toList()),
-                                List.class);
+                        statement.set(index, (List<?>) toDriverValue(type, fileValue), List.class);
                 return statement;
             case ProtocolConstants.DataType.SET:
                 statement =
-                        statement.set(
-                                index,
-                                Arrays.stream((Object[]) fileValue).collect(Collectors.toSet()),
-                                Set.class);
+                        statement.set(index, (Set<?>) toDriverValue(type, fileValue), Set.class);
                 return statement;
             default:
                 statement = statement.set(index, fileValue, Object.class);
                 return statement;
+        }
+    }
+
+    /**
+     * Converts a collection, and every value inside it, to the Java types the driver codecs accept.
+     * The driver does not convert the elements itself, so a uuid held as a String has to become a
+     * UUID here, as the scalar columns do. A value that needs no conversion is returned unchanged.
+     */
+    private static Object toDriverValue(DataType type, Object value) {
+        switch (type.getProtocolCode()) {
+            case ProtocolConstants.DataType.LIST:
+                if (value instanceof Object[]) {
+                    DataType elementType = ((DefaultListType) type).getElementType();
+                    return Arrays.stream((Object[]) value)
+                            .map(element -> toDriverValue(elementType, element))
+                            .collect(Collectors.toList());
+                }
+                return value;
+            case ProtocolConstants.DataType.SET:
+                if (value instanceof Object[]) {
+                    DataType elementType = ((DefaultSetType) type).getElementType();
+                    return Arrays.stream((Object[]) value)
+                            .map(element -> toDriverValue(elementType, element))
+                            .collect(Collectors.toSet());
+                }
+                return value;
+            case ProtocolConstants.DataType.MAP:
+                if (value instanceof Map) {
+                    DataType keyType = ((DefaultMapType) type).getKeyType();
+                    DataType valueType = ((DefaultMapType) type).getValueType();
+                    Map<Object, Object> converted = new LinkedHashMap<>();
+                    ((Map<?, ?>) value)
+                            .forEach(
+                                    (k, v) ->
+                                            converted.put(
+                                                    toDriverValue(keyType, k),
+                                                    toDriverValue(valueType, v)));
+                    if (converted.size() != ((Map<?, ?>) value).size()) {
+                        throw new CassandraConnectorException(
+                                CommonErrorCodeDeprecated.UNSUPPORTED_DATA_TYPE,
+                                "Duplicate map key after conversion to " + keyType);
+                    }
+                    return converted;
+                }
+                return value;
+            case ProtocolConstants.DataType.VARINT:
+                return value instanceof String ? new BigInteger((String) value) : value;
+            case ProtocolConstants.DataType.UUID:
+            case ProtocolConstants.DataType.TIMEUUID:
+                return value instanceof String ? UUID.fromString((String) value) : value;
+            case ProtocolConstants.DataType.INET:
+                return value instanceof String ? parseInetAddress((String) value) : value;
+            case ProtocolConstants.DataType.DECIMAL:
+                return value instanceof Double ? BigDecimal.valueOf((Double) value) : value;
+            case ProtocolConstants.DataType.TIMESTAMP:
+                return value instanceof LocalDateTime
+                        ? ((LocalDateTime) value).atZone(ZoneId.systemDefault()).toInstant()
+                        : value;
+            case ProtocolConstants.DataType.BLOB:
+                if (value instanceof Object[]) {
+                    Byte[] bytes = Arrays.stream((Object[]) value).toArray(Byte[]::new);
+                    return ByteBuffer.wrap(ArrayUtils.toPrimitive(bytes));
+                }
+                return value instanceof byte[] ? ByteBuffer.wrap((byte[]) value) : value;
+            default:
+                return value;
+        }
+    }
+
+    private static InetAddress parseInetAddress(String address) {
+        try {
+            return InetAddress.getByName(address);
+        } catch (UnknownHostException e) {
+            throw new CassandraConnectorException(
+                    CassandraConnectorErrorCode.PARSE_IP_ADDRESS_FAILED, e);
         }
     }
 }
