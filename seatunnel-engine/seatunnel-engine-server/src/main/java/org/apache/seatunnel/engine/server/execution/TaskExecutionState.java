@@ -21,6 +21,7 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 
 import java.io.Serializable;
 
+/** Immutable outcome reported by a worker for a single task group execution. */
 public class TaskExecutionState implements Serializable {
 
     // Same as the previously computed value. Keep this UID for compatible field additions; new
@@ -35,6 +36,9 @@ public class TaskExecutionState implements Serializable {
 
     private final String throwableMsg;
 
+    // Older Java-serialized reports and local synthetic outcomes have no deployment identity.
+    private final Long executionId;
+
     public TaskExecutionState(
             TaskGroupLocation taskGroupLocation,
             ExecutionState executionState,
@@ -46,18 +50,50 @@ public class TaskExecutionState implements Serializable {
     }
 
     public TaskExecutionState(TaskGroupLocation taskGroupLocation, ExecutionState executionState) {
-        this.taskGroupLocation = taskGroupLocation;
-        this.executionState = executionState;
-        this.throwableMsg = null;
+        this(taskGroupLocation, executionState, null, null);
     }
 
     public TaskExecutionState(
             TaskGroupLocation taskGroupLocation,
             ExecutionState executionState,
             String throwableMsg) {
+        this(taskGroupLocation, executionState, throwableMsg, null);
+    }
+
+    private TaskExecutionState(
+            TaskGroupLocation taskGroupLocation,
+            ExecutionState executionState,
+            String throwableMsg,
+            Long executionId) {
         this.taskGroupLocation = taskGroupLocation;
         this.executionState = executionState;
         this.throwableMsg = throwableMsg;
+        this.executionId = executionId;
+    }
+
+    /**
+     * Binds this outcome to the deployment that produced it. A retry must reuse the returned report
+     * even if another task group has since been published at the same location.
+     *
+     * @param id execution ID captured before the worker started preparing the group
+     * @return a copy with the original state and diagnostic message
+     * @throws IllegalStateException if the report already belongs to a different execution
+     */
+    public TaskExecutionState withExecutionId(long id) {
+        if (executionId != null && executionId != id) {
+            throw new IllegalStateException(
+                    "Cannot reassign task report for execution " + executionId);
+        }
+        return new TaskExecutionState(taskGroupLocation, executionState, throwableMsg, id);
+    }
+
+    /**
+     * Returns the execution that produced this report.
+     *
+     * @return the deployment ID, or {@code null} for a legacy report or a local state transition
+     */
+    public Long getExecutionId() {
+        return executionId;
     }
 
     public ExecutionState getExecutionState() {

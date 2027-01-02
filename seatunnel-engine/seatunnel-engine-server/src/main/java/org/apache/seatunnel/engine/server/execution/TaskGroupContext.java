@@ -53,6 +53,9 @@ public class TaskGroupContext {
      */
     @Getter private final long executionId;
 
+    // Absent only for locally constructed contexts that predate execution-scoped commands.
+    private final ExecutionRef target;
+
     /**
      * Runtime task group created for this deployment.
      *
@@ -102,11 +105,51 @@ public class TaskGroupContext {
             ConcurrentHashMap<Long, ClassLoader> classLoaders,
             ConcurrentHashMap<Long, Collection<URL>> jars,
             WorkerJobTable.Deployment deployment) {
+        this(null, executionId, taskGroup, classLoaders, jars, deployment);
+    }
+
+    /**
+     * Transfers the prepared deployment's classpaths to its execution. The original reference stays
+     * available for cleanup after the allocation has been returned to the slot service.
+     *
+     * @param target original deployment, including its allocation sequence
+     * @param taskGroup deserialized tasks
+     * @param classLoaders loaders indexed by task ID
+     * @param jars classpaths indexed by task ID
+     * @param deployment independent ownership of all successfully resolved classpaths
+     */
+    public TaskGroupContext(
+            ExecutionRef target,
+            TaskGroup taskGroup,
+            ConcurrentHashMap<Long, ClassLoader> classLoaders,
+            ConcurrentHashMap<Long, Collection<URL>> jars,
+            WorkerJobTable.Deployment deployment) {
+        this(target, target.executionId(), taskGroup, classLoaders, jars, deployment);
+    }
+
+    private TaskGroupContext(
+            ExecutionRef target,
+            long executionId,
+            TaskGroup taskGroup,
+            ConcurrentHashMap<Long, ClassLoader> classLoaders,
+            ConcurrentHashMap<Long, Collection<URL>> jars,
+            WorkerJobTable.Deployment deployment) {
+        this.target = target;
         this.deployment = deployment;
         this.executionId = executionId;
         this.taskGroup = taskGroup;
         this.classLoaders = classLoaders;
         this.jars = jars;
+    }
+
+    /**
+     * Returns the command identity captured at deployment. Never reconstruct it from a slot that
+     * might now belong to a different execution.
+     *
+     * @return the original reference, or {@code null} for a locally constructed legacy context
+     */
+    public ExecutionRef getExecutionRef() {
+        return target;
     }
 
     public ClassLoader getClassLoader(long taskId) {
@@ -137,6 +180,15 @@ public class TaskGroupContext {
         }
     }
 
+    /**
+     * Rejects subsequent checkpoint callbacks without waiting for callbacks already in progress.
+     * This does not release resources or execute connector code. The tracker calls it while
+     * transitioning to cancellation or failure, before publishing a terminal state.
+     */
+    public synchronized void stopCheckpointAdmission() {
+        checkpointOpen = false;
+    }
+
     /** Stop admission before dropping the finished context's reference. */
     public void closeCheckpointAccess() {
         synchronized (this) {
@@ -149,7 +201,17 @@ public class TaskGroupContext {
         releaseResources();
     }
 
-    /** Keep this execution's loader until the callback returns, even if cleanup runs meanwhile. */
+    /**
+     * Invokes one checkpoint notification using the target task's classloader. Admission and
+     * retirement are serialized. Once admitted, the callback runs outside the monitor and keeps its
+     * classloader until it returns, including when the callback itself triggers cleanup.
+     *
+     * @param taskId full task ID within this execution
+     * @param callback connector notification to invoke exactly once after admission
+     * @throws TaskGroupContextNotFoundException if this execution has stopped accepting
+     *     notifications
+     * @throws Exception if the connector fails, after restoring the caller's context classloader
+     */
     public void runCheckpointCallback(long taskId, ConsumerWithException<Task> callback)
             throws Exception {
         synchronized (this) {

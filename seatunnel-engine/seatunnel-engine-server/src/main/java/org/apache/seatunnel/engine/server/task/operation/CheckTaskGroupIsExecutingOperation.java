@@ -22,27 +22,57 @@ import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundExce
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
-import com.hazelcast.nio.ObjectDataInput;
-import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
-
-import java.io.IOException;
-
-public class CheckTaskGroupIsExecutingOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
-
-    private TaskGroupLocation taskGroupLocation;
+/** Check whether the target task group is still executing on this worker. */
+public class CheckTaskGroupIsExecutingOperation extends TaskGroupExecutionOperation {
     private Boolean response;
 
-    public CheckTaskGroupIsExecutingOperation() {}
+    /** Creates a reader for the legacy location-only message. */
+    public CheckTaskGroupIsExecutingOperation() {
+        this(false);
+    }
 
+    /**
+     * Creates a reader for the layout selected by the serializer factory.
+     *
+     * @param includesExecutionId whether the type carries a long after the location
+     */
+    public CheckTaskGroupIsExecutingOperation(boolean includesExecutionId) {
+        super(includesExecutionId);
+    }
+
+    /** @param taskGroupLocation location to target using the legacy wire format */
     public CheckTaskGroupIsExecutingOperation(TaskGroupLocation taskGroupLocation) {
-        this.taskGroupLocation = taskGroupLocation;
+        this(taskGroupLocation, null);
+    }
+
+    /**
+     * Check one execution. Repeated checks keep their target across redeployments.
+     *
+     * @param taskGroupLocation logical group location
+     * @param executionId target execution, or null to preserve the legacy location-only command
+     */
+    public CheckTaskGroupIsExecutingOperation(
+            TaskGroupLocation taskGroupLocation, Long executionId) {
+        super(taskGroupLocation, executionId);
     }
 
     @Override
+    public int getClassId() {
+        return operationType(
+                TaskDataSerializerHook.CHECK_TASKGROUP_IS_EXECUTING,
+                TaskDataSerializerHook.CHECK_TASKGROUP_EXECUTION);
+    }
+
+    /** A missing legacy target is reported as stopped, as it was before execution IDs. */
+    @Override
     public void runInternal() {
         SeaTunnelServer server = getService();
+        if (executionId != null) {
+            response =
+                    server.getTaskExecutionService()
+                            .isTaskGroupExecuting(taskGroupLocation, executionId);
+            return;
+        }
         try {
             response =
                     server.getTaskExecutionService().getActiveExecutionContext(taskGroupLocation)
@@ -52,35 +82,14 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
         }
     }
 
-    @Override
-    protected void writeInternal(ObjectDataOutput out) throws IOException {
-        super.writeInternal(out);
-        out.writeObject(taskGroupLocation);
-    }
-
-    @Override
-    protected void readInternal(ObjectDataInput in) throws IOException {
-        super.readInternal(in);
-        taskGroupLocation = in.readObject();
-    }
-
-    @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
-    }
-
+    /** @return true if the group is executing and matches the execution ID when supplied */
     @Override
     public Object getResponse() {
         return response;
     }
 
     @Override
-    public int getFactoryId() {
-        return TaskDataSerializerHook.FACTORY_ID;
-    }
-
-    @Override
-    public int getClassId() {
-        return TaskDataSerializerHook.CHECK_TASKGROUP_IS_EXECUTING;
+    public String getServiceName() {
+        return SeaTunnelServer.SERVICE_NAME;
     }
 }

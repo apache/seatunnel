@@ -31,6 +31,7 @@ import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
 import org.apache.seatunnel.engine.server.TaskExecutionService.TaskGroupExecutionTracker;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointBarrierTriggerOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
 import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
@@ -664,6 +665,9 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     @Test
     public void testDeployTaskHandlesFailureBeforeContextPublication() throws IOException {
         TaskExecutionService taskExecutionService = Mockito.spy(server.getTaskExecutionService());
+        // Bind the thread backend to the spy so the test observes its actual failure report.
+        ReflectionUtils.setField(
+                taskExecutionService, "backend", new ThreadExecutionBackend(taskExecutionService));
         Mockito.doNothing()
                 .when(taskExecutionService)
                 .notifyTaskStatusToMaster(Mockito.any(), Mockito.any());
@@ -1720,7 +1724,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                         })
                 .when(task)
                 .setTaskExecutionContext(Mockito.any());
-        WorkerJobTable.Deployment deployment = jobs.beginDeployment(slot.getJobSlot());
+        WorkerJobTable.Deployment deployment = slot.beginDeployment(job);
         TaskGroupContext context =
                 new TaskGroupContext(
                         FLAKE_ID_GENERATOR.newId(),
@@ -1744,6 +1748,70 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             }
             deployment.close();
         }
+    }
+
+    /**
+     * A blocked cancellation hook still owns a loader after the worker reports its terminal state.
+     * That reference must never admit a new checkpoint notification to the sink.
+     */
+    @ParameterizedTest
+    @EnumSource(
+            value = ExecutionState.class,
+            names = {"FAILED", "CANCELED"})
+    void stoppedSinkRejectsCheckpointWhileCancellationStillOwnsLoader(ExecutionState terminal)
+            throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        TaskLocation target = new TaskLocation(location, 1L, 0);
+        Task sink = Mockito.mock(SinkAggregatedCommitterTask.class);
+        Mockito.when(sink.getTaskID()).thenReturn(target.getTaskID());
+        CountDownLatch cancelling = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        Mockito.doAnswer(
+                        invocation -> {
+                            cancelling.countDown();
+                            resume.await(CANCEL_HOOK_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                            return null;
+                        })
+                .when(sink)
+                .cancel();
+        TaskGroupExecutionTracker tracker = installExecution(service, location, sink);
+        TaskGroupContext context = tracker.getContext();
+        CheckpointFinishedOperation complete = new CheckpointFinishedOperation(target, 7L, true);
+        CheckpointFinishedOperation abort = new CheckpointFinishedOperation(target, 7L, false);
+        CheckpointEndOperation end = new CheckpointEndOperation(target, 7L, true);
+        complete.setService(server);
+        abort.setService(server);
+        end.setService(server);
+        try {
+            if (terminal == ExecutionState.CANCELED) {
+                service.cancelTaskGroup(location, context.getExecutionId());
+            } else {
+                tracker.exception(new IOException("sink failed"));
+            }
+            assertTrue(cancelling.await(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            Assertions.assertThrows(TaskGroupContextNotFoundException.class, complete::runInternal);
+            tracker.taskDone(sink);
+            assertEquals(
+                    terminal,
+                    tracker.future
+                            .get(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                            .getExecutionState());
+            assertTrue(service.isTaskGroupEnded(location));
+            Assertions.assertNotNull(context.getClassLoader(target.getTaskID()));
+            Assertions.assertThrows(TaskGroupContextNotFoundException.class, complete::runInternal);
+            Assertions.assertThrows(TaskGroupContextNotFoundException.class, abort::runInternal);
+            Assertions.assertThrows(TaskGroupContextNotFoundException.class, end::runInternal);
+            Mockito.verify(sink, Mockito.never()).notifyCheckpointComplete(7L);
+            Mockito.verify(sink, Mockito.never()).notifyCheckpointAborted(7L);
+            Mockito.verify(sink, Mockito.never()).notifyCheckpointEnd(7L);
+        } finally {
+            resume.countDown();
+            service.notifyCleanTaskGroupContext(location);
+            activeExecutions(service).remove(location, tracker);
+        }
+        await().atMost(LIFECYCLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .until(() -> context.getClassLoaders() == null);
     }
 
     /** Cleanup during the final notification must not return a loader being used by the sink. */

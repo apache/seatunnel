@@ -225,7 +225,7 @@ public class DefaultSlotService implements SlotService {
         SlotContext context = contexts.get(slotProfile.getSlotID());
         if (context == null
                 || !context.getSequence().equals(slotProfile.getSequence())
-                || context.getJobSlot().jobId() != slotProfile.getOwnerJobID()
+                || context.ownerJobId() != slotProfile.getOwnerJobID()
                 || !nodeEngine.getThisAddress().equals(slotProfile.getWorker())) {
             throw new WrongTargetSlotException(
                     "No matching allocation for slot profile: " + slotProfile);

@@ -19,59 +19,129 @@ package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
+import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-/**
- * This operation is only to notice the {@link
- * org.apache.seatunnel.engine.server.TaskExecutionService} to cancel the task. After the final task
- * is cancelled, the {@link org.apache.seatunnel.engine.server.TaskExecutionService} will notified
- * JobMaster
- */
-public class CancelTaskOperation extends TracingOperation implements IdentifiedDataSerializable {
-    private TaskGroupLocation taskGroupLocation;
+/** Request cancellation of a task group. Acknowledgement does not imply that tasks have stopped. */
+public class CancelTaskOperation extends TaskGroupExecutionOperation {
+    private SlotProfile slotProfile;
+    private Boolean response;
 
-    public CancelTaskOperation() {}
+    /** Creates a reader for the legacy location-only message. */
+    public CancelTaskOperation() {
+        this(false);
+    }
 
+    /**
+     * Creates a reader for the layout selected by the serializer factory.
+     *
+     * @param includesExecutionId whether the type carries a long after the location
+     */
+    public CancelTaskOperation(boolean includesExecutionId) {
+        super(includesExecutionId);
+    }
+
+    /** @param taskGroupLocation location to target using the legacy wire format */
     public CancelTaskOperation(TaskGroupLocation taskGroupLocation) {
-        this.taskGroupLocation = taskGroupLocation;
+        this(taskGroupLocation, null);
     }
 
-    @Override
-    public int getFactoryId() {
-        return TaskDataSerializerHook.FACTORY_ID;
+    /**
+     * Cancel the deployment identified by the caller. Keep the same ID on retries after restore.
+     *
+     * @param taskGroupLocation logical group location
+     * @param executionId target execution, or null to preserve the legacy location-only command
+     */
+    public CancelTaskOperation(TaskGroupLocation taskGroupLocation, Long executionId) {
+        this(taskGroupLocation, executionId, null);
     }
 
-    @Override
-    public int getClassId() {
-        return TaskDataSerializerHook.CANCEL_TASK_OPERATOR;
-    }
-
-    @Override
-    public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
-        server.getTaskExecutionService().cancelTaskGroup(taskGroupLocation);
-    }
-
-    @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
+    /**
+     * Targets the original allocation even if the deployment request is still in transit. Retries
+     * must retain the same allocation and execution ID.
+     *
+     * @param taskGroupLocation logical group
+     * @param executionId deployment ID, required when an allocation is supplied
+     * @param slotProfile original allocation, or {@code null} for an execution without a grant
+     * @throws IllegalArgumentException if a grant is supplied without an ID
+     */
+    public CancelTaskOperation(
+            TaskGroupLocation taskGroupLocation, Long executionId, SlotProfile slotProfile) {
+        super(taskGroupLocation, executionId);
+        if (slotProfile != null && executionId == null) {
+            throw new IllegalArgumentException(
+                    "Cancellation requires an execution ID for an allocation");
+        }
+        this.slotProfile = slotProfile;
     }
 
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
-        out.writeObject(taskGroupLocation);
+        if (executionId != null) {
+            out.writeObject(slotProfile);
+        }
     }
 
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
-        taskGroupLocation = in.readObject();
+        if (executionId != null) {
+            slotProfile = in.readObject();
+        }
+    }
+
+    @Override
+    public int getClassId() {
+        return operationType(
+                TaskDataSerializerHook.CANCEL_TASK_OPERATOR,
+                TaskDataSerializerHook.CANCEL_TASK_EXECUTION);
+    }
+
+    /**
+     * Request cancellation without waiting for task termination.
+     *
+     * @throws Exception if the worker cannot process the request
+     */
+    @Override
+    public void runInternal() throws Exception {
+        SeaTunnelServer server = getService();
+        if (executionId == null) {
+            server.getTaskExecutionService().cancelTaskGroup(taskGroupLocation, null);
+            return;
+        }
+        if (slotProfile != null) {
+            try {
+                SlotContext slot = server.getSlotService().getSlotContext(slotProfile);
+                response =
+                        server.getTaskExecutionService()
+                                .cancelTaskGroup(taskGroupLocation, executionId, slot);
+                return;
+            } catch (WrongTargetSlotException expired) {
+                // Running tasks can outlive their allocation. Only the exact execution can stop.
+            }
+        }
+        response = server.getTaskExecutionService().cancelTaskGroup(taskGroupLocation, executionId);
+    }
+
+    /**
+     * @return true if the worker still tracks the execution, false if it is absent, or null for the
+     *     original location-only command
+     */
+    @Override
+    public Object getResponse() {
+        return response;
+    }
+
+    @Override
+    public String getServiceName() {
+        return SeaTunnelServer.SERVICE_NAME;
     }
 }

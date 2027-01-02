@@ -170,7 +170,7 @@ public class FixSlotResourceTest extends AbstractSeaTunnelServerTest<FixSlotReso
         try {
             SlotProfile first = slots.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
             SlotContext context = slots.getSlotContext(first);
-            try (WorkerJobTable.Deployment ignored = jobs.beginDeployment(context.getJobSlot())) {
+            try (WorkerJobTable.Deployment ignored = context.beginDeployment(jobId)) {
                 slots.reset();
                 Assertions.assertThrows(
                         WrongTargetSlotException.class, () -> context.ensureValid(jobId));
