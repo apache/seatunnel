@@ -287,6 +287,16 @@ open-data-dc:
               - '!seatunnel-connectors-v2/connector-http/connector-http-!(open-data-dc)/**'
               - '!seatunnel-e2e/seatunnel-connector-v2-e2e/connector-!(open-data-dc)-e2e/**'
 
+pipedrive:
+  - all:
+      - changed-files:
+          - any-glob-to-any-file:
+              - seatunnel-connectors-v2/connector-http/connector-http-pipedrive/**
+              - seatunnel-e2e/seatunnel-connector-v2-e2e/connector-pipedrive-e2e/**
+          - all-globs-to-all-files:
+              - '!seatunnel-connectors-v2/connector-http/connector-http-!(pipedrive)/**'
+              - '!seatunnel-e2e/seatunnel-connector-v2-e2e/connector-!(pipedrive)-e2e/**'
+
 http:
   - all:
       - changed-files:
