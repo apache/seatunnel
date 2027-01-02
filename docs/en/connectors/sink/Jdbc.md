@@ -499,6 +499,7 @@ Current support:
 | PostgreSQL | Yes | `tablespace`, `fillfactor` |
 | Dameng | Yes | `tablespace`, `fillfactor` |
 | Oracle | Yes | `tablespace`, `pctfree` |
+| Oscar             | com.oscar.Driver                             | jdbc:oscar://localhost:2003/osrdb                                   | com.oscar.xa.Jdbc3XADataSource                     | https://mvnrepository.com/artifact/com.shentongdata/oscarJDBC8                                                            |
 | OceanBase (Oracle mode) | Yes | `tablespace`, `pctfree` (via `compatible_mode=oracle` → Oracle dialect / DDL path) |
 | Kingbase | Yes | `tablespace`, `fillfactor` |
 | Other JDBC dialects | No | Non-empty `table_options` fails validation at job submission |

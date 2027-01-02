@@ -489,6 +489,7 @@ Sink 在自动建表（SaveMode DDL）时附加的表级选项。仅在 `schema_
 | PostgreSQL | 是 | `tablespace`、`fillfactor` |
 | 达梦 Dameng | 是 | `tablespace`、`fillfactor` |
 | Oracle | 是 | `tablespace`、`pctfree` |
+| Oscar      | com.oscar.Driver                             | jdbc:oscar://localhost:2003/osrdb                                   | com.oscar.xa.Jdbc3XADataSource                     | https://mvnrepository.com/artifact/com.shentongdata/oscarJDBC8                                         |
 | OceanBase（Oracle 模式） | 是 | `tablespace`、`pctfree`（`compatible_mode=oracle` 时走 Oracle 方言 / DDL 路径） |
 | Kingbase | 是 | `tablespace`、`fillfactor` |
 | 其他 JDBC 方言 | 否 | 配置非空 `table_options` 时任务启动即校验失败 |
