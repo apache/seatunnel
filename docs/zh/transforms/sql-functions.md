@@ -324,11 +324,13 @@ REPEAT(NAME || ' ', 10)
 
 ```REPLACE(string, searchString[, replacementString]) -> STRING```
 
-在文本中替换所有出现的搜索字符串为另一个字符串。如果没有指定替换字符串，则从原始字符串中移除搜索字符串。如果任何参数为 null，则结果为 null。
+在文本中将所有出现的搜索字符串替换为另一个字符串。如果省略第三个参数（或显式传入空字符串 `''`），则会从原始字符串中移除搜索字符串。如果显式传入的任意参数为 `NULL`（例如 `REPLACE(str, NULL, 'x')` 或 `REPLACE(str, 'b', NULL)`），则返回结果为 `NULL`。若希望可空替换列为 `NULL` 时仍按空串删除匹配项，请使用 `REPLACE(str, searchString, COALESCE(replacement, ''))`。
 
 示例:
 
 REPLACE(NAME, ' ')
+REPLACE(NAME, ' ', '')
+REPLACE(NAME, ' ', COALESCE(REPLACEMENT_COL, ''))
 
 
 ### SPLIT

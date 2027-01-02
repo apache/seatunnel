@@ -324,11 +324,13 @@ REPEAT(NAME || ' ', 10)
 
 ```REPLACE(string, searchString[, replacementString]) -> STRING```
 
-Replaces all occurrences of a search string in a text with another string. If no replacement is specified, the search string is removed from the original string. If any parameter is null, the result is null.
+Replaces all occurrences of a search string in a text with another string. If the third argument is omitted (or explicitly `''`), occurrences of `searchString` are removed. If any explicitly supplied parameter is `NULL` (including `REPLACE(str, NULL, 'x')` or `REPLACE(str, 'b', NULL)`), the result is `NULL`. To preserve deletion when a nullable replacement column evaluates to `NULL`, use `REPLACE(str, searchString, COALESCE(replacement, ''))`.
 
 Example:
 
 REPLACE(NAME, ' ')
+REPLACE(NAME, ' ', '')
+REPLACE(NAME, ' ', COALESCE(REPLACEMENT_COL, ''))
 
 ### SPLIT
 
