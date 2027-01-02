@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.ipc;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.ipc.base.AbstractIpcChannelTest;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.channel.IpcDuplexHandler;
@@ -28,7 +29,6 @@ import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
-import org.apache.seatunnel.engine.ipc.support.AbstractIpcChannelTest;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

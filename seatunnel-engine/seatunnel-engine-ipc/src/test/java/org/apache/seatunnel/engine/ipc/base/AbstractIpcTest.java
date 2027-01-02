@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.ipc.support;
+package org.apache.seatunnel.engine.ipc.base;
 
 import org.apache.seatunnel.engine.ipc.IpcChannel;
 import org.apache.seatunnel.engine.ipc.IpcSettings;

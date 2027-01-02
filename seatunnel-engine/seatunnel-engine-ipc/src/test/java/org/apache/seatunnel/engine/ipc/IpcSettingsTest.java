@@ -17,8 +17,8 @@
 
 package org.apache.seatunnel.engine.ipc;
 
+import org.apache.seatunnel.engine.ipc.base.AbstractIpcTest;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
-import org.apache.seatunnel.engine.ipc.support.AbstractIpcTest;
 
 import org.junit.jupiter.api.Test;
 

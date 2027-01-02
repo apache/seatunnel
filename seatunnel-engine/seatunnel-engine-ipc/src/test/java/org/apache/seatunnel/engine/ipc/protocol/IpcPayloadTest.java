@@ -19,7 +19,7 @@ package org.apache.seatunnel.engine.ipc.protocol;
 
 import org.apache.seatunnel.engine.ipc.IpcChannel;
 import org.apache.seatunnel.engine.ipc.IpcSettings;
-import org.apache.seatunnel.engine.ipc.support.AbstractIpcChannelTest;
+import org.apache.seatunnel.engine.ipc.base.AbstractIpcChannelTest;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
