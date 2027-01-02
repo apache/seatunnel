@@ -388,7 +388,11 @@ final class SimpleConfigObject extends AbstractConfigObject implements Serializa
 
             try {
                 ResolveModifier modifier = new ResolveModifier(context, sourceWithParent);
-                AbstractConfigValue value = this.modifyMayThrow(modifier);
+                SimpleConfigObject value = this.modifyMayThrow(modifier);
+                // A substitution may have supplied the plugin name, rules or rule type.
+                if (this == source.root || value.containsKey("transform")) {
+                    value = DataValidatorBounds.preserveInRoot(value);
+                }
                 return ResolveResult.make(modifier.context, value).asObjectResult();
             } catch (NotPossibleToResolve | RuntimeException var6) {
                 throw var6;

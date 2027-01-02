@@ -24,6 +24,7 @@ import org.junit.jupiter.api.TestTemplate;
 import org.testcontainers.containers.Container;
 
 import java.io.IOException;
+import java.util.Collections;
 
 public class TestDataValidatorIT extends TestSuiteBase {
 
@@ -63,6 +64,28 @@ public class TestDataValidatorIT extends TestSuiteBase {
                 stderr.contains("name") || stderr.contains("NOT_NULL") || stderr.contains("null"),
                 "stderr should contain reference to name field validation failure, but was: "
                         + stderr);
+    }
+
+    @TestTemplate
+    public void testDataValidatorRangePrecision(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result =
+                container.executeJob(
+                        "/data_validator/data_validator_range_precision.conf",
+                        Collections.singletonList("cliKind=RANGE"));
+        Assertions.assertNotEquals(0, result.getExitCode());
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertTrue(output.contains("COMMON-38"), output);
+        Assertions.assertTrue(
+                output.contains("quoted_id: Value 1 exceeds maximum 0.99999999999999999"), output);
+        Assertions.assertTrue(
+                output.contains("numeric_id: Value 1 exceeds maximum 0.99999999999999999"), output);
+        Assertions.assertTrue(
+                output.contains("reference_id: Value 1 exceeds maximum 0.99999999999999999"),
+                output);
+        Assertions.assertTrue(
+                output.contains("placeholder_id: Value 1 exceeds maximum 0.99999999999999999"),
+                output);
     }
 
     @TestTemplate

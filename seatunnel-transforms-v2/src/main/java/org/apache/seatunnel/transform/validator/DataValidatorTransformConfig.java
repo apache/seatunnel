@@ -38,6 +38,7 @@ import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.Serializable;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -312,8 +313,10 @@ public class DataValidatorTransformConfig implements Serializable {
 
         String trimmedValue = value.trim();
         try {
-            if (trimmedValue.contains(".")) {
-                return Double.parseDouble(trimmedValue);
+            if (trimmedValue.contains(".")
+                    || trimmedValue.contains("e")
+                    || trimmedValue.contains("E")) {
+                return new BigDecimal(trimmedValue);
             } else {
                 long longValue = Long.parseLong(trimmedValue);
                 if (longValue >= Integer.MIN_VALUE && longValue <= Integer.MAX_VALUE) {

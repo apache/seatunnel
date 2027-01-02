@@ -165,6 +165,69 @@ public class ConfigBuilderTest {
     }
 
     @Test
+    public void testQuotedRuleTypePreservesOnlyRangeBounds(@TempDir Path tempDir)
+            throws IOException {
+        String configText =
+                "source { FakeSource {} }\nsink { Console {} }\n"
+                        + "fields = [{ rule_type = \"${kind}\", max_value = 0.99999999999999999 }]\n"
+                        + "transform { DataValidator { field_rules = ${fields} },"
+                        + " Other { field_rules = ${fields} } }";
+        Path file = tempDir.resolve("range.conf");
+        Files.write(file, configText.getBytes(StandardCharsets.UTF_8));
+
+        Config job = ConfigBuilder.of(file, Collections.singletonList("kind=RANGE"));
+        List<? extends Config> plugins = job.getConfigList("transform");
+        Config rule = plugins.get(0).getConfigList("field_rules").get(0);
+        Assertions.assertEquals("RANGE", rule.getString("rule_type"));
+        Assertions.assertEquals("0.99999999999999999", rule.getAnyRef("max_value"));
+        Assertions.assertEquals(
+                1, plugins.get(1).getConfigList("field_rules").get(0).getAnyRef("max_value"));
+
+        Config otherRule = ConfigBuilder.of(file, Collections.singletonList("kind=NOT_NULL"));
+        Config validator = otherRule.getConfigList("transform").get(0);
+        Assertions.assertEquals(
+                1, validator.getConfigList("field_rules").get(0).getAnyRef("max_value"));
+    }
+
+    @Test
+    public void testRangeBoundInUserSuppliedRules(@TempDir Path tempDir) throws IOException {
+        Path file = tempDir.resolve("rules.conf");
+        String configText =
+                "source { FakeSource {} }\nsink { Console {} }\n"
+                        + "transform { DataValidator { field_rules = ${field_rules} },"
+                        + " Other { field_rules = ${field_rules} } }";
+        Files.write(file, configText.getBytes(StandardCharsets.UTF_8));
+
+        Config job =
+                ConfigBuilder.of(
+                        file,
+                        Collections.singletonList(
+                                "field_rules=[{rule_type=RANGE, max_value=0.99999999999999999}]"));
+        List<? extends Config> plugins = job.getConfigList("transform");
+        Assertions.assertEquals(
+                "0.99999999999999999",
+                plugins.get(0).getConfigList("field_rules").get(0).getAnyRef("max_value"));
+        Assertions.assertEquals(
+                1, plugins.get(1).getConfigList("field_rules").get(0).getAnyRef("max_value"));
+    }
+
+    @Test
+    public void testJsonPlaceholderDefaultPreservesNestedRangeBound(@TempDir Path tempDir)
+            throws IOException {
+        String json =
+                "{\"source\":[{\"plugin_name\":\"FakeSource\"}],\"sink\":[{\"plugin_name\":\"Console\"}],"
+                        + "\"transform\":[{\"plugin_name\":\"${validator}\",\"field_rules\":[{\"rules\":[{"
+                        + "\"rule_type\":\"${seatunnel.test.rangeKind:RANGE}\",\"min_value\":1.00000000000000001}]}]}]}";
+        Path file = tempDir.resolve("range.json");
+        Files.write(file, json.getBytes(StandardCharsets.UTF_8));
+
+        Config job = ConfigBuilder.of(file, Collections.singletonList("validator=DataValidator"));
+        Config field = job.getConfigList("transform").get(0).getConfigList("field_rules").get(0);
+        Assertions.assertEquals(
+                "1.00000000000000001", field.getConfigList("rules").get(0).getAnyRef("min_value"));
+    }
+
+    @Test
     public void testConfigDesensitizationSort() {
         Map<String, Object> config = new LinkedHashMap<>();
         config.put("a", "1");

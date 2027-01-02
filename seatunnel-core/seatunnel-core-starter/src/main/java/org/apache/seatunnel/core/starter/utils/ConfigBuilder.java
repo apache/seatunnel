@@ -19,10 +19,13 @@ package org.apache.seatunnel.core.starter.utils;
 
 import org.apache.seatunnel.shade.com.typesafe.config.Config;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigFactory;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigList;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigObject;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigParseOptions;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigRenderOptions;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigResolveOptions;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigSyntax;
+import org.apache.seatunnel.shade.com.typesafe.config.ConfigValue;
 import org.apache.seatunnel.shade.com.typesafe.config.impl.Parseable;
 
 import org.apache.seatunnel.api.configuration.ConfigAdapter;
@@ -42,9 +45,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -256,24 +259,28 @@ public class ConfigBuilder {
         Map<String, String> userConfigMap = extractUserVariables(variables);
         Config resolvedConfig = substituteUserConfig(config, userConfigMap);
 
-        Map<String, Object> resolvedConfigMap = resolvedConfig.root().unwrapped();
+        // Quoted placeholders are still strings after HOCON resolution. Keep number nodes
+        // intact until the resulting map is parsed with the final plugin and rule names.
+        Map<String, Object> resolvedConfigMap =
+                mapStrings(
+                        resolvedConfig.root(),
+                        value -> substitutePlaceholders(value, userConfigMap));
 
-        processVariablesMap(resolvedConfigMap, userConfigMap);
-
-        // unwrapped() drops the quoting of literal keys, so re-quote before parsing the map.
+        // Re-quote literal keys before parsing the map.
         return ConfigFactory.parseMap(ConfigMapPathUtils.quoteInvalidPathKeys(resolvedConfigMap));
     }
 
     public static Config substituteUserConfig(
             Config originalConfig, Map<String, String> userConfigMap) {
-        Map<String, Object> userVariableMap =
-                userConfigMap.entrySet().stream()
-                        .collect(
-                                Collectors.toMap(
-                                        Map.Entry::getKey,
-                                        entry ->
-                                                ConfigValueUtils.parseValue(entry.getValue())
-                                                        .unwrapped()));
+        // A CLI variable may supply a whole list of rules, including numeric literals.
+        Map<String, Object> userVariableMap = new LinkedHashMap<>();
+        userConfigMap.forEach(
+                (key, value) ->
+                        userVariableMap.put(
+                                key,
+                                mapValue(
+                                        ConfigValueUtils.parseValue(value),
+                                        UnaryOperator.identity())));
         Config userConfig =
                 ConfigFactory.parseMap(ConfigMapPathUtils.quoteInvalidPathKeys(userVariableMap));
 
@@ -287,7 +294,7 @@ public class ConfigBuilder {
 
         // Priority: userConfig > systemProperties
         Map<String, Object> mergedMap = new LinkedHashMap<>(systemConfig.root().unwrapped());
-        mergedMap.putAll(userConfig.root().unwrapped());
+        mergedMap.putAll(mapStrings(userConfig.root(), UnaryOperator.identity()));
         Config sourceConfig =
                 ConfigFactory.parseMap(ConfigMapPathUtils.quoteInvalidPathKeys(mergedMap));
 
@@ -358,74 +365,40 @@ public class ConfigBuilder {
         return userKey;
     }
 
-    private static void processVariablesMap(
-            Map<String, Object> mapValue, Map<String, String> userConfigMap) {
-        mapValue.forEach(
-                (innerKey, innerValue) -> {
-                    if (innerValue instanceof Map) {
-                        processVariablesMap((Map<String, Object>) innerValue, userConfigMap);
-                    } else if (innerValue instanceof List) {
-                        mapValue.put(
-                                innerKey,
-                                processVariablesList((List<?>) innerValue, userConfigMap));
-                    } else {
-                        processVariable(innerKey, innerValue, mapValue, userConfigMap);
-                    }
-                });
+    private static Map<String, Object> mapStrings(
+            ConfigObject object, UnaryOperator<String> mapper) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        object.forEach((key, value) -> result.put(key, mapValue(value, mapper)));
+        return result;
     }
 
-    private static List<?> processVariablesList(List<?> list, Map<String, String> userConfigMap) {
-        return list.stream()
-                .map(
-                        variable -> {
-                            if (variable instanceof String) {
-                                String variableString = (String) variable;
-                                return extractPlaceholder(variableString).stream()
-                                        .reduce(
-                                                variableString,
-                                                (result, placeholder) -> {
-                                                    String value =
-                                                            userConfigMap.containsKey(placeholder)
-                                                                    ? userConfigMap.get(placeholder)
-                                                                    : System.getProperty(
-                                                                            placeholder);
-                                                    return replacePlaceholders(
-                                                            result, placeholder, value, null);
-                                                });
-                            } else if (variable instanceof Map) {
-                                processVariablesMap((Map<String, Object>) variable, userConfigMap);
-                                return variable;
-                            } else if (variable instanceof List) {
-                                return processVariablesList((List<?>) variable, userConfigMap);
-                            }
-                            return variable;
-                        })
-                .collect(Collectors.toList());
-    }
-
-    private static void processVariable(
-            String variableKey,
-            Object variableValue,
-            Map<String, Object> parentMap,
-            Map<String, String> userConfigMap) {
-        if (Objects.isNull(variableValue)) {
-            return;
+    private static Object mapValue(ConfigValue value, UnaryOperator<String> mapper) {
+        switch (value.valueType()) {
+            case OBJECT:
+                return mapStrings((ConfigObject) value, mapper);
+            case LIST:
+                return ((ConfigList) value)
+                        .stream().map(item -> mapValue(item, mapper)).collect(Collectors.toList());
+            case STRING:
+                return mapper.apply((String) value.unwrapped());
+            case NUMBER:
+                // parseMap accepts ConfigValue directly. Unwrapping would lose the literal.
+                return value;
+            default:
+                return value.unwrapped();
         }
-        String variableString = variableValue.toString();
-        List<String> placeholders = extractPlaceholder(variableString);
+    }
 
-        for (String placeholder : placeholders) {
+    private static String substitutePlaceholders(String input, Map<String, String> userConfigMap) {
+        String result = input;
+        for (String placeholder : extractPlaceholder(input)) {
             String value =
                     userConfigMap.containsKey(placeholder)
                             ? userConfigMap.get(placeholder)
                             : System.getProperty(placeholder);
-
-            variableString = replacePlaceholders(variableString, placeholder, value, null);
+            result = replacePlaceholders(result, placeholder, value, null);
         }
-
-        if (!placeholders.isEmpty()) {
-            parentMap.put(variableKey, variableString);
-        }
+        return result;
     }
 
     public static List<String> extractPlaceholder(String input) {

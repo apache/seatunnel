@@ -189,7 +189,12 @@ public class ConfigImpl {
     public static ConfigObject fromPathMap(
             Map<String, ? extends Object> pathMap, String originDescription) {
         ConfigOrigin origin = valueOrigin(originDescription);
-        return (ConfigObject) fromAnyRef(pathMap, origin, FromMapMode.KEYS_ARE_PATHS);
+        // Only the job map has the final plugin and rule names. A CLI variable map may
+        // itself contain a field_rules list shared by multiple plugins.
+        ConfigObject root = (ConfigObject) fromAnyRef(pathMap, origin, FromMapMode.KEYS_ARE_PATHS);
+        return root instanceof SimpleConfigObject
+                ? DataValidatorBounds.preserveInJob((SimpleConfigObject) root)
+                : root;
     }
 
     static AbstractConfigValue fromAnyRef(Object object, ConfigOrigin origin, FromMapMode mapMode) {
