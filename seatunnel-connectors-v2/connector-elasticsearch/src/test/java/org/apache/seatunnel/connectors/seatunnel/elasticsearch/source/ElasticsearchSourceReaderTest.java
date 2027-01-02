@@ -50,12 +50,14 @@ import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedDeque;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -251,6 +253,35 @@ public class ElasticsearchSourceReaderTest {
 
         Assertions.assertNull(row.getField(0));
         Assertions.assertEquals(Integer.valueOf(7), row.getField(1));
+    }
+
+    /** The split and the no-more-splits signal arrive right after the reader saw an empty queue. */
+    @Test
+    public void testSplitArrivingAfterAnEmptyPollIsNotLost() throws Exception {
+        SourceReader.Context context = mock(SourceReader.Context.class);
+        ElasticsearchSourceReader reader =
+                new ElasticsearchSourceReader(
+                        context, ReadonlyConfig.fromMap(Collections.emptyMap()));
+        ElasticsearchSourceSplit split = new ElasticsearchSourceSplit("0", createSqlSplit());
+        reader.splits =
+                new ConcurrentLinkedDeque<ElasticsearchSourceSplit>() {
+                    @Override
+                    public ElasticsearchSourceSplit poll() {
+                        ElasticsearchSourceSplit next = super.poll();
+                        if (next == null) {
+                            reader.addSplits(Collections.singletonList(split));
+                            reader.handleNoMoreSplits();
+                        }
+                        return next;
+                    }
+                };
+        Collector<SeaTunnelRow> collector = mock(Collector.class);
+        when(collector.getCheckpointLock()).thenReturn(new Object());
+
+        reader.pollNext(collector);
+
+        verify(context, never()).signalNoMoreElement();
+        Assertions.assertEquals(Collections.singletonList(split), reader.snapshotState(1L));
     }
 
     private static Object deserializeDate(SeaTunnelRowType rowType, String value) {

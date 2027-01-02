@@ -98,7 +98,7 @@ public class FirebaseSourceReader implements SourceReader<SeaTunnelRow, Firebase
             return;
         }
 
-        if (noMoreSplits) {
+        if (noMoreSplits && splits.isEmpty()) {
             log.info("notify engine , no more splits");
             context.signalNoMoreElement();
         } else {

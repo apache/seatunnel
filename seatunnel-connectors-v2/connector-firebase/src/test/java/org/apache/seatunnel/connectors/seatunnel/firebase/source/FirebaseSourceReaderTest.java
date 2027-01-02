@@ -26,6 +26,7 @@ import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.common.utils.SeaTunnelException;
 import org.apache.seatunnel.connectors.seatunnel.firebase.client.FirebaseHttpClient;
 import org.apache.seatunnel.connectors.seatunnel.firebase.config.FirebaseSourceOptions;
@@ -39,6 +40,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -164,6 +167,33 @@ class FirebaseSourceReaderTest {
 
         // 3. Verify signalNoMoreElement was delivered to Zeta engine
         verify(mockContext, times(1)).signalNoMoreElement();
+    }
+
+    /** The split and the no-more-splits signal arrive right after the reader saw an empty queue. */
+    @Test
+    void testSplitArrivingAfterAnEmptyPollIsNotLost() throws Exception {
+        FirebaseSourceReader reader =
+                new FirebaseSourceReader(mockContext, config, catalogTable, mockHttpClient);
+        FirebaseSourceSplit split =
+                new FirebaseSourceSplit("split_0", "users", Collections.singletonList("user_1"));
+        Queue<FirebaseSourceSplit> queue =
+                new ConcurrentLinkedQueue<FirebaseSourceSplit>() {
+                    @Override
+                    public FirebaseSourceSplit poll() {
+                        FirebaseSourceSplit next = super.poll();
+                        if (next == null) {
+                            reader.addSplits(Collections.singletonList(split));
+                            reader.handleNoMoreSplits();
+                        }
+                        return next;
+                    }
+                };
+        ReflectionUtils.setField(reader, "splits", queue);
+
+        reader.pollNext(mockCollector);
+
+        verify(mockContext, never()).signalNoMoreElement();
+        assertEquals(Collections.singletonList(split), reader.snapshotState(1L));
     }
 
     @Test

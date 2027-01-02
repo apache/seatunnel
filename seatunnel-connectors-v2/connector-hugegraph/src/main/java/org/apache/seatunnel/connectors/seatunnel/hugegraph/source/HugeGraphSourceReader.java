@@ -215,7 +215,9 @@ public class HugeGraphSourceReader implements SourceReader<SeaTunnelRow, HugeGra
                 currentSplit = pendingSplits.poll();
             }
             if (currentSplit == null) {
-                if (noMoreSplits && Boundedness.BOUNDED.equals(context.getBoundedness())) {
+                if (noMoreSplits
+                        && pendingSplits.isEmpty()
+                        && Boundedness.BOUNDED.equals(context.getBoundedness())) {
                     context.signalNoMoreElement();
                 } else {
                     context.sendSplitRequest();

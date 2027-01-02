@@ -28,11 +28,13 @@ import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.connectors.seatunnel.amazondocumentdb.config.AmazonDocumentDBConfig;
 
 import org.bson.BsonDocument;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
@@ -42,6 +44,8 @@ import java.lang.reflect.Proxy;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -143,6 +147,33 @@ public class AmazonDocumentDBSourceReaderTest {
         if (pollFailure.get() != null) {
             Assertions.fail(pollFailure.get());
         }
+    }
+
+    /** The split and the no-more-splits signal arrive right after the reader saw an empty queue. */
+    @Test
+    public void testSplitArrivingAfterAnEmptyCheckIsNotLost() {
+        SourceReader.Context context = Mockito.mock(SourceReader.Context.class);
+        AmazonDocumentDBSourceReader reader =
+                new AmazonDocumentDBSourceReader(context, createConfig(1), createRowType());
+        AmazonDocumentDBSourceSplit split = new AmazonDocumentDBSourceSplit(0, "{}", null);
+        Queue<AmazonDocumentDBSourceSplit> queue =
+                new ConcurrentLinkedDeque<AmazonDocumentDBSourceSplit>() {
+                    @Override
+                    public boolean isEmpty() {
+                        boolean empty = super.isEmpty();
+                        if (empty) {
+                            reader.addSplits(Collections.singletonList(split));
+                            reader.handleNoMoreSplits();
+                        }
+                        return empty;
+                    }
+                };
+        ReflectionUtils.setField(
+                reader, AmazonDocumentDBSourceReader.class, "pendingSplits", queue);
+
+        reader.pollNext(new RecordingCollector());
+
+        Mockito.verify(context, Mockito.never()).signalNoMoreElement();
     }
 
     private static AmazonDocumentDBConfig createConfig(int fetchSize) {

@@ -34,9 +34,9 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Deque;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedDeque;
 
 @Slf4j
 public class EasysearchSourceReader implements SourceReader<SeaTunnelRow, EasysearchSourceSplit> {
@@ -45,8 +45,8 @@ public class EasysearchSourceReader implements SourceReader<SeaTunnelRow, Easyse
     private final long pollNextWaitTime = 1000L;
     private final ReadonlyConfig pluginConfig;
     SourceReader.Context context;
-    Deque<EasysearchSourceSplit> splits = new LinkedList<>();
-    boolean noMoreSplit;
+    Deque<EasysearchSourceSplit> splits = new ConcurrentLinkedDeque<>();
+    volatile boolean noMoreSplit;
     private EasysearchClient ezsClient;
 
     public EasysearchSourceReader(
@@ -102,7 +102,7 @@ public class EasysearchSourceReader implements SourceReader<SeaTunnelRow, Easyse
                         }
                     }
                 }
-            } else if (noMoreSplit) {
+            } else if (noMoreSplit && splits.isEmpty()) {
                 // signal to the source that we have reached the end of the data.
                 log.info("Closed the bounded Easysearch source");
                 context.signalNoMoreElement();

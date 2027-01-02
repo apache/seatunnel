@@ -39,9 +39,9 @@ import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Deque;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedDeque;
 
 @Slf4j
 public class ElasticsearchSourceReader
@@ -53,8 +53,8 @@ public class ElasticsearchSourceReader
 
     private EsRestClient esRestClient;
 
-    Deque<ElasticsearchSourceSplit> splits = new LinkedList<>();
-    boolean noMoreSplit;
+    Deque<ElasticsearchSourceSplit> splits = new ConcurrentLinkedDeque<>();
+    volatile boolean noMoreSplit;
 
     private final long pollNextWaitTime = 1000L;
 
@@ -81,7 +81,7 @@ public class ElasticsearchSourceReader
                 SeaTunnelRowType seaTunnelRowType = split.getSeaTunnelRowType();
                 ElasticsearchConfig sourceIndexInfo = split.getElasticsearchConfig();
                 scrollSearchResult(seaTunnelRowType, sourceIndexInfo, output);
-            } else if (noMoreSplit) {
+            } else if (noMoreSplit && splits.isEmpty()) {
                 // signal to the source that we have reached the end of the data.
                 log.info("Closed the bounded ELasticsearch source");
                 context.signalNoMoreElement();

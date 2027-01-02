@@ -43,6 +43,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -101,6 +102,33 @@ class AmazonDynamoDBSourceReaderTest {
                 rows.stream().map(row -> row.getField(0)).collect(Collectors.toList()));
         Assertions.assertEquals(2, requests.size());
         Assertions.assertEquals(item("o2"), requests.get(1).exclusiveStartKey());
+    }
+
+    /** The split and the no-more-splits signal arrive right after the reader saw an empty queue. */
+    @Test
+    @Timeout(30)
+    void readsSplitThatArrivesAfterAnEmptyPoll() throws Exception {
+        AmazonDynamoDBSourceReader reader = reader();
+        AmazonDynamoDBSourceSplit split = new AmazonDynamoDBSourceSplit(0, 1, 10);
+        reader.pendingSplits =
+                new ConcurrentLinkedDeque<AmazonDynamoDBSourceSplit>() {
+                    @Override
+                    public AmazonDynamoDBSourceSplit poll() {
+                        AmazonDynamoDBSourceSplit next = super.poll();
+                        if (next == null) {
+                            reader.addSplits(Collections.singletonList(split));
+                            reader.handleNoMoreSplits();
+                        }
+                        return next;
+                    }
+                };
+        Collector<SeaTunnelRow> collector = Mockito.mock(Collector.class);
+        Mockito.when(collector.getCheckpointLock()).thenReturn(new Object());
+
+        reader.pollNext(collector);
+
+        Mockito.verify(reader.context, Mockito.never()).signalNoMoreElement();
+        Assertions.assertEquals(Collections.singletonList(split), reader.snapshotState(1L));
     }
 
     private static AmazonDynamoDBSourceReader reader() {
