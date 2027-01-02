@@ -42,17 +42,22 @@ import javax.annotation.Nullable;
 
 import java.math.BigDecimal;
 import java.sql.Array;
+import java.sql.Connection;
 import java.sql.Date;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
@@ -69,6 +74,41 @@ import static org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.ps
 @Slf4j
 public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
 
+    private static final Set<String> BUILTIN_TYPE_NAMES =
+            Collections.unmodifiableSet(
+                    new HashSet<>(
+                            Arrays.asList(
+                                    "text",
+                                    "varchar",
+                                    "bpchar",
+                                    "char",
+                                    "name",
+                                    "json",
+                                    "jsonb",
+                                    "uuid",
+                                    "xml",
+                                    "citext",
+                                    "bool",
+                                    "boolean",
+                                    "int2",
+                                    "int4",
+                                    "int8",
+                                    "integer",
+                                    "bigint",
+                                    "smallint",
+                                    "float4",
+                                    "float8",
+                                    "numeric",
+                                    "decimal",
+                                    "bytea",
+                                    "date",
+                                    "time",
+                                    "timetz",
+                                    "timestamp",
+                                    "timestamptz",
+                                    "interval",
+                                    "money")));
+
     /** A binary PostgreSQL {@code numeric} special value consists of the four header words. */
     private static final int BINARY_NUMERIC_HEADER_LENGTH = 8;
 
@@ -77,6 +117,17 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
 
     private static final int BINARY_NUMERIC_NEGATIVE_INFINITY = 0xF000;
 
+    /**
+     * Looks up a user type by the decoded catalog {@code typname}. Parameter 2 is the schema, or
+     * null when the name is unqualified and {@code current_schemas} should be searched.
+     */
+    private static final String LOOKUP_USER_TYPE_SQL =
+            "SELECT t.oid FROM pg_catalog.pg_type t"
+                    + " JOIN pg_catalog.pg_namespace n ON t.typnamespace = n.oid"
+                    + " WHERE t.typname = ?"
+                    + " AND (n.nspname = ? OR (? AND n.nspname = ANY (current_schemas(true))))"
+                    + " ORDER BY t.oid DESC LIMIT 1";
+
     private final boolean numericSpecialValueAsNull;
 
     /**
@@ -84,6 +135,13 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
      * per column, so that a large table with many special values cannot flood the log.
      */
     private final Set<Integer> loggedNumericSpecialValueColumns = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Catalog identities already confirmed on this converter. The key is the decoded schema and
+     * type name, so a later row with the same escaped-quote type skips the lookup.
+     */
+    private final ConcurrentHashMap<String, Boolean> resolvedCatalogUserTypes =
+            new ConcurrentHashMap<>();
 
     public PostgresJdbcRowConverter() {
         this(false);
@@ -371,7 +429,17 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
                             intervalObject.setValue(intervalVal);
                             statement.setObject(statementIndex, intervalObject);
                         } else {
-                            statement.setString(statementIndex, (String) row.getField(fieldIndex));
+                            String enumType = postgresUserTypeName(sourceType);
+                            if (enumType != null) {
+                                bindPostgresUserType(
+                                        statement,
+                                        statementIndex,
+                                        enumType,
+                                        (String) row.getField(fieldIndex));
+                            } else {
+                                statement.setString(
+                                        statementIndex, (String) row.getField(fieldIndex));
+                            }
                         }
                         break;
                     case BOOLEAN:
@@ -432,6 +500,16 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
                         Object[] array = (Object[]) row.getField(fieldIndex);
                         if (array == null) {
                             statement.setNull(statementIndex, java.sql.Types.ARRAY);
+                            break;
+                        }
+                        String arraySourceType =
+                                resolveSourceType(
+                                        rowType, fieldIndex, databaseTableSchema, sourceTypes);
+                        String enumElementType = postgresEnumArrayElementType(arraySourceType);
+                        if (enumElementType != null
+                                && SqlType.STRING.equals(elementType.getSqlType())) {
+                            bindPostgresUserTypeArray(
+                                    statement, statementIndex, enumElementType, array);
                             break;
                         }
                         if (SqlType.TINYINT.equals(elementType.getSqlType())) {
@@ -610,5 +688,234 @@ public class PostgresJdbcRowConverter extends AbstractJdbcRowConverter {
                     + normalized.substring(normalized.length() - 2);
         }
         return normalized;
+    }
+
+    /**
+     * Binds a scalar user-defined type. Names that pgjdbc can resolve stay on {@code PGobject}.
+     * pgjdbc strips only the outer quotes of a type name, so a decoded identifier that still
+     * contains {@code "} is looked up in {@code pg_type} and bound as {@code Types.OTHER}. That
+     * bind uses {@code Oid.UNSPECIFIED}, and PostgreSQL coerces the value from the target column.
+     */
+    private void bindPostgresUserType(
+            PreparedStatement statement, int statementIndex, String enumType, String value)
+            throws SQLException {
+        if (requiresCatalogIdentity(enumType)) {
+            resolveCatalogUserType(statement.getConnection(), enumType);
+            statement.setObject(statementIndex, value, Types.OTHER);
+            return;
+        }
+        PGobject enumObject = new PGobject();
+        enumObject.setType(enumType);
+        enumObject.setValue(value);
+        statement.setObject(statementIndex, enumObject);
+    }
+
+    /**
+     * Binds an enum array as an unspecified array literal after the catalog lookup. {@code
+     * setArray} asks pgjdbc to resolve {@code getBaseTypeName()} again. For a lowercase enum that
+     * is visible on {@code search_path}, pgjdbc returns that base name without its schema, and the
+     * second lookup can select a later type with the same name.
+     */
+    private void bindPostgresUserTypeArray(
+            PreparedStatement statement, int statementIndex, String enumElementType, Object[] array)
+            throws SQLException {
+        resolveCatalogUserType(statement.getConnection(), enumElementType);
+        statement.setObject(statementIndex, postgresArrayLiteral(array), Types.OTHER);
+    }
+
+    /**
+     * True when the decoded schema or type name contains a quote. Mixed-case names such as {@code
+     * "ChapterElementType"} stay on the driver lookup, which keeps case after stripping the outer
+     * quotes.
+     */
+    private static boolean requiresCatalogIdentity(String userTypeName) {
+        String[] parts = splitPgTypeName(userTypeName);
+        if (parts == null) {
+            return false;
+        }
+        return containsQuote(parts[0]) || containsQuote(parts[1]);
+    }
+
+    private static boolean containsQuote(@Nullable String identifier) {
+        return identifier != null && identifier.indexOf('"') >= 0;
+    }
+
+    /**
+     * Confirms that {@code userTypeName} exists under its decoded catalog spelling. The lookup uses
+     * bound parameters, so a quote inside the identifier is part of {@code typname} rather than SQL
+     * text.
+     */
+    private void resolveCatalogUserType(Connection connection, String userTypeName)
+            throws SQLException {
+        String[] parts = splitPgTypeName(userTypeName);
+        if (parts == null) {
+            throw new SQLException("Cannot parse PostgreSQL type name: " + userTypeName);
+        }
+        String cacheKey = (parts[0] == null ? "" : parts[0]) + '\0' + parts[1];
+        if (resolvedCatalogUserTypes.containsKey(cacheKey)) {
+            return;
+        }
+        try (PreparedStatement lookup = connection.prepareStatement(LOOKUP_USER_TYPE_SQL)) {
+            lookup.setString(1, parts[1]);
+            lookup.setString(2, parts[0]);
+            lookup.setBoolean(3, parts[0] == null);
+            try (ResultSet resultSet = lookup.executeQuery()) {
+                if (!resultSet.next()) {
+                    throw new SQLException("Unknown PostgreSQL type " + userTypeName);
+                }
+            }
+        }
+        resolvedCatalogUserTypes.put(cacheKey, Boolean.TRUE);
+    }
+
+    /**
+     * PostgreSQL array literal for an unspecified bind. Each non-null element is quoted so commas,
+     * braces, and spaces in an enum label stay inside that element.
+     */
+    private static String postgresArrayLiteral(Object[] array) {
+        StringBuilder literal = new StringBuilder("{");
+        for (int i = 0; i < array.length; i++) {
+            if (i > 0) {
+                literal.append(',');
+            }
+            if (array[i] == null) {
+                literal.append("NULL");
+            } else {
+                literal.append('"');
+                String value = array[i].toString();
+                for (int index = 0; index < value.length(); index++) {
+                    char current = value.charAt(index);
+                    if (current == '\\' || current == '"') {
+                        literal.append('\\');
+                    }
+                    literal.append(current);
+                }
+                literal.append('"');
+            }
+        }
+        literal.append('}');
+        return literal.toString();
+    }
+
+    /**
+     * Type name for {@code PGobject.setType}, or null when the value stays on {@code setString}.
+     *
+     * <p>Catalog metadata keeps quotes, spaces, and the schema as part of the identity. pgjdbc
+     * lowercases an unquoted name and keeps case only inside quotes, and it resolves {@code
+     * schema."type"} on that same string. Stripping the schema makes {@code tenant."text"} look
+     * like builtin {@code text}, and it binds the wrong type when two schemas define the same enum
+     * name.
+     */
+    @Nullable private static String postgresUserTypeName(String sourceType) {
+        if (sourceType == null) {
+            return null;
+        }
+        String trimmed = sourceType.trim();
+        String[] parts = splitPgTypeName(trimmed);
+        if (parts == null) {
+            return null;
+        }
+        boolean builtinSchema = parts[0] == null || "pg_catalog".equals(parts[0]);
+        if (builtinSchema && BUILTIN_TYPE_NAMES.contains(parts[1])) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    /**
+     * Element type for an enum array bind, or null when the array is not an enum. The {@code []}
+     * suffix is removed only when it sits outside the quoted name.
+     */
+    @Nullable private static String postgresEnumArrayElementType(String sourceType) {
+        if (sourceType == null) {
+            return null;
+        }
+        String trimmed = sourceType.trim();
+        if (!trimmed.endsWith("[]")) {
+            return null;
+        }
+        return postgresUserTypeName(trimmed.substring(0, trimmed.length() - 2).trim());
+    }
+
+    /**
+     * Schema and type with quotes removed, or null when {@code sourceType} is not one identifier or
+     * {@code schema.type}. Index 0 is null when the name has no schema. An unquoted name is folded
+     * to lowercase, the way PostgreSQL folds it. A quoted name keeps its case, so {@code "TEXT"} is
+     * not builtin {@code text}. A doubled quote inside a quoted identifier is one quote character.
+     */
+    @Nullable private static String[] splitPgTypeName(String sourceType) {
+        PgIdentifier first = readPgIdentifier(sourceType, 0);
+        if (first == null || first.comparable.isEmpty()) {
+            return null;
+        }
+        if (first.next == sourceType.length()) {
+            return new String[] {null, first.comparable};
+        }
+        if (sourceType.charAt(first.next) != '.') {
+            return null;
+        }
+        PgIdentifier second = readPgIdentifier(sourceType, first.next + 1);
+        if (second == null || second.comparable.isEmpty() || second.next != sourceType.length()) {
+            return null;
+        }
+        return new String[] {first.comparable, second.comparable};
+    }
+
+    @Nullable private static PgIdentifier readPgIdentifier(String value, int start) {
+        if (start >= value.length()) {
+            return null;
+        }
+        if (value.charAt(start) == '"') {
+            StringBuilder raw = new StringBuilder();
+            int index = start + 1;
+            while (index < value.length()) {
+                char current = value.charAt(index);
+                if (current == '"') {
+                    if (index + 1 < value.length() && value.charAt(index + 1) == '"') {
+                        raw.append('"');
+                        index += 2;
+                        continue;
+                    }
+                    return new PgIdentifier(raw.toString(), index + 1);
+                }
+                raw.append(current);
+                index++;
+            }
+            return null;
+        }
+        char startChar = value.charAt(start);
+        if (!isPgIdentifierStart(startChar)) {
+            return null;
+        }
+        int index = start + 1;
+        while (index < value.length() && isPgIdentifierPart(value.charAt(index))) {
+            index++;
+        }
+        return new PgIdentifier(value.substring(start, index).toLowerCase(Locale.ROOT), index);
+    }
+
+    private static boolean isPgIdentifierStart(char current) {
+        return (current >= 'A' && current <= 'Z')
+                || (current >= 'a' && current <= 'z')
+                || current == '_';
+    }
+
+    private static boolean isPgIdentifierPart(char current) {
+        return isPgIdentifierStart(current) || (current >= '0' && current <= '9') || current == '$';
+    }
+
+    /**
+     * One PostgreSQL identifier and the index immediately after it. {@code comparable} has the
+     * quotes removed and an unquoted name folded to lowercase, which is the spelling compared with
+     * builtin type names. {@code next} is the scan position so a following schema dot can be read.
+     */
+    private static final class PgIdentifier {
+        private final String comparable;
+        private final int next;
+
+        private PgIdentifier(String comparable, int next) {
+            this.comparable = comparable;
+            this.next = next;
+        }
     }
 }

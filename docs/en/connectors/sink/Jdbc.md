@@ -878,6 +878,10 @@ sink {
 }
 ```
 
+### PostgreSQL enum columns
+
+A scalar enum and an enum array are written with the PostgreSQL type name taken from catalog metadata. The catalog name always includes the schema, and it keeps quotes and spaces, for example `tenant."ChapterElementType"`, `tenant."Order Status"`, and `tenant."Role"[]`. An enum array is bound as an unspecified PostgreSQL array literal after that catalog lookup. `setArray` asks pgjdbc to resolve the base type name again, and a lowercase enum that is visible on `search_path` is returned without its schema. When the decoded type name or schema contains a quote, such as `"Order""Status"`, a scalar value is also bound as an unspecified PostgreSQL parameter. pgjdbc looks up a quoted identifier by removing only the outer quotes, so that name would otherwise be resolved as `Order""Status`. A built-in string type such as `json` or `jsonb` is still written with `setString`. A `jsonb` column needs `stringtype=unspecified` on the JDBC URL. The target column must already exist as that enum. Creating the column from a STRING field builds `text`, not the enum.
+
 ### PostgreSQL 9.5 and earlier CDC compatibility
 
 For PostgreSQL versions 9.5 and below, setting `compatible_mode` to `postgresLow` to enable support for PostgreSQL Change Data Capture (CDC) operations.
