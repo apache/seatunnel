@@ -53,7 +53,6 @@ import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -62,6 +61,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -74,6 +76,18 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 public class PhysicalVertex {
+
+    /** How often a new master asks the worker whether a restored task group still runs. */
+    @VisibleForTesting static final int RESTORE_CHECK_ATTEMPTS = 3;
+
+    /**
+     * Limit for all attempts of one task group together. One call to a paused worker can already
+     * wait this long with the default Hazelcast call timeout (60 s call timeout + 60 s without a
+     * heartbeat), so a lower value would fail tasks that survive a long pause today.
+     */
+    private static final long RESTORE_CHECK_TIMEOUT_MILLIS = 120_000L;
+
+    private static final long RESTORE_CHECK_RETRY_INTERVAL_MILLIS = 1_000L;
 
     private final TaskGroupLocation taskGroupLocation;
 
@@ -194,16 +208,79 @@ public class PhysicalVertex {
         // We need to check the real running status of Task from taskExecutionServer.
         // Because the state may be RUNNING when the cluster is restarted, but the Task no longer
         // exists.
-        if (ExecutionState.RUNNING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
-                updateTaskState(ExecutionState.FAILING);
-            }
-        } else if (ExecutionState.DEPLOYING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
-                updateTaskState(ExecutionState.FAILING);
-            }
+        if (ExecutionState.RUNNING.equals(currExecutionState)
+                || ExecutionState.DEPLOYING.equals(currExecutionState)) {
+            failRestoredTaskIfNotExecuting();
         }
         return new PassiveCompletableFuture<>(this.taskFuture);
+    }
+
+    private void failRestoredTaskIfNotExecuting() {
+        try {
+            if (!checkRestoredTaskGroupIsExecuting(RESTORE_CHECK_TIMEOUT_MILLIS)) {
+                updateTaskState(ExecutionState.FAILING);
+            }
+        } catch (InterruptedException e) {
+            // This master is stopping and the check has no answer. Keep the persisted state, so
+            // that the next master can check the task again.
+            Thread.currentThread().interrupt();
+            log.warn(
+                    "The check whether {} is still executing was interrupted, keep state {}",
+                    taskFullName,
+                    currExecutionState);
+        }
+    }
+
+    /**
+     * Checks after a master switch whether the task group still runs on its worker. A failed or
+     * timed out call says nothing about the task, so it is retried. The slot and the membership of
+     * the worker are read again before every attempt.
+     *
+     * @param timeoutMillis limit for all attempts together, including the waits for an answer
+     * @return true if the worker confirms that the task group runs; false if the worker denies it,
+     *     the worker left the cluster, the task group has no slot, or no attempt got an answer
+     * @throws InterruptedException if interrupted before there is an answer
+     */
+    @VisibleForTesting
+    boolean checkRestoredTaskGroupIsExecuting(long timeoutMillis) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        for (int attempt = 1; ; attempt++) {
+            Address worker = getLiveWorker(taskGroupLocation);
+            if (worker == null) {
+                return false;
+            }
+            Exception failure;
+            try {
+                return (Boolean)
+                        invokeTaskGroupCheck(worker, taskGroupLocation)
+                                .get(
+                                        Math.max(0, deadline - System.nanoTime()),
+                                        TimeUnit.NANOSECONDS);
+            } catch (ExecutionException | TimeoutException e) {
+                failure = e;
+            }
+            boolean retry =
+                    attempt < RESTORE_CHECK_ATTEMPTS
+                            && TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+                                    > RESTORE_CHECK_RETRY_INTERVAL_MILLIS;
+            log.warn(
+                    "Attempt {} of {} to check whether {} is still executing on worker {} failed, {}",
+                    attempt,
+                    RESTORE_CHECK_ATTEMPTS,
+                    taskFullName,
+                    worker,
+                    retry ? "try again" : "treat it as not executing",
+                    failure);
+            if (!retry) {
+                return false;
+            }
+            waitBeforeRestoreCheckRetry(RESTORE_CHECK_RETRY_INTERVAL_MILLIS);
+        }
+    }
+
+    @VisibleForTesting
+    void waitBeforeRestoreCheckRetry(long millis) throws InterruptedException {
+        Thread.sleep(millis);
     }
 
     public void restoreExecutionState() {
@@ -211,43 +288,58 @@ public class PhysicalVertex {
         stateProcess();
     }
 
+    /** Asks once and treats a failed call as not executing. Used to cancel a task. */
     private boolean checkTaskGroupIsExecuting(TaskGroupLocation taskGroupLocation) {
+        Address worker = getLiveWorker(taskGroupLocation);
+        if (worker == null) {
+            return false;
+        }
+        Future<Object> invoke = invokeTaskGroupCheck(worker, taskGroupLocation);
+        try {
+            return (Boolean) invoke.get();
+        } catch (InterruptedException | ExecutionException e) {
+            log.error(
+                    String.format(
+                            "Execution of CheckTaskGroupIsExecutingOperation %s failed, checkTaskGroupIsExecuting return false. ",
+                            taskGroupLocation),
+                    e);
+        }
+        return false;
+    }
+
+    /** Returns the worker that owns the slot of the task group, or null if there is none. */
+    private Address getLiveWorker(TaskGroupLocation taskGroupLocation) {
         IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
         SlotProfile slotProfile =
                 getOwnedSlotProfilesByTaskGroup(taskGroupLocation, ownedSlotProfilesIMap);
-        if (null != slotProfile) {
-            Address worker = slotProfile.getWorker();
-            List<Address> members =
-                    nodeEngine.getClusterService().getMembers().stream()
-                            .map(Member::getAddress)
-                            .collect(Collectors.toList());
-            if (!members.contains(worker)) {
-                log.warn(
-                        "The node:{} running the taskGroup {} no longer exists, return false.",
-                        worker.toString(),
-                        taskGroupLocation);
-                return false;
-            }
-            InvocationFuture<Object> invoke =
-                    nodeEngine
-                            .getOperationService()
-                            .createInvocationBuilder(
-                                    SeaTunnelServer.SERVICE_NAME,
-                                    new CheckTaskGroupIsExecutingOperation(taskGroupLocation),
-                                    worker)
-                            .invoke();
-            try {
-                return (Boolean) invoke.get();
-            } catch (InterruptedException | ExecutionException e) {
-                log.error(
-                        String.format(
-                                "Execution of CheckTaskGroupIsExecutingOperation %s failed, checkTaskGroupIsExecuting return false. ",
-                                taskGroupLocation),
-                        e);
-            }
+        if (null == slotProfile) {
+            return null;
         }
-        return false;
+        Address worker = slotProfile.getWorker();
+        List<Address> members =
+                nodeEngine.getClusterService().getMembers().stream()
+                        .map(Member::getAddress)
+                        .collect(Collectors.toList());
+        if (!members.contains(worker)) {
+            log.warn(
+                    "The node:{} running the taskGroup {} no longer exists, return false.",
+                    worker.toString(),
+                    taskGroupLocation);
+            return null;
+        }
+        return worker;
+    }
+
+    @VisibleForTesting
+    Future<Object> invokeTaskGroupCheck(Address worker, TaskGroupLocation taskGroupLocation) {
+        return nodeEngine
+                .getOperationService()
+                .createInvocationBuilder(
+                        SeaTunnelServer.SERVICE_NAME,
+                        new CheckTaskGroupIsExecutingOperation(taskGroupLocation),
+                        worker)
+                .invoke();
     }
 
     private SlotProfile getOwnedSlotProfilesByTaskGroup(

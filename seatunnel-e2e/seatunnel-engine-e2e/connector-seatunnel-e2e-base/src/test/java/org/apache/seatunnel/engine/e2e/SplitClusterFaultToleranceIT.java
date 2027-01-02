@@ -17,11 +17,14 @@
 
 package org.apache.seatunnel.engine.e2e;
 
+import org.apache.seatunnel.shade.com.google.common.util.concurrent.Uninterruptibles;
+
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.common.constants.JobMode;
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.FileUtils;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -38,34 +41,46 @@ import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
+import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
 
 import org.awaitility.Awaitility;
 import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
+import org.mockito.AdditionalAnswers;
+import org.mockito.stubbing.Answer;
 import org.testcontainers.shaded.org.apache.commons.lang3.tuple.ImmutablePair;
 
 import com.hazelcast.client.config.ClientConfig;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.config.Config;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import lombok.AllArgsConstructor;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -74,8 +89,13 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
+import static org.mockito.Mockito.mock;
 
 /**
  * Cluster fault tolerance test. Test the job recovery capability and data consistency assurance
@@ -974,8 +994,8 @@ public class SplitClusterFaultToleranceIT {
      * <p>That collision is reachable through only one narrow window. On master failover, {@code
      * PhysicalVertex#initStateFuture()} restores each vertex's persisted {@link ExecutionState}
      * from the running-job IMap and, for a persisted state of RUNNING or DEPLOYING, pings the
-     * worker via {@code checkTaskGroupIsExecuting} to self-heal a state that no longer matches
-     * reality. The restored state is then replayed per vertex through {@code
+     * worker via {@code checkRestoredTaskGroupIsExecuting} to self-heal a state that no longer
+     * matches reality. The restored state is then replayed per vertex through {@code
      * PhysicalVertex#restoreExecutionState()}, which calls {@code PhysicalVertex#stateProcess()} —
      * the vertex-level switch on {@link ExecutionState}, not the pipeline-level one in {@code
      * SubPlan}. For RUNNING, a confirmed-alive task is simply left as RUNNING and {@code
@@ -1454,6 +1474,258 @@ public class SplitClusterFaultToleranceIT {
                 workerNode1.shutdown();
             }
         }
+    }
+
+    /**
+     * Regression test for <a href="https://github.com/apache/seatunnel/issues/13320">#13320</a>: a
+     * new master asks the worker whether each restored task still runs. When the first check of
+     * every task fails, the healthy tasks must keep running without a pipeline restore.
+     */
+    @Test
+    public void testTasksKeepRunningWhenCheckFailsOnceAfterMasterDown() throws Exception {
+        Set<TaskGroupLocation> failedChecks = ConcurrentHashMap.newKeySet();
+        runMasterDownWithInterceptedTaskCheck(
+                "testTasksKeepRunningWhenCheckFailsOnceAfterMasterDown",
+                1,
+                (cluster, jobId) -> {
+                    HazelcastInstanceImpl worker = cluster.workers.get(0);
+                    TaskExecutionService taskExecutionService = getTaskExecutionService(worker);
+                    Map<TaskGroupLocation, TaskGroupContext> contextsBefore =
+                            getTaskGroupLocations(cluster.activeMaster, jobId).stream()
+                                    .collect(
+                                            Collectors.toMap(
+                                                    Function.identity(),
+                                                    taskExecutionService
+                                                            ::getActiveExecutionContext));
+                    interceptTaskCheck(
+                            worker,
+                            location -> {
+                                if (failedChecks.add(location)) {
+                                    throw new IllegalStateException("temporary failure");
+                                }
+                            });
+
+                    cluster.activeMaster.shutdown();
+                    awaitCoordinatorActive(cluster.standbyMaster, 60);
+                    assertAllVerticesRunning(cluster.standbyMaster, jobId, 180);
+
+                    Assertions.assertEquals(contextsBefore.keySet(), failedChecks);
+                    getJobMaster(cluster.standbyMaster, jobId)
+                            .getPhysicalPlan()
+                            .getPipelineList()
+                            .forEach(
+                                    subPlan ->
+                                            Assertions.assertEquals(
+                                                    0, subPlan.getPipelineRestoreNum()));
+                    contextsBefore.forEach(
+                            (location, context) ->
+                                    Assertions.assertSame(
+                                            context,
+                                            taskExecutionService.getActiveExecutionContext(
+                                                    location),
+                                            location + " must not be deployed again"));
+                });
+    }
+
+    /**
+     * The worker leaves the cluster while the new master waits for its answer. The retry must see
+     * that the worker is gone, and the pipeline must recover on the other worker.
+     */
+    @Test
+    public void testPipelineRestoresWhenWorkerLeavesDuringCheckAfterMasterDown() throws Exception {
+        CountDownLatch checkStarted = new CountDownLatch(1);
+        CountDownLatch workerGone = new CountDownLatch(1);
+        runMasterDownWithInterceptedTaskCheck(
+                "testPipelineRestoresWhenWorkerLeavesDuringCheckAfterMasterDown",
+                2,
+                (cluster, jobId) -> {
+                    Address leavingAddress =
+                            getJobMaster(cluster.activeMaster, jobId)
+                                    .getPhysicalPlan()
+                                    .getPipelineList()
+                                    .get(0)
+                                    .getPhysicalVertexList()
+                                    .get(0)
+                                    .getCurrentExecutionAddress();
+                    HazelcastInstanceImpl leavingWorker =
+                            cluster.workers.stream()
+                                    .filter(w -> leavingAddress.equals(w.node.getThisAddress()))
+                                    .findFirst()
+                                    .get();
+                    interceptTaskCheck(
+                            leavingWorker,
+                            location -> {
+                                checkStarted.countDown();
+                                Uninterruptibles.awaitUninterruptibly(
+                                        workerGone, 60, TimeUnit.SECONDS);
+                            });
+
+                    cluster.activeMaster.shutdown();
+                    Assertions.assertTrue(checkStarted.await(60, TimeUnit.SECONDS));
+                    CompletableFuture<Void> termination =
+                            CompletableFuture.runAsync(
+                                    () -> leavingWorker.getLifecycleService().terminate());
+                    try {
+                        Awaitility.await()
+                                .atMost(30, TimeUnit.SECONDS)
+                                .until(
+                                        () ->
+                                                cluster.standbyMaster
+                                                                .getCluster()
+                                                                .getMembers()
+                                                                .size()
+                                                        == 2);
+                    } finally {
+                        workerGone.countDown();
+                    }
+                    termination.get(60, TimeUnit.SECONDS);
+
+                    awaitCoordinatorActive(cluster.standbyMaster, 60);
+                    assertAllVerticesRunning(cluster.standbyMaster, jobId, 180);
+                    HazelcastInstanceImpl remainingWorker =
+                            cluster.workers.stream()
+                                    .filter(w -> w != leavingWorker)
+                                    .findFirst()
+                                    .get();
+                    TaskExecutionService taskExecutionService =
+                            getTaskExecutionService(remainingWorker);
+                    getTaskGroupLocations(cluster.standbyMaster, jobId)
+                            .forEach(taskExecutionService::getActiveExecutionContext);
+                });
+    }
+
+    /** Runs a streaming job on two masters, then lets the scenario stop the active master. */
+    private void runMasterDownWithInterceptedTaskCheck(
+            String testCaseName, int workerNum, MasterDownScenario scenario) throws Exception {
+        String testClusterName = "SplitClusterFaultToleranceIT_" + testCaseName;
+        List<HazelcastInstanceImpl> workers = new ArrayList<>();
+        HazelcastInstanceImpl masterNode1 = null;
+        HazelcastInstanceImpl masterNode2 = null;
+        SeaTunnelClient engineClient = null;
+        try {
+            masterNode1 =
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(
+                            getSeaTunnelConfig(testClusterName));
+            masterNode2 =
+                    SeaTunnelServerStarter.createMasterHazelcastInstance(
+                            getSeaTunnelConfig(testClusterName));
+            for (int i = 0; i < workerNum; i++) {
+                workers.add(
+                        SeaTunnelServerStarter.createWorkerHazelcastInstance(
+                                getSeaTunnelConfig(testClusterName)));
+            }
+            HazelcastInstanceImpl finalNode = masterNode1;
+            Awaitility.await()
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            2 + workerNum,
+                                            finalNode.getCluster().getMembers().size()));
+
+            Common.setDeployMode(DeployMode.CLIENT);
+            ImmutablePair<String, String> testResources =
+                    createTestResources(testCaseName, JobMode.STREAMING, 1000, 2);
+            JobConfig jobConfig = new JobConfig();
+            jobConfig.setName(testCaseName);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+            ClientJobProxy clientJobProxy =
+                    engineClient
+                            .createExecutionContext(
+                                    testResources.getRight(),
+                                    jobConfig,
+                                    getSeaTunnelConfig(testClusterName))
+                            .execute();
+            long jobId = clientJobProxy.getJobId();
+
+            HazelcastInstanceImpl activeMaster = waitAndFindActiveMaster(masterNode1, masterNode2);
+            HazelcastInstanceImpl standbyMaster =
+                    activeMaster == masterNode1 ? masterNode2 : masterNode1;
+            assertAllVerticesRunning(activeMaster, jobId, 120);
+
+            scenario.run(new MasterDownCluster(activeMaster, standbyMaster, workers), jobId);
+
+            CompletableFuture<JobStatus> jobCompleteFuture =
+                    CompletableFuture.supplyAsync(clientJobProxy::waitForJobComplete);
+            clientJobProxy.cancelJob();
+            Assertions.assertEquals(
+                    JobStatus.CANCELED, jobCompleteFuture.get(120, TimeUnit.SECONDS));
+        } finally {
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            if (masterNode1 != null) {
+                masterNode1.shutdown();
+            }
+            if (masterNode2 != null) {
+                masterNode2.shutdown();
+            }
+            workers.forEach(HazelcastInstanceImpl::shutdown);
+        }
+    }
+
+    /**
+     * Calls the given action on the worker before it answers whether a task group still runs. All
+     * other calls go straight to the real service.
+     */
+    private static void interceptTaskCheck(
+            HazelcastInstanceImpl worker, Consumer<TaskGroupLocation> beforeAnswer) {
+        SeaTunnelServer server =
+                worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        Answer<Object> realService =
+                AdditionalAnswers.delegatesTo(server.getTaskExecutionService());
+        TaskExecutionService intercepted =
+                mock(
+                        TaskExecutionService.class,
+                        invocation -> {
+                            if ("getActiveExecutionContext".equals(invocation.getMethod().getName())
+                                    && isCalledByTaskCheck()) {
+                                beforeAnswer.accept(invocation.getArgument(0));
+                            }
+                            return realService.answer(invocation);
+                        });
+        ReflectionUtils.setField(
+                server, SeaTunnelServer.class, "taskExecutionService", intercepted);
+    }
+
+    private static boolean isCalledByTaskCheck() {
+        return Arrays.stream(Thread.currentThread().getStackTrace())
+                .anyMatch(
+                        frame ->
+                                CheckTaskGroupIsExecutingOperation.class
+                                        .getName()
+                                        .equals(frame.getClassName()));
+    }
+
+    private static TaskExecutionService getTaskExecutionService(HazelcastInstanceImpl worker) {
+        SeaTunnelServer server =
+                worker.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+        return server.getTaskExecutionService();
+    }
+
+    private static Set<TaskGroupLocation> getTaskGroupLocations(
+            HazelcastInstanceImpl masterNode, long jobId) {
+        return getJobMaster(masterNode, jobId).getPhysicalPlan().getPipelineList().stream()
+                .flatMap(
+                        subPlan ->
+                                Stream.concat(
+                                        subPlan.getCoordinatorVertexList().stream(),
+                                        subPlan.getPhysicalVertexList().stream()))
+                .map(PhysicalVertex::getTaskGroupLocation)
+                .collect(Collectors.toSet());
+    }
+
+    private interface MasterDownScenario {
+        void run(MasterDownCluster cluster, long jobId) throws Exception;
+    }
+
+    @AllArgsConstructor
+    private static final class MasterDownCluster {
+        private final HazelcastInstanceImpl activeMaster;
+        private final HazelcastInstanceImpl standbyMaster;
+        private final List<HazelcastInstanceImpl> workers;
     }
 
     /**
