@@ -41,8 +41,6 @@ import org.apache.seatunnel.connectors.seatunnel.file.exception.FileConnectorErr
 import org.apache.seatunnel.connectors.seatunnel.file.exception.FileConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.file.source.split.FileSourceSplit;
 
-import org.apache.commons.collections4.CollectionUtils;
-
 import org.dom4j.Document;
 import org.dom4j.DocumentException;
 import org.dom4j.Element;
@@ -62,10 +60,11 @@ import java.io.InputStream;
 import java.io.StringReader;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -95,6 +94,7 @@ public class XmlReadStrategy extends AbstractReadStrategy {
     private String delimiter;
 
     private int fieldCount;
+    private final Set<String> unselectedFields = new HashSet<>();
 
     private DateUtils.Formatter dateFormat;
     private DateTimeUtils.Formatter datetimeFormat;
@@ -148,21 +148,23 @@ public class XmlReadStrategy extends AbstractReadStrategy {
                         node -> {
                             SeaTunnelRow seaTunnelRow = new SeaTunnelRow(fieldCount);
 
+                            List<? extends Node> rowFields =
+                                    useAttrFormat
+                                            ? ((Element) node).attributes()
+                                            : node.selectNodes("./*");
                             List<? extends Node> fields =
-                                    new ArrayList<>(
-                                                    (useAttrFormat
-                                                            ? ((Element) node).attributes()
-                                                            : node.selectNodes("./*")))
-                                            .stream()
-                                                    .filter(
-                                                            field ->
-                                                                    ArrayUtils.contains(
-                                                                            seaTunnelRowType
-                                                                                    .getFieldNames(),
-                                                                            field.getName()))
-                                                    .collect(Collectors.toList());
+                                    rowFields.stream()
+                                            .filter(
+                                                    field ->
+                                                            ArrayUtils.contains(
+                                                                    seaTunnelRowType
+                                                                            .getFieldNames(),
+                                                                    field.getName()))
+                                            .collect(Collectors.toList());
 
-                            if (CollectionUtils.isEmpty(fields)) return;
+                            if (fields.isEmpty() && !hasUnselectedField(rowFields)) {
+                                return;
+                            }
 
                             fields.forEach(
                                     field -> {
@@ -188,6 +190,14 @@ public class XmlReadStrategy extends AbstractReadStrategy {
                             seaTunnelRow.setTableId(split.getTableId());
                             output.collect(seaTunnelRow);
                         });
+    }
+
+    /**
+     * A row containing only unselected schema fields still yields nulls for the selected columns.
+     */
+    private boolean hasUnselectedField(List<? extends Node> rowFields) {
+        return !unselectedFields.isEmpty()
+                && rowFields.stream().anyMatch(field -> unselectedFields.contains(field.getName()));
     }
 
     /**
@@ -234,6 +244,7 @@ public class XmlReadStrategy extends AbstractReadStrategy {
         }
 
         String partitionPath = getPathForPartitionInference(null);
+        unselectedFields.clear();
         if (readColumns.isEmpty()) {
             this.seaTunnelRowType = rowType;
             this.seaTunnelRowTypeWithPartition = mergePartitionTypes(partitionPath, rowType);
@@ -242,6 +253,10 @@ public class XmlReadStrategy extends AbstractReadStrategy {
                 log.warn(
                         "The read columns configuration will be filtered by the schema configuration, this may cause the actual results to be inconsistent with expectations. This is due to read columns not being a subset of the schema, "
                                 + "maybe you should check the schema and read_columns!");
+            }
+            if (!readColumns.isEmpty()) {
+                unselectedFields.addAll(Arrays.asList(rowType.getFieldNames()));
+                unselectedFields.removeAll(readColumns);
             }
             int[] indexes = new int[readColumns.size()];
             String[] fields = new String[readColumns.size()];

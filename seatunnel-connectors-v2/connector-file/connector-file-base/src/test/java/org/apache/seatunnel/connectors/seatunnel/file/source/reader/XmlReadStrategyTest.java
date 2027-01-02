@@ -61,6 +61,60 @@ import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.FS_DEFAULT_NAME
 public class XmlReadStrategyTest {
 
     @Test
+    public void testProjectionKeepsRowsMissingSelectedElements() throws IOException {
+        assertProjectedRows(
+                false,
+                "<rows><row><id>1</id><name>Ada</name></row><row><id>2</id></row>"
+                        + "<row><other>x</other></row><row/>"
+                        + "<row><id>3</id><name>Lin</name></row></rows>");
+    }
+
+    @Test
+    public void testProjectionKeepsRowsMissingSelectedAttributes() throws IOException {
+        assertProjectedRows(
+                true,
+                "<rows><row id='1' name='Ada'/><row id='2'/><row other='x'/><row/>"
+                        + "<row id='3' name='Lin'/></rows>");
+    }
+
+    private void assertProjectedRows(boolean useAttributes, String xml) throws IOException {
+        Config config =
+                ConfigFactory.parseString(
+                        "xml_row_tag = row\n"
+                                + "xml_use_attr_format = "
+                                + useAttributes
+                                + "\n"
+                                + "schema { fields { id = int, name = string } }");
+        List<SeaTunnelRow> fullRows = readXmlRows(config, xml);
+        Assertions.assertEquals(3, fullRows.size());
+        Assertions.assertEquals(2, fullRows.get(1).getField(0));
+
+        List<SeaTunnelRow> projected =
+                readXmlRows(
+                        ConfigFactory.parseString("read_columns = [name]").withFallback(config),
+                        xml);
+        Assertions.assertEquals(fullRows.size(), projected.size());
+        Assertions.assertArrayEquals(new Object[] {"Ada"}, projected.get(0).getFields());
+        Assertions.assertArrayEquals(new Object[] {null}, projected.get(1).getFields());
+        Assertions.assertArrayEquals(new Object[] {"Lin"}, projected.get(2).getFields());
+    }
+
+    private List<SeaTunnelRow> readXmlRows(Config config, String xml) throws IOException {
+        XmlReadStrategy reader = new XmlReadStrategy();
+        reader.setPluginConfig(config);
+        reader.init(new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT));
+        reader.setCatalogTable(CatalogTableUtil.buildWithConfig(config));
+        TestCollector collector = new TestCollector();
+        reader.readProcess(
+                new FileSourceSplit("xml", "rows.xml"),
+                collector,
+                new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)),
+                Collections.emptyMap(),
+                "rows.xml");
+        return collector.getRows();
+    }
+
+    @Test
     public void testXmlRead() throws IOException, URISyntaxException {
         URL xmlFile = XmlReadStrategyTest.class.getResource("/xml/name=xmlTest/test_read.xml");
         URL conf = XmlReadStrategyTest.class.getResource("/xml/test_read_xml.conf");

@@ -253,6 +253,11 @@ Note: Only single-column (top-to-bottom) PDF layouts are supported. Multi-column
 
 The read column list of the data source, user can use it to implement field projection.
 
+For XML files, the reader keeps a row if at least one child element or attribute matches the
+configured schema, depending on `xml_use_attr_format`. Missing selected fields yield `null`.
+For example, with `id` and `name` in the schema and `read_columns = [name]`, a row containing
+only `id` produces one row with a `null` name.
+
 For Parquet files, the reader also skips unselected top-level column data. Selected nested fields
 are read in full, and output column order is unchanged. Explicit Hadoop Parquet projections, reader
 schemas and record filters retain their existing behavior and disable automatic column pruning.
