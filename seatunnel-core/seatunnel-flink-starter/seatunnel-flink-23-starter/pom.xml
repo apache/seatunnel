@@ -47,7 +47,7 @@
 
         <dependency>
             <groupId>org.apache.flink</groupId>
-            <artifactId>flink-core-api</artifactId>
+            <artifactId>flink-core</artifactId>
             <version>${flink.2.3.1.version}</version>
             <scope>${flink.scope}</scope>
         </dependency>
