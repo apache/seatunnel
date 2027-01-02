@@ -63,7 +63,7 @@ Note:
 | set            | string | Yes      | -       | Aerospike set name.                                                         |
 | username       | string | No       | -       | Username for authentication. Leave unset when authentication is disabled.    |
 | password       | string | No       | -       | Password for authentication. Leave unset when authentication is disabled.    |
-| key            | string | Yes      | -       | SeaTunnel field used as the Aerospike record key. The field must exist in the input schema. |
+| key            | string | Yes      | -       | SeaTunnel field used as the Aerospike record key. The field must exist in the input schema. Required in practice: config validation does not enforce it, but the writer fails at write time when it is omitted. |
 | bin_name       | string | No       | -       | Aerospike bin used by `map` and `string` formats. Required for those formats. |
 | data_format    | string | No       | string  | Storage format. Supported values are `map`, `string`, and `kv`.             |
 | write_timeout  | int    | No       | 200     | Write operation timeout in milliseconds.                                    |

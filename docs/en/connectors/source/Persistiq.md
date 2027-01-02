@@ -188,6 +188,7 @@ You can configure `content_field = "$.store.book.*"` and the result returned loo
 Then you can get the desired result with a simpler schema,like
 
 ```hocon
+# Generic Http-source illustration (response body parsing)
 Http {
   url = "http://example.com/xyz"
   method = "GET"
@@ -245,7 +246,7 @@ You can get the contents of 'book' by configuring the task as follows:
 
 ```hocon
 source {
-  Http {
+  Persistiq {
     url = "http://example.com/xyz"
     method = "GET"
     format = "json"
@@ -281,6 +282,7 @@ source {
   Persistiq{
     url = "https://api.persistiq.com/v1/users"
     password = "Your password"
+    format = "json"
     content_field = "$.users.*"
     schema = {
         fields {

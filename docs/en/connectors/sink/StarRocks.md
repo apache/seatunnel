@@ -56,7 +56,7 @@ The internal implementation of StarRocks sink connector is cached and imported b
 | schema_save_mode            | Enum    | no       | CREATE_SCHEMA_WHEN_NOT_EXIST | Before the synchronous task is turned on, different treatment schemes are selected for the existing surface structure of the target side.                                                                         |
 | data_save_mode              | Enum    | no       | APPEND_DATA                  | Before the synchronous task is turned on, different processing schemes are selected for data existing data on the target side.                                                                                    |
 | table_options               | Map     | no       | -                            | Sink-specific table properties merged into CREATE TABLE PROPERTIES during SaveMode auto-create. See below.                                                                                                          |
-| custom_sql                  | String  | no       | -                            | When data_save_mode selects CUSTOM_PROCESSING, you should fill in the CUSTOM_SQL parameter. This parameter usually fills in a SQL that can be executed. SQL will be executed before synchronization tasks.        |
+| custom_sql                  | String  | Yes when data_save_mode = CUSTOM_PROCESSING | -                            | When `data_save_mode` selects `CUSTOM_PROCESSING`, you should fill in the `custom_sql` parameter. This parameter usually fills in a SQL that can be executed. SQL will be executed before synchronization tasks. |
 | multi_table_sink_replica    | int     | no       | 1                            | The number of sink writer replicas per table in a multi-table job. Must be at least 1.                                                                                                                            |
 
 ### save_mode_create_template
@@ -102,7 +102,7 @@ and remove the id field from `rowtype_fields`. This method can be used to custom
 You can use the following placeholders
 
 - database: Used to get the database in the upstream schema
-- table_name: Used to get the table name in the upstream schema
+- table: Used to get the table name in the upstream schema (`table_name` is a deprecated alias that still works)
 - rowtype_fields: Used to get all the fields in the upstream schema, we will automatically map to the field
   description of StarRocks
 - rowtype_primary_key: Used to get the primary key in the upstream schema (maybe a list)
@@ -142,7 +142,7 @@ Option introduction：
 
 ### custom_sql [String]
 
-When data_save_mode selects CUSTOM_PROCESSING, you should fill in the CUSTOM_SQL parameter. This parameter usually fills in a SQL that can be executed. SQL will be executed before synchronization tasks.
+When `data_save_mode` selects `CUSTOM_PROCESSING`, you should fill in the `custom_sql` parameter. This parameter usually fills in a SQL that can be executed. SQL will be executed before synchronization tasks.
 
 ### table_options [Map]
 
@@ -229,12 +229,12 @@ sink {
 | DOUBLE              | DOUBLE              |
 | DECIMAL             | DECIMAL             |
 | DATE                | DATE                |
-| TIME                | STRING              |
+| VARCHAR(8)          | TIME                |
 | DATETIME            | TIMESTAMP           |
 | STRING              | STRING              |
 | ARRAY               | ARRAY               |
-| MAP                 | MAP                 |
-| BYTES               | STRING              |
+| JSON                | MAP<br/>ROW         |
+| STRING              | BYTES               |
 
 #### Supported import data formats
 

@@ -37,6 +37,9 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
   - [x] excel
   - [x] xml
   - [x] binary
+  - [x] canal_json
+  - [x] debezium_json
+  - [x] maxwell_json
 - [ ] [定时刷新](../../introduction/concepts/connector-v2-features.md)
 
 ## 选项
@@ -54,16 +57,16 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | control_encoding                      | string  | 否    | UTF-8                                      | FTP 控制连接的字符编码，路径包含空格或非 ASCII 字符时很有用                                      |
 | control_timeout                       | int     | 否    | 60000                                      | 读取 FTP 服务端控制连接应答的超时时间（毫秒），0 表示无限等待                                            |
 | custom_filename                       | boolean | 否    | false                                      | 是否需要自定义文件名                                                                |
-| file_name_expression                  | string  | 否    | "${transactionId}"                         | 仅在 `custom_filename` 为 `true` 时使用                                         |
-| filename_time_format                  | string  | 否    | "yyyy.MM.dd"                               | 仅在 `custom_filename` 为 `true` 时使用                                         |
+| file_name_expression                  | string  | 否    | "${transactionId}"                         | 只要配置即用于生成文件名；`custom_filename = true` 才会启用文件名相关配置的校验（以及 binary 格式下对源文件的重命名）                                         |
+| filename_time_format                  | string  | 否    | "yyyy.MM.dd"                               | 只要配置即用于生成文件名；`custom_filename = true` 才会启用文件名相关配置的校验（以及 binary 格式下对源文件的重命名）                                         |
 | file_format_type                      | string  | 否    | "csv"                                      |                                                                           |
 | filename_extension                    | string  | 否    | -                                          | 用自定义的文件扩展名覆盖默认的文件扩展名。例如：`.xml`、`.json`、`dat`、`.customtype`                |
 | field_delimiter                       | string  | 否    | '\001' for text and ',' for csv            | 仅在 `file_format_type` 为 `text` 和 `csv` 时使用                                    |
 | row_delimiter                         | string  | 否    | "\n"                                       | 仅在 `file_format_type` 为 `text`、`csv`、`json` 时使用                           |
 | have_partition                        | boolean | 否    | false                                      | 是否需要处理分区。                                                                 |
-| partition_by                          | array   | 否    | -                                          | 仅在 `have_partition` 为 `true` 时使用                                          |
-| partition_dir_expression              | string  | 否    | "${k0}=${v0}/${k1}=${v1}/.../${kn}=${vn}/" | 仅在 `have_partition` 为 `true` 时使用                                          |
-| is_partition_field_write_in_file      | boolean | 否    | false                                      | 仅在 `have_partition` 为 `true` 时使用                                          |
+| partition_by                          | array   | 否    | -                                          | 实际是否分区由是否配置 `partition_by` 决定；`have_partition` 在运行时不会被读取，仅参与配置校验                                          |
+| partition_dir_expression              | string  | 否    | "${k0}=${v0}/${k1}=${v1}/.../${kn}=${vn}/" | 实际是否分区由是否配置 `partition_by` 决定；`have_partition` 在运行时不会被读取，仅参与配置校验                                          |
+| is_partition_field_write_in_file      | boolean | 否    | false                                      | 实际是否分区由是否配置 `partition_by` 决定；`have_partition` 在运行时不会被读取，仅参与配置校验                                          |
 | sink_columns                          | array   | 否    |                                            | 当此参数为空时，所有字段都是要写入的列                                                       |
 | is_enable_transaction                 | boolean | 否    | true                                       |                                                                           |
 | batch_size                            | int     | 否    | 1000000                                    |                                                                           |
@@ -86,9 +89,9 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | schema_save_mode                      | string  | 否    | CREATE_SCHEMA_WHEN_NOT_EXIST               | 现有目录处理方法                                                                  |
 | data_save_mode                        | string  | 否    | APPEND_DATA                                | 现有数据处理方法                                                                  |
 | multi_table_sink_replica              | int     | 否    | 1                                          | 多表写入时，每张表对应的 Sink Writer 副本数。                                      |
-| date_format                           | string  | 否    | yyyy-MM-dd                                 | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）：`yyyy-MM-dd`、`yyyy.MM.dd`、`yyyy/MM/dd`。 |
-| datetime_format                       | string  | 否    | yyyy-MM-dd HH:mm:ss                        | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式：`yyyy-MM-dd HH:mm:ss`、`yyyy.MM.dd HH:mm:ss`、`yyyy/MM/dd HH:mm:ss`、`yyyyMMddHHmmss`。 |
-| time_format                           | string  | 否    | HH:mm:ss                                   | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）：`HH:mm:ss`、`HH:mm:ss.SSS`。 |
+| date_format                           | enum | 否    | YYYY_MM_DD | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）： YYYY_MM_DD / YYYY_M_D / YYYY_MM_DD_SPOT / YYYY_MM_DD_SLASH（格式示例：`yyyy-MM-dd`, `yyyy/M/d`, `yyyy.MM.dd`, `yyyy/MM/dd`）|
+| datetime_format                       | enum | 否    | YYYY_MM_DD_HH_MM_SS | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式： YYYY_MM_DD_HH_MM_SS / YYYY_MM_DD_HH_MM_SS_SSSSSS / YYYY_MM_DD_HH_MM_SS_SPOT / YYYY_MM_DD_HH_MM_SS_SLASH / YYYY_M_D_HH_MM_SLASH / YYYY_M_D_HH_MM_ISO8601 / YYYY_M_D_HH_MM_SS_SLASH / YYYY_M_D_HH_MM_SS_ISO8601 / YYYY_MM_DD_HH_MM_SS_NO_SPLIT / YYYY_MM_DD_HH_MM_SS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSSSSS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSSSSSSSS_ISO8601（格式示例：`yyyy-MM-dd HH:mm:ss`, `yyyy.MM.dd HH:mm:ss`, `yyyy/MM/dd HH:mm:ss`, `yyyyMMddHHmmss`, ...）|
+| time_format                           | enum | 否    | HH_MM_SS | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）： HH_MM_SS / HH_MM_SS_SSS（格式示例：`HH:mm:ss`, `HH:mm:ss.SSS`）|
 | merge_update_event                    | boolean | 否    | false                                      | 仅当 file_format_type 为 canal_json、debezium_json 或 maxwell_json 时使用。设为 true 时，UPDATE_AFTER 和 UPDATE_BEFORE 事件会合并为 UPDATE 事件数据 |
 
 ### host [string]
@@ -113,7 +116,7 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 
 ### connection_mode [string]
 
-目标 FTP 连接模式是必需的，默认值为主动模式，支持以下几种模式：
+目标 FTP 连接模式，默认值为主动模式，支持以下几种模式：
 
 `active_local`（本地主动模式） `passive_local`（本地被动模式）
 
@@ -140,7 +143,7 @@ FTP 控制连接的字符编码。默认值为 `UTF-8`。
 
  `${now}` 表示当前时间，其格式可以通过指定选项 `filename_time_format`来定义。 
 
-请注意，如果 `is_enable_transaction`为 `true`，我们将自动在文件名的开头添加 `${transactionId}_`。 
+请注意：当 `is_enable_transaction` 为 `true` 时，`file_name_expression` 必须包含 `${transactionId}`（默认值即为 `"${transactionId}"`）；为 `false` 时允许自定义不含 `${transactionId}` 的文件名表达式。 
 
 ### filename_time_format [string]
 
@@ -161,7 +164,7 @@ FTP 控制连接的字符编码。默认值为 `UTF-8`。
 
 我们支持以下文件类型： 
 
-`text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` 
+`text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `canal_json` `debezium_json` `maxwell_json` 
 
 请注意，最终的文件名将会以 `file_format_type` 的后缀结尾，文本文件的后缀是 `txt`。 
 

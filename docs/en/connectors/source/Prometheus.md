@@ -59,6 +59,12 @@ downloaded from Maven Central.
 
 ## Output Schema
 
+:::warning
+
+The Prometheus reader does not apply the `schema` or `format` options to response parsing: it always emits rows with the fixed layout `metric: map<string,string>`, `value: double`, `time: long` (timestamp in milliseconds). Configure `content_field = "$.data.result.*"` and the schema above; custom schemas are ignored by the reader. `start`/`end` timestamps are parsed with `Instant.parse`, so only UTC `Z`-suffixed RFC3339 instants are accepted (offsets like `+08:00` are rejected).
+
+:::
+
 For Prometheus query results, use the following schema:
 
 ```hocon

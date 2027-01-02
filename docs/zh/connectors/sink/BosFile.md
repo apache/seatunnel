@@ -35,7 +35,7 @@ import ChangeLog from '../changelog/connector-file-bos.md';
   默认通过 2PC 提交保证 exactly-once
 
 - [ ] [cdc](../../introduction/concepts/connector-v2-features.md)
-- [x] [支持多表写入](../../introduction/concepts/connector-v2-features.md)
+- [ ] [支持多表写入](../../introduction/concepts/connector-v2-features.md)
 - [ ] [定时 flush](../../introduction/concepts/connector-v2-features.md)
 
 - [x] 文件格式
@@ -62,18 +62,18 @@ import ChangeLog from '../changelog/connector-file-bos.md';
 | secret_key                            | string  | 是   | -                                          | BOS Secret Key |
 | endpoint                              | string  | 是   | -                                          | BOS Endpoint，例如 `http://bj.bcebos.com` |
 | custom_filename                       | boolean | 否   | false                                      | 是否自定义文件名 |
-| file_name_expression                  | string  | 否   | "${transactionId}"                         | custom_filename 为 true 时使用 |
-| filename_time_format                  | string  | 否   | "yyyy.MM.dd"                               | custom_filename 为 true 时使用 |
+| file_name_expression                  | string  | 否   | "${transactionId}"                         | 只要配置即用于生成文件名；`custom_filename = true` 才会启用文件名相关配置的校验（以及 binary 格式下对源文件的重命名） |
+| filename_time_format                  | string  | 否   | "yyyy.MM.dd"                               | 只要配置即用于生成文件名；`custom_filename = true` 才会启用文件名相关配置的校验（以及 binary 格式下对源文件的重命名） |
 | file_format_type                      | string  | 否   | "csv"                                      | 支持 text、csv、parquet、orc、json、excel、xml、binary 等 |
 | filename_extension                    | string  | 否   | -                                          | 自定义文件扩展名 |
 | field_delimiter                       | string  | 否   | text 为 '\001'，csv 为 ','                  | text/csv 格式使用 |
 | row_delimiter                         | string  | 否   | "\n"                                       | text/csv/json 格式使用 |
 | have_partition                        | boolean | 否   | false                                      | 是否按分区写入 |
-| partition_by                          | array   | 否   | -                                          | have_partition 为 true 时使用 |
-| partition_dir_expression              | string  | 否   | "${k0}=${v0}/${k1}=${v1}/.../${kn}=${vn}/" | have_partition 为 true 时使用 |
-| is_partition_field_write_in_file      | boolean | 否   | false                                      | have_partition 为 true 时使用 |
+| partition_by                          | array   | 否   | -                                          | 实际是否分区由是否配置 `partition_by` 决定；`have_partition` 在运行时不会被读取，仅参与配置校验 |
+| partition_dir_expression              | string  | 否   | "${k0}=${v0}/${k1}=${v1}/.../${kn}=${vn}/" | 实际是否分区由是否配置 `partition_by` 决定；`have_partition` 在运行时不会被读取，仅参与配置校验 |
+| is_partition_field_write_in_file      | boolean | 否   | false                                      | 实际是否分区由是否配置 `partition_by` 决定；`have_partition` 在运行时不会被读取，仅参与配置校验 |
 | sink_columns                          | array   | 否   |                                            | 为空时写入全部字段 |
-| is_enable_transaction                 | boolean | 否   | true                                       | 开启后保证写入不丢不重，文件名自动加 `${transactionId}_` 前缀 |
+| is_enable_transaction                 | boolean | 否   | true                                       | 开启后保证写入不丢不重，并要求 `file_name_expression` 包含 `${transactionId}`（默认值即为 `"${transactionId}"`）；关闭时允许自定义文件名表达式，不会自动加前缀 |
 | batch_size                            | int     | 否   | 1000000                                    | 单文件最大行数 |
 | compress_codec                        | string  | 否   | none                                       | 压缩格式 |
 | xml_root_tag                          | string  | 否   | RECORDS                                    | xml 格式使用 |
@@ -89,13 +89,11 @@ import ChangeLog from '../changelog/connector-file-bos.md';
 | sheet_name                            | string  | 否   | Sheet0                                     | 仅在 file_format_type 为 excel 时使用。 |
 | csv_string_quote_mode                 | enum    | 否   | MINIMAL                                    | 仅在文件格式为 CSV 时使用。 |
 | enable_header_write                   | boolean | 否   | false                                      | 仅在 file_format_type 为 text,csv 时使用。<br/> false:不写入表头,true:写入表头。 |
-| date_format                           | string  | 否   | yyyy-MM-dd                                 | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）：`yyyy-MM-dd`、`yyyy.MM.dd`、`yyyy/MM/dd`。 |
-| datetime_format                       | string  | 否   | yyyy-MM-dd HH:mm:ss                        | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式：`yyyy-MM-dd HH:mm:ss`、`yyyy.MM.dd HH:mm:ss`、`yyyy/MM/dd HH:mm:ss`、`yyyyMMddHHmmss`。 |
-| time_format                           | string  | 否   | HH:mm:ss                                   | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）：`HH:mm:ss`、`HH:mm:ss.SSS`。 |
+| date_format                           | enum | 否   | YYYY_MM_DD | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。日期类型格式，用于告知 connector 如何写出 date 值。支持格式（示例）： YYYY_MM_DD / YYYY_M_D / YYYY_MM_DD_SPOT / YYYY_MM_DD_SLASH（格式示例：`yyyy-MM-dd`, `yyyy/M/d`, `yyyy.MM.dd`, `yyyy/MM/dd`）|
+| datetime_format                       | enum | 否   | YYYY_MM_DD_HH_MM_SS | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间戳类型格式，用于告知 connector 如何写出 datetime 值。支持格式： YYYY_MM_DD_HH_MM_SS / YYYY_MM_DD_HH_MM_SS_SSSSSS / YYYY_MM_DD_HH_MM_SS_SPOT / YYYY_MM_DD_HH_MM_SS_SLASH / YYYY_M_D_HH_MM_SLASH / YYYY_M_D_HH_MM_ISO8601 / YYYY_M_D_HH_MM_SS_SLASH / YYYY_M_D_HH_MM_SS_ISO8601 / YYYY_MM_DD_HH_MM_SS_NO_SPLIT / YYYY_MM_DD_HH_MM_SS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSSSSS_ISO8601 / YYYY_MM_DD_HH_MM_SS_SSSSSSSSS_ISO8601（格式示例：`yyyy-MM-dd HH:mm:ss`, `yyyy.MM.dd HH:mm:ss`, `yyyy/MM/dd HH:mm:ss`, `yyyyMMddHHmmss`, ...）|
+| time_format                           | enum | 否   | HH_MM_SS | 仅在 file_format_type 为 `text`、`csv`、`excel` 或 `xml` 时使用。时间类型格式，用于告知 connector 如何写出 time 值。支持格式（示例）： HH_MM_SS / HH_MM_SS_SSS（格式示例：`HH:mm:ss`, `HH:mm:ss.SSS`）|
 | merge_update_event                    | boolean | 否   | false                                      | 仅当 file_format_type 为 canal_json、debezium_json 或 maxwell_json 时使用。设为 true 时，UPDATE_AFTER 和 UPDATE_BEFORE 事件会合并为 UPDATE 事件数据 |
-| schema_evolution_enabled              | boolean | 否   | false                                      | 开启 Schema 演变支持，适用于 CDC 管道。为 true 时，来自上游的 ADD/DROP/RENAME/MODIFY 列事件无需重启作业即可应用到 Sink。不支持 binary 格式。 |
-| schema_save_mode                      | string  | 否   | CREATE_SCHEMA_WHEN_NOT_EXIST               | 现有目录处理方式 |
-| data_save_mode                        | string  | 否   | APPEND_DATA                                | 现有数据处理方式 |
+| schema_evolution_enabled              | boolean | 否   | false                                      | 开启 Schema 演变支持，适用于 CDC 管道。为 true 时，来自上游的 ADD/DROP/RENAME/MODIFY 列事件无需重启作业即可应用到 Sink。不支持 binary 格式。注意：BosFile 的 sink 类未实现 `SupportSchemaEvolutionSink` / `SupportMultiTableSink`，因此不支持 sink 级别的 Schema 变更协同与多表 CDC 写入。 |
 | common-options                        | object  | 否   | -                                          | Sink 插件通用参数，请参考 [Sink Common Options](../common-options/sink-common-options.md) |
 
 ## 示例

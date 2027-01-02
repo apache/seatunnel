@@ -66,7 +66,7 @@ HTTP 请求方法。常见的 GitLab 读取场景使用 `GET`。
 
 ### headers [Map]
 
-额外的 HTTP 请求头。除非你确实想覆盖由 `access_token` 生成的认证头，否则不要在这里配置 `PRIVATE-TOKEN`。
+额外的 HTTP 请求头。注意：`access_token` 始终生效——连接器会用 `access_token` 生成的值无条件覆盖 `PRIVATE-TOKEN` 请求头，在这里配置 `PRIVATE-TOKEN` 不会生效。
 
 ### params [Map]
 

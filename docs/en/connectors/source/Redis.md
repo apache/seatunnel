@@ -64,12 +64,12 @@ downloaded from Maven Central.
 | keys           | string | yes when tables_configs is absent | -   | Redis key pattern to scan. Supports fuzzy matching; users need to ensure the matched keys have the same type. Mutually exclusive with `tables_configs`. |
 | data_type      | enum   | yes when tables_configs is absent | -   | Redis data type of the matched keys: `key`, `string`, `hash`, `list`, `set`, `zset`. Required together with `keys` for single key pattern reading. |
 | tables_configs | list   | yes when `keys` is absent | -           | List of table configurations for multi-table reading. Mutually exclusive with `keys`; exactly one of them must be configured. |
-| hash_key_parse_mode | string | no                | all           | Parse mode for HASH data (also honored per `tables_configs` entry): `all` emits the whole hash value as a single JSON string column, `kv` maps the hash fields (plus the key under `key_field_name`) onto the configured `schema`, one row per Redis hash key |
+| hash_key_parse_mode | enum | no                | all           | Parse mode for HASH data (also honored per `tables_configs` entry): `all` emits the whole hash value as a single JSON string column, `kv` maps the hash fields (plus the key under `key_field_name`) onto the configured `schema`, one row per Redis hash key |
 | read_key_enabled | boolean | no                      | false         | If set to true, the source reads Redis values together with their keys. When enabled, `single_field_name` must be set |
 | key_field_name | string | no                      | key (`hash_key` for `data_type = hash`) | Field name used for the Redis key in the output row; always applied to `hash` data, and used when `read_key_enabled = true` |
 | single_field_name | string | yes when read_key_enabled=true | -      | Field name used for the value in the output row when reading single-value types (`string`, `list`, `set`, `zset`) |
 | batch_size     | int    | no                      | 10            | Batch size used to control the number of items fetched from Redis per round |
-| format         | string | no                      | json          | The format of upstream data: `json` or `text` |
+| format         | enum | no                      | json          | The format of upstream data: `json` or `text` |
 | schema         | config | no                      | -             | Schema of the produced rows. Optional; it is needed for `hash_key_parse_mode = kv` to take effect (without it, hash data is emitted as a single JSON string column regardless of the parse mode). For `format = text`, when omitted the whole text value is read into one column |
 | field_delimiter | string | no                      | ,             | The separator between columns in a row of data. Only needed for `text` format |
 | common-options |        | no                      | -             | Source plugin common parameters, please refer to [Source Common Options](../common-options/source-common-options.md) for details |
@@ -106,7 +106,7 @@ redis host
 
 redis port
 
-### hash_key_parse_mode [string]
+### hash_key_parse_mode [enum]
 
 hash key parse mode, support `all` `kv`, used to tell connector how to parse hash keys.
 
@@ -205,7 +205,7 @@ indicates the number of keys to attempt to return per iteration,default 10
 
 **Tips:Redis source connector support fuzzy key matching, user needs to ensure that the matched keys are the same type**
 
-### data_type [string]
+### data_type [enum]
 
 redis data types, support `key` `string` `hash` `list` `set` `zset`
 
@@ -254,7 +254,7 @@ accepts it (for example, a user configured with `nopass`).
 
 Redis database index ID. It is connected to db 0 by default
 
-### mode [string]
+### mode [enum]
 
 redis mode, `single` or `cluster`, default is `single`
 
@@ -264,7 +264,7 @@ redis nodes information, used in cluster mode, must like as the following format
 
 ["host1:port1", "host2:port2"]
 
-### format [string]
+### format [enum]
 
 the format of upstream data, now only support `json` `text`, default `json`.
 
@@ -325,9 +325,9 @@ schema {
 ```
 connector will generate data as the following:
 
-| content                                                  |
-| -------------------------------------------------------- |
-| {"code":  200, "data":  "get success", "success":  true} |
+| code | data        | success |
+| ---- | ----------- | ------- |
+| 200  | get success | true    |
 
 ### field_delimiter [string]
 Field delimiter, used to tell connector how to slice and dice fields.

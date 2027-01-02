@@ -64,7 +64,7 @@ import ChangeLog from '../changelog/connector-http-feishu.md';
 | retry_backoff_max_ms        | Int     | 否    | 10000 | 该参数会通过参数校验，但当前 Sink 写入器不会应用它。                                                           |
 | array_mode                  | Boolean | 否    | false | 为 true 时按 JSON 数组发送多条数据；为 false 时每次请求发送一个 JSON 对象。                                |
 | batch_size                  | Int     | 否    | 1     | 单次请求最多发送的数据条数，仅在 `array_mode` 为 true 时生效。                                               |
-| request_interval_ms         | Int     | 否    | 0     | 两次 HTTP 请求之间的间隔毫秒数，用于避免请求过于频繁。                                                        |
+| request_interval_ms         | Int     | 否    | 0     | 两次 HTTP 请求之间的间隔毫秒数，用于避免请求过于频繁。仅在 `array_mode` 为 true 时生效。                                                        |
 | multi_table_sink_replica    | Int     | 否    | 1     | 多表写入时的 Sink 副本数。详情请参考 [Sink 通用选项](../common-options/sink-common-options.md)。                 |
 | common-options              |         | 否    | -     | Sink 插件通用参数，详情请参考 [Sink 通用选项](../common-options/sink-common-options.md)。                       |
 

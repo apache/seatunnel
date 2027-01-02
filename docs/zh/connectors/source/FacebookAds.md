@@ -56,7 +56,7 @@ Facebook 本身就以 JSON 字符串返回大多数指标，嵌套对象/数组�
 | ad_account_id      | String  | 是   | -       | 要查询的广告账户 ID，纯数字，例如 `1234567890`。允许携带 `act_` 前缀。                        |
 | api_version        | String  | 否   | v23.0   | Facebook Graph API 版本。                                                                    |
 | resource           | String  | 否*  | -       | 单表模式下的广告账户边，例如 `campaigns`、`adsets`、`ads`、`insights`。需要配合 `fields`。与 `tables_configs` 互斥。 |
-| fields             | List    | 否   | -       | 要选取的字段名有序列表，例如 `[id, name, status]`。输出 schema 按此顺序构建。                 |
+| tables_configs    | List    | 否*  | -       | 多表批量读取配置。`resource` 与 `tables_configs` 必须且只能提供一个。参见下方 tables_configs 表项参数。 || fields             | List    | 否   | -       | 要选取的字段名有序列表，例如 `[id, name, status]`。输出 schema 按此顺序构建。                 |
 | filtering          | String  | 否   | -       | 作为 Graph API `filtering` 参数传递的 JSON 数组，例如 `[{"field":"effective_status","operator":"IN","value":["ACTIVE"]}]`。 |
 | params             | Map     | 否   | -       | 附加到请求的额外查询参数，例如 `insights` 边的 `{date_preset = last_30d, level = campaign}`。不允许包含 `fields`、`limit`、`after`、`filtering`、`access_token`。 |
 | request_timeout_ms | Integer | 否   | 60000   | 单次调用的 HTTP 请求超时（毫秒）。                                                            |
