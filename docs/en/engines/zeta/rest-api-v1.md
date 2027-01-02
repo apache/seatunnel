@@ -292,6 +292,8 @@ None.
 <details>
  <summary><code>GET</code> <code><b>/hazelcast/rest/maps/running-jobs</b></code> <code>(Returns an overview over all jobs and their current state.)</code></summary>
 
+Jobs appear in descending order of initialization time. For jobs initialized at the same time, the larger numeric `jobId` comes first.
+
 #### Parameters
 
 #### Responses
@@ -343,6 +345,8 @@ None.
 
 <details>
  <summary><code>GET</code> <code><b>/hazelcast/rest/maps/running-jobs/summary</b></code> <code>(Returns a lightweight running-job list without DAG or metrics.)</code></summary>
+
+The summary uses the same order as `/running-jobs`.
 
 #### Parameters
 

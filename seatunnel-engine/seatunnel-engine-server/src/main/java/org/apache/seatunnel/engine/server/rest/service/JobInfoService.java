@@ -50,6 +50,7 @@ import lombok.extern.slf4j.Slf4j;
 import scala.Tuple2;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -234,19 +235,27 @@ public class JobInfoService extends BaseService {
         }
     }
 
-    public JsonArray getRunningJobsJson() {
-        IMap<Long, JobInfo> values = getRunningJobInfoMap();
+    /** Both listings need a stable order before pagination, even when initialization times tie. */
+    private List<Map.Entry<Long, JobInfo>> sortedRunningJobs(IMap<Long, JobInfo> jobs) {
         SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
-        return values.entrySet().stream()
-                .filter(entry -> shouldShowAsRunningJob(seaTunnelServer, entry.getKey()))
-                .sorted(
-                        Comparator.comparing(
-                                entry -> entry.getValue().getInitializationTimestamp(),
-                                Comparator.reverseOrder()))
-                .map(
-                        jobInfoEntry ->
-                                convertToJson(
-                                        jobInfoEntry.getValue(), jobInfoEntry.getKey(), false))
+        List<Map.Entry<Long, JobInfo>> visibleJobs = new ArrayList<>();
+        for (Map.Entry<Long, JobInfo> entry : jobs.entrySet()) {
+            if (shouldShowAsRunningJob(seaTunnelServer, entry.getKey())) {
+                visibleJobs.add(entry);
+            }
+        }
+        visibleJobs.sort(
+                Comparator.comparing(
+                                (Map.Entry<Long, JobInfo> entry) ->
+                                        entry.getValue().getInitializationTimestamp(),
+                                Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(Map.Entry::getKey, Comparator.reverseOrder()));
+        return visibleJobs;
+    }
+
+    public JsonArray getRunningJobsJson() {
+        return sortedRunningJobs(getRunningJobInfoMap()).stream()
+                .map(entry -> convertToJson(entry.getValue(), entry.getKey(), false))
                 .collect(JsonArray::new, JsonArray::add, JsonArray::add);
     }
 
@@ -259,18 +268,14 @@ public class JobInfoService extends BaseService {
         long startNs = System.nanoTime();
         IMap<Long, JobInfo> values = getRunningJobInfoMap();
         IMap<Object, Object> jobStateMap = getRunningJobStateMap();
-        SeaTunnelServer seaTunnelServer = getSeaTunnelServer(true);
 
         long decodeTotalNs = 0L;
         JsonArray out = new JsonArray();
 
         Set<Long> jobIds = new HashSet<>();
-        for (Map.Entry<Long, JobInfo> entry : values.entrySet()) {
+        for (Map.Entry<Long, JobInfo> entry : sortedRunningJobs(values)) {
             long jobId = entry.getKey();
             JobInfo jobInfo = entry.getValue();
-            if (!shouldShowAsRunningJob(seaTunnelServer, jobId)) {
-                continue;
-            }
             jobIds.add(jobId);
 
             long decodeStartNs = System.nanoTime();

@@ -289,6 +289,8 @@ network:
 <details>
  <summary><code>GET</code> <code><b>/hazelcast/rest/maps/running-jobs</b></code> <code>(返回所有作业及其当前状态的概览。)</code></summary>
 
+作业按初始化时间降序排列。初始化时间相同时，`jobId` 数值较大的作业排在前面。
+
 #### 参数
 
 #### 响应
@@ -340,6 +342,8 @@ network:
 
 <details>
  <summary><code>GET</code> <code><b>/hazelcast/rest/maps/running-jobs/summary</b></code> <code>(返回不包含 DAG 和指标的轻量运行中作业列表。)</code></summary>
+
+摘要的排序规则与 `/running-jobs` 相同。
 
 #### 参数
 

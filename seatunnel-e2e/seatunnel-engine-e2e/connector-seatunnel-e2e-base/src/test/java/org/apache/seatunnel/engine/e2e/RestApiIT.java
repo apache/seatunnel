@@ -26,6 +26,7 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
+import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointCloseReason;
@@ -48,6 +49,7 @@ import com.hazelcast.config.Config;
 import com.hazelcast.config.MemberAttributeConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.instance.impl.Node;
+import com.hazelcast.map.IMap;
 import io.restassured.common.mapper.TypeRef;
 import lombok.extern.slf4j.Slf4j;
 
@@ -666,6 +668,68 @@ public class RestApiIT {
                                                     .then()
                                                     .statusCode(400);
                                         }));
+    }
+
+    @Test
+    public void testRunningJobsWithSameInitializationTimeAcrossPages() throws Exception {
+        JobConfig config = new JobConfig();
+        config.setName("running_jobs_pagination");
+        ClientJobProxy secondJob =
+                engineClient
+                        .createExecutionContext(
+                                TestUtils.getResource("stream_fakesource_to_console.conf"),
+                                config,
+                                node1Config)
+                        .execute();
+        Awaitility.await()
+                .atMost(2, TimeUnit.MINUTES)
+                .until(() -> secondJob.getJobStatus() == JobStatus.RUNNING);
+
+        long firstId = clientJobProxy.getJobId();
+        long secondId = secondJob.getJobId();
+        IMap<Long, JobInfo> jobs = node1.getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        JobInfo original = jobs.get(secondId);
+        // Force a tie without relying on two submissions landing in the same millisecond.
+        JobInfo tied =
+                new JobInfo(
+                        jobs.get(firstId).getInitializationTimestamp(),
+                        original.getJobImmutableInformation());
+        Assertions.assertTrue(jobs.replace(secondId, original, tied));
+        try {
+            List<String> expected =
+                    Arrays.asList(
+                            String.valueOf(Math.max(firstId, secondId)),
+                            String.valueOf(Math.min(firstId, secondId)));
+            for (String path :
+                    Arrays.asList(
+                            RestConstant.REST_URL_RUNNING_JOBS,
+                            RestConstant.REST_URL_RUNNING_JOBS_SUMMARY)) {
+                String firstNode = buildHttpBaseUrl(httpPort(node1)) + path;
+                String secondNode = buildHttpBaseUrl(httpPort(node2)) + path;
+                Map<String, Object> firstJob =
+                        given().get(firstNode)
+                                .then()
+                                .statusCode(200)
+                                .body("jobId", equalTo(expected))
+                                .extract()
+                                .path("[0]");
+                boolean full = path.equals(RestConstant.REST_URL_RUNNING_JOBS);
+                Assertions.assertEquals(full, firstJob.containsKey(RestConstant.JOB_DAG));
+                Assertions.assertEquals(full, firstJob.containsKey(RestConstant.METRICS));
+                given().get(firstNode + "?page=1&rows=1")
+                        .then()
+                        .statusCode(200)
+                        .body("total", equalTo(2))
+                        .body("data.jobId", equalTo(expected.subList(0, 1)));
+                given().get(secondNode + "?page=2&rows=1")
+                        .then()
+                        .statusCode(200)
+                        .body("total", equalTo(2))
+                        .body("data.jobId", equalTo(expected.subList(1, 2)));
+            }
+        } finally {
+            jobs.replace(secondId, tied, original);
+        }
     }
 
     @Test
