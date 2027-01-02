@@ -60,6 +60,8 @@ public final class ConfigShadeUtils {
                 "sasl.jaas.config",
                 "community",
                 "client_secret",
+                "developer_token",
+                "refresh_token",
                 "security_token",
                 "connection_string",
                 "dlf.access-key-id",
