@@ -61,6 +61,13 @@ the CQL should return the columns that downstream steps need.
 | set                 | ARRAY               |
 | map                 | MAP                 |
 
+The source converts `uuid`, `timeuuid`, `varint`, `inet` and `decimal` in lists, sets and maps
+just as it does in scalar columns. For example, `list<uuid>` and `set<inet>` produce `ARRAY<STRING>`,
+`map<text, varint>` produces `MAP<STRING, STRING>`, and `list<decimal>` produces `ARRAY<DOUBLE>`.
+Map keys and values also support `timestamp` and `blob` with the scalar mappings above.
+A `NULL` collection stays `NULL`. If two distinct `decimal` map keys round to the same `DOUBLE`,
+the source fails the read to avoid losing an entry.
+
 ## Connectivity dry-run
 
 `--dry-run connect` connects to Cassandra and prepares each configured SELECT to infer its projected schema without executing the data query. Single-table and `tables_configs` configurations use the same column conversion and table identifiers as normal execution. No source reader is created.

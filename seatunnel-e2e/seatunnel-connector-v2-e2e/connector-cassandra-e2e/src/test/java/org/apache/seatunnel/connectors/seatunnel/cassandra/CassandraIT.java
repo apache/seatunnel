@@ -30,6 +30,7 @@ import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.connectors.seatunnel.cassandra.client.CassandraClient;
 import org.apache.seatunnel.connectors.seatunnel.cassandra.source.CassandraSourceFactory;
+import org.apache.seatunnel.connectors.seatunnel.cassandra.util.TypeConvertUtil;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 import org.apache.seatunnel.e2e.common.container.AbstractTestContainer;
@@ -63,6 +64,7 @@ import com.datastax.oss.driver.api.core.config.DriverExecutionProfile;
 import com.datastax.oss.driver.api.core.cql.BatchStatement;
 import com.datastax.oss.driver.api.core.cql.BatchType;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
+import com.datastax.oss.driver.api.core.cql.ColumnDefinition;
 import com.datastax.oss.driver.api.core.cql.ResultSet;
 import com.datastax.oss.driver.api.core.cql.Row;
 import com.datastax.oss.driver.api.core.cql.SimpleStatement;
@@ -88,6 +90,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -383,6 +387,32 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
         return options;
     }
 
+    @Test
+    public void testCollectionCodecsOnCassandraRow() {
+        session.execute(
+                "CREATE TABLE test.collection_codecs (id int PRIMARY KEY, numbers list<varint>, "
+                        + "addresses set<inet>, times map<text, timestamp>, data map<text, blob>)");
+        session.execute(
+                "INSERT INTO test.collection_codecs (id, numbers, addresses, times, data) "
+                        + "VALUES (1, [12345678901234567890], {'192.0.2.1'}, {'t': 1234}, {'b': 0x01ff})");
+        Row row =
+                session.execute(
+                                "SELECT numbers, addresses, times, data FROM test.collection_codecs WHERE id = 1")
+                        .one();
+        SeaTunnelRow converted = TypeConvertUtil.buildSeaTunnelRow(row);
+        Assertions.assertArrayEquals(
+                new String[] {"12345678901234567890"}, (String[]) converted.getField(0));
+        Assertions.assertArrayEquals(new String[] {"192.0.2.1"}, (String[]) converted.getField(1));
+        Assertions.assertEquals(
+                Map.of(
+                        "t",
+                        LocalDateTime.ofInstant(
+                                Instant.ofEpochMilli(1234), ZoneId.systemDefault())),
+                converted.getField(2));
+        Assertions.assertArrayEquals(
+                new Byte[] {1, -1}, (Byte[]) ((Map<?, ?>) converted.getField(3)).get("b"));
+    }
+
     @TestTemplate
     public void testCassandra(TestContainer container) throws Exception {
         // The job must clear these values: a NULL cell is written as NULL, not left unset
@@ -566,6 +596,8 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                                             .build())
                             .bind();
             for (SeaTunnelRow row : TEST_DATASET.getValue()) {
+                BigDecimal decimal = (BigDecimal) row.getField(5);
+                UUID uuid = (UUID) row.getField(10);
                 boundStatement =
                         boundStatement
                                 .setLong(0, (Long) row.getField(0))
@@ -573,12 +605,12 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                                 .setLong(2, (Long) row.getField(2))
                                 .setByteBuffer(3, (ByteBuffer) row.getField(3))
                                 .setBoolean(4, (Boolean) row.getField(4))
-                                .setBigDecimal(5, (BigDecimal) row.getField(5))
+                                .setBigDecimal(5, decimal)
                                 .setDouble(6, (Double) row.getField(6))
                                 .setFloat(7, (Float) row.getField(7))
                                 .setInt(8, (Integer) row.getField(8))
                                 .setInstant(9, (Instant) row.getField(9))
-                                .setUuid(10, (UUID) row.getField(10))
+                                .setUuid(10, uuid)
                                 .setString(11, (String) row.getField(11))
                                 .setBigInteger(12, (BigInteger) row.getField(12))
                                 .setUuid(13, (UUID) row.getField(13))
@@ -594,7 +626,15 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                                         22,
                                         (Map<String, Integer>) row.getField(22),
                                         String.class,
-                                        Integer.class);
+                                        Integer.class)
+                                .setList(23, Collections.singletonList(uuid), UUID.class)
+                                .setSet(24, Collections.singleton(uuid), UUID.class)
+                                .setMap(
+                                        25,
+                                        Collections.singletonMap("uid", uuid),
+                                        String.class,
+                                        UUID.class)
+                                .setList(26, Collections.singletonList(decimal), BigDecimal.class);
                 batchStatement = batchStatement.add(boundStatement);
             }
             session.execute(batchStatement);
@@ -623,7 +663,8 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                                         .build())
                         .one();
         Assertions.assertNotNull(row, "The sink table has no row with id " + NULL_CELLS_ROW_ID);
-        for (String column : TEST_DATASET.getKey().getFieldNames()) {
+        for (ColumnDefinition definition : row.getColumnDefinitions()) {
+            String column = definition.getName().asInternal();
             if (!"id".equals(column)) {
                 Assertions.assertTrue(row.isNull(column), column);
             }
@@ -652,6 +693,22 @@ public class CassandraIT extends TestSuiteBase implements TestResource {
                     sinkIterator.hasNext(),
                     "The sink table has no row for source row id " + sourceNext.getLong("id"));
             Row sinkNext = sinkIterator.next();
+            if (sourceNext.getLong("id") != NULL_CELLS_ROW_ID) {
+                // The sink columns store the mapped values of the source collections.
+                String uuid = sourceNext.getUuid("c_uuid").toString();
+                Assertions.assertEquals(
+                        Collections.singletonList(uuid),
+                        sinkNext.getList("c_list_uuid", String.class));
+                Assertions.assertEquals(
+                        Collections.singleton(uuid), sinkNext.getSet("c_set_uuid", String.class));
+                Assertions.assertEquals(
+                        Collections.singletonMap("uid", uuid),
+                        sinkNext.getMap("c_map_uuid", String.class, String.class));
+                Assertions.assertEquals(
+                        Collections.singletonList(
+                                sourceNext.getBigDecimal("c_decimal").doubleValue()),
+                        sinkNext.getList("c_list_decimal", Double.class));
+            }
             for (String column : columnList) {
                 Object source = sourceNext.getObject(column);
                 Object sink = sinkNext.getObject(column);
