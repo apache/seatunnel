@@ -104,6 +104,7 @@ public final class IpcBudget {
     /** Single-owner charge. Transfer ownership before use on another thread. */
     public final class Reservation implements AutoCloseable {
         private int reserved;
+        private boolean contended;
 
         private Reservation(int initial) {
             reserved = initial;
@@ -121,14 +122,48 @@ public final class IpcBudget {
 
         /** A composite can retain more than Integer.MAX_VALUE bytes even when its length fits. */
         public void grow(long amount) {
+            reserveGrowth(amount, amount);
+        }
+
+        /**
+         * Tries to reserve spare buffer space along with the bytes needed for this write. Limit the
+         * preferred growth to what this frame could hold on its own. If other frames occupy that
+         * space, retry with just the required increase without waiting for them to drain.
+         * Subsequent growth can use the remaining space to amortize small writes.
+         *
+         * @param minimum extra bytes required for the pending write
+         * @param preferred desired increase including space for subsequent writes
+         * @return extra bytes reserved, which the caller may now allocate
+         * @throws IllegalArgumentException if the minimum is negative or exceeds the preference
+         * @throws IpcBudgetException if the minimum cannot be admitted
+         */
+        public int grow(int minimum, int preferred) {
+            if (preferred < minimum) {
+                throw new IllegalArgumentException("Preferred growth must cover the minimum");
+            }
+            return reserveGrowth(minimum, preferred);
+        }
+
+        private int reserveGrowth(long minimum, long preferred) {
             if (reserved < 0) {
                 throw new IllegalStateException("IPC reservation already closed");
             }
-            int additional = checkGrowth(reserved, amount);
-            if (!bytes.tryAcquire(additional)) {
-                throw new IpcBudgetException(Reason.BYTES_EXHAUSTED, "IPC byte limit reached");
+            int required = checkGrowth(reserved, minimum);
+            int granted = (int) Math.min(preferred, capacity - reserved);
+            if (contended && granted > required) {
+                // Repeating the same failed doubling would copy the page on every write(int).
+                // This snapshot only sizes the request. tryAcquire still decides admission.
+                granted = Math.max(required, Math.min(granted, bytes.availablePermits()));
             }
-            reserved += additional;
+            if (!bytes.tryAcquire(granted)) {
+                if (granted == required || !bytes.tryAcquire(required)) {
+                    throw new IpcBudgetException(Reason.BYTES_EXHAUSTED, "IPC byte limit reached");
+                }
+                contended = true;
+                granted = required;
+            }
+            reserved += granted;
+            return granted;
         }
 
         /** Returns both the accumulated buffer charge and the frame slot. */

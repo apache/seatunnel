@@ -219,12 +219,13 @@ public final class EncodedFrame<K> implements SchedulableFrame<K> {
                 position = 0;
             }
             if (tail.length < segmentBytes && count > tail.length - position) {
-                // Cap the last allocation at the remaining frame limit, even for a short tail.
+                // A write can span segments. Only the bytes for this page are needed now.
                 int pageLimit = Math.min(segmentBytes, limit - length + position);
+                int minimum = Math.min(pageLimit, position + count);
                 long growthTarget = Math.max(32L, 2L * tail.length);
-                int capacity = (int) Math.min(pageLimit, Math.max(position + count, growthTarget));
-                reservation.grow(capacity - tail.length);
-                tail = Arrays.copyOf(tail, capacity);
+                int preferred = (int) Math.min(pageLimit, Math.max(minimum, growthTarget));
+                int granted = reservation.grow(minimum - tail.length, preferred - tail.length);
+                tail = Arrays.copyOf(tail, tail.length + granted);
             }
         }
     }

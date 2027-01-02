@@ -32,6 +32,7 @@ import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
@@ -112,6 +113,66 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
             assertThrows(IOException.class, () -> channel.write(priorityFrame(2, payload)));
             channel.write(new OutboundFrame<>(3, 255, payload));
             assertArrayEquals(body, await(received));
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "16,    0,     0,     8", // Initial allocation would be 32 bytes.
+        "1000,  0,     512,   600", // Doubling would exceed the entire pool.
+        "49152, 0,     32768, 33792", // The custom pool is smaller than a segment.
+        "65536, 40960, 16384, 17408", // Only 24 KiB are free in a shared pool.
+        "66536, 0,     66048, 66136" // One full segment is already charged.
+    })
+    void streamingGrowthFitsTheSelectedPool(int capacity, int occupied, int split, int length)
+            throws Exception {
+        IpcSettings settings = IpcSettings.builder().segmentBytes(64 * 1024).build();
+        IpcBudget pool = new IpcBudget(2, capacity);
+        byte[] body = new byte[length];
+        Arrays.fill(body, 0, split, (byte) 1);
+        Arrays.fill(body, split, length, (byte) 2);
+        CompletableFuture<byte[]> received = new CompletableFuture<>();
+        try (IpcBudget.Reservation other = pool.acquire(occupied);
+                IpcChannel channel =
+                        loopbackBuilder()
+                                .settings(settings)
+                                .budgetPolicy(type -> pool)
+                                .disconnected(received::completeExceptionally)
+                                .build()) {
+            channel.start(onFrame((ctx, frame) -> received.complete(frame.payload.readAllBytes())));
+            channel.write(
+                    normalFrame(
+                            1,
+                            out -> {
+                                out.write(body, 0, split);
+                                out.write(body, split, length - split);
+                            }));
+            assertArrayEquals(body, await(received));
+        }
+    }
+
+    @Test
+    void rejectedStreamingGrowthRollsBackBeforePublishingTheFrame() throws Exception {
+        IpcBudget pool = new IpcBudget(1, 40);
+        CompletableFuture<Long> received = new CompletableFuture<>();
+        try (IpcChannel channel =
+                loopbackBuilder()
+                        .settings(IpcSettings.builder().build())
+                        .budgetPolicy(type -> pool)
+                        .disconnected(received::completeExceptionally)
+                        .build()) {
+            channel.start(onFrame((ctx, frame) -> received.complete(frame.header.id)));
+            assertWriteRejected(
+                    channel,
+                    Reason.RESERVATION_TOO_LARGE,
+                    normalFrame(
+                            1,
+                            out -> {
+                                out.write(new byte[40]);
+                                out.write(1);
+                            }));
+            channel.write(normalFrame(2, out -> out.write(new byte[40])));
+            assertEquals(2L, await(received));
         }
     }
 
@@ -312,6 +373,27 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
             channel.write(normalFrame(4, oversized.slice(1, 64)));
             assertEquals(4L, await(received));
         }
+    }
+
+    @Test
+    void optionalGrowthChargesOnlyTheGrantedBytes() {
+        IpcBudget pool = new IpcBudget(2, 100);
+        try (IpcBudget.Reservation frame = pool.acquire(20)) {
+            assertThrows(IllegalArgumentException.class, () -> frame.grow(9, 8));
+            assertThrows(IllegalArgumentException.class, () -> frame.grow(-1, 8));
+            assertEquals(20, frame.grow(8, 20));
+            try (IpcBudget.Reservation other = pool.acquire(50)) {
+                assertEquals(8, frame.grow(8, 20));
+                assertBudgetRejected(Reason.BYTES_EXHAUSTED, () -> frame.grow(3, 20));
+                // A subsequent single-byte write can use both remaining bytes in one growth.
+                assertEquals(2, frame.grow(1, 20));
+                assertBudgetRejected(Reason.BYTES_EXHAUSTED, () -> frame.grow(1, 20));
+            }
+            // The pool now has 50 bytes left for this frame, including any spare capacity.
+            assertEquals(50, frame.grow(1, Integer.MAX_VALUE));
+            assertBudgetRejected(Reason.RESERVATION_TOO_LARGE, () -> frame.grow(1, 1));
+        }
+        pool.acquire(100).close();
     }
 
     @Test
