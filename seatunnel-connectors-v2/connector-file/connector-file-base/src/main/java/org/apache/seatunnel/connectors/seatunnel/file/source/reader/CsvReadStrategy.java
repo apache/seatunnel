@@ -56,6 +56,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -349,7 +350,7 @@ public class CsvReadStrategy extends AbstractReadStrategy {
         if (pluginConfig.hasPath(FileBaseSourceOptions.COMPRESS_CODEC.key())) {
             String compressCodec =
                     pluginConfig.getString(FileBaseSourceOptions.COMPRESS_CODEC.key());
-            compressFormat = CompressFormat.valueOf(compressCodec.toUpperCase());
+            compressFormat = CompressFormat.valueOf(compressCodec.toUpperCase(Locale.ROOT));
         }
 
         processor = new DefaultCsvLineProcessor();

@@ -332,7 +332,7 @@ public abstract class AbstractReadStrategy implements ReadStrategy {
             String archiveCompressCodec =
                     pluginConfig.getString(FileBaseSourceOptions.ARCHIVE_COMPRESS_CODEC.key());
             archiveCompressFormat =
-                    ArchiveCompressFormat.valueOf(archiveCompressCodec.toUpperCase());
+                    ArchiveCompressFormat.valueOf(archiveCompressCodec.toUpperCase(Locale.ROOT));
         }
         if (pluginConfig.hasPath(FileBaseSourceOptions.PARSE_PARTITION_FROM_PATH.key())) {
             isMergePartition =
@@ -766,7 +766,7 @@ public abstract class AbstractReadStrategy implements ReadStrategy {
                 FileFormat.valueOf(
                         pluginConfig
                                 .getString(FileBaseSourceOptions.FILE_FORMAT_TYPE.key())
-                                .toUpperCase());
+                                .toUpperCase(Locale.ROOT));
         if (fileFormat != FileFormat.BINARY) {
             throw new FileConnectorException(
                     SeaTunnelAPIErrorCode.CONFIG_VALIDATION_FAILED,
