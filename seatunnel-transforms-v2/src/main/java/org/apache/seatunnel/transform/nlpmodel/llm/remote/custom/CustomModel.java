@@ -27,9 +27,13 @@ import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTestin
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.transform.nlpmodel.CustomConfigPlaceholder;
+import org.apache.seatunnel.transform.nlpmodel.ModelInvocationErrorType;
+import org.apache.seatunnel.transform.nlpmodel.ModelInvocationException;
+import org.apache.seatunnel.transform.nlpmodel.llm.LLMDiagnostics;
 import org.apache.seatunnel.transform.nlpmodel.llm.remote.AbstractModel;
 
 import org.apache.groovy.util.Maps;
+import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.entity.StringEntity;
@@ -77,6 +81,8 @@ public class CustomModel extends AbstractModel {
     protected List<String> chatWithModel(String promptWithLimit, String rowsJson)
             throws IOException {
         HttpPost post = new HttpPost(apiPath);
+        post.setConfig(
+                RequestConfig.custom().setConnectTimeout(20000).setSocketTimeout(20000).build());
         // Construct a request with custom parameters
         for (Map.Entry<String, String> entry : header.entrySet()) {
             post.setHeader(entry.getKey(), entry.getValue());
@@ -88,13 +94,26 @@ public class CustomModel extends AbstractModel {
                                 createJsonNodeFromData(promptWithLimit, rowsJson)),
                         "UTF-8"));
 
-        CloseableHttpResponse response = client.execute(post);
-
-        String responseStr = EntityUtils.toString(response.getEntity());
-
-        if (response.getStatusLine().getStatusCode() != 200) {
-            throw new IOException("Failed to get vector from custom, response: " + responseStr);
+        try (CloseableHttpResponse response = client.execute(post)) {
+            int status = response.getStatusLine().getStatusCode();
+            if (status != 200) {
+                throw ModelInvocationException.fromHttpStatus("LLM", "[omitted]", status, null);
+            }
+            String responseStr = EntityUtils.toString(response.getEntity());
+            try {
+                return readResponse(responseStr);
+            } catch (Exception failure) {
+                throw LLMDiagnostics.sanitize(
+                        failure,
+                        "LLM",
+                        null,
+                        ModelInvocationErrorType.RESPONSE_PARSE_ERROR,
+                        status);
+            }
         }
+    }
+
+    private List<String> readResponse(String responseStr) throws IOException {
         Object parsedResponse = parseResponse(responseStr);
         if (parsedResponse instanceof String) {
             String result = (String) parsedResponse;

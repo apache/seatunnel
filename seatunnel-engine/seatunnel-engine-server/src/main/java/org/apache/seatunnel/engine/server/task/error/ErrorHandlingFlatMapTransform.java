@@ -75,6 +75,18 @@ public class ErrorHandlingFlatMapTransform<T> implements SeaTunnelFlatMapTransfo
         }
     }
 
+    /**
+     * Held rows have no single input row to route, so a failure here is not a row error. The same
+     * holds for {@link #flatMap(Object)} of a transform that holds rows back: the rows it releases
+     * belong to earlier inputs, so routing only {@code row} would drop them. Row-error
+     * classification is therefore only safe for transforms that emit each row at once, and the
+     * transforms that batch rows (the LLM transform) do not classify their failures as row errors.
+     */
+    @Override
+    public List<T> flush() {
+        return delegate.flush();
+    }
+
     @SuppressWarnings("unchecked")
     private boolean isRowError(T row, Throwable t) {
         try {

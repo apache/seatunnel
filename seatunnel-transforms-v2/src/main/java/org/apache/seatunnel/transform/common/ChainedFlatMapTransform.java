@@ -29,6 +29,9 @@ import java.util.List;
 
 class ChainedFlatMapTransform implements SeaTunnelFlatMapTransform<SeaTunnelRow> {
 
+    // Retain the Java serialization descriptor used by 3.1.0 job plans.
+    private static final long serialVersionUID = 7962713155715660793L;
+
     private final List<SeaTunnelTransform<SeaTunnelRow>> transforms;
 
     ChainedFlatMapTransform(List<SeaTunnelTransform<SeaTunnelRow>> transforms) {
@@ -47,14 +50,36 @@ class ChainedFlatMapTransform implements SeaTunnelFlatMapTransform<SeaTunnelRow>
 
     @Override
     public List<SeaTunnelRow> flatMap(SeaTunnelRow row) {
-        List<SeaTunnelRow> currentRows = Collections.singletonList(row);
-        for (SeaTunnelTransform<SeaTunnelRow> transform : transforms) {
+        return flatMapFrom(0, Collections.singletonList(row));
+    }
+
+    /**
+     * Flushes the chain in order: the rows a rule holds back run through the rules after it before
+     * those rules are flushed themselves, so every held row leaves the chain exactly once.
+     */
+    @Override
+    public List<SeaTunnelRow> flush() {
+        List<SeaTunnelRow> flushed = new ArrayList<>();
+        for (int i = 0; i < transforms.size(); i++) {
+            List<SeaTunnelRow> rows =
+                    ((SeaTunnelFlatMapTransform<SeaTunnelRow>) transforms.get(i)).flush();
+            if (rows != null && !rows.isEmpty()) {
+                flushed.addAll(flatMapFrom(i + 1, rows));
+            }
+        }
+        return flushed;
+    }
+
+    private List<SeaTunnelRow> flatMapFrom(int startIndex, List<SeaTunnelRow> rows) {
+        List<SeaTunnelRow> currentRows = rows;
+        for (int i = startIndex; i < transforms.size(); i++) {
+            SeaTunnelTransform<SeaTunnelRow> transform = transforms.get(i);
             List<SeaTunnelRow> nextRows = new ArrayList<>();
             for (SeaTunnelRow currentRow : currentRows) {
-                List<SeaTunnelRow> rows =
+                List<SeaTunnelRow> outputRows =
                         ((SeaTunnelFlatMapTransform<SeaTunnelRow>) transform).flatMap(currentRow);
-                if (rows != null) {
-                    nextRows.addAll(rows);
+                if (outputRows != null) {
+                    nextRows.addAll(outputRows);
                 }
             }
             currentRows = nextRows;
