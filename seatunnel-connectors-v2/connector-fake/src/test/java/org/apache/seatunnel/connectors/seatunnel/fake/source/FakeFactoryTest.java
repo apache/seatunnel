@@ -20,11 +20,13 @@ package org.apache.seatunnel.connectors.seatunnel.fake.source;
 import org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.configuration.util.ConfigValidator;
+import org.apache.seatunnel.api.configuration.util.OptionRule;
 import org.apache.seatunnel.api.configuration.util.OptionValidationException;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Collections;
@@ -45,7 +47,10 @@ public class FakeFactoryTest {
     }
 
     private void validate(Map<String, Object> map) {
-        ConfigValidator.of(ReadonlyConfig.fromMap(map)).validate(factory.optionRule());
+        ReadonlyConfig config = ReadonlyConfig.fromMap(map);
+        OptionRule rule = factory.optionRule();
+        ConfigValidator.of(config).validate(rule);
+        ConfigValidator.validateUnknownKeys(config, rule, factory.factoryIdentifier());
     }
 
     @Test
@@ -56,6 +61,33 @@ public class FakeFactoryTest {
     @Test
     void validConfigPassesValidation() {
         validate(validBaseConfig());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,", ",1000", "true,1000", "false,1000"})
+    void autoIncrementOptionsPassValidation(Boolean enabled, Long start) {
+        Map<String, Object> map = validBaseConfig();
+        if (enabled != null) {
+            map.put("auto.increment.enabled", enabled);
+        }
+        if (start != null) {
+            map.put("auto.increment.start", start);
+        }
+        validate(map);
+    }
+
+    @Test
+    void misspelledAutoIncrementStartIsRejected() {
+        Map<String, Object> map = validBaseConfig();
+        map.put("auto.increment.enabled", true);
+        map.put("auto.increment.strat", 1000L);
+        OptionValidationException error =
+                Assertions.assertThrows(OptionValidationException.class, () -> validate(map));
+        Assertions.assertSame(
+                SeaTunnelAPIErrorCode.OPTION_VALIDATION_FAILED, error.getSeaTunnelErrorCode());
+        Assertions.assertTrue(
+                error.getMessage().contains("unknown option keys: [auto.increment.strat]"),
+                error::getMessage);
     }
 
     @Test

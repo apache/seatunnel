@@ -514,6 +514,9 @@ source {
 
 ### 自增主键示例
 
+`--check` 支持单独或同时配置 `auto.increment.enabled` 和 `auto.increment.start`。
+仅设置 `auto.increment.start` 不会启用主键自增。
+
 ```hocon
 
 source {
