@@ -44,6 +44,8 @@ import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+import org.apache.seatunnel.engine.common.utils.ExceptionUtil;
+import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointHistoryEntry;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
@@ -63,9 +65,11 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.apache.seatunnel.core.starter.utils.FileUtils.checkConfigExist;
 
@@ -76,6 +80,9 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
     private final ClientCommandArgs clientCommandArgs;
 
     private JobStatus jobStatus;
+    // Set once the sample timeout has asked the job to cancel; the shutdown hook must not ask
+    // again.
+    private volatile boolean sampleCancelRequested;
     private SeaTunnelClient engineClient;
     private HazelcastInstance instance;
     private ScheduledExecutorService executorService;
@@ -226,6 +233,7 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                 startTime = LocalDateTime.now();
                 // create job proxy
                 ClientJobProxy clientJobProxy = jobExecutionEnv.execute();
+                long submittedAtNanos = System.nanoTime();
                 if (clientCommandArgs.isAsync()) {
                     if (isLocalMode) {
                         log.warn("The job is running in local mode, can not use async mode.");
@@ -275,7 +283,7 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                             TimeUnit.SECONDS);
                 }
                 // wait for job complete
-                JobResult jobResult = clientJobProxy.waitForJobCompleteV2();
+                JobResult jobResult = waitForJobResult(clientJobProxy, submittedAtNanos);
                 jobStatus = jobResult.getStatus();
                 if (StringUtils.isNotEmpty(jobResult.getError())
                         || jobResult.getStatus().equals(JobStatus.FAILED)) {
@@ -286,6 +294,10 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                 // get job statistic information when job finished
                 jobMetricsSummary = engineClient.getJobMetricsSummary(jobId);
             }
+        } catch (SampleDryRunTimeoutException e) {
+            sampleCancelRequested = true;
+            jobStatus = e.getFinalStatus();
+            throw e;
         } catch (Exception e) {
             throw new CommandExecuteException("SeaTunnel job executed failed", e);
         } finally {
@@ -313,6 +325,124 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
                                                 - jobMetricsSummary.getSinkWriteCount())));
             }
             closeClient();
+        }
+    }
+
+    /** How long the client waits for a cancelled sample job to reach an end state. */
+    static final Duration SAMPLE_CANCEL_GRACE = Duration.ofSeconds(30);
+
+    private JobResult waitForJobResult(ClientJobProxy clientJobProxy, long submittedAtNanos)
+            throws SampleDryRunTimeoutException {
+        Integer timeoutSeconds = clientCommandArgs.getSampleTimeoutSeconds();
+        if (clientCommandArgs.getDryRun() != DryRun.SAMPLE || timeoutSeconds == null) {
+            return clientJobProxy.waitForJobCompleteV2();
+        }
+        return waitForSampleJob(
+                clientJobProxy,
+                Duration.ofSeconds(timeoutSeconds),
+                submittedAtNanos,
+                SAMPLE_CANCEL_GRACE);
+    }
+
+    /**
+     * Waits for a sample dry-run job and cancels it once {@code timeout} has elapsed since {@code
+     * submittedAtNanos}.
+     *
+     * <p>The deadline is measured with {@link System#nanoTime()}, so wall-clock changes do not move
+     * it. Like {@link ClientJobProxy#waitForJobCompleteV2()}, the blocking wait is re-issued when
+     * Hazelcast reports a retryable failure, which happens whenever the job outlives the client
+     * invocation timeout. A job that finishes at the deadline wins over the cancel: when the end
+     * state read after the cancel request is {@code FINISHED} or {@code FAILED}, that result is
+     * returned as if the deadline had not passed.
+     *
+     * @throws SampleDryRunTimeoutException after the cancel request when the deadline passed; it
+     *     carries the end state the job reached within {@code cancelGrace}, or {@code null}
+     */
+    static JobResult waitForSampleJob(
+            ClientJobProxy clientJobProxy,
+            Duration timeout,
+            long submittedAtNanos,
+            Duration cancelGrace)
+            throws SampleDryRunTimeoutException {
+        long deadlineNanos = submittedAtNanos + timeout.toNanos();
+        PassiveCompletableFuture<JobResult> jobFuture = null;
+        while (true) {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            try {
+                if (jobFuture == null) {
+                    jobFuture = clientJobProxy.doWaitForJobComplete();
+                }
+                JobResult jobResult =
+                        jobFuture.get(Math.max(remainingNanos, 0L), TimeUnit.NANOSECONDS);
+                if (jobResult == null) {
+                    throw new SeaTunnelEngineException("failed to fetch job result");
+                }
+                log.info(
+                        "Job ({}) end with state {}",
+                        clientJobProxy.getJobId(),
+                        jobResult.getStatus());
+                return jobResult;
+            } catch (TimeoutException e) {
+                break;
+            } catch (ExecutionException | RuntimeException e) {
+                if (!ExceptionUtil.isOperationNeedRetryException(e)) {
+                    throw new SeaTunnelEngineException(
+                            "failed to wait for the sample dry-run job",
+                            e instanceof ExecutionException ? e.getCause() : e);
+                }
+                long remainingMillis =
+                        TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                if (remainingMillis <= 0) {
+                    break;
+                }
+                sleepQuietly(Math.min(remainingMillis, Constant.OPERATION_RETRY_SLEEP));
+                jobFuture = null;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new SeaTunnelEngineException(
+                        "interrupted while waiting for the sample dry-run job", e);
+            }
+        }
+        long jobId = clientJobProxy.getJobId();
+        log.warn(
+                "Sample dry-run job {} did not finish within {} seconds; cancelling it.",
+                jobId,
+                timeout.getSeconds());
+        JobStatus finalStatus = null;
+        try {
+            clientJobProxy.cancelJob();
+            // The pending wait above is left to the client shutdown; a fresh wait reads the end
+            // state.
+            JobResult jobResult =
+                    clientJobProxy
+                            .doWaitForJobComplete()
+                            .get(cancelGrace.toNanos(), TimeUnit.NANOSECONDS);
+            finalStatus = jobResult == null ? null : jobResult.getStatus();
+            if (finalStatus == JobStatus.FINISHED || finalStatus == JobStatus.FAILED) {
+                log.info(
+                        "Job ({}) reached {} at the sample deadline; using that result.",
+                        jobId,
+                        finalStatus);
+                return jobResult;
+            }
+        } catch (TimeoutException e) {
+            log.warn(
+                    "Job {} had not reached an end state {} seconds after the cancel request.",
+                    jobId,
+                    cancelGrace.getSeconds());
+        } catch (ExecutionException | RuntimeException e) {
+            log.warn("Could not cancel job {} or read its end state after the timeout.", jobId, e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        throw new SampleDryRunTimeoutException(timeout, finalStatus);
+    }
+
+    private static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -389,7 +519,7 @@ public class ClientExecuteCommand implements Command<ClientCommandArgs> {
     }
 
     private void shutdownHook(ClientJobProxy clientJobProxy) {
-        if (clientCommandArgs.isCloseJob()) {
+        if (clientCommandArgs.isCloseJob() && !sampleCancelRequested) {
             if (clientJobProxy.getJobResultCache() == null
                     && (jobStatus == null || !jobStatus.isEndState())) {
                 log.warn("Task will be closed due to client shutdown.");

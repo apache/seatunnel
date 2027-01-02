@@ -143,6 +143,50 @@ public class ClientCommandArgsTest {
                 CommandLineUtils.parse(args, new ClientCommandArgs(), "seatunnel-client", true);
 
         Assertions.assertEquals(10, clientCommandArgs.getSampleLimit());
+        Assertions.assertNull(clientCommandArgs.getSampleTimeoutSeconds());
+    }
+
+    @Test
+    public void testSampleTimeoutParam() {
+        String[] args = {
+            "-c", "app.conf", "--master", "local", "--dry-run", "sample", "--sample-timeout", "30"
+        };
+        ClientCommandArgs clientCommandArgs =
+                CommandLineUtils.parse(args, new ClientCommandArgs(), "seatunnel-client", true);
+
+        Assertions.assertEquals(30, clientCommandArgs.getSampleTimeoutSeconds());
+        Assertions.assertInstanceOf(ClientExecuteCommand.class, clientCommandArgs.buildCommand());
+    }
+
+    @Test
+    public void testSampleTimeoutRequiresSampleMode() {
+        String[] args = {"-c", "app.conf", "--sample-timeout", "30"};
+        ClientCommandArgs clientCommandArgs =
+                CommandLineUtils.parse(args, new ClientCommandArgs(), "seatunnel-client", true);
+
+        com.beust.jcommander.ParameterException ex =
+                Assertions.assertThrows(
+                        com.beust.jcommander.ParameterException.class,
+                        clientCommandArgs::buildCommand);
+        Assertions.assertTrue(
+                ex.getMessage().contains("--sample-timeout require --dry-run sample"),
+                "Actual: " + ex.getMessage());
+    }
+
+    @Test
+    public void testSampleTimeoutRejectsNonPositiveOrNonNumericValues() {
+        ClientCommandArgs.SampleTimeoutValidator validator =
+                new ClientCommandArgs.SampleTimeoutValidator();
+        Assertions.assertDoesNotThrow(() -> validator.validate("--sample-timeout", "1"));
+        Assertions.assertThrows(
+                com.beust.jcommander.ParameterException.class,
+                () -> validator.validate("--sample-timeout", "0"));
+        Assertions.assertThrows(
+                com.beust.jcommander.ParameterException.class,
+                () -> validator.validate("--sample-timeout", "-5"));
+        Assertions.assertThrows(
+                com.beust.jcommander.ParameterException.class,
+                () -> validator.validate("--sample-timeout", "30s"));
     }
 
     @Test
