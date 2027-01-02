@@ -682,6 +682,25 @@ hadoop_s3_properties {
 
 The connector passes these keys directly to the Hadoop S3A configuration. Note: the connector always overwrites the `fs.s3a.aws.credentials.provider` key with the option value, so you cannot override it via `hadoop_s3_properties`.
 
+### MinIO and Self-hosted S3-Compatible Storage
+
+For MinIO, RustFS, or any path-style S3-compatible endpoint, `fs.s3a.path.style.access` and `fs.s3a.connection.ssl.enabled` must be passed through `hadoop_s3_properties` — top-level `fs.s3a.*` keys other than `fs.s3a.endpoint` and `fs.s3a.aws.credentials.provider` are ignored. The endpoint value should not include the `http://` scheme:
+
+```hocon
+S3File {
+    bucket = "s3a://seatunnel-test"
+    path = "/seatunnel/text"
+    fs.s3a.endpoint = "localhost:9000"
+    fs.s3a.aws.credentials.provider = "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"
+    access_key = "minioadmin"
+    secret_key = "minioadmin"
+    hadoop_s3_properties = {
+      "fs.s3a.path.style.access" = "true"
+      "fs.s3a.connection.ssl.enabled" = "false"
+    }
+}
+```
+
 ### Troubleshooting
 
 **You may see a `Factory initialize failed` (or similar classloading) error**: This typically means the credential provider class is not on the classpath. Ensure the provider JAR is present in `${SEATUNNEL_HOME}/lib` on **every** cluster node (not just the submitting node).
