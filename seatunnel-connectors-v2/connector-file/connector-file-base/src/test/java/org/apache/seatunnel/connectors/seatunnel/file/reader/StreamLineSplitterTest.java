@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.file.reader;
 
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.connectors.seatunnel.file.source.reader.TextReadStrategy;
 
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,8 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.StringReader;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -64,6 +67,41 @@ class StreamLineSplitterTest {
         assertEquals("line1", lines.get(0));
         assertEquals("line2", lines.get(1));
         assertEquals("line3", lines.get(2));
+    }
+
+    @Test
+    void testDefaultLineDelimiterSkipsHeaderWithAnyLineEnd() throws IOException {
+        String input = "header1\rheader2\r\nheader3\n\r\nline1\nline2";
+        List<String> lines = new ArrayList<>();
+
+        TextReadStrategy.StreamLineSplitter splitter =
+                new TextReadStrategy.StreamLineSplitter("\n", 4, lines::add);
+        try (BufferedReader reader = new BufferedReader(new StringReader(input))) {
+            splitter.processStream(reader);
+        }
+
+        assertEquals(Arrays.asList("line1", "line2"), lines);
+    }
+
+    @Test
+    void testDefaultLineDelimiterDoesNotBufferSkippedHeader() throws IOException {
+        // Without a line end the whole input is the header
+        String input = String.join("", Collections.nCopies(10_000, "abc"));
+        List<String> lines = new ArrayList<>();
+
+        TextReadStrategy.StreamLineSplitter splitter =
+                new TextReadStrategy.StreamLineSplitter("\n", 1, lines::add);
+        try (BufferedReader reader =
+                new BufferedReader(new StringReader(input)) {
+                    @Override
+                    public String readLine() {
+                        throw new AssertionError("readLine stores the skipped header");
+                    }
+                }) {
+            splitter.processStream(reader);
+        }
+
+        assertTrue(lines.isEmpty());
     }
 
     @Test
@@ -114,6 +152,32 @@ class StreamLineSplitterTest {
         assertEquals("line1", lines.get(0));
         assertEquals("line2", lines.get(1));
         assertEquals("line3", lines.get(2));
+    }
+
+    @Test
+    void testCustomDelimiterDoesNotBufferSkippedHeader() throws IOException {
+        // Larger than the buffer of the reader, with parts of the delimiter in it
+        String header = String.join("", Collections.nCopies(10_000, "||a"));
+
+        assertHeaderIsNotBuffered(header, header + "|||line1|||line2", "line1", "line2");
+        // Without a delimiter the whole input is the header
+        assertHeaderIsNotBuffered(header, header);
+    }
+
+    private static void assertHeaderIsNotBuffered(
+            String header, String input, String... expectedLines) throws IOException {
+        List<String> lines = new ArrayList<>();
+        TextReadStrategy.StreamLineSplitter splitter =
+                new TextReadStrategy.StreamLineSplitter("|||", 1, lines::add);
+        try (BufferedReader reader = new BufferedReader(new StringReader(input))) {
+            splitter.processStream(reader);
+        }
+
+        assertEquals(Arrays.asList(expectedLines), lines);
+        // The capacity never shrinks, so it shows the largest record that was buffered
+        StringBuilder lineBuffer =
+                (StringBuilder) ReflectionUtils.getField(splitter, "lineBuffer").get();
+        assertTrue(lineBuffer.capacity() < header.length());
     }
 
     @Test

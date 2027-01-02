@@ -106,18 +106,40 @@ public class TextReadStrategy extends AbstractReadStrategy {
         }
 
         private void processWithReadLine(BufferedReader reader) throws IOException {
-            String line;
-            int lineCount = 0;
-
-            while ((line = reader.readLine()) != null) {
-                if (lineCount >= skipHeaderNumber) {
-                    if (!line.trim().isEmpty()) {
-                        lineProcessor.processLine(line);
-                    }
-                } else {
-                    lineCount++;
+            for (long i = 0; i < skipHeaderNumber; i++) {
+                if (!skipLine(reader)) {
+                    return;
                 }
             }
+
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (!line.trim().isEmpty()) {
+                    lineProcessor.processLine(line);
+                }
+            }
+        }
+
+        /**
+         * Skips one line like {@link BufferedReader#readLine()}, but without storing it.
+         *
+         * @return false when the input ends before the line end
+         */
+        private static boolean skipLine(BufferedReader reader) throws IOException {
+            int ch;
+            while ((ch = reader.read()) != -1) {
+                if (ch == '\n') {
+                    return true;
+                }
+                if (ch == '\r') {
+                    reader.mark(1);
+                    if (reader.read() != '\n') {
+                        reader.reset();
+                    }
+                    return true;
+                }
+            }
+            return false;
         }
 
         private void processWithCharByChar(BufferedReader reader) throws IOException {
@@ -138,24 +160,27 @@ public class TextReadStrategy extends AbstractReadStrategy {
         }
 
         private void processChar(char currentChar) throws IOException {
-            lineBuffer.append(currentChar);
+            // A skipped header record can be as large as the file, so do not buffer it
+            boolean skipping = skipCount < skipHeaderNumber;
+            if (!skipping) {
+                lineBuffer.append(currentChar);
+            }
             while (delimiterIndex > 0 && currentChar != delimiterChars[delimiterIndex]) {
                 delimiterIndex = delimiterPrefix[delimiterIndex - 1];
             }
             if (currentChar == delimiterChars[delimiterIndex]) {
                 delimiterIndex++;
                 if (delimiterIndex == delimiterChars.length) {
-                    lineBuffer.setLength(lineBuffer.length() - delimiterChars.length);
-                    if (skipCount >= skipHeaderNumber) {
+                    if (skipping) {
+                        skipCount++;
+                    } else {
+                        lineBuffer.setLength(lineBuffer.length() - delimiterChars.length);
                         String line = lineBuffer.toString();
                         if (!line.trim().isEmpty()) {
                             lineProcessor.processLine(line);
                         }
-                    } else {
-                        skipCount++;
+                        lineBuffer.setLength(0);
                     }
-
-                    lineBuffer.setLength(0);
                     delimiterIndex = 0;
                 }
             }

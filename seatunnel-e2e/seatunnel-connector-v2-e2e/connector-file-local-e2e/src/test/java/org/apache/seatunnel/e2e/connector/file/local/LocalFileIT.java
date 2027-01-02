@@ -343,6 +343,18 @@ public class LocalFileIT extends TestSuiteBase {
                         "/seatunnel/read/csv/defaults/default-values.csv",
                         container);
 
+                Path utf16Csv = Files.createTempFile("csv-utf16-", ".csv");
+                try {
+                    Files.write(
+                            utf16Csv,
+                            "id,name\n1,tom\n2,jerry\n3,spike\n".getBytes(StandardCharsets.UTF_16));
+                    container.copyFileToContainer(
+                            MountableFile.forHostPath(utf16Csv, 0644),
+                            "/seatunnel/read/csv/utf16/csv_utf16.csv");
+                } finally {
+                    Files.deleteIfExists(utf16Csv);
+                }
+
                 Path csvWithPreamble = Files.createTempFile("csv-preamble-", ".csv");
                 try {
                     Files.write(
@@ -411,6 +423,7 @@ public class LocalFileIT extends TestSuiteBase {
         }
         helper.execute("/csv/csv_with_header_to_assert.conf");
         helper.execute("/csv/default_values_to_assert.conf");
+        helper.execute("/csv/csv_utf16_header_enable_split_to_assert.conf");
         helper.execute("/csv/breakline_csv_to_assert.conf");
     }
 

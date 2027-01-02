@@ -25,6 +25,8 @@ import org.apache.hadoop.fs.FSDataInputStream;
 import org.apache.hadoop.ipc.RemoteException;
 import org.apache.hadoop.security.AccessControlException;
 
+import lombok.extern.slf4j.Slf4j;
+
 import java.io.Closeable;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -47,14 +49,33 @@ import java.util.List;
  * <p>To avoid scanning the whole file for large files, this strategy uses {@link FSDataInputStream}
  * seek to locate the next delimiter around each split boundary.
  */
+@Slf4j
 public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Closeable {
 
     private static final int BUFFER_SIZE = 64 * 1024;
+    private static final long HEADER_END_NOT_FOUND = -1L;
 
     private final HadoopFileSystemProxy hadoopFileSystemProxy;
     private final long skipHeaderRowNumber;
     private final long splitSize;
-    private final byte[] delimiterBytes;
+    /** The row delimiter in code units, so that it never matches across two characters. */
+    private final long[] delimiter;
+    /**
+     * For each position, the length of the longest delimiter prefix that also ends there, as in
+     * {@code StreamLineSplitter}. After a mismatch the search goes on with it, so {@code ||#} is
+     * found in {@code |||#}.
+     */
+    private final int[] delimiterPrefix;
+    /** The bytes of one code unit, for example 2 in {@code UTF-16LE} and 1 in {@code UTF-8}. */
+    private final int unitLength;
+    /** Whether the charset writes a byte order mark, as {@code UTF-16} does. */
+    private final boolean delimiterWithByteOrderMark;
+
+    /** Whether the readers also end a line at the other line ends, as {@code readLine} does. */
+    private final boolean lineEndDelimiter;
+
+    private final long carriageReturn;
+    private final long lineFeed;
 
     public AccordingToSplitSizeSplitStrategy(
             HadoopConf hadoopConf,
@@ -76,12 +97,51 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
         this.hadoopFileSystemProxy = new HadoopFileSystemProxy(hadoopConf);
         this.skipHeaderRowNumber = skipHeaderRowNumber;
         this.splitSize = splitSize;
-        this.delimiterBytes = rowDelimiter.getBytes(Charset.forName(encodingName));
+        Charset charset = Charset.forName(encodingName);
+        byte[] delimiterBytes = rowDelimiter.getBytes(charset);
         if (delimiterBytes.length == 0) {
             throw new SeaTunnelRuntimeException(
                     FileConnectorErrorCode.FILE_SPLIT_FAIL,
                     "rowDelimiter must not be empty after encoding");
         }
+        this.delimiterWithByteOrderMark =
+                (rowDelimiter + rowDelimiter).getBytes(charset).length < 2 * delimiterBytes.length;
+        this.lineEndDelimiter =
+                "\n".equals(rowDelimiter)
+                        || "\r".equals(rowDelimiter)
+                        || "\r\n".equals(rowDelimiter);
+        byte[] lineFeedBytes = "\n".getBytes(charset);
+        this.unitLength = lineFeedBytes.length;
+        this.carriageReturn = toLong("\r".getBytes(charset), 0, unitLength);
+        this.lineFeed = toLong(lineFeedBytes, 0, unitLength);
+        this.delimiter = new long[delimiterBytes.length / unitLength];
+        for (int i = 0; i < delimiter.length; i++) {
+            delimiter[i] = toLong(delimiterBytes, i * unitLength, unitLength);
+        }
+        this.delimiterPrefix = new int[delimiter.length];
+        for (int i = 1; i < delimiter.length; i++) {
+            delimiterPrefix[i] = matchNext(delimiterPrefix[i - 1], delimiter[i]);
+        }
+    }
+
+    /**
+     * @param matched the number of delimiter units matched so far, less than the whole delimiter
+     * @param unit the next unit
+     * @return the number of delimiter units matched after {@code unit}
+     */
+    private int matchNext(int matched, long unit) {
+        while (matched > 0 && unit != delimiter[matched]) {
+            matched = delimiterPrefix[matched - 1];
+        }
+        return unit == delimiter[matched] ? matched + 1 : 0;
+    }
+
+    private static long toLong(byte[] bytes, int offset, int length) {
+        long value = 0;
+        for (int i = offset; i < offset + length; i++) {
+            value = value << 8 | bytes[i] & 0xFF;
+        }
+        return value;
     }
 
     @Override
@@ -92,10 +152,27 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
         if (fileSize == 0) {
             return splits;
         }
+        if (delimiterWithByteOrderMark) {
+            // The encoded delimiter starts with a byte order mark, so it can only match by
+            // accident, for example when a value ends with U+FEFF.
+            log.warn(
+                    "The configured encoding writes a byte order mark, so the row delimiter cannot be found in file [{}]. The file is read as one split.",
+                    normalizedPath);
+            splits.add(new FileSourceSplit(tableId, normalizedPath));
+            return splits;
+        }
         try (FSDataInputStream input = hadoopFileSystemProxy.getInputStream(normalizedPath)) {
             long currentStart = 0;
             if (skipHeaderRowNumber > 0) {
                 currentStart = skipLinesUsingBuffer(input, skipHeaderRowNumber);
+                if (currentStart == HEADER_END_NOT_FOUND) {
+                    log.warn(
+                            "The first {} line(s) of file [{}] do not end with the configured row delimiter in the configured encoding. The file is read as one split.",
+                            skipHeaderRowNumber,
+                            normalizedPath);
+                    splits.add(new FileSourceSplit(tableId, normalizedPath));
+                    return splits;
+                }
             }
             while (currentStart < fileSize) {
                 long tentativeEnd = currentStart + splitSize;
@@ -108,7 +185,8 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
                                     fileSize - currentStart));
                     break;
                 }
-                long actualEnd = findNextDelimiterWithSeek(input, tentativeEnd, fileSize);
+                long actualEnd =
+                        findNextDelimiterWithSeek(input, currentStart, tentativeEnd, fileSize);
                 if (actualEnd <= currentStart) {
                     actualEnd = tentativeEnd;
                 }
@@ -184,55 +262,91 @@ public class AccordingToSplitSizeSplitStrategy implements FileSplitStrategy, Clo
         return e;
     }
 
+    /**
+     * Finds the end of the header.
+     *
+     * <p>The readers end a line at {@code \n}, {@code \r} and {@code \r\n}, whichever of them is
+     * the row delimiter. If the header has more of these line ends than row delimiters, the
+     * position after the row delimiters is behind the first data rows, so it must not be used.
+     *
+     * @return the position after {@code skipLines} row delimiters, or {@link #HEADER_END_NOT_FOUND}
+     *     when the file has fewer of them, or when a header line has another line end
+     */
     private long skipLinesUsingBuffer(FSDataInputStream input, long skipLines) throws IOException {
         input.seek(0);
         byte[] buffer = new byte[BUFFER_SIZE];
         int matched = 0;
         long lines = 0;
+        long lineEnds = 0;
+        long current = 0;
+        boolean afterCarriageReturn = false;
         long pos = 0;
         int n;
         while ((n = input.read(buffer)) != -1) {
             for (int i = 0; i < n; i++) {
                 pos++;
-                if (buffer[i] == delimiterBytes[matched]) {
-                    matched++;
-                    if (matched == delimiterBytes.length) {
-                        matched = 0;
-                        lines++;
-                        if (lines >= skipLines) {
-                            return pos;
-                        }
+                current = current << 8 | buffer[i] & 0xFF;
+                if (pos % unitLength != 0) {
+                    continue;
+                }
+                long unit = current;
+                current = 0;
+                if (unit == carriageReturn || unit == lineFeed && !afterCarriageReturn) {
+                    lineEnds++;
+                }
+                afterCarriageReturn = unit == carriageReturn;
+                matched = matchNext(matched, unit);
+                if (matched == delimiter.length) {
+                    matched = 0;
+                    lines++;
+                    if (lines >= skipLines) {
+                        return lineEndDelimiter && lineEnds > lines ? HEADER_END_NOT_FOUND : pos;
                     }
-                } else {
-                    matched = buffer[i] == delimiterBytes[0] ? 1 : 0;
                 }
             }
         }
-        return pos;
+        return HEADER_END_NOT_FOUND;
     }
 
-    private long findNextDelimiterWithSeek(FSDataInputStream input, long startPos, long fileSize)
+    /**
+     * Finds the end of the first row delimiter that ends at or after {@code startPos}.
+     *
+     * <p>The scan must not start inside an earlier delimiter whose rest can begin a new match: with
+     * {@code --}, the second hyphen and the minus sign of the next row look like a delimiter. For
+     * such a delimiter the scan starts at the row start {@code splitStart}. For any other delimiter
+     * it is enough to go back to the first unit of a delimiter that ends at {@code startPos}.
+     */
+    private long findNextDelimiterWithSeek(
+            FSDataInputStream input, long splitStart, long startPos, long fileSize)
             throws IOException {
-        long scanStart = Math.max(0, startPos - (delimiterBytes.length - 1));
+        long scanStart = splitStart;
+        if (delimiterPrefix[delimiter.length - 1] == 0) {
+            long lookBack = startPos - (delimiter.length * unitLength - 1);
+            // Round up to a whole unit
+            lookBack += Math.floorMod(-lookBack, (long) unitLength);
+            scanStart = Math.max(splitStart, lookBack);
+        }
         input.seek(scanStart);
         byte[] buffer = new byte[BUFFER_SIZE];
         int matched = 0;
+        long current = 0;
         long pos = scanStart;
         int n;
         while ((n = input.read(buffer)) != -1) {
             for (int i = 0; i < n; i++) {
                 pos++;
-                if (buffer[i] == delimiterBytes[matched]) {
-                    matched++;
-                    if (matched == delimiterBytes.length) {
-                        long endPos = pos;
-                        if (endPos >= startPos) {
-                            return endPos;
-                        }
-                        matched = 0;
+                current = current << 8 | buffer[i] & 0xFF;
+                if (pos % unitLength != 0) {
+                    continue;
+                }
+                long unit = current;
+                current = 0;
+                matched = matchNext(matched, unit);
+                if (matched == delimiter.length) {
+                    if (pos >= startPos) {
+                        return pos;
                     }
-                } else {
-                    matched = buffer[i] == delimiterBytes[0] ? 1 : 0;
+                    matched = 0;
                 }
             }
         }
