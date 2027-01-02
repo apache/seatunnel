@@ -161,7 +161,7 @@ class KafkaSinkCommitterTest {
         }
     }
 
-    private static Object readFixture(String resource) throws Exception {
+    static Object readFixture(String resource) throws Exception {
         try (InputStream input = KafkaSinkCommitterTest.class.getResourceAsStream(resource)) {
             Assertions.assertNotNull(input);
             BufferedReader reader =
