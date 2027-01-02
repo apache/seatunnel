@@ -40,6 +40,9 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.service.slot.WrongTargetSlotException;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
+import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.CheckTaskGroupIsExecutingOperation;
+import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.DeployTaskOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -61,6 +64,7 @@ import org.junit.jupiter.api.Test;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.spi.impl.NodeEngine;
+import com.hazelcast.spi.impl.operationservice.Operation;
 
 import java.io.File;
 import java.io.IOException;
@@ -323,8 +327,9 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
     }
 
     /**
-     * Send the same serialized deployment before and after reassignment of the only fixed slot. The
-     * control group's callback still owns the same jars throughout the handoff.
+     * Replays a serialized deployment after reassignment of the only fixed slot. When the original
+     * job reacquires it, delayed commands must still address the first execution, even though the
+     * replacement uses the same worker, slot number and task group location.
      */
     private static void replayAfterSlotHandoff(
             NodeEngine master,
@@ -354,13 +359,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             Data task = master.getSerializationService().toData(sibling);
             Data request =
                     master.getSerializationService().toData(new DeployTaskOperation(slot, task));
-            deploy =
-                    () ->
-                            NodeEngineUtil.<TaskDeployState>sendOperationToMemberNode(
-                                            master,
-                                            master.getSerializationService().toObject(request),
-                                            slot.getWorker())
-                                    .get(30, TimeUnit.SECONDS);
+            deploy = () -> send(master, slot, master.getSerializationService().toObject(request));
             Assertions.assertTrue(deploy.call().isSuccess());
             awaitReportedToMaster(engineLog, location, ExecutionState.FINISHED, jobId);
         } finally {
@@ -383,6 +382,87 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
             slots.releaseSlot(nextJobId, next);
         }
         Assertions.assertFalse(tasks.getJobTable().containsJob(nextJobId));
+
+        SlotProfile reused = slots.requestSlot(jobId, new ResourceProfile()).getSlotProfile();
+        Assertions.assertNotNull(reused);
+        long previousId = sibling.getExecutionId();
+        long replacementId = JOB_ID_SEQUENCE.incrementAndGet();
+        CountDownLatch gate = GatedTask.registerGate(replacementId);
+        try {
+            Assertions.assertEquals(slot.getSlotID(), reused.getSlotID());
+            Assertions.assertNotEquals(slot.getSequence(), reused.getSequence());
+            TaskGroupImmutableInformation replacement =
+                    new TaskGroupImmutableInformation(
+                            jobId,
+                            replacementId,
+                            TaskGroupType.DEFAULT,
+                            location,
+                            "slot-reused",
+                            Collections.singletonList(
+                                    master.getSerializationService()
+                                            .toData(new GatedTask(2L, replacementId))),
+                            Collections.singletonList(jars),
+                            Collections.singletonList(emptySet()));
+            TaskDeployState accepted =
+                    send(
+                            master,
+                            reused,
+                            new DeployTaskOperation(
+                                    reused, master.getSerializationService().toData(replacement)));
+            Assertions.assertTrue(accepted.isSuccess());
+            TaskGroupContext current = tasks.getActiveExecutionContext(location);
+            Assertions.assertEquals(replacementId, current.getExecutionId());
+            boolean previousRunning =
+                    send(
+                            master,
+                            slot,
+                            new CheckTaskGroupIsExecutingOperation(location, previousId));
+            Assertions.assertFalse(previousRunning);
+            boolean cancelled = send(master, slot, new CancelTaskOperation(location, previousId));
+            Assertions.assertFalse(cancelled);
+            boolean replacementRunning =
+                    send(
+                            master,
+                            reused,
+                            new CheckTaskGroupIsExecutingOperation(location, replacementId));
+            Assertions.assertTrue(replacementRunning);
+
+            // The previous execution has already logged FINISHED at this location. Wait for the
+            // replacement's exact context to move from the active map to the retained map.
+            gate.countDown();
+            Awaitility.await()
+                    .atMost(ASYNC_REPORT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .until(
+                            () ->
+                                    tasks.isTaskGroupEnded(location)
+                                            && tasks.getExecutionContext(location) == current);
+            send(master, slot, new CleanTaskGroupContextOperation(location, previousId));
+            Assertions.assertSame(current, tasks.getExecutionContext(location));
+            send(master, reused, new CleanTaskGroupContextOperation(location, replacementId));
+            Assertions.assertThrows(
+                    TaskGroupContextNotFoundException.class,
+                    () -> tasks.getExecutionContext(location));
+        } finally {
+            gate.countDown();
+            GatedTask.unregisterGate(replacementId);
+            slots.releaseSlot(jobId, reused);
+        }
+    }
+
+    /**
+     * Sends the command over Hazelcast to the worker named by the captured assignment.
+     *
+     * @param master node issuing the command
+     * @param slot original allocation used to address the worker
+     * @param operation deployment or execution command
+     * @param <T> expected response type
+     * @return the worker's response
+     * @throws Exception if the command fails or times out
+     */
+    private static <T> T send(NodeEngine master, SlotProfile slot, Operation operation)
+            throws Exception {
+        return NodeEngineUtil.<T>sendOperationToMemberNode(master, operation, slot.getWorker())
+                .get(30, TimeUnit.SECONDS);
     }
 
     /**
@@ -657,12 +737,12 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
      */
     private static class GatedTask implements Task {
 
-        /** Gates keyed by the job id of the control group that owns them. */
+        /** A distinct gate for each control or replacement deployment. */
         private static final ConcurrentMap<Long, CountDownLatch> GATES = new ConcurrentHashMap<>();
 
         private final Long taskId;
 
-        /** Job id of the owning group; selects the gate this task blocks on. */
+        /** Selects the gate this task blocks on after worker-side deserialization. */
         private final long gateKey;
 
         GatedTask(Long taskId, long gateKey) {
