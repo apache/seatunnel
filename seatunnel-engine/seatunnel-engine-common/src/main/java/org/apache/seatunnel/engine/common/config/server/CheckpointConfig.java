@@ -41,8 +41,7 @@ public class CheckpointConfig implements Serializable {
             ServerConfigOptions.MasterServerConfigOptions.SCHEMA_CHANGE_CHECKPOINT_TIMEOUT
                     .defaultValue();
 
-    private CheckpointStorageConfig storage =
-            ServerConfigOptions.MasterServerConfigOptions.CHECKPOINT_STORAGE.defaultValue();
+    private CheckpointStorageConfig storage = new CheckpointStorageConfig();
 
     private boolean retainAfterJobCancelled =
             ServerConfigOptions.MasterServerConfigOptions.CHECKPOINT_RETAIN_AFTER_JOB_CANCELLED

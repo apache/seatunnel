@@ -24,7 +24,7 @@ import java.io.Serializable;
 @Data
 public class TelemetryConfig implements Serializable {
 
-    private TelemetryMetricConfig metric = ServerConfigOptions.TELEMETRY_METRIC.defaultValue();
+    private TelemetryMetricConfig metric = new TelemetryMetricConfig();
 
-    private TelemetryLogsConfig logs = ServerConfigOptions.TELEMETRY_LOGS.defaultValue();
+    private TelemetryLogsConfig logs = new TelemetryLogsConfig();
 }

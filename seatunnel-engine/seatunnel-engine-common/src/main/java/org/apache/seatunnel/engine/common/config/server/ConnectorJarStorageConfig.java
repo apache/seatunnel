@@ -41,8 +41,7 @@ public class ConnectorJarStorageConfig {
             ServerConfigOptions.MasterServerConfigOptions.CONNECTOR_JAR_EXPIRY_TIME.defaultValue();
 
     private ConnectorJarHAStorageConfig connectorJarHAStorageConfig =
-            ServerConfigOptions.MasterServerConfigOptions.CONNECTOR_JAR_HA_STORAGE_CONFIG
-                    .defaultValue();
+            new ConnectorJarHAStorageConfig();
 
     public ConnectorJarStorageConfig setStorageMode(ConnectorJarStorageMode storageMode) {
         checkNotNull(storageMode);

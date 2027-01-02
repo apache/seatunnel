@@ -64,18 +64,14 @@ public class EngineConfig {
             ServerConfigOptions.WorkerServerConfigOptions.TASK_EXECUTION_THREAD_SHARE_MODE
                     .defaultValue();
 
-    private SlotServiceConfig slotServiceConfig =
-            ServerConfigOptions.WorkerServerConfigOptions.SLOT_SERVICE.defaultValue();
+    // Each engine owns its mutable sections. Option.defaultValue() returns a shared instance.
+    private SlotServiceConfig slotServiceConfig = new SlotServiceConfig();
 
-    private CheckpointConfig checkpointConfig =
-            ServerConfigOptions.MasterServerConfigOptions.CHECKPOINT.defaultValue();
+    private CheckpointConfig checkpointConfig = new CheckpointConfig();
 
-    private CoordinatorServiceConfig coordinatorServiceConfig =
-            ServerConfigOptions.MasterServerConfigOptions.COORDINATOR_SERVICE.defaultValue();
+    private CoordinatorServiceConfig coordinatorServiceConfig = new CoordinatorServiceConfig();
 
-    private ConnectorJarStorageConfig connectorJarStorageConfig =
-            ServerConfigOptions.MasterServerConfigOptions.CONNECTOR_JAR_STORAGE_CONFIG
-                    .defaultValue();
+    private ConnectorJarStorageConfig connectorJarStorageConfig = new ConnectorJarStorageConfig();
 
     private boolean classloaderCacheMode =
             ServerConfigOptions.CLASSLOADER_CACHE_MODE.defaultValue();
@@ -99,13 +95,12 @@ public class EngineConfig {
 
     private ExecutionMode mode = ExecutionMode.CLUSTER;
 
-    private TelemetryConfig telemetryConfig = ServerConfigOptions.TELEMETRY.defaultValue();
+    private TelemetryConfig telemetryConfig = new TelemetryConfig();
 
     private ScheduleStrategy scheduleStrategy =
             ServerConfigOptions.MasterServerConfigOptions.JOB_SCHEDULE_STRATEGY.defaultValue();
 
-    private HttpConfig httpConfig =
-            ServerConfigOptions.MasterServerConfigOptions.HTTP.defaultValue();
+    private HttpConfig httpConfig = new HttpConfig();
 
     private int healthMetricsTimeoutSeconds =
             ServerConfigOptions.MasterServerConfigOptions.HEALTH_METRICS_TIMEOUT_SECONDS
@@ -135,7 +130,7 @@ public class EngineConfig {
     private int stainTraceFileFlushIntervalSeconds =
             ServerConfigOptions.STAIN_TRACE_FILE_FLUSH_INTERVAL_SECONDS.defaultValue();
 
-    private MetadataConfig metadataConfig = ServerConfigOptions.METADATA.defaultValue();
+    private MetadataConfig metadataConfig = new MetadataConfig();
 
     public void setBackupCount(int newBackupCount) {
         checkBackupCount(newBackupCount, 0);
