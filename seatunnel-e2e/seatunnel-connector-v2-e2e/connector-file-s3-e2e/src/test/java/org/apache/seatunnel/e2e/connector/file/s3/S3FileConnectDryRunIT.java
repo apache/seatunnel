@@ -17,11 +17,19 @@
 
 package org.apache.seatunnel.e2e.connector.file.s3;
 
+import org.apache.seatunnel.api.common.JobContext;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
+import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.factory.FactoryUtil;
 import org.apache.seatunnel.api.table.factory.SupportSourceDryRunValidation;
 import org.apache.seatunnel.api.table.factory.TableSourceFactory;
 import org.apache.seatunnel.api.table.factory.TableSourceFactoryContext;
+import org.apache.seatunnel.api.table.schema.event.RestoreTableSchemaEvent;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.connectors.seatunnel.file.s3.sink.S3FileSink;
+import org.apache.seatunnel.connectors.seatunnel.file.sink.BaseFileSinkWriter;
 import org.apache.seatunnel.e2e.common.TestResource;
 import org.apache.seatunnel.e2e.common.TestSuiteBase;
 
@@ -29,6 +37,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.Mockito;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.Slf4jLogConsumer;
 import org.testcontainers.containers.wait.strategy.Wait;
@@ -41,19 +50,22 @@ import com.amazonaws.client.builder.AwsClientBuilder;
 import com.amazonaws.services.s3.AmazonS3;
 import com.amazonaws.services.s3.AmazonS3ClientBuilder;
 import com.amazonaws.services.s3.model.AmazonS3Exception;
+import com.amazonaws.services.s3.model.S3ObjectSummary;
 
 import java.io.FileNotFoundException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Exercises the source factory metadata contract against MinIO without submitting a job. */
+/** Exercises source metadata validation and file sink cancellation against MinIO. */
 @Timeout(60)
 public class S3FileConnectDryRunIT extends TestSuiteBase implements TestResource {
     private static final String IMAGE =
@@ -157,10 +169,73 @@ public class S3FileConnectDryRunIT extends TestSuiteBase implements TestResource
         assertTrue(failure.getMessage().contains("403"));
     }
 
+    @Test
+    void shouldDiscardOnlyUnpreparedSinkObjectsOnCancel() throws Exception {
+        String bucket = "cancel-staging";
+        admin.createBucket(bucket);
+        Map<String, Object> options = fileConfig(endpoint, bucket, "/output");
+        options.put("file_format_type", "text");
+        options.put("tmp_path", "/staging");
+        options.put("is_enable_transaction", true);
+        options.put("custom_filename", true);
+        options.put("file_name_expression", "${transactionId}_${uuid}");
+        ReadonlyConfig config = ReadonlyConfig.fromMap(options);
+        CatalogTable table = CatalogTableUtil.buildWithConfig("S3File", config);
+        S3FileSink sink = new S3FileSink(table, config);
+        sink.setJobContext(new JobContext().setEnableCheckpoint(true));
+
+        String prepared;
+        String sibling;
+        BaseFileSinkWriter writer = sink.createWriter(Mockito.mock(SinkWriter.Context.class));
+        try {
+            writer.write(new SeaTunnelRow(new Object[] {1L}));
+            assertTrue(writer.prepareCommit(1L).isPresent());
+            writer.snapshotState(1L);
+            Set<String> staged = dataObjects(bucket);
+            assertEquals(1, staged.size());
+            prepared = staged.iterator().next();
+            assertTrue(prepared.startsWith("staging/"));
+            assertEquals("1", admin.getObjectAsString(bucket, prepared));
+
+            // S3A publishes a stream on close. Roll the file without preparing transaction 2.
+            writer.write(new SeaTunnelRow(new Object[] {2L}));
+            writer.applySchemaChange(new RestoreTableSchemaEvent(table));
+            Set<String> active = dataObjects(bucket);
+            assertTrue(active.remove(prepared));
+            assertEquals(1, active.size());
+            String unprepared = active.iterator().next();
+            assertTrue(unprepared.startsWith("staging/"));
+            assertEquals("2", admin.getObjectAsString(bucket, unprepared));
+            sibling =
+                    unprepared.substring(0, unprepared.lastIndexOf('/') + 1) + "other-attempt.txt";
+            admin.putObject(bucket, sibling, "other");
+            writer.write(new SeaTunnelRow(new Object[] {3L}));
+        } finally {
+            // Cancellation closes the writer with both a rolled file and an open stream.
+            writer.close();
+        }
+        assertEquals(Set.of(prepared, sibling), dataObjects(bucket));
+        assertEquals("1", admin.getObjectAsString(bucket, prepared));
+        assertEquals("other", admin.getObjectAsString(bucket, sibling));
+    }
+
+    private Set<String> dataObjects(String bucket) {
+        return admin.listObjectsV2(bucket).getObjectSummaries().stream()
+                .map(S3ObjectSummary::getKey)
+                .filter(key -> !key.endsWith("/"))
+                .collect(Collectors.toSet());
+    }
+
     static Map<String, Object> sourceConfig(String endpoint, String bucket, String path) {
+        Map<String, Object> config = fileConfig(endpoint, bucket, path);
+        config.put("file_format_type", "json");
+        config.put("parse_partition_from_path", false);
+        return config;
+    }
+
+    private static Map<String, Object> fileConfig(String endpoint, String bucket, String path) {
         Map<String, Object> config = new HashMap<>();
         config.put("path", path);
-        config.put("file_format_type", "json");
         config.put("bucket", "s3a://" + bucket);
         config.put("fs.s3a.endpoint", endpoint);
         config.put(
@@ -168,7 +243,6 @@ public class S3FileConnectDryRunIT extends TestSuiteBase implements TestResource
                 "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider");
         config.put("access_key", ACCESS_KEY);
         config.put("secret_key", SECRET_KEY);
-        config.put("parse_partition_from_path", false);
         config.put(
                 "hadoop_s3_properties",
                 Collections.singletonMap("fs.s3a.path.style.access", "true"));

@@ -129,9 +129,10 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
     private PassiveCompletableFuture<TaskExecutionState> deployLocalTask(
             TaskExecutionService taskExecutionService, @NonNull TaskGroup taskGroup) {
-        Long taskId = taskGroup.getTasks().iterator().next().getTaskID();
         ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
-        classLoaders.put(taskId, Thread.currentThread().getContextClassLoader());
+        for (Task task : taskGroup.getTasks()) {
+            classLoaders.put(task.getTaskID(), Thread.currentThread().getContextClassLoader());
+        }
         return taskExecutionService.deployLocalTask(
                 FLAKE_ID_GENERATOR.newId(),
                 taskGroup,
@@ -1296,6 +1297,153 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         TaskLocation unknown = new TaskLocation(groupLocation, 1L, 99);
 
         Assertions.assertDoesNotThrow(() -> taskExecutionService.closeTimerFlushTask(unknown));
+    }
+
+    @Test
+    public void testBlockingTaskClosesWithoutStaleInterruptBeforeReportingCanceled()
+            throws Exception {
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        CountDownLatch taskStarted = new CountDownLatch(1);
+        CountDownLatch closeStarted = new CountDownLatch(1);
+        CountDownLatch allowCloseFinish = new CountDownLatch(1);
+        AtomicBoolean interruptedDuringClose = new AtomicBoolean(true);
+
+        Task blockingTask =
+                new TestTask(new AtomicBoolean(false), 0, false) {
+                    @Override
+                    public ProgressState call() {
+                        taskStarted.countDown();
+                        try {
+                            Thread.sleep(60_000L);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return ProgressState.MADE_PROGRESS;
+                    }
+
+                    @Override
+                    public void close() {
+                        interruptedDuringClose.set(Thread.currentThread().isInterrupted());
+                        closeStarted.countDown();
+                        try {
+                            allowCloseFinish.await(10, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            interruptedDuringClose.set(true);
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                };
+
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location, "cancel-close-ordering", Collections.singletonList(blockingTask));
+        ConcurrentHashMap<Long, ClassLoader> classLoaders = new ConcurrentHashMap<>();
+        classLoaders.put(blockingTask.getTaskID(), Thread.currentThread().getContextClassLoader());
+
+        PassiveCompletableFuture<TaskExecutionState> executionFuture =
+                taskExecutionService.deployLocalTask(
+                        FLAKE_ID_GENERATOR.newId(),
+                        group,
+                        classLoaders,
+                        new ConcurrentHashMap<>(),
+                        () -> {},
+                        failure -> {});
+
+        try {
+            assertTrue(taskStarted.await(10, TimeUnit.SECONDS));
+            taskExecutionService.cancelTaskGroup(location);
+            assertTrue(closeStarted.await(10, TimeUnit.SECONDS));
+            Assertions.assertFalse(
+                    executionFuture.isDone(),
+                    "TaskGroup must not complete CANCELED before Task#close() finishes");
+            Assertions.assertFalse(
+                    interruptedDuringClose.get(),
+                    "Cancellation interrupt must be cleared before Task#close() runs");
+            allowCloseFinish.countDown();
+
+            TaskExecutionState state = executionFuture.get(10, TimeUnit.SECONDS);
+            assertEquals(CANCELED, state.getExecutionState());
+            Assertions.assertFalse(
+                    interruptedDuringClose.get(),
+                    "Task#close() must not be interrupted once teardown has started");
+        } finally {
+            allowCloseFinish.countDown();
+            taskExecutionService.cancelTaskGroup(location);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testInterruptibleCloseAfterCancelOrSiblingFailure(boolean cancel) throws Exception {
+        TaskExecutionService service = server.getTaskExecutionService();
+        TaskGroupLocation location = newTaskGroupLocation();
+        CountDownLatch running = new CountDownLatch(2);
+        CountDownLatch failSibling = new CountDownLatch(1);
+        CountDownLatch closing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<Long> interrupted = new CompletableFuture<>();
+        Task blocked =
+                new TestTask(new AtomicBoolean(true), 0, false) {
+                    @Override
+                    public void init() throws Exception {
+                        running.countDown();
+                        release.await();
+                    }
+
+                    @Override
+                    public void close() throws IOException {
+                        closing.countDown();
+                        try {
+                            release.await();
+                        } catch (InterruptedException e) {
+                            interrupted.complete(System.nanoTime());
+                            throw new IOException("interrupted while closing", e);
+                        }
+                    }
+                };
+        Task sibling =
+                new TestTask(new AtomicBoolean(true), 0, false) {
+                    @Override
+                    public void init() throws Exception {
+                        running.countDown();
+                        failSibling.await();
+                        throw new IllegalStateException("original sibling failure");
+                    }
+                };
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location, "interrupt-close", Arrays.asList(blocked, sibling));
+        PassiveCompletableFuture<TaskExecutionState> result = deployLocalTask(service, group);
+        try {
+            assertTrue(running.await(10, TimeUnit.SECONDS));
+            TaskGroupContext context = service.getActiveExecutionContext(location);
+            long start = System.nanoTime();
+            if (cancel) {
+                service.cancelTaskGroup(location);
+            } else {
+                failSibling.countDown();
+            }
+            assertTrue(closing.await(10, TimeUnit.SECONDS));
+            if (cancel) {
+                service.cancelTaskGroup(location);
+            }
+            Assertions.assertFalse(result.isDone());
+            Assertions.assertSame(context, service.getActiveExecutionContext(location));
+            long interruptTime = interrupted.get(15, TimeUnit.SECONDS);
+            assertTrue(
+                    interruptTime - start >= TimeUnit.SECONDS.toNanos(5),
+                    "Cleanup must get its grace period even on repeated cancellation");
+            TaskExecutionState state = result.get(10, TimeUnit.SECONDS);
+            assertEquals(cancel ? CANCELED : FAILED, state.getExecutionState());
+            if (!cancel) {
+                assertTrue(state.getThrowableMsg().contains("original sibling failure"));
+            }
+        } finally {
+            release.countDown();
+            failSibling.countDown();
+            service.cancelTaskGroup(location);
+        }
     }
 
     private static TaskGroupContext installTestContext(

@@ -97,6 +97,7 @@ public class BinaryWriteStrategy extends AbstractWriteStrategy<FSDataOutputStrea
             String[] pathSegments = new String[] {transactionDirectory, relativePath};
             String newBeingWrittenFilePath = String.join(File.separator, pathSegments);
             beingWrittenFile.put(relativePath, newBeingWrittenFilePath);
+            recordActiveTransactionFile(newBeingWrittenFilePath);
             return newBeingWrittenFilePath;
         }
     }
@@ -124,6 +125,7 @@ public class BinaryWriteStrategy extends AbstractWriteStrategy<FSDataOutputStrea
                     };
             String newBeingWrittenFilePath = String.join(File.separator, pathSegments);
             beingWrittenFile.put(relativePath, newBeingWrittenFilePath);
+            recordActiveTransactionFile(newBeingWrittenFilePath);
             return newBeingWrittenFilePath;
         }
     }
@@ -173,6 +175,20 @@ public class BinaryWriteStrategy extends AbstractWriteStrategy<FSDataOutputStrea
                         }
                     }
                     needMoveFiles.put(key, getTargetLocation(key));
+                });
+        beingWrittenOutputStream.clear();
+        partIndexMap.clear();
+    }
+
+    @Override
+    protected synchronized void closeActiveWriters() {
+        beingWrittenOutputStream.forEach(
+                (key, value) -> {
+                    try {
+                        value.close();
+                    } catch (IOException e) {
+                        log.warn("error when close output stream {} during abort/close", key, e);
+                    }
                 });
         beingWrittenOutputStream.clear();
         partIndexMap.clear();

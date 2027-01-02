@@ -40,6 +40,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotContext;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.CancelTaskOperation;
@@ -265,10 +266,9 @@ public class PhysicalVertex {
         return deployInternal(
                 taskGroupImmutableInformation -> {
                     SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
-                    return server.getSlotService()
-                            .getSlotContext(slotProfile)
-                            .getTaskExecutionService()
-                            .deployTask(taskGroupImmutableInformation);
+                    SlotContext slot = server.getSlotService().getSlotContext(slotProfile);
+                    return slot.getTaskExecutionService()
+                            .deployTask(taskGroupImmutableInformation, slot);
                 });
     }
 

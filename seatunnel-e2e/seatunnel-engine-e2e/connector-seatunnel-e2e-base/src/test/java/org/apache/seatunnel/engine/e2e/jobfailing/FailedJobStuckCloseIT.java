@@ -37,8 +37,11 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
+import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
@@ -70,10 +73,8 @@ import java.util.stream.Stream;
  * PipelineStatus#FAILED} and then cancels the remaining pipelines. Cancellation is asynchronous:
  * the engine cannot assume that a connector's {@code close()} returns promptly (flushing buffers,
  * aborting a transaction and closing connections can take seconds or hang), so the failed job must
- * become terminal, record its failure, release its slots and release its JobMaster <em>without</em>
- * waiting for the cancelled sibling's close. If that ordering regresses, the job stays {@code
- * FAILING} forever, its slots are never returned, and a later master switch sees a half-terminated
- * job.
+ * become terminal and record its failure while the closing writer retains its slot. All other slots
+ * must be available, including across a master switch.
  *
  * <p>The test builds that window deterministically: two pipelines run in one STREAMING job, the
  * sink of pipeline 1 fails on demand, and the sink of pipeline 2 parks inside {@code close()} on a
@@ -84,8 +85,8 @@ import java.util.stream.Stream;
  *   <li>the finished-job record keeps the failure: job {@code FAILED}, pipeline 1 {@code FAILED}
  *       (never reclassified as {@code CANCELED}, the user did not cancel), pipeline 2 {@code
  *       CANCELED}, with the failure message preserved;
- *   <li>the whole fixed-slot pool is handed back while the close is still parked, proven by a
- *       same-footprint probe job that needs every slot and must reach {@code FINISHED};
+ *   <li>only the parked writer's allocation remains assigned. A same-footprint probe fails its
+ *       resource check while close is parked and reaches {@code FINISHED} after release;
  *   <li>no pipeline is re-created or replayed: one writer and one output file per sink;
  *   <li>a master switch performed in that window does not resurrect the terminal job or rebuild its
  *       JobMaster, and releasing the gate later completes the parked close exactly once.
@@ -228,6 +229,12 @@ public class FailedJobStuckCloseIT {
                                         "The held sink has not consumed a row yet");
                             });
 
+            SlotProfile original =
+                    jobMaster.getOwnedSlotProfiles(
+                            heldPipeline.getPhysicalVertexList().get(0).getTaskGroupLocation());
+            int heldSlotId = original.getSlotID();
+            String heldSequence = original.getSequence();
+            SeaTunnelServer worker = seaTunnelServer(workerNode);
             CompletableFuture<JobResult> completeFuture =
                     CompletableFuture.supplyAsync(clientJobProxy::waitForJobCompleteV2, ownedWaits);
 
@@ -317,13 +324,12 @@ public class FailedJobStuckCloseIT {
                     heldRowsWhileParked > 0,
                     "The held pipeline must have written rows before it was cancelled");
 
-            // The failed job must have handed back the whole fixed pool although the cancelled
-            // task is still closing: the same-footprint probe can only run on four free slots.
-            assertProbeJobFinishes(engineClient, testClusterName, testCaseName);
-            Assertions.assertEquals(
-                    1,
-                    FinalCheckpointCloseHoldGate.holdingWriters(holdKey),
-                    "The probe job must run while the cancelled writer is still parked");
+            Awaitility.await()
+                    .atMost(JOB_COMPLETE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    assertOnlyWriterSlotHeld(
+                                            worker, jobId, heldSlotId, heldSequence));
 
             // A master switch in the same window must not resurrect the terminal job.
             activeMaster.getLifecycleService().terminate();
@@ -348,6 +354,27 @@ public class FailedJobStuckCloseIT {
                     runningJobStatus(survivingMaster, jobId),
                     "The terminal job state record changed across the master switch");
 
+            // Prove that the new master cannot allocate the closing writer's slot, even
+            // though the failed job is already terminal and has no live JobMaster.
+            ClientJobProxy probe = submitProbe(engineClient, testClusterName, testCaseName);
+            Awaitility.await()
+                    .atMost(JOB_RUNNING_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                PendingJobInfo pending =
+                                        seaTunnelServer(survivingMaster)
+                                                .getCoordinatorService()
+                                                .getPendingJobQueue()
+                                                .getById(probe.getJobId());
+                                Assertions.assertNotNull(pending);
+                                Assertions.assertTrue(pending.getCheckTimes() > 0);
+                                Assertions.assertTrue(
+                                        pending.getLastSnapshot().getLackingTaskGroups() > 0);
+                                Assertions.assertEquals(JobStatus.PENDING, probe.getJobStatus());
+                                assertOnlyWriterSlotHeld(worker, jobId, heldSlotId, heldSequence);
+                            });
+            Assertions.assertEquals(1, FinalCheckpointCloseHoldGate.holdingWriters(holdKey));
+
             // Releasing the gate now must finish the parked close exactly once and leave the job
             // terminal and the output untouched.
             FinalCheckpointCloseHoldGate.release(holdKey);
@@ -371,6 +398,19 @@ public class FailedJobStuckCloseIT {
                     finishedJobState(survivingMaster, jobId).getJobStatus(),
                     "The terminal job state changed after the parked close finished");
 
+            JobResult probeResult = awaitJobResult(probe, PROBE_JOB_TIMEOUT_MINUTES);
+            Assertions.assertEquals(
+                    JobStatus.FINISHED, probeResult.getStatus(), probeResult.getError());
+            Awaitility.await()
+                    .atMost(JOB_COMPLETE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            WORKER_SLOT_NUM,
+                                            worker.getSlotService()
+                                                    .getWorkerProfile()
+                                                    .getUnassignedSlots()
+                                                    .length));
             log.warn(
                     "Contract verified: job {} ended {} with pipeline {}={} and {}={} while the "
                             + "cancelled writer was parked; the slot pool and the terminal state "
@@ -396,11 +436,22 @@ public class FailedJobStuckCloseIT {
         }
     }
 
+    private static void assertOnlyWriterSlotHeld(
+            SeaTunnelServer worker, long jobId, int slotId, String sequence) {
+        WorkerProfile profile = worker.getSlotService().getWorkerProfile();
+        Assertions.assertEquals(WORKER_SLOT_NUM - 1, profile.getUnassignedSlots().length);
+        Assertions.assertEquals(1, profile.getAssignedSlots().length);
+        SlotProfile held = profile.getAssignedSlots()[0];
+        Assertions.assertEquals(jobId, held.getOwnerJobID());
+        Assertions.assertEquals(slotId, held.getSlotID());
+        Assertions.assertEquals(sequence, held.getSequence());
+    }
+
     /**
      * Submits a two-pipeline BATCH probe with the same four-slot footprint as the test job. It can
      * only reach FINISHED when the failed job released every fixed slot it owned.
      */
-    private static void assertProbeJobFinishes(
+    private static ClientJobProxy submitProbe(
             SeaTunnelClient engineClient, String testClusterName, String testCaseName)
             throws Exception {
         JobConfig jobConfig = new JobConfig();
@@ -410,13 +461,7 @@ public class FailedJobStuckCloseIT {
                         TestUtils.getResource(PROBE_CONF_FILE_NAME),
                         jobConfig,
                         getSeaTunnelConfig(testClusterName));
-        ClientJobProxy probe = environment.execute();
-        JobResult probeResult = awaitJobResult(probe, PROBE_JOB_TIMEOUT_MINUTES);
-        Assertions.assertEquals(
-                JobStatus.FINISHED,
-                probeResult.getStatus(),
-                "The capacity probe did not finish, so the failed job still owns fixed slots: "
-                        + probeResult.getError());
+        return environment.execute();
     }
 
     private static JobHistoryService.JobState awaitFinishedJobState(

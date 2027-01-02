@@ -174,6 +174,19 @@ public class ParquetWriteStrategy extends AbstractWriteStrategy<ParquetWriter<Ge
     }
 
     @Override
+    protected synchronized void closeActiveWriters() {
+        this.beingWrittenWriter.forEach(
+                (k, v) -> {
+                    try {
+                        v.close();
+                    } catch (Exception e) {
+                        log.warn("Close parquet writer [{}] failed during abort/close", k, e);
+                    }
+                });
+        this.beingWrittenWriter.clear();
+    }
+
+    @Override
     public ParquetWriter<GenericRecord> getOrCreateOutputStream(@NonNull String filePath) {
         if (schema == null) {
             schema = buildAvroSchemaWithRowType(seaTunnelRowType, sinkColumnsIndexInRow);

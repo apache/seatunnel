@@ -19,7 +19,35 @@ package org.apache.seatunnel.connectors.seatunnel.file.util;
 
 import org.apache.seatunnel.connectors.seatunnel.file.config.HadoopConf;
 
+import org.apache.hadoop.fs.CommonConfigurationKeysPublic;
+import org.apache.hadoop.fs.LocalFileSystem;
+import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.fs.RawLocalFileSystem;
+import org.apache.hadoop.fs.permission.FsPermission;
+
 public class LocalFileSystemConf {
+
+    public static LocalConf withDefaultPermissions() {
+        return new LocalConf(CommonConfigurationKeysPublic.FS_DEFAULT_NAME_DEFAULT) {
+            @Override
+            public String getFsHdfsImpl() {
+                return DefaultPermissionsFileSystem.class.getName();
+            }
+        };
+    }
+
+    public static class DefaultPermissionsFileSystem extends LocalFileSystem {
+        public DefaultPermissionsFileSystem() {
+            super(
+                    new RawLocalFileSystem() {
+                        @Override
+                        public void setPermission(Path path, FsPermission permission) {
+                            // Keep OS defaults without requiring winutils. Retain Hadoop's checksum
+                            // files.
+                        }
+                    });
+        }
+    }
 
     public static class LocalConf extends HadoopConf {
         private static final String HDFS_IMPL = "org.apache.hadoop.fs.LocalFileSystem";

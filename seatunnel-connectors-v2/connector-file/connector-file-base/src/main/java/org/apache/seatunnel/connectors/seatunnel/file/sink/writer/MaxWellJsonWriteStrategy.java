@@ -122,6 +122,20 @@ public class MaxWellJsonWriteStrategy extends AbstractWriteStrategy<FSDataOutput
     }
 
     @Override
+    protected synchronized void closeActiveWriters() {
+        beingWrittenOutputStream.forEach(
+                (key, value) -> {
+                    try {
+                        value.close();
+                    } catch (IOException e) {
+                        log.warn("Close file output stream {} failed during abort/close", key, e);
+                    }
+                });
+        beingWrittenOutputStream.clear();
+        isFirstWrite.clear();
+    }
+
+    @Override
     public FSDataOutputStream getOrCreateOutputStream(@NonNull String filePath) {
         FSDataOutputStream fsDataOutputStream = beingWrittenOutputStream.get(filePath);
         if (fsDataOutputStream == null) {

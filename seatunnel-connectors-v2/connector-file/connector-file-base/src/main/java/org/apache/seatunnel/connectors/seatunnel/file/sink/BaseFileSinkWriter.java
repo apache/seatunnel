@@ -194,7 +194,13 @@ public class BaseFileSinkWriter
     @Override
     public void close() throws IOException {
         if (writeStrategy != null) {
-            writeStrategy.close();
+            try {
+                if (writeStrategy instanceof AbstractWriteStrategy) {
+                    ((AbstractWriteStrategy<?>) writeStrategy).discardActiveUnpreparedTransaction();
+                }
+            } finally {
+                writeStrategy.close();
+            }
         }
     }
 }

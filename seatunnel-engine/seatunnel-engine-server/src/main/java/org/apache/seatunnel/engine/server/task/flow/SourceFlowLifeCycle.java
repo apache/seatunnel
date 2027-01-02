@@ -243,8 +243,12 @@ public class SourceFlowLifeCycle<T, SplitT extends SourceSplit> extends ActionFl
     @Override
     public void close() throws IOException {
         try {
-            context.getEventListener().onEvent(new ReaderCloseEvent());
-            reader.close();
+            if (context != null) {
+                context.getEventListener().onEvent(new ReaderCloseEvent());
+            }
+            if (reader != null) {
+                reader.close();
+            }
             super.close();
         } finally {
             closeFlushTimer();

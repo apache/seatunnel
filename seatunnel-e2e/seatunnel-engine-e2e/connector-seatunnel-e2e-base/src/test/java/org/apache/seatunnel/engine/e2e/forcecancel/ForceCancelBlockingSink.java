@@ -21,6 +21,7 @@ import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.sink.SinkWriter;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -46,6 +47,11 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public class ForceCancelBlockingSink implements SeaTunnelSink<SeaTunnelRow, Void, Void, Void> {
 
+    public static final String WRITE_FAILURE = "Injected failure before writer close";
+
+    private static volatile Closeable closeAction;
+    private static volatile boolean failWrites;
+
     /** Rows handed to the writer, used by the test to prove the job is actually processing. */
     private static final AtomicLong RECEIVED_ROWS = new AtomicLong();
 
@@ -62,12 +68,20 @@ public class ForceCancelBlockingSink implements SeaTunnelSink<SeaTunnelRow, Void
     private static volatile CountDownLatch exitedWrite = new CountDownLatch(1);
 
     public static void reset() {
+        closeAction = null;
+        failWrites = false;
         RECEIVED_ROWS.set(0L);
         CANCEL_INTERRUPTS.set(0);
         ARMED.set(false);
         RELEASED.set(false);
         blockedInWrite = new CountDownLatch(1);
         exitedWrite = new CountDownLatch(1);
+    }
+
+    /** Installs the close gate before the test cancels the job or triggers a write failure. */
+    public static void armClose(Closeable action, boolean failNextWrite) {
+        closeAction = action;
+        failWrites = failNextWrite;
     }
 
     /** Makes the next write park until {@link #release()} is called. */
@@ -137,6 +151,9 @@ public class ForceCancelBlockingSink implements SeaTunnelSink<SeaTunnelRow, Void
         @Override
         public void write(SeaTunnelRow element) throws IOException {
             RECEIVED_ROWS.incrementAndGet();
+            if (failWrites) {
+                throw new IOException(WRITE_FAILURE);
+            }
             if (ARMED.get()) {
                 awaitRelease();
             }
@@ -151,6 +168,11 @@ public class ForceCancelBlockingSink implements SeaTunnelSink<SeaTunnelRow, Void
         public void abortPrepare() {}
 
         @Override
-        public void close() throws IOException {}
+        public void close() throws IOException {
+            Closeable action = closeAction;
+            if (action != null) {
+                action.close();
+            }
+        }
     }
 }

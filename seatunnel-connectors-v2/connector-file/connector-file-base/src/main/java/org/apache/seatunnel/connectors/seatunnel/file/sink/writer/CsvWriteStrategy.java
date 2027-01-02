@@ -148,6 +148,20 @@ public class CsvWriteStrategy extends AbstractWriteStrategy<FSDataOutputStream> 
     }
 
     @Override
+    protected synchronized void closeActiveWriters() {
+        beingWrittenOutputStream.forEach(
+                (key, value) -> {
+                    try {
+                        value.close();
+                    } catch (IOException e) {
+                        log.warn("error when close output stream {} during abort/close", key, e);
+                    }
+                });
+        beingWrittenOutputStream.clear();
+        isFirstWrite.clear();
+    }
+
+    @Override
     public FSDataOutputStream getOrCreateOutputStream(@NonNull String filePath) {
         FSDataOutputStream fsDataOutputStream = beingWrittenOutputStream.get(filePath);
         if (fsDataOutputStream == null) {
