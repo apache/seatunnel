@@ -1165,6 +1165,95 @@ public class CheckpointCoordinatorTest
         }
     }
 
+    @Test
+    void testLateCheckpointCompletionDoesNotPersistAfterCancellation() throws Exception {
+        verifyCheckpointCompletionOrder(true);
+    }
+
+    @Test
+    void testCheckpointCompletedBeforeCancellationIsPersisted() throws Exception {
+        verifyCheckpointCompletionOrder(false);
+    }
+
+    private void verifyCheckpointCompletionOrder(boolean cancelFirst) throws Exception {
+        ExecutorService executorService = Executors.newCachedThreadPool();
+        try {
+            CheckpointCoordinator coordinator =
+                    Mockito.spy(buildMinimalCoordinator(executorService));
+            Mockito.doReturn(true).when(coordinator).notifyCompleted(Mockito.any());
+            CheckpointStorage storage =
+                    (CheckpointStorage)
+                            ReflectionUtils.getField(coordinator, "checkpointStorage")
+                                    .orElseThrow();
+
+            long checkpointId = 1L;
+            long triggerTimestamp = System.currentTimeMillis();
+            TaskLocation task = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 0);
+            PendingCheckpoint pendingCheckpoint =
+                    new PendingCheckpoint(
+                            1L,
+                            1,
+                            checkpointId,
+                            triggerTimestamp,
+                            CheckpointType.CHECKPOINT_TYPE,
+                            new HashSet<>(Collections.singleton(task.getTaskID())),
+                            Collections.singletonMap(
+                                    task.getTaskVertexId(),
+                                    new TaskStatistics(task.getTaskVertexId(), 1)),
+                            new HashMap<>());
+            @SuppressWarnings("unchecked")
+            Map<Long, PendingCheckpoint> pendingCheckpoints =
+                    (Map<Long, PendingCheckpoint>)
+                            ReflectionUtils.getField(coordinator, "pendingCheckpoints")
+                                    .orElseThrow();
+            pendingCheckpoints.put(checkpointId, pendingCheckpoint);
+
+            AtomicInteger pendingCounter =
+                    (AtomicInteger)
+                            ReflectionUtils.getField(coordinator, "pendingCounter").orElseThrow();
+            pendingCounter.set(1);
+
+            // Capture the callback to control its ordering relative to cancellation.
+            CompletableFuture<Runnable> callback = new CompletableFuture<>();
+            pendingCheckpoint
+                    .getCompletableFuture()
+                    .thenAcceptAsync(coordinator::completePendingCheckpoint, callback::complete);
+            coordinator.acknowledgeTask(
+                    new TaskAcknowledgeOperation(
+                            task,
+                            new CheckpointBarrier(
+                                    checkpointId, triggerTimestamp, CheckpointType.CHECKPOINT_TYPE),
+                            Collections.emptyList()));
+            Runnable completion = callback.get(10, TimeUnit.SECONDS);
+
+            if (cancelFirst) {
+                CompletedCheckpoint previous = Mockito.mock(CompletedCheckpoint.class);
+                ReflectionUtils.setField(coordinator, "latestCompletedCheckpoint", previous);
+                coordinator.cancelCheckpoint().join();
+                Assertions.assertFalse(pendingCheckpoints.containsKey(checkpointId));
+                completion.run();
+
+                Mockito.verify(storage, Mockito.never()).storeCheckPoint(Mockito.any());
+                Mockito.verify(coordinator, Mockito.never()).notifyCompleted(Mockito.any());
+                Assertions.assertSame(
+                        previous,
+                        ReflectionUtils.getField(coordinator, "latestCompletedCheckpoint")
+                                .orElseThrow());
+            } else {
+                completion.run();
+                Assertions.assertFalse(pendingCheckpoints.containsKey(checkpointId));
+                Assertions.assertEquals(0, pendingCounter.get());
+                coordinator.cancelCheckpoint().join();
+
+                Mockito.verify(storage).storeCheckPoint(Mockito.any());
+                Mockito.verify(coordinator).notifyCompleted(Mockito.any());
+            }
+            Assertions.assertEquals(0, pendingCounter.get());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
     /**
      * Pipeline restore and master failover both revive the scheduler through {@code
      * CHECKPOINT_COORDINATOR_RESET}; reset cleanup must leave a live scheduler.
