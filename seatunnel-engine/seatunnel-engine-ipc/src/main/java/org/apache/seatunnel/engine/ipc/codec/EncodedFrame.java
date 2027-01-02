@@ -187,6 +187,11 @@ public final class EncodedFrame<K> implements SchedulableFrame<K> {
         public void write(byte[] bytes, int offset, int count) throws IOException {
             Objects.checkFromIndexSize(offset, count, bytes.length);
             checkLength(count);
+            if (count > segmentBytes - position) {
+                // Check the whole write before contention can reject the first page. The logical
+                // length already excludes spare space in the current page.
+                reservation.checkCapacity(length + count);
+            }
             while (count > 0) {
                 ensureSpace(count);
                 int chunk = Math.min(count, tail.length - position);

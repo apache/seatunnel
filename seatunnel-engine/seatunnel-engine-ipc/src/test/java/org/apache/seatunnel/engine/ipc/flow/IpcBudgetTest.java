@@ -178,6 +178,65 @@ class IpcBudgetTest extends AbstractIpcChannelTest {
     }
 
     @Test
+    void busyPoolCannotHideAnOversizedBulkWriteAcrossSegments() throws Exception {
+        IpcBudget pool = new IpcBudget(2, SEGMENT);
+        byte[] body = new byte[SEGMENT + 1];
+        try (IpcChannel channel = loopbackBuilder().budgetPolicy(type -> pool).build()) {
+            channel.start(pipeline -> {});
+            try (IpcBudget.Reservation other = pool.acquire(1)) {
+                assertWriteRejected(
+                        channel,
+                        Reason.RESERVATION_TOO_LARGE,
+                        normalFrame(1, out -> out.write(body)));
+                // The second write fits one segment by itself, but starts on a partial page.
+                assertWriteRejected(
+                        channel,
+                        Reason.RESERVATION_TOO_LARGE,
+                        normalFrame(
+                                2,
+                                out -> {
+                                    out.write(body[0]);
+                                    out.write(body, 1, SEGMENT);
+                                }));
+            }
+            // Neither failed write can keep a slot or a partially allocated page.
+            try (IpcBudget.Reservation full = pool.acquire(SEGMENT);
+                    IpcBudget.Reservation remaining = pool.acquire()) {
+                assertBudgetRejected(Reason.SLOTS_EXHAUSTED, pool::acquire);
+            }
+        }
+    }
+
+    @Test
+    void crossSegmentWriteCanRetryWhenTheOtherReservationDrains() throws Exception {
+        byte[] body = new byte[SEGMENT + 1];
+        body[0] = 1;
+        body[SEGMENT] = 2;
+        IpcBudget pool = new IpcBudget(2, body.length);
+        CompletableFuture<byte[]> received = new CompletableFuture<>();
+        OutboundFrame<?> frame =
+                normalFrame(
+                        1,
+                        out -> {
+                            out.write(body[0]);
+                            out.write(body, 1, SEGMENT);
+                        });
+        try (IpcChannel channel =
+                loopbackBuilder()
+                        .budgetPolicy(type -> pool)
+                        .disconnected(received::completeExceptionally)
+                        .build()) {
+            channel.start(
+                    onFrame((ctx, message) -> received.complete(message.payload.readAllBytes())));
+            try (IpcBudget.Reservation other = pool.acquire(1)) {
+                assertWriteRejected(channel, Reason.BYTES_EXHAUSTED, frame);
+            }
+            channel.write(frame);
+            assertArrayEquals(body, await(received));
+        }
+    }
+
+    @Test
     void rejectedStreamingGrowthRollsBackBeforePublishingTheFrame() throws Exception {
         IpcBudget pool = new IpcBudget(1, 40);
         CompletableFuture<Long> received = new CompletableFuture<>();

@@ -111,6 +111,17 @@ public final class IpcBudget {
         }
 
         /**
+         * Checks whether the whole frame could fit in an empty pool without reserving bytes. The
+         * encoder still calls {@link #grow(int, int)} to charge each page as it grows.
+         *
+         * @param totalBytes minimum total size including bytes already written
+         * @throws IpcBudgetException if the frame would exceed the pool's capacity
+         */
+        public void checkCapacity(int totalBytes) {
+            checkGrowth(0, totalBytes);
+        }
+
+        /**
          * Charges additional buffer capacity before allocation.
          *
          * @param amount number of extra bytes
