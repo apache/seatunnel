@@ -308,6 +308,28 @@ job whose source reads nothing or whose sink writes nothing. Exit status is
 non-zero only when the job itself is `FAILED`, so a stuck-but-live job does not
 look like a command failure.
 
+**A job that has not started yet.** For a job still in `INITIALIZING`,
+`CREATED`, `PENDING` or `SCHEDULED`, one extra read of
+`/pending-jobs?jobId=<id>` answers *why* it is waiting, which `/job-info`
+cannot. The three reasons are separated because they call for different
+actions -- not enough capacity, no worker carrying the job's `tag_filter`, or
+simply being behind an earlier job in a `WAIT` queue:
+
+```
+Job 852362670771666945 orders-sync — PENDING
+  [error]   3 of this job's 6 task groups have no slot (3 allocated).
+            (lackingTaskGroups=3/6)
+  [error]   Every one of the cluster's 10 slots is in use, and this job still
+            needs 3 more. (freeSlots=0/10 workerCount=2)
+  [warning] At the last check, slots this job needs were held by: 7788. How much
+            any one of them would release is not reported, so stopping a single
+            job may not be enough. (blockingJobIds=1)
+```
+
+A RUNNING job already holds its slots, so the request is not made for one. On a
+cluster that predates the endpoint the read fails, a note says the queue could
+not be read, and everything `/job-info` gave is still reported.
+
 It also reports **why a job that used to be fast has got slower**, which the
 job state alone cannot explain: a job that is lagging is still `RUNNING` with
 both row counters moving. Checkpoint history supplies the missing comparison:

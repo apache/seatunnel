@@ -465,9 +465,8 @@ def _stuck_findings(job_info: dict, diagnostics: dict, now_ms: int) -> list[Find
             Finding(
                 "warning",
                 "stuck_before_running",
-                f"The job has been {status} for {held} without starting. That usually "
-                f"means the cluster could not give it the slots it asked for -- check "
-                f"free slots and worker count on the cluster.",
+                f"The job has been {status} for {held} without starting, which usually "
+                f"means the cluster could not give it the slots it asked for.",
                 f"state={status}",
             )
         ]
