@@ -37,12 +37,20 @@ import org.apache.flink.streaming.runtime.watermarkstatus.WatermarkStatus;
 final class RestoredCommittableOperator<T, R>
         implements OneInputStreamOperator<CommittableMessage<CommitWrapper<T>>, R>,
                 BoundedOneInput {
+    /** The checkpoint id of end-of-input committables. Flink's serializer makes it empty. */
+    private static final long END_OF_INPUT = Long.MAX_VALUE;
+
     private final OneInputStreamOperator<CommittableMessage<CommitWrapper<T>>, R> delegate;
+    private final boolean waitsForFinalCheckpoint;
     private long restoredCheckpoint = -1;
+    private long pendingCheckpoint = -1;
+    private boolean endInputDeferred;
 
     RestoredCommittableOperator(
-            OneInputStreamOperator<CommittableMessage<CommitWrapper<T>>, R> delegate) {
+            OneInputStreamOperator<CommittableMessage<CommitWrapper<T>>, R> delegate,
+            boolean waitsForFinalCheckpoint) {
         this.delegate = delegate;
+        this.waitsForFinalCheckpoint = waitsForFinalCheckpoint;
     }
 
     public void initializeState(StreamTaskStateInitializer initializer) throws Exception {
@@ -68,6 +76,10 @@ final class RestoredCommittableOperator<T, R>
             throws Exception {
         markRecovered(element.getValue(), restoredCheckpoint);
         delegate.processElement(element);
+        long checkpoint = element.getValue().getCheckpointId().orElse(END_OF_INPUT);
+        if (checkpoint != END_OF_INPUT) {
+            pendingCheckpoint = Math.max(pendingCheckpoint, checkpoint);
+        }
     }
 
     static <T> void markRecovered(
@@ -92,7 +104,20 @@ final class RestoredCommittableOperator<T, R>
         delegate.close();
     }
 
+    /**
+     * Flink's operator repeats its end-of-input commit until the commits of every checkpoint are
+     * finished. Those of a pending checkpoint can only finish in {@link #notifyCheckpointComplete},
+     * which the task cannot call before this method returns.
+     */
     public void endInput() throws Exception {
+        if (pendingCheckpoint >= 0) {
+            if (waitsForFinalCheckpoint) {
+                endInputDeferred = true;
+                return;
+            }
+            // No checkpoint is awaited after the end of input, so nothing would commit these later.
+            notifyCheckpointComplete(pendingCheckpoint);
+        }
         ((BoundedOneInput) delegate).endInput();
     }
 
@@ -111,6 +136,13 @@ final class RestoredCommittableOperator<T, R>
 
     public void notifyCheckpointComplete(long checkpoint) throws Exception {
         delegate.notifyCheckpointComplete(checkpoint);
+        if (checkpoint >= pendingCheckpoint) {
+            pendingCheckpoint = -1;
+            if (endInputDeferred) {
+                endInputDeferred = false;
+                ((BoundedOneInput) delegate).endInput();
+            }
+        }
     }
 
     public void notifyCheckpointAborted(long checkpoint) throws Exception {

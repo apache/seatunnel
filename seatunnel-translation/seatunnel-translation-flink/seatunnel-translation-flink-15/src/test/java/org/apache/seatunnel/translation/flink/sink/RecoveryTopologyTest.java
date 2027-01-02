@@ -45,6 +45,7 @@ import org.apache.flink.streaming.api.connector.sink2.CommittableWithLineage;
 import org.apache.flink.streaming.api.connector.sink2.StandardSinkTopologies;
 import org.apache.flink.streaming.api.connector.sink2.WithPostCommitTopology;
 import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.environment.ExecutionCheckpointingOptions;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.operators.OneInputStreamOperatorFactory;
 import org.apache.flink.streaming.api.transformations.SinkV1Adapter;
@@ -57,9 +58,11 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -273,6 +276,85 @@ class RecoveryTopologyTest {
         }
     }
 
+    /**
+     * Flink's writer emits the end-of-input committables with {@code Long.MAX_VALUE}. Its
+     * serializer turns that into an empty checkpoint id before they reach the global committer.
+     */
+    @ParameterizedTest
+    @CsvSource({"false,", "true,", "false,9223372036854775807", "true,9223372036854775807"})
+    void testEndOfInputWaitsForPendingCheckpoint(boolean localCommitter, Long endOfInput)
+            throws Exception {
+        RecordingCommitter.reset();
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                harness = openHarness(null, localCommitter)) {
+            receive(harness, "checkpoint", 1L, 0, 1);
+            receive(harness, "end", endOfInput, 0, 1);
+
+            endInputWithoutHanging(harness);
+            Assertions.assertTrue(RecordingCommitter.commitHistory.isEmpty());
+
+            harness.notifyOfCompletedCheckpoint(1L);
+            harness.notifyOfCompletedCheckpoint(2L);
+            Assertions.assertEquals(
+                    Arrays.asList("checkpoint", "end"), RecordingCommitter.commitHistory);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testEndOfInputWaitsForNextCheckpointAfterAbort(boolean localCommitter) throws Exception {
+        RecordingCommitter.reset();
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                harness = openHarness(null, localCommitter)) {
+            receive(harness, "first", 1L, 0, 1);
+            receive(harness, "second", 2L, 0, 1);
+            receive(harness, "end", null, 0, 1);
+            endInputWithoutHanging(harness);
+
+            harness.notifyOfCompletedCheckpoint(1L);
+            harness.getOneInputOperator().notifyCheckpointAborted(2L);
+            Assertions.assertEquals(
+                    Collections.singletonList("first"), RecordingCommitter.commitHistory);
+
+            harness.notifyOfCompletedCheckpoint(3L);
+            Assertions.assertEquals(
+                    Arrays.asList("first", "second", "end"), RecordingCommitter.commitHistory);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testEndOfInputCommitsAtOnceWithoutPendingCheckpoint(boolean localCommitter)
+            throws Exception {
+        RecordingCommitter.reset();
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                harness = openHarness(null, localCommitter)) {
+            receive(harness, "checkpoint", 1L, 0, 1);
+            harness.notifyOfCompletedCheckpoint(1L);
+            receive(harness, "end", null, 0, 1);
+
+            endInputWithoutHanging(harness);
+            Assertions.assertEquals(
+                    Arrays.asList("checkpoint", "end"), RecordingCommitter.commitHistory);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void testEndOfInputCommitsPendingCheckpointWhenNoFinalCheckpointFollows(boolean localCommitter)
+            throws Exception {
+        RecordingCommitter.reset();
+        try (OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+                harness = openHarness(null, localCommitter, false)) {
+            receive(harness, "checkpoint", 1L, 0, 1);
+            receive(harness, "end", null, 0, 1);
+
+            endInputWithoutHanging(harness);
+            Assertions.assertEquals(
+                    Arrays.asList("checkpoint", "end"), RecordingCommitter.commitHistory);
+        }
+    }
+
     @Test
     void testWrappingPreservesAdapterCapabilitiesAndOperatorIds() {
         for (boolean localCommitter : new boolean[] {false, true}) {
@@ -440,6 +522,15 @@ class RecoveryTopologyTest {
 
     private OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
             openHarness(OperatorSubtaskState snapshot, boolean localCommitter) throws Exception {
+        return openHarness(snapshot, localCommitter, true);
+    }
+
+    private OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void>
+            openHarness(
+                    OperatorSubtaskState snapshot,
+                    boolean localCommitter,
+                    boolean checkpointsAfterTasksFinish)
+                    throws Exception {
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
         DataStream<CommittableMessage<CommitWrapper<String>>> input =
                 env.fromElements(1)
@@ -478,6 +569,12 @@ class RecoveryTopologyTest {
         factory = InstantiationUtil.clone(factory, getClass().getClassLoader());
         OneInputStreamOperatorTestHarness<CommittableMessage<CommitWrapper<String>>, Void> harness =
                 new OneInputStreamOperatorTestHarness<>(factory, 1, 1, 0);
+        harness.getStreamConfig().setCheckpointingEnabled(true);
+        harness.getStreamConfig()
+                .getConfiguration()
+                .set(
+                        ExecutionCheckpointingOptions.ENABLE_CHECKPOINTS_AFTER_TASKS_FINISH,
+                        checkpointsAfterTasksFinish);
         harness.setup();
         if (snapshot == null) {
             harness.initializeEmptyState();
@@ -486,6 +583,10 @@ class RecoveryTopologyTest {
         }
         harness.open();
         return harness;
+    }
+
+    private static void endInputWithoutHanging(OneInputStreamOperatorTestHarness<?, ?> harness) {
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(10), () -> harness.endInput());
     }
 
     private void receive(
