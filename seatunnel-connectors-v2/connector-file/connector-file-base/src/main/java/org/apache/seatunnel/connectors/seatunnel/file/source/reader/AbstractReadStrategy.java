@@ -588,7 +588,7 @@ public abstract class AbstractReadStrategy implements ReadStrategy {
         }
         Arrays.stream(path.split("/", -1))
                 .filter(split -> split.contains("="))
-                .map(split -> split.split("=", -1))
+                .map(split -> split.split("=", 2))
                 .forEach(kv -> partitions.put(kv[0], kv[1]));
         return partitions;
     }
