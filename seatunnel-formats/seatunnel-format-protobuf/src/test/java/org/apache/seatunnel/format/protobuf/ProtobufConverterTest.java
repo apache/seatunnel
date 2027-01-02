@@ -37,11 +37,14 @@ import com.google.protobuf.DynamicMessage;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 class ProtobufConverterTest {
 
@@ -249,6 +252,63 @@ class ProtobufConverterTest {
         Assertions.assertTrue(
                 exception.getMessage().contains("Protoc compile error, exit code: "),
                 exception.getMessage());
+    }
+
+    /**
+     * Guards that a successful compilation removes its temporary directory and files immediately
+     * instead of leaving them for JVM shutdown, observed inside an isolated per-test directory.
+     */
+    @Test
+    public void testCompileDescriptorCleansUpTemporaryFilesOnSuccess(
+            @TempDir Path compileTempParent) throws Exception {
+        String protoContent =
+                "syntax = \"proto3\";\n"
+                        + "\n"
+                        + "message CleanupProbe {\n"
+                        + "  int32 id = 1;\n"
+                        + "}";
+
+        for (int i = 0; i < 3; i++) {
+            Descriptors.Descriptor descriptor =
+                    CompileDescriptor.compileDescriptorTempFile(
+                            protoContent, "CleanupProbe", compileTempParent);
+            Assertions.assertNotNull(descriptor);
+            Assertions.assertEquals(
+                    "CleanupProbe", descriptor.findFieldByName("id").getContainingType().getName());
+        }
+
+        Assertions.assertEquals(
+                new ArrayList<>(),
+                listEntries(compileTempParent),
+                "temporary protobuf entries must not remain after compilation");
+    }
+
+    /**
+     * Guards that a failed compilation still removes the temporary directory and files it created,
+     * observed inside an isolated per-test directory.
+     */
+    @Test
+    public void testCompileDescriptorCleansUpTemporaryFilesOnFailure(
+            @TempDir Path compileTempParent) throws Exception {
+        String badProto =
+                "syntax = \"proto3\";\n" + "\n" + "message Broken {\n" + "  int32 id = 1\n" + "}";
+
+        Assertions.assertThrows(
+                SeaTunnelProtobufFormatException.class,
+                () ->
+                        CompileDescriptor.compileDescriptorTempFile(
+                                badProto, "Broken", compileTempParent));
+
+        Assertions.assertEquals(
+                new ArrayList<>(),
+                listEntries(compileTempParent),
+                "temporary protobuf entries must not remain after a failed compilation");
+    }
+
+    private static List<String> listEntries(Path parentDir) throws IOException {
+        try (Stream<Path> entries = Files.list(parentDir)) {
+            return entries.map(path -> path.getFileName().toString()).collect(Collectors.toList());
+        }
     }
 
     /**
