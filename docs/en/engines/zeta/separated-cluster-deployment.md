@@ -429,7 +429,7 @@ seatunnel:
   engine:
     job-schedule-strategy: WAIT
 ```
-The `job-schedule-strategy` configuration is applied regardless of `dynamic-slot`. When resources are insufficient, `WAIT` keeps the job pending and retries the scheduling every 3 seconds, while `REJECT` fails the job immediately.
+Set `job-schedule-strategy` on the master. A dedicated master honors `WAIT` even when only the workers configure `slot-service`. If the first worker has yet to join or all fixed slots are busy, `WAIT` keeps the job pending and retries scheduling every 3 seconds. The default `REJECT` fails the job immediately.
 
 
 ### 4.8 Coordinator Service

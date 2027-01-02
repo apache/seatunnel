@@ -21,9 +21,11 @@ import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.YamlSeaTunnelConfigBuilder;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointInfo;
@@ -36,12 +38,21 @@ import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -49,6 +60,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * End-to-end regression coverage for a job that is submitted before the cluster has any worker and
@@ -131,6 +144,110 @@ public class PendingJobWorkerJoinAdmissionIT {
      */
     private static final long CLIENT_CALL_TIMEOUT_SECONDS = 30L;
 
+    private static HazelcastInstanceImpl startMaster(String testClusterName) throws Exception {
+        // Parse WAIT before the launcher assigns the master role.
+        SeaTunnelConfig masterConfig = ConfigProvider.locateAndGetSeaTunnelConfig();
+        String yaml = "seatunnel:\n  engine:\n    job-schedule-strategy: WAIT\n";
+        new YamlSeaTunnelConfigBuilder(
+                        new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)))
+                .build(masterConfig);
+        masterConfig.getHazelcastConfig().setClusterName(TestUtils.getClusterName(testClusterName));
+        masterConfig.getEngineConfig().getHttpConfig().setEnabled(false);
+        return SeaTunnelServerStarter.createMasterHazelcastInstance(masterConfig);
+    }
+
+    @Test
+    public void testQueuedJobSurvivesMasterLossBeforeFirstWorkerJoins(@TempDir Path tempDir)
+            throws Exception {
+        String cluster = "PendingJobFailover_" + System.currentTimeMillis();
+        HazelcastInstanceImpl master = null;
+        HazelcastInstanceImpl standby = null;
+        HazelcastInstanceImpl worker = null;
+        ExecutorService clientCalls = boundedClientCallExecutor();
+        try {
+            master = startMaster(cluster);
+            awaitActiveCoordinator(master);
+            standby = startMaster(cluster);
+            awaitClusterSize(master, 2);
+            awaitClusterSize(standby, 2);
+            Assertions.assertEquals(0, workerCount(master));
+
+            Common.setDeployMode(DeployMode.CLIENT);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(cluster));
+            try (SeaTunnelClient client = new SeaTunnelClient(clientConfig)) {
+                ClientJobProxy queued =
+                        client.createExecutionContext(
+                                        batchJobConfig(tempDir, "queued"),
+                                        new JobConfig(),
+                                        getSeaTunnelConfig(cluster))
+                                .execute();
+                long jobId = queued.getJobId();
+                awaitJobStatus(clientCalls, queued, JobStatus.PENDING);
+                awaitPendingQueueContains(master, jobId);
+                assertStaysQueued(
+                        clientCalls, master, queued, jobId, awaitJobMaster(master, jobId));
+
+                master.shutdown();
+                awaitClusterSize(standby, 1);
+                awaitActiveCoordinator(standby);
+                // The new coordinator waits for a worker before rebuilding its local queue.
+                Assertions.assertEquals(0, workerCount(standby));
+                Assertions.assertTrue(
+                        standby.getMap(Constant.IMAP_RUNNING_JOB_INFO).containsKey(jobId));
+
+                // The transactional file sink needs a third slot for its committer.
+                SeaTunnelConfig workerConfig = getSeaTunnelConfig(cluster);
+                workerConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(3);
+                worker = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerConfig);
+                awaitClusterSize(standby, 2);
+                awaitWorkerCount(standby, 1);
+                awaitJobStatus(clientCalls, queued, JobStatus.FINISHED);
+                awaitPendingQueueReleased(standby, jobId);
+                awaitJobMasterRemoved(standby, jobId);
+                assertCommittedRows(tempDir.resolve("queued"));
+
+                // A second job needs all three slots on the same worker.
+                ClientJobProxy next =
+                        client.createExecutionContext(
+                                        batchJobConfig(tempDir, "next"),
+                                        new JobConfig(),
+                                        getSeaTunnelConfig(cluster))
+                                .execute();
+                awaitJobStatus(clientCalls, next, JobStatus.FINISHED);
+                assertCommittedRows(tempDir.resolve("next"));
+            }
+        } finally {
+            clientCalls.shutdownNow();
+            for (HazelcastInstanceImpl member : Arrays.asList(worker, standby, master)) {
+                if (member != null && member.getLifecycleService().isRunning()) {
+                    member.shutdown();
+                }
+            }
+        }
+    }
+
+    private static String batchJobConfig(Path tempDir, String name) throws IOException {
+        String conf = tempDir.resolve(name + ".conf").toString();
+        TestUtils.createTestConfigFileFromTemplate(
+                "batch_fake_to_localfile_pending_worker_join.conf",
+                Collections.singletonMap(
+                        "output_path", tempDir.resolve(name).toString().replace('\\', '/')),
+                conf);
+        return conf;
+    }
+
+    private static void assertCommittedRows(Path output) throws IOException {
+        List<String> rows = new ArrayList<>();
+        try (Stream<Path> files = Files.walk(output)) {
+            for (Path file : files.filter(Files::isRegularFile).collect(Collectors.toList())) {
+                rows.addAll(Files.readAllLines(file, StandardCharsets.UTF_8));
+            }
+        }
+        Collections.sort(rows);
+        Assertions.assertEquals(Arrays.asList("11,red", "23,blue", "47,red"), rows);
+    }
+
     @Test
     public void testQueuedJobIsAdmittedWhenTheFirstWorkerJoins() throws Exception {
         String testClusterName = "PendingJobWorkerJoinAdmissionIT_" + System.currentTimeMillis();
@@ -143,9 +260,7 @@ public class PendingJobWorkerJoinAdmissionIT {
         // of stranding the sequence before the worker starts or before teardown runs.
         ExecutorService clientCalls = boundedClientCallExecutor();
         try {
-            masterNode =
-                    SeaTunnelServerStarter.createMasterHazelcastInstance(
-                            getSeaTunnelConfig(testClusterName));
+            masterNode = startMaster(testClusterName);
             awaitClusterSize(masterNode, 1);
             awaitActiveCoordinator(masterNode);
             Assertions.assertEquals(
@@ -460,8 +575,8 @@ public class PendingJobWorkerJoinAdmissionIT {
                 .pollInterval(200, TimeUnit.MILLISECONDS)
                 .untilAsserted(
                         () ->
-                                Assertions.assertNotNull(
-                                        seaTunnelServer(masterNode).getCoordinatorService(),
+                                Assertions.assertTrue(
+                                        seaTunnelServer(masterNode).isCoordinatorActive(),
                                         "The master node must activate its coordinator service"));
     }
 
@@ -527,9 +642,6 @@ public class PendingJobWorkerJoinAdmissionIT {
         // exactly the whole capacity of the single worker that joins later.
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setDynamicSlot(false);
         seaTunnelConfig.getEngineConfig().getSlotServiceConfig().setSlotNum(2);
-        // WAIT is the strategy whose contract this test pins: queue the job instead of failing it
-        // when the resources are not there yet.
-        seaTunnelConfig.getEngineConfig().setScheduleStrategy(ScheduleStrategy.WAIT);
         // The REST endpoint is irrelevant here and would otherwise contend for a fixed port.
         seaTunnelConfig.getEngineConfig().getHttpConfig().setEnabled(false);
         return seaTunnelConfig;

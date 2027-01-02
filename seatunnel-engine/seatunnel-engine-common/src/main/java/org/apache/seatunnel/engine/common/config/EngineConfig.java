@@ -30,7 +30,10 @@ import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 
+import lombok.AccessLevel;
 import lombok.Data;
+import lombok.Getter;
+import lombok.Setter;
 
 import java.util.Collections;
 import java.util.Map;
@@ -104,6 +107,10 @@ public class EngineConfig {
     private ScheduleStrategy scheduleStrategy =
             ServerConfigOptions.MasterServerConfigOptions.JOB_SCHEDULE_STRATEGY.defaultValue();
 
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    private boolean rejectWithDynamicSlots;
+
     private HttpConfig httpConfig =
             ServerConfigOptions.MasterServerConfigOptions.HTTP.defaultValue();
 
@@ -144,6 +151,18 @@ public class EngineConfig {
 
     public void setScheduleStrategy(ScheduleStrategy scheduleStrategy) {
         this.scheduleStrategy = scheduleStrategy;
+        this.rejectWithDynamicSlots = false;
+    }
+
+    void applyYamlSlotPolicy() {
+        rejectWithDynamicSlots = slotServiceConfig.isDynamicSlot();
+    }
+
+    /** The launcher selects the role after parsing YAML. A dedicated master has no local slots. */
+    public ScheduleStrategy getScheduleStrategy() {
+        return rejectWithDynamicSlots && clusterRole != ClusterRole.MASTER
+                ? ScheduleStrategy.REJECT
+                : scheduleStrategy;
     }
 
     public void setPrintExecutionInfoInterval(int printExecutionInfoInterval) {

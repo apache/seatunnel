@@ -428,7 +428,7 @@ seatunnel:
     job-schedule-strategy: WAIT
 ```
 
-`job-schedule-strategy` 的行为不受 `dynamic-slot` 影响。当资源不足时，`WAIT` 会将作业保持在等待队列中并每隔 3 秒重试调度，`REJECT` 则直接使作业失败。
+请在 Master 上配置 `job-schedule-strategy`。即使只有 Worker 配置了 `slot-service`，独立部署的 Master 也会遵循 `WAIT` 设置。当第一个 Worker 尚未加入集群或所有固定槽位都已占用时，`WAIT` 会让作业留在等待队列中，每隔 3 秒重试调度。默认策略 `REJECT` 会使作业立即失败。
 
 ### 4.8 Coordinator Service
 
