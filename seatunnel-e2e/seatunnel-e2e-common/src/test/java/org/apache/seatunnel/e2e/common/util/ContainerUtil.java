@@ -521,6 +521,9 @@ public final class ContainerUtil {
                     isTestInPR,
                     testAllContainer,
                     testZetaContainer);
+            if (Boolean.parseBoolean(System.getenv("EXTENDED_ENGINES_ONLY"))) {
+                return filterExtendedContainers(result, System.getenv(RUN_ENGINES));
+            }
             if (isTestInPR) {
                 return filterByRunEngines(
                         result.stream()
@@ -585,6 +588,16 @@ public final class ContainerUtil {
         }
         log.info("Run the containers of the engines: {}", rawRunEngines);
         return selected;
+    }
+
+    /** Selects only the engine versions outside the standard connector test profile. */
+    static List<TestContainer> filterExtendedContainers(
+            List<TestContainer> containers, String rawRunEngines) {
+        List<TestContainer> extended =
+                containers.stream()
+                        .filter(container -> !container.identifier().isTestInPR())
+                        .collect(Collectors.toList());
+        return filterByRunEngines(extended, rawRunEngines);
     }
 
     /** Parses {@code RUN_ENGINES}: engine names in any case, separated by commas. */

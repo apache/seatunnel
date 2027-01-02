@@ -30,6 +30,9 @@ on:
 
 jobs:
   call-build-and-test:
+    # Schedule Backend covers upstream dev after merge. Keep push builds for
+    # contributor branches (including fork dev branches) and manual dispatches.
+    if: github.event_name != 'push' || github.repository != 'apache/seatunnel' || github.ref != 'refs/heads/dev'
     permissions:
       contents: read
       packages: write

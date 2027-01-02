@@ -32,6 +32,10 @@ import zlib
 # accidental reshuffle cannot silently change the CI matrix.
 _FULL_CONNECTOR_IT_SHARD_SEED = "37709"
 
+# Keep the other assignments stable when a connector needs to move for runtime balance.
+# The openGauss CDC suite took nearly 15 minutes on shard 2, which hit its 150-minute limit.
+_FULL_CONNECTOR_IT_SHARD_OVERRIDES = {"connector-cdc-opengauss-e2e": 0}
+
 # Connector modules handled by jobs outside the shared connector shards. Add a
 # module here only after its dedicated job handles API, engine, and direct changes
 # to that module.
@@ -260,6 +264,9 @@ def split_full_connector_it_modules(modules, total_num):
 
     shards = [[] for _ in range(total_num)]
     for module in sorted(set(modules)):
+        if total_num == 7 and module in _FULL_CONNECTOR_IT_SHARD_OVERRIDES:
+            shards[_FULL_CONNECTOR_IT_SHARD_OVERRIDES[module]].append(module)
+            continue
         shard_key = f"{_FULL_CONNECTOR_IT_SHARD_SEED}:{module}".encode("utf-8")
         shard = zlib.crc32(shard_key) % total_num
         shards[shard].append(module)

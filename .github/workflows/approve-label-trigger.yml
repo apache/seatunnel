@@ -23,6 +23,7 @@ jobs:
   label-when-reviewed:
     name: "Label PRs when reviewed"
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     steps:
       - name: "Do nothing. Only trigger corresponding workflow_run event"
         run: echo

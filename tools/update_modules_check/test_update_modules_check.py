@@ -127,6 +127,17 @@ class ConnectorItShardingTest(unittest.TestCase):
             ],
         )
 
+    def test_opengauss_cdc_moves_only_in_the_seven_shard_matrix(self) -> None:
+        module = "connector-cdc-opengauss-e2e"
+        self.assertEqual(
+            split_full_connector_it_modules([module], 7),
+            [[module], [], [], [], [], [], []],
+        )
+        self.assertEqual(
+            split_full_connector_it_modules([module], 6),
+            [[], [], [], [], [module], []],
+        )
+
     def test_full_and_updated_paths_apply_their_ownership_rules(self) -> None:
         self.assertIn(
             "connector-google-pubsub-e2e",
