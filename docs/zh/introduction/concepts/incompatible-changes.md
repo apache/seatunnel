@@ -23,6 +23,16 @@
 - 移除 `DirtyRecordCollector.init(Config, CatalogTable)` 和 `checkThreshold()`。请实现 `init(Config)`，在收集方法内执行自定义阈值检查，并使用收集方法接收的 `CatalogTable` 获取记录元数据。
 - 移除接收环境配置、Sink 配置和表元数据的六参数 `DefaultSinkWriterContext` 构造方法。请在规划阶段解析收集器，再传入四参数构造方法 `(subtask, parallelism, eventListener, collector)`。策略对象必须可序列化，Worker 资源应延迟创建；规划端和 Worker 的每个实例分别拥有自己的资源，并通过 `close()` 释放。
 
+### Zeta：可选 HDFS IMap WAL 压缩的升级与回滚
+
+IMap WAL 压缩默认仍关闭，并沿用已有记录格式。设置 `compaction.enabled: true` 前，
+必须将所有使用 IMap 持久化的成员升级到支持压缩期间重放的版本。旧版本无法在输入文件被替换时安全重放。
+回滚前必须关闭压缩，并等待正在进行的压缩完成。旧 region 仍被重放，但不会被接管或压缩。
+详见 [MapStore 文件维护](../../engines/zeta/state-storage-and-recovery.md#4-mapstore-文件维护)。
+
+文件 MapStore 现在会将被拒绝的单条及批量写入/删除向 Hazelcast 报错，而不是静默接受失败状态。
+存储关闭超时或失败时不会删除目录；应先解决存储故障，再重试停止或销毁，然后才能移除文件。
+
 ### IoTDB 与 IoTDBv2：`zone_id` 应用于时间戳转换
 
 - **行为变更**：显式配置的 Sink `zone_id` 现在既设置 IoTDB 客户端会话时区，也决定如何将 SeaTunnel `TIMESTAMP`（`LocalDateTime`）转换为纪元毫秒值。此前，即使客户端配置了其他时区，转换也始终使用 UTC。影响范围包括两个连接器的时间戳键，以及 IoTDBv2 表模型的 TIME 和 TIMESTAMP FIELD 列。两个 Source 现在都支持可选的 `zone_id`，按该时区将纪元毫秒值转换为 `TIMESTAMP`，并设置客户端会话时区。
