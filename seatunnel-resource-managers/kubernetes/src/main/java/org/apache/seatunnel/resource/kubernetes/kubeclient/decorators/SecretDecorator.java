@@ -39,9 +39,8 @@ import java.util.List;
  * every application Pod.
  *
  * <p>{@code kubernetes.secret-ref} only references a Secret managed outside SeaTunnel. Otherwise
- * the decorator creates the Secret from {@code kubernetes.secret.data} entries; a {@code job.conf}
- * entry then replaces the inline job configuration on the master. Without either option no Secret
- * is created, mounted or deleted.
+ * the decorator creates the Secret from {@code kubernetes.secret.data} entries. Without either
+ * option no Secret is created, mounted or deleted.
  */
 public final class SecretDecorator extends AbstractKubernetesStepDecorator {
     private final String applicationId;

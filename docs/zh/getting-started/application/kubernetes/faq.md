@@ -24,6 +24,8 @@ bin/seatunnel-application.sh cancel --target kubernetes \
 ConfigMap。取消不创建 savepoint，引用的 Secret/ConfigMap 不会被修改。资源删除后再次查询返回
 `UNKNOWN`；Job TTL 到期后也会返回 `UNKNOWN`。
 
+如需停止并保存各作业的进度，使用 `stop --savepoint`。参见[恢复与追加作业](checkpoint-recovery.md)。
+
 ### 如何查看资源和日志？
 
 ```bash
@@ -35,6 +37,7 @@ kubectl -n seatunnel-apps describe job ACTUAL_APPLICATION_ID
 ```
 
 Worker 问题需要逐个查看对应 Pod 日志和事件。镜像拉取、ResourceQuota、LimitRange、准入策略和节点容量问题通常出现在 Pod events 中。
+
 
 ## 生命周期
 

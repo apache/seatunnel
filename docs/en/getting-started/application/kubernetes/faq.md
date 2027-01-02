@@ -24,6 +24,8 @@ Cancellation deletes the Job and labeled Pods, Service, and any Secret or Config
 application. It does not create a savepoint, and referenced Secrets or ConfigMaps are never modified.
 Status returns `UNKNOWN` after deletion or Job TTL expiry.
 
+To stop and save progress for each job, use `stop --savepoint`. See [resume and append jobs](checkpoint-recovery.md).
+
 ### How do I inspect resources and logs?
 
 ```bash
@@ -35,6 +37,7 @@ kubectl -n seatunnel-apps describe job ACTUAL_APPLICATION_ID
 ```
 
 Inspect every worker Pod when diagnosing worker failures. Image pull, ResourceQuota, LimitRange, admission, and node-capacity problems normally appear in Pod events.
+
 
 ## Lifecycle
 

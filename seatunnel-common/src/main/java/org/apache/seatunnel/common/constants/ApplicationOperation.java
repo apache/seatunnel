@@ -25,7 +25,10 @@ public enum ApplicationOperation {
     CANCEL("cancel"),
 
     /** Query an existing application. */
-    STATUS("status");
+    STATUS("status"),
+
+    /** Stop an application, optionally taking savepoints first. */
+    STOP("stop");
 
     private final String operation;
 

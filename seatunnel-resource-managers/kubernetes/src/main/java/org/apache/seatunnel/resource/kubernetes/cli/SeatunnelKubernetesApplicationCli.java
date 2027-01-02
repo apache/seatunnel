@@ -24,7 +24,8 @@ import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
-import org.apache.seatunnel.engine.server.application.ApplicationJobRunner;
+import org.apache.seatunnel.engine.server.application.ApplicationJobManager;
+import org.apache.seatunnel.engine.server.persistence.FileMapStoreFactory;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.resource.kubernetes.KubernetesResourceManagerDriver;
 import org.apache.seatunnel.resource.kubernetes.config.KubernetesApplicationConfig;
@@ -39,12 +40,12 @@ import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
-/** Runs the Kubernetes application master and its single native job. */
+/** Runs the Kubernetes application master and its native jobs. */
 @Slf4j
 public final class SeatunnelKubernetesApplicationCli {
 
     /**
-     * Runs one job and maps its final outcome to the Kubernetes Job process exit code.
+     * Runs the jobs and maps their combined outcome to the Kubernetes Job process exit code.
      *
      * @param args application ID
      */
@@ -59,11 +60,19 @@ public final class SeatunnelKubernetesApplicationCli {
             ApplicationSpecification specification = parameters.getSpecification();
             log.debug("Loaded application specification {}", specification.getName());
             SeaTunnelConfig engineConfiguration = configureEngine(id, specification);
+            String imapDirectory = null;
+            if (parameters.getCheckpointPvc() != null) {
+                imapDirectory = parameters.getCheckpointDirectory() + "/imap";
+            }
+            FileMapStoreFactory.configureApplicationPersistence(
+                    engineConfiguration.getHazelcastConfig(),
+                    imapDirectory,
+                    specification.getRestoreApplicationId() != null);
             KubernetesResourceManagerDriver driver = createDriver(parameters, id, clusterName(id));
             HazelcastInstanceImpl master =
                     startMaster(engineConfiguration, specification, id, driver);
             log.info("Master started for Kubernetes application {}", id);
-            runJob(specification, master, driver);
+            runJobs(specification, master, driver);
         } catch (Exception failure) {
             log.error("Kubernetes application failed", failure);
             exitCode = 1;
@@ -176,13 +185,13 @@ public final class SeatunnelKubernetesApplicationCli {
     }
 
     /**
-     * Runs the application job and releases driver and master resources afterwards.
+     * Runs the application jobs and releases driver and master resources afterwards.
      *
      * @param specification resolved application fields
      * @param master started Hazelcast master instance
      * @param driver resource manager driver to close during cleanup
      */
-    private static void runJob(
+    private static void runJobs(
             ApplicationSpecification specification,
             HazelcastInstanceImpl master,
             KubernetesResourceManagerDriver driver)
@@ -193,7 +202,7 @@ public final class SeatunnelKubernetesApplicationCli {
         Thread shutdown = shutdownHook(stopped);
         try {
             Runtime.getRuntime().addShutdownHook(shutdown);
-            new ApplicationJobRunner(server, specification).run();
+            new ApplicationJobManager(server, specification).run();
         } finally {
             removeShutdownHook(shutdown);
             closeDriverIfNeeded(server, driver);

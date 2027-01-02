@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.engine.server.common.statestore;
 
+import org.apache.seatunnel.engine.server.common.statestore.application.ApplicationJobStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 
 /**
@@ -46,6 +47,9 @@ public interface AuthoritativeStateStores extends AutoCloseable {
      * @return error handler counter store
      */
     CounterStateStore<String> errorHandlerCounterStore();
+
+    /** Application plans and results used to resume a submission after the cluster exits. */
+    ApplicationJobStateStore applicationJobStateStore();
 
     /**
      * Releases resources owned by authoritative stores.

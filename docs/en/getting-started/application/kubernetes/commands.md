@@ -5,15 +5,17 @@ title: Commands
 
 # Kubernetes application commands
 
-`bin/seatunnel-application.sh` submits, inspects and cancels applications on Kubernetes. The shared
+`bin/seatunnel-application.sh` submits, inspects, stops and cancels applications on Kubernetes. The shared
 [command line](../cli.md) reference defines the operations, arguments, wait semantics and exit
 codes; this page describes what they do against a cluster.
 
 ## Synopsis
 
 ```bash
-bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf [-c job.conf]
+bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf -c job.conf [-c another.conf ...]
+bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf --restore-application-id OLD_APP_ID [--add-config job.conf]
 bin/seatunnel-application.sh status --target kubernetes --id APPLICATION_ID -a kubernetes.conf [--wait]
+bin/seatunnel-application.sh stop --target kubernetes --id APPLICATION_ID -a kubernetes.conf [--savepoint]
 bin/seatunnel-application.sh cancel --target kubernetes --id APPLICATION_ID -a kubernetes.conf
 ```
 
@@ -28,12 +30,17 @@ Job ID: 917381145928572929
 ```
 
 The application ID is generated from `application.name`, so it is also the Kubernetes Job name and
-the value of the ownership label on every owned resource. `-c` is optional when the deployment file
-selects a mounted job file through `kubernetes.job-config-file`.
+the value of the ownership label on every owned resource.
 
 The command returns as soon as the API accepted the started Job, so image pull, admission and
 scheduling never fail the submission. When resource creation itself fails, the resources created by
 that attempt are rolled back before the error is reported.
+
+Repeat `-c` to run concurrent Zeta jobs under one Kubernetes Job. Each has its own native job ID.
+
+## stop
+
+`stop` deletes the application like `cancel`. Use `stop --savepoint` to ask the master to stop each running job with a savepoint. See [resume and append jobs](checkpoint-recovery.md).
 
 ## status
 

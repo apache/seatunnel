@@ -35,6 +35,7 @@ import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfi
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
+import org.apache.seatunnel.engine.common.config.spec.JobSpecification;
 import org.apache.seatunnel.engine.common.config.spec.WorkerSpecification;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
 
@@ -44,10 +45,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.UUID;
 
 /**
  * Shared application configuration loading, localization and Engine member preparation.
@@ -68,6 +70,11 @@ import java.util.UUID;
  */
 public final class SeatunnelApplicationConfig {
     private static final String FORMAT_VERSION = "V1";
+    // Runtime properties are produced by the submitter and never read from deployment options.
+    private static final String JOB_COUNT_KEY = "job.count";
+    private static final String JOB_ID_KEY = "application.job-id";
+    private static final String RESTORE_JOB_ID_KEY = "application.restore-job-id";
+    private static final String RESTORE_APPLICATION_ID_KEY = "application.restore-application-id";
     private static final String VERSION_KEY = "format.version";
 
     /** Properties key carrying the inline job configuration of a localized specification. */
@@ -90,10 +97,10 @@ public final class SeatunnelApplicationConfig {
      *     read, parsed or resolved
      */
     public static Map<String, String> load(Path applicationConfig, Map<String, String> overrides) {
-        Config fileOptions =
-                applicationConfig == null
-                        ? ConfigFactory.empty()
-                        : ConfigFactory.parseFile(applicationConfig.toFile(), hoconParseOptions());
+        Config fileOptions = ConfigFactory.empty();
+        if (applicationConfig != null) {
+            fileOptions = ConfigFactory.parseFile(applicationConfig.toFile(), hoconParseOptions());
+        }
         Config normalizedOptions = ConfigFactory.empty();
         for (Map.Entry<String, ConfigValue> entry : fileOptions.entrySet()) {
             // SeaTunnel HOCON uses "->" for nested paths, while Option keys use dots. Keep
@@ -127,12 +134,29 @@ public final class SeatunnelApplicationConfig {
      *     parsed
      */
     public static ApplicationSpecification parse(Path jobConfig, Map<String, String> options) {
-        // Discarded on purpose: this only rejects an unusable job before a cluster is started.
+        return parse(readJobConfig(jobConfig), options);
+    }
+
+    /** Read an inline job document without expanding placeholders on the submitter. */
+    public static JobSpecification readJob(Path file, Long jobId, Long restoreJobId) {
+        String content = readJobConfig(file);
+        long executionId = resolveJobId(jobId);
+        return new JobSpecification(executionId, content, restoreJobId);
+    }
+
+    private static long resolveJobId(Long requestedId) {
+        if (requestedId != null) {
+            return requestedId;
+        }
+        return JobSpecification.newJobId();
+    }
+
+    private static String readJobConfig(Path jobConfig) {
+        // Only validate syntax here. Resolve runtime placeholders and job names on the master.
         ConfigFactory.parseFile(jobConfig.toFile(), hoconParseOptions())
                 .resolve(ConfigResolveOptions.defaults().setAllowUnresolved(true));
         try {
-            return parse(
-                    new String(Files.readAllBytes(jobConfig), StandardCharsets.UTF_8), options);
+            return new String(Files.readAllBytes(jobConfig), StandardCharsets.UTF_8);
         } catch (IOException failure) {
             throw CommonError.fileOperationFailed(
                     "SeaTunnel", "read", jobConfig.toString(), failure);
@@ -155,24 +179,54 @@ public final class SeatunnelApplicationConfig {
      * @return immutable application fields, without the original options map
      */
     public static ApplicationSpecification parse(String jobConfig, Map<String, String> options) {
+        long jobId = JobSpecification.newJobId();
+        JobSpecification job = new JobSpecification(jobId, jobConfig, null);
+        return forJobs(List.of(job), options);
+    }
+
+    /** Submit a new set of jobs, each with its own optional checkpoint source. */
+    public static ApplicationSpecification forJobs(
+            List<JobSpecification> jobs, Map<String, String> options) {
+        return applicationBuilder(options).jobs(jobs).build();
+    }
+
+    /** Restore a previous plan and append any explicitly supplied jobs. */
+    public static ApplicationSpecification restoreApplication(
+            String applicationId, List<JobSpecification> additions, Map<String, String> options) {
+        if (applicationId == null || applicationId.isBlank()) {
+            throw new IllegalArgumentException(
+                    "--restore-application-id requires an application ID");
+        }
+        return applicationBuilder(options)
+                .restoreApplicationId(applicationId)
+                .jobs(additions)
+                .build();
+    }
+
+    private static ApplicationSpecification.ApplicationSpecificationBuilder applicationBuilder(
+            Map<String, String> options) {
+        for (String key : List.of(JOB_ID_KEY, RESTORE_JOB_ID_KEY, RESTORE_APPLICATION_ID_KEY)) {
+            if (options.containsKey(key)) {
+                throw new IllegalArgumentException(
+                        key
+                                + " is not a deployment option. Pass --"
+                                + key.substring("application.".length())
+                                + " on the submit command line.");
+            }
+        }
         ReadonlyConfig config = ReadonlyConfig.fromMap(new HashMap<>(options));
-        Long jobId = config.get(ApplicationOptions.JOB_ID);
-        return new ApplicationSpecification(
-                config.get(ApplicationOptions.NAME),
-                jobConfig,
-                jobId != null
-                        ? jobId
-                        : (UUID.randomUUID().getMostSignificantBits() & Long.MAX_VALUE) | 1L,
-                config.get(ApplicationOptions.RESTORE_JOB_ID),
-                config.get(ApplicationOptions.WORKER_COUNT),
-                new WorkerSpecification(
-                        config.get(ApplicationOptions.WORKER_MEMORY_MB),
-                        config.get(ApplicationOptions.WORKER_CPU_CORES),
-                        config.get(ApplicationOptions.WORKER_SLOTS)),
-                config.get(ApplicationOptions.MASTER_MEMORY_MB),
-                config.get(ApplicationOptions.MASTER_CPU_CORES),
-                config.get(ApplicationOptions.MASTER_PORT),
-                config.get(ApplicationOptions.STARTUP_TIMEOUT_MILLIS));
+        return ApplicationSpecification.builder()
+                .name(config.get(ApplicationOptions.NAME))
+                .workerCount(config.get(ApplicationOptions.WORKER_COUNT))
+                .workerSpecification(
+                        new WorkerSpecification(
+                                config.get(ApplicationOptions.WORKER_MEMORY_MB),
+                                config.get(ApplicationOptions.WORKER_CPU_CORES),
+                                config.get(ApplicationOptions.WORKER_SLOTS)))
+                .masterMemoryMb(config.get(ApplicationOptions.MASTER_MEMORY_MB))
+                .masterCpuCores(config.get(ApplicationOptions.MASTER_CPU_CORES))
+                .masterPort(config.get(ApplicationOptions.MASTER_PORT))
+                .startupTimeoutMillis(config.get(ApplicationOptions.STARTUP_TIMEOUT_MILLIS));
     }
 
     /**
@@ -186,15 +240,22 @@ public final class SeatunnelApplicationConfig {
     public static Properties toProperties(ApplicationSpecification specification) {
         Properties properties = new Properties();
         properties.setProperty(VERSION_KEY, FORMAT_VERSION);
-        properties.setProperty(JOB_CONFIG_KEY, specification.getJobConfig());
-        properties.setProperty(ApplicationOptions.NAME.key(), specification.getName());
-        properties.setProperty(
-                ApplicationOptions.JOB_ID.key(), Long.toString(specification.getJobId()));
-        if (specification.getRestoreJobId() != null) {
+        properties.setProperty(JOB_COUNT_KEY, Integer.toString(specification.getJobs().size()));
+        if (specification.getRestoreApplicationId() != null) {
             properties.setProperty(
-                    ApplicationOptions.RESTORE_JOB_ID.key(),
-                    specification.getRestoreJobId().toString());
+                    RESTORE_APPLICATION_ID_KEY, specification.getRestoreApplicationId());
         }
+        int index = 0;
+        for (JobSpecification job : specification.getJobs()) {
+            String suffix = jobSuffix(index++);
+            properties.setProperty(JOB_ID_KEY + suffix, Long.toString(job.getJobId()));
+            properties.setProperty(JOB_CONFIG_KEY + suffix, job.getJobConfig());
+            if (job.getRestoreJobId() != null) {
+                properties.setProperty(
+                        RESTORE_JOB_ID_KEY + suffix, job.getRestoreJobId().toString());
+            }
+        }
+        properties.setProperty(ApplicationOptions.NAME.key(), specification.getName());
         properties.setProperty(
                 ApplicationOptions.WORKER_COUNT.key(),
                 Integer.toString(specification.getWorkerCount()));
@@ -231,10 +292,6 @@ public final class SeatunnelApplicationConfig {
         if (!FORMAT_VERSION.equals(properties.getProperty(VERSION_KEY))) {
             throw new IOException("Unsupported localized application configuration version");
         }
-        if (!properties.containsKey(ApplicationOptions.JOB_ID.key())) {
-            throw new IOException(
-                    "Localized application configuration is missing application.job-id");
-        }
         Map<String, String> options = new HashMap<>();
         for (String key : properties.stringPropertyNames()) {
             if (key.startsWith("application.")) {
@@ -242,10 +299,40 @@ public final class SeatunnelApplicationConfig {
             }
         }
         try {
-            return parse(properties.getProperty(JOB_CONFIG_KEY), options);
+            // A localized file written before job.count was introduced carries one job.
+            int count = Integer.parseInt(properties.getProperty(JOB_COUNT_KEY, "1"));
+            if (count < 0 || count > properties.size()) {
+                throw new IOException("Invalid localized job count");
+            }
+            List<JobSpecification> jobs = new ArrayList<>();
+            for (int index = 0; index < count; index++) {
+                String suffix = jobSuffix(index);
+                String id = options.remove(JOB_ID_KEY + suffix);
+                String source = options.remove(RESTORE_JOB_ID_KEY + suffix);
+                Long restoreJobId = null;
+                if (source != null) {
+                    restoreJobId = Long.valueOf(source);
+                }
+                long jobId = Long.parseLong(id);
+                String content = properties.getProperty(JOB_CONFIG_KEY + suffix);
+                jobs.add(new JobSpecification(jobId, content, restoreJobId));
+            }
+            String applicationId = options.remove(RESTORE_APPLICATION_ID_KEY);
+            if (applicationId != null) {
+                return restoreApplication(applicationId, jobs, options);
+            }
+            return forJobs(jobs, options);
         } catch (IllegalArgumentException | NullPointerException e) {
             throw new IOException("Invalid localized application configuration", e);
         }
+    }
+
+    /** The first job retains the original property keys, for single-job compatibility. */
+    private static String jobSuffix(int index) {
+        if (index == 0) {
+            return "";
+        }
+        return "." + index;
     }
 
     /** Uses the platform identity so workers and later clients can locate the same cluster. */

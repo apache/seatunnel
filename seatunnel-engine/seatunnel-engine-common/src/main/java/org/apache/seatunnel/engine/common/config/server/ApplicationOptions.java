@@ -30,20 +30,6 @@ public final class ApplicationOptions {
                     .defaultValue("seatunnel")
                     .withDescription("Application display name.");
 
-    public static final Option<Long> JOB_ID =
-            Options.key("application.job-id")
-                    .longType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Positive native Zeta job ID. Generated once before deployment when omitted.");
-
-    public static final Option<Long> RESTORE_JOB_ID =
-            Options.key("application.restore-job-id")
-                    .longType()
-                    .noDefaultValue()
-                    .withDescription(
-                            "Historical Zeta job ID whose latest eligible checkpoint restores this new job.");
-
     public static final Option<Integer> WORKER_COUNT =
             Options.key("application.worker-count")
                     .intType()

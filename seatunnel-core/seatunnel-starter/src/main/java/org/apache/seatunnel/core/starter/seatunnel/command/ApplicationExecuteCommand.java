@@ -18,21 +18,30 @@
 package org.apache.seatunnel.core.starter.seatunnel.command;
 
 import org.apache.seatunnel.common.constants.ApplicationOperation;
+import org.apache.seatunnel.common.utils.JsonUtils;
 import org.apache.seatunnel.core.starter.command.Command;
 import org.apache.seatunnel.core.starter.exception.CommandExecuteException;
 import org.apache.seatunnel.core.starter.seatunnel.args.ApplicationCommandArgs;
+import org.apache.seatunnel.core.starter.seatunnel.args.ApplicationCommandArgs.JobArguments;
+import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.deployment.ApplicationClusterDeployer;
 import org.apache.seatunnel.engine.client.deployment.ApplicationClusterDescriptorFactory;
 import org.apache.seatunnel.engine.client.deployment.ClusterClientServiceLoader;
 import org.apache.seatunnel.engine.client.deployment.ClusterDescriptor;
+import org.apache.seatunnel.engine.client.job.JobClient;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
-import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
+import org.apache.seatunnel.engine.common.config.spec.JobSpecification;
+import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.job.JobStatusData;
 import org.apache.seatunnel.engine.common.runtime.ApplicationStatus;
 
+import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.LinkedHashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -64,12 +73,17 @@ public class ApplicationExecuteCommand implements Command<ApplicationCommandArgs
             String applicationId = applicationCommandArgs.getId();
             ApplicationOperation operation = applicationCommandArgs.getOperation();
             if (operation == ApplicationOperation.SUBMIT) {
-                applicationId = submit(options);
+                applicationId = submit(options, applicationCommandArgs.getJobs());
                 if (!applicationCommandArgs.isWait()) {
                     return;
                 }
                 printStatus(clientServiceLoader, options, applicationId);
-            } else if (operation == ApplicationOperation.CANCEL) {
+            } else if (operation == ApplicationOperation.STOP
+                    && applicationCommandArgs.isSavepoint()) {
+                System.out.println("Application ID: " + applicationId);
+                stopApplication(clientServiceLoader, options, applicationId);
+            } else if (operation == ApplicationOperation.CANCEL
+                    || operation == ApplicationOperation.STOP) {
                 System.out.println("Application ID: " + applicationId);
                 cancelApplication(clientServiceLoader, options, applicationId);
             } else if (operation == ApplicationOperation.STATUS) {
@@ -84,6 +98,41 @@ public class ApplicationExecuteCommand implements Command<ApplicationCommandArgs
             throw new CommandExecuteException("Application command was interrupted", e);
         } catch (Exception e) {
             throw new CommandExecuteException("Application command failed", e);
+        }
+    }
+
+    /** Request native savepoints for all running jobs without deleting the owner Job. */
+    private <ID> void stopApplication(
+            ClusterClientServiceLoader loader, Map<String, String> options, String id)
+            throws Exception {
+        ApplicationClusterDescriptorFactory<ID> factory =
+                loader.getClusterClientFactory(applicationCommandArgs.getTarget());
+        ID applicationId = factory.parseApplicationId(id);
+        try (ClusterDescriptor<ID> descriptor = factory.create(options);
+                SeaTunnelClient client = descriptor.retrieve(applicationId).getClusterClient()) {
+            JobClient jobClient = client.getJobClient();
+            List<JobStatusData> jobs =
+                    JsonUtils.toList(jobClient.listJobStatus(false), JobStatusData.class);
+            jobs.removeIf(
+                    job ->
+                            job.getJobStatus() == JobStatus.FINISHED
+                                    || job.getJobStatus() == JobStatus.SAVEPOINT_DONE);
+            if (jobs.isEmpty()
+                    || jobs.stream().anyMatch(job -> job.getJobStatus() != JobStatus.RUNNING)) {
+                throw new CommandExecuteException(
+                        "Wait until all unfinished jobs are RUNNING before stopping " + id);
+            }
+            CompletableFuture.allOf(
+                            jobs.stream()
+                                    .map(
+                                            job ->
+                                                    CompletableFuture.runAsync(
+                                                            () ->
+                                                                    jobClient.savePointJob(
+                                                                            job.getJobId())))
+                                    .toArray(CompletableFuture[]::new))
+                    .get();
+            System.out.println("Savepoints requested for " + jobs.size() + " jobs");
         }
     }
 
@@ -152,40 +201,45 @@ public class ApplicationExecuteCommand implements Command<ApplicationCommandArgs
     }
 
     private Map<String, String> resolveOptions() {
-        // Named job-ID flags take precedence over -i. Shared loading applies these values over
-        // the application file before resolving substitutions; it has no dependency on CLI args.
-        Map<String, String> overrides = new LinkedHashMap<>(applicationCommandArgs.getOptions());
-        if (applicationCommandArgs.getJobId() != null) {
-            overrides.put(
-                    ApplicationOptions.JOB_ID.key(), applicationCommandArgs.getJobId().toString());
-        }
-        if (applicationCommandArgs.getRestoreJobId() != null) {
-            overrides.put(
-                    ApplicationOptions.RESTORE_JOB_ID.key(),
-                    applicationCommandArgs.getRestoreJobId().toString());
-        }
         String applicationConfig = applicationCommandArgs.getApplicationConfig();
-        return SeatunnelApplicationConfig.load(
-                applicationConfig == null ? null : Paths.get(applicationConfig), overrides);
+        Path deployment = null;
+        if (applicationConfig != null) {
+            deployment = Paths.get(applicationConfig);
+        }
+        return SeatunnelApplicationConfig.load(deployment, applicationCommandArgs.getOptions());
     }
 
-    private String submit(Map<String, String> options) throws Exception {
-        // Only submit reads a job file. Status/cancel need platform connection settings only.
-        // The platform may own the job instead, for example when kubernetes.job-config-file is
-        // configured; the provider rejects a submission that carries no job at all.
-        String jobConfig = applicationCommandArgs.getConfig();
-        ApplicationSpecification specification;
-        if (jobConfig == null) {
-            specification = SeatunnelApplicationConfig.parse("", options);
-        } else {
-            specification = SeatunnelApplicationConfig.parse(Paths.get(jobConfig), options);
+    private ApplicationSpecification resolveSubmission(
+            Map<String, String> options, List<JobArguments> groups) {
+        List<JobSpecification> jobs = new ArrayList<>();
+        for (JobArguments group : groups) {
+            Path file = Paths.get(group.getConfig());
+            JobSpecification job =
+                    SeatunnelApplicationConfig.readJob(
+                            file, group.getJobId(), group.getRestoreJobId());
+            jobs.add(job);
         }
+        String source = applicationCommandArgs.getRestoreApplicationId();
+        if (source != null) {
+            return SeatunnelApplicationConfig.restoreApplication(source, jobs, options);
+        }
+        return SeatunnelApplicationConfig.forJobs(jobs, options);
+    }
+
+    private String submit(Map<String, String> options, List<JobArguments> groups) throws Exception {
+        ApplicationSpecification specification = resolveSubmission(options, groups);
         ApplicationClusterDeployer deployer =
                 new ApplicationClusterDeployer(
                         applicationCommandArgs.getTarget(), specification, options);
         String applicationId = deployer.run().toString();
         System.out.println("Application ID: " + applicationId);
-        System.out.println("Job ID: " + specification.getJobId());
+        for (int index = 0; index < specification.getJobs().size(); index++) {
+            String message = "Job ID: " + specification.getJobs().get(index).getJobId();
+            if (groups.size() > 1) {
+                message += " (" + groups.get(index).getConfig() + ")";
+            }
+            System.out.println(message);
+        }
         return applicationId;
     }
 }

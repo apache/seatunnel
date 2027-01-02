@@ -495,6 +495,25 @@ class KubernetesApplicationTest {
     }
 
     @Test
+    void recoveryDoesNotRequireThePreviousKubernetesResources() throws Exception {
+        KubernetesClient api = mock(KubernetesClient.class);
+        when(api.createJob(any())).thenReturn(job());
+        ApplicationSpecification restore =
+                specification()
+                        .toBuilder()
+                        .jobs(List.of())
+                        .restoreApplicationId("previous")
+                        .build();
+        try (KubernetesApplicationClusterDescriptor descriptor =
+                new KubernetesApplicationClusterDescriptor(api, options())) {
+            String id = descriptor.deployApplication(restore);
+            verify(api, never()).getJob(anyString());
+            verify(api, never()).listPods(anyString());
+            verify(api).startJob(id);
+        }
+    }
+
+    @Test
     void submissionReturnsWithoutWaitingForTheMaster() throws Exception {
         KubernetesClient api = mock(KubernetesClient.class);
         when(api.createJob(any())).thenReturn(job());

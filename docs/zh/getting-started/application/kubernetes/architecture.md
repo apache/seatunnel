@@ -63,8 +63,8 @@ flowchart TB
 3. Kubernetes API 确认依赖资源创建成功后，提交器解除 Job 挂起并返回 Job 名称，不等待 Master Pod 就绪。TCP startup probe 使用配置的启动超时等待 Zeta Master，随后 readiness 和 liveness probe 检查 Hazelcast Master 端口；镜像拉取慢、准入或调度问题通过 `status` 和 Pod 事件观察。
 4. Master 启动独立 Zeta 集群，通过 Kubernetes API 创建固定数量的 Worker Pod。Master 通过 Kubernetes watch API 观察带 application label 的 Worker Pod，Pod 被删除或进入终止状态时立即上报；Worker 不配置 liveness probe。
 5. Worker 通过 Master 的 Pod IP 以 TCP 加入集群并注册 slot；Headless Service 只负责选中 Master Pod。Pod phase 用于故障检测，Zeta 注册仍是 Worker 就绪和 slot 容量的判断依据。
-6. 所有 Worker 就绪后，Master 提交唯一的 Zeta 作业。
-7. 作业进入终态后，Master 删除 Worker 并退出；Job 状态保留为 `Complete` 或 `Failed`。
+6. 所有 Worker 就绪后，Master 为每个作业创建一个执行环境。只有显式传入 `--restore-application-id` 时才会从持久化 IMap 中读取旧应用的作业清单。各作业并行加载 checkpoint 和构建 DAG，最多同时准备 8 个作业。全部准备成功后，Master 按配置顺序提交作业，各作业共享 Worker 的 slot 并发执行。
+7. Master 等待所有作业成功，任一作业失败时取消其余未结束的作业。随后 Master 删除 Worker 并退出，Kubernetes Job 记录 `Complete` 或 `Failed`。
 
 ## RBAC 边界
 

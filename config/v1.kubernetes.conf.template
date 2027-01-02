@@ -15,19 +15,17 @@
 # limitations under the License.
 #
 
-# Minimal deployment file, runnable on its own: the enclosed ConfigMap carries a demo job, so the
-# first submission only needs -a:
-#   bin/seatunnel-application.sh submit -t kubernetes -a kubernetes.conf
-# Replace the demo job with your own, or keep the job in a separate file and pass it with -c.
+# Deployment settings shared by all jobs in the application.
+#   bin/seatunnel-application.sh submit -t kubernetes -a kubernetes.conf -c job.conf
+# Repeat -c for each additional job. Size the worker pool for all concurrent jobs.
 # Secret, ConfigMap, environment and runtime-file options are documented in
 # docs/en/getting-started/application/kubernetes/configuration.md.
 application {
   name = "example-batch"
-  # The demo job below runs two source tasks plus the split enumerator.
   worker-count = 2
   worker.memory-mb = 1024
   worker.cpu-cores = 1
-  # Slots per worker; worker-count * worker.slots must cover parallelism plus the enumerator.
+  # Include split enumerators when sizing the worker slots.
   worker.slots = 2
   master.memory-mb = 1024
   master.cpu-cores = 1
@@ -38,36 +36,6 @@ kubernetes {
   image = "your-registry/seatunnel-application:<version>"
   # Namespace, ServiceAccount and RBAC as created by the Kubernetes quick start.
   service-account = "seatunnel-application"
-  # The demo job is mounted at <seatunnel-home>/config/job.conf from a ConfigMap SeaTunnel
-  # creates for this application.
-  job-config-file = job.conf
-  configmap.job-conf {
-    # data.<key> is the ConfigMap key, mount.<key> its absolute container path.
-    data.job.conf = """
-      env {
-        job.mode = "BATCH"
-        parallelism = 2
-      }
-
-      source {
-        FakeSource {
-          row.num = 10
-          split.num = 2
-          schema {
-            fields {
-              id = int
-              name = string
-            }
-          }
-        }
-      }
-
-      sink {
-        Console {}
-      }
-    """
-    mount.job.conf = /opt/seatunnel/config/job.conf
-  }
   # Optional: tolerate tainted node pools. Entries are key[=value][:Effect] separated by ';'.
   # master.tolerations = "dedicated=seatunnel:NoSchedule"
   # worker.tolerations = "dedicated=seatunnel:NoSchedule"

@@ -30,10 +30,14 @@ import com.beust.jcommander.ParameterException;
 import com.beust.jcommander.Parameters;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.Getter;
 
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @EqualsAndHashCode(callSuper = true)
@@ -45,7 +49,7 @@ public class ApplicationCommandArgs extends CommandArgs {
     public static final long DEFAULT_WAIT_INTERVAL_MILLIS = 500L;
 
     @Parameter(
-            description = "submit | status | cancel",
+            description = "submit | status | cancel | stop",
             required = true,
             converter = ApplicationOperationConverter.class)
     private ApplicationOperation operation;
@@ -58,19 +62,124 @@ public class ApplicationCommandArgs extends CommandArgs {
     private DeployType target;
 
     @Parameter(
-            names = {"-c", "--config"},
+            names = {"-c", "--config", "--add-config", "--job-id", "--restore-job-id"},
+            listConverter = JobOptionConverter.class,
             description =
-                    "SeaTunnel job configuration file (required for submit unless the provider supplies it, for example kubernetes.job-config-file)")
-    private String config;
-
-    @Parameter(names = "--job-id", description = "Optional native Zeta job ID for submit")
-    private Long jobId;
+                    "Repeat -c FILE [--job-id ID] [--restore-job-id ID] for concurrent jobs. "
+                            + "Use --add-config FILE to append jobs on application restore.")
+    private List<Map.Entry<String, String>> jobOptions = new ArrayList<>();
 
     @Parameter(
-            names = "--restore-job-id",
-            description =
-                    "Historical Zeta job ID whose latest checkpoint restores this new application")
-    private Long restoreJobId;
+            names = "--restore-application-id",
+            description = "Resume unfinished jobs from a previous application")
+    private String restoreApplicationId;
+
+    @Parameter(names = "--savepoint", description = "Stop running jobs with savepoints (stop only)")
+    private boolean savepoint;
+
+    /** Keep the order of named arguments and treat a path containing commas as one value. */
+    public static class JobOptionConverter
+            implements IStringConverter<List<Map.Entry<String, String>>> {
+        private final String option;
+
+        public JobOptionConverter(String option) {
+            this.option = option;
+        }
+
+        @Override
+        public List<Map.Entry<String, String>> convert(String value) {
+            return List.of(new AbstractMap.SimpleImmutableEntry<>(option, value));
+        }
+    }
+
+    /** One -c/--add-config group. Omitted IDs are resolved once at submission. */
+    @Getter
+    public static final class JobArguments {
+        private String config;
+        private Long jobId;
+        private Long restoreJobId;
+        private boolean addition;
+
+        private Long parseId(String key, String value, Long previous) {
+            if (previous != null) {
+                throw new ParameterException("Repeated " + key + " for the same job");
+            }
+            try {
+                long id = Long.parseLong(value);
+                if (id > 0) {
+                    return id;
+                }
+            } catch (NumberFormatException ignored) {
+                // Report the offending option without exposing its value.
+            }
+            throw new ParameterException(key + " requires a positive job ID");
+        }
+    }
+
+    /** Accept legacy flags before a sole -c. Multiple jobs require IDs after each file. */
+    public List<JobArguments> getJobs() {
+        List<JobArguments> groups = new ArrayList<>();
+        JobArguments job = new JobArguments();
+        boolean leadingId = false;
+        for (Map.Entry<String, String> option : jobOptions) {
+            String key = option.getKey();
+            String value = option.getValue();
+            if ("--job-id".equals(key)) {
+                job.jobId = job.parseId(key, value, job.jobId);
+            } else if ("--restore-job-id".equals(key)) {
+                job.restoreJobId = job.parseId(key, value, job.restoreJobId);
+            } else {
+                if (job.config == null) {
+                    leadingId = job.jobId != null || job.restoreJobId != null;
+                } else {
+                    if (leadingId) {
+                        throw new ParameterException(
+                                "For multiple jobs, place each job ID after its configuration");
+                    }
+                    groups.add(job);
+                    job = new JobArguments();
+                }
+                job.config = value;
+                job.addition = "--add-config".equals(key);
+            }
+        }
+        if (!jobOptions.isEmpty()) {
+            groups.add(job);
+        }
+        return groups;
+    }
+
+    public String getConfig() {
+        return getJobs().stream().findFirst().map(JobArguments::getConfig).orElse(null);
+    }
+
+    public Long getJobId() {
+        return getJobs().stream().findFirst().map(JobArguments::getJobId).orElse(null);
+    }
+
+    public Long getRestoreJobId() {
+        return getJobs().stream().findFirst().map(JobArguments::getRestoreJobId).orElse(null);
+    }
+
+    public void setConfig(String config) {
+        jobOptions.removeIf(entry -> "-c".equals(entry.getKey()));
+        setOption("--config", config);
+    }
+
+    public void setJobId(Long jobId) {
+        setOption("--job-id", jobId);
+    }
+
+    public void setRestoreJobId(Long restoreJobId) {
+        setOption("--restore-job-id", restoreJobId);
+    }
+
+    private void setOption(String key, Object value) {
+        jobOptions.removeIf(entry -> key.equals(entry.getKey()));
+        if (value != null) {
+            jobOptions.add(new AbstractMap.SimpleImmutableEntry<>(key, value.toString()));
+        }
+    }
 
     @Parameter(
             names = {"-a", "--application-config"},
@@ -78,7 +187,9 @@ public class ApplicationCommandArgs extends CommandArgs {
                     "Optional HOCON deployment file, e.g. application.config (not the job file)")
     private String applicationConfig;
 
-    @Parameter(names = "--id", description = "Platform application ID (required for status/cancel)")
+    @Parameter(
+            names = "--id",
+            description = "Platform application ID (required for status/cancel/stop)")
     private String id;
 
     @Parameter(
@@ -119,10 +230,13 @@ public class ApplicationCommandArgs extends CommandArgs {
             requireFile(applicationConfig, "--application-config");
         }
         validateWaitOptions();
+        if (savepoint && operation != ApplicationOperation.STOP) {
+            throw new ParameterException("--savepoint is supported only with stop");
+        }
         if (operation == ApplicationOperation.SUBMIT) {
             validateSubmitOptions();
         } else {
-            validateStatusOrCancelOptions();
+            validateControlOptions();
         }
     }
 
@@ -131,30 +245,44 @@ public class ApplicationCommandArgs extends CommandArgs {
      * Deployment configuration remains optional here so complete {@code -D} options can supply it.
      */
     private void validateSubmitOptions() {
-        if (config != null) {
-            requireFile(config, "--config");
+        if (restoreApplicationId != null && restoreApplicationId.isBlank()) {
+            throw new ParameterException(
+                    "--restore-application-id requires a previous application ID");
+        }
+        List<JobArguments> jobs = getJobs();
+        if (restoreApplicationId == null && jobs.isEmpty()) {
+            throw new ParameterException("submit requires -c FILE or --restore-application-id ID");
+        }
+        for (JobArguments job : jobs) {
+            if (job.config == null) {
+                throw new ParameterException("--job-id and --restore-job-id require a job file");
+            }
+            if (job.addition) {
+                if (restoreApplicationId == null) {
+                    throw new ParameterException("--add-config requires --restore-application-id");
+                }
+                requireFile(job.config, "--add-config");
+            } else {
+                if (restoreApplicationId != null) {
+                    throw new ParameterException(
+                            "Use --add-config to append jobs when restoring an application");
+                }
+                requireFile(job.config, "--config");
+            }
         }
         if (id != null) {
             throw new ParameterException("submit does not accept --id");
         }
     }
 
-    /**
-     * Requires a nonblank application ID and rejects submit-only options for status and cancel.
-     * Only status may wait for completion; cancel does not accept {@code --wait}.
-     */
-    private void validateStatusOrCancelOptions() {
+    private void validateControlOptions() {
         if (id == null || id.trim().isEmpty()) {
-            throw new ParameterException("status/cancel require --id");
+            throw new ParameterException("status/cancel/stop require --id");
         }
-        if (config != null) {
-            throw new ParameterException("status/cancel do not accept --config");
+        if (!jobOptions.isEmpty() || restoreApplicationId != null) {
+            throw new ParameterException("Job options are supported only with submit");
         }
-        if (jobId != null || restoreJobId != null) {
-            throw new ParameterException(
-                    "--job-id and --restore-job-id are supported only with submit");
-        }
-        if (wait && operation == ApplicationOperation.CANCEL) {
+        if (wait && operation != ApplicationOperation.STATUS) {
             throw new ParameterException("--wait is supported only with submit or status");
         }
     }
@@ -206,7 +334,7 @@ public class ApplicationCommandArgs extends CommandArgs {
             throw new ParameterException(
                     "Unsupported operation '"
                             + value
-                            + "'. Currently only [submit, cancel, status] are supported!");
+                            + "'. Currently only [submit, cancel, status, stop] are supported!");
         }
     }
 

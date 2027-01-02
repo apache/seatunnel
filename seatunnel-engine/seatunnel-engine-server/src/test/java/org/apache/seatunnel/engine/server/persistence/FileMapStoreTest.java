@@ -122,6 +122,41 @@ public class FileMapStoreTest {
     @ParameterizedTest
     @ValueSource(
             strings = {
+                EngineStateStoreNames.APPLICATION_JOB_PLANS,
+                EngineStateStoreNames.APPLICATION_JOB_RESULTS
+            })
+    void onlyApplicationRecoveryLoadsExistingMetadata(String name) {
+        Properties props = buildLocalFsProperties(tempDir.toString());
+        FileMapStore source = new FileMapStore();
+        source.init(mock(HazelcastInstance.class), props, name);
+        try {
+            source.store("old", new MetadataAwareValue<>("plan"));
+        } finally {
+            source.destroy();
+        }
+        FileMapStore fresh = new FileMapStore();
+        fresh.init(mock(HazelcastInstance.class), props, name);
+        try {
+            Assertions.assertFalse(fresh.loadAllKeys().iterator().hasNext());
+            Assertions.assertTrue(fresh.loadAll(Collections.singleton("old")).isEmpty());
+        } finally {
+            fresh.destroy();
+        }
+        props.setProperty(FileMapStoreFactory.LOAD_APPLICATION_STATE, "true");
+        FileMapStore restored = new FileMapStore();
+        restored.init(mock(HazelcastInstance.class), props, name);
+        try {
+            Assertions.assertEquals("old", restored.loadAllKeys().iterator().next());
+            Assertions.assertEquals(
+                    "plan", restored.loadAll(Collections.singleton("old")).get("old").getValue());
+        } finally {
+            restored.destroy();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
                 EngineStateStoreNames.RUNNING_JOB_METRICS,
                 EngineStateStoreNames.CHECKPOINT_MONITOR
             })

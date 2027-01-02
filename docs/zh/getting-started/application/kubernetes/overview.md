@@ -5,9 +5,9 @@ title: Kubernetes 概览
 
 # Kubernetes Application Mode
 
-Kubernetes Application Mode 为一个 SeaTunnel 作业创建一个独立的 Kubernetes application。一个 `batch/v1` Job 承载唯一的 Zeta Master，Master 再申请固定数量的 Worker Pod。所有进程使用同一 SeaTunnel 镜像，作业结束后清理 Worker 和 application 资源。
+Kubernetes Application Mode 为一次提交的一个或多个 SeaTunnel 作业创建一个独立的 Kubernetes application。一个 `batch/v1` Job 承载唯一的 Zeta Master，Master 再申请固定数量的 Worker Pod。所有进程使用同一 SeaTunnel 镜像，作业结束后清理 Worker 和 application 资源。
 
-它适合已经使用 Kubernetes 管理计算资源，并希望按作业隔离资源、依赖和故障的场景。执行过程使用原生 Zeta Engine，不依赖 Flink 或 Spark。
+它适合已经使用 Kubernetes 管理计算资源，并希望按应用隔离资源、依赖和故障的场景。执行过程使用原生 Zeta Engine，不依赖 Flink 或 Spark。
 
 ## 运行形态
 
@@ -15,7 +15,7 @@ Kubernetes Application Mode 为一个 SeaTunnel 作业创建一个独立的 Kube
 | --- | --- | --- |
 | Application Master | 一个 Job Pod | 启动 Zeta Master、创建 Worker、提交作业和协调清理 |
 | Worker | N 个普通 Pod | 加入独立 Hazelcast 集群并提供固定 task slot |
-| 作业配置 | 默认内联在 Master 环境；可选挂载 `job.conf` | 由 `kubernetes.job-config-file` 选择 ConfigMap 或 Secret 文件；不设置时使用提交的 `-c` 文件 |
+| 作业配置 | Master Pod 环境变量 | 每个作业通过 `-c` 指定，按应用恢复时从持久化清单中读取原作业。 |
 | 运行时配置 | 已有或自建 ConfigMap | 以只读方式挂载给 Master 和 Worker，包含 `seatunnel.yaml`、Hazelcast、JVM 参数与日志配置 |
 | Master 发现 | Master Pod IP | Worker 通过该地址经 TCP 加入集群；Headless Service 只负责选中 Master Pod |
 | Checkpoint | PVC 或受支持的远程存储 | 在 application 之外保存可恢复状态 |
@@ -29,19 +29,19 @@ Master 或任意 Worker 丢失都会使当前 Job 失败。系统不会自动补
 
 | 领域 | 本版本支持 |
 | --- | --- |
-| 提交与观测 | `submit`、`status`、`cancel`；提交在 Job 启动后即返回，`--wait` 可选择等待 |
-| 拓扑 | 一个 Master 加固定数量的 Worker，各自独立配置 CPU、内存和 slot；一个 application 只跑一个原生作业 |
-| 作业配置 | 提交的 `-c` 文件，或由 Secret/ConfigMap 挂载的文件；`${VAR}` 占位符在 Pod 内解析 |
+| 提交与观测 | `submit`、`status`、`stop`、`cancel`；提交在 Job 启动后即返回，`--wait` 可选择等待 |
+| 拓扑 | 一个 Master 加固定数量的 Worker，各自独立配置 CPU、内存和 slot；同一应用中的作业共享 slot |
+| 作业配置 | 每个文件对应一个 `-c`，Master 在 Pod 中解析 `${VAR}`。 |
 | Secret 与 ConfigMap | 可引用已有对象（SeaTunnel 永不创建或删除），也可由 SeaTunnel 创建并持有；每个挂载 key 都声明完整路径并使用 `subPath` |
 | 环境变量 | 逐变量的 `kubernetes.env.*` 与整对象的 `envFrom`，取值可来自字面量、Secret 或 ConfigMap |
 | 运行时文件 | 引擎、Hazelcast、JVM 参数、Log4j2 文件均可指定，也可禁用 |
 | 调度 | Namespace、ServiceAccount、镜像拉取 Secret、labels、annotations、node selector、tolerations |
-| 存储与恢复 | 挂载 checkpoint PVC，并通过 `application.restore-job-id` 恢复之前的作业 |
+| 存储与恢复 | 挂载 checkpoint PVC，可按应用 ID 或作业 ID 恢复 |
 | 生命周期 | Worker 丢失或 Master 退出都会使 application 失败；`cancel` 删除全部自有资源、保留引用资源；完成的 Job 保留 `kubernetes.finished-job-retention-seconds` |
 
 :::note
 本版本不支持：Master 高可用切换、Worker 自动补建或弹性伸缩、任意 Pod template、
-affinity/PriorityClass、Kerberos、REST/HTTPS。失败的 application 可用 `application.restore-job-id`
+affinity/PriorityClass、Kerberos、REST/HTTPS。失败的 application 可用 `--restore-application-id`
 从最近的持久化 checkpoint 恢复。
 :::
 

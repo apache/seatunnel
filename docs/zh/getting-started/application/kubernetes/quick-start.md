@@ -5,8 +5,8 @@ title: 快速开始
 
 # Kubernetes 快速开始
 
-Application Mode 为每个作业运行一套独立的 Zeta 集群。提交端创建挂起的 Kubernetes Job 及其依赖，
-启动后立即返回；Master Pod 启动固定数量的 Worker，只运行一个作业，结束后释放 Worker 并退出。
+Application Mode 为每次提交运行一套独立的 Zeta 集群。提交端创建挂起的 Kubernetes Job 及其依赖，
+启动后立即返回；Master Pod 启动固定数量的 Worker，并发运行提交的作业，结束后释放 Worker 并退出。
 
 ## 1. 准备镜像
 
@@ -137,10 +137,11 @@ kubectl apply -f application-rbac.yaml
 
 ## 3. 准备部署配置
 
-从 `config/v1.kubernetes.conf.template` 复制（模板里已带一个可直接运行的示例作业），修改平台选项：
+分别复制部署模板和作业模板，按实际环境修改 `kubernetes.conf` 中的镜像、命名空间和服务账号。
 
 ```bash
 cp config/v1.kubernetes.conf.template kubernetes.conf
+cp config/v2.batch.config.template job.conf
 ```
 
 ```hocon
@@ -153,40 +154,15 @@ kubernetes {
   namespace = "seatunnel-apps"
   image = "registry.example.com/seatunnel:application"
   service-account = "seatunnel-application"
-  # 示例作业由本 application 自建的 ConfigMap 挂载进来，首次提交无需 -c 文件。
-  job-config-file = job.conf
-  configmap.job-conf {
-    data.job.conf = """
-      env {
-        job.mode = "BATCH"
-        parallelism = 2
-      }
-      source {
-        FakeSource {
-          row.num = 10
-          split.num = 2
-          schema { fields { id = int, name = string } }
-        }
-      }
-      sink {
-        Console {}
-      }
-    """
-    mount.job.conf = "/opt/seatunnel/config/job.conf"
-  }
 }
 ```
 
-:::note
-每个挂载的 key 必须写完整容器路径，两个条目不能挂到同一路径。创建型 ConfigMap 命名为
-`<application-id>-job-conf`，随 application 一起删除；如果希望作业放在独立文件里，改用
-`-c job.conf` 提交并去掉 `job-config-file`。
-:::
+同时提交多个作业时，为每个文件传入一个 `-c`，并为所有作业预留足够的 Worker slot。
 
 ## 4. 提交与查看
 
 ```bash
-bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf
+bin/seatunnel-application.sh submit --target kubernetes -a kubernetes.conf -c job.conf
 bin/seatunnel-application.sh status --target kubernetes --id APPLICATION_ID -a kubernetes.conf --wait
 bin/seatunnel-application.sh cancel --target kubernetes --id APPLICATION_ID -a kubernetes.conf
 
@@ -196,8 +172,7 @@ kubectl -n seatunnel-apps logs job/APPLICATION_ID
 ```
 
 :::note
-作业已写在部署文件里，因此无需 `-c`。`submit` 在 API 接受并启动 Job 后立即返回，镜像拉取慢
-或调度慢不会让提交失败；需要终态时用 `status --wait`（或 `submit --wait`）。
+`submit` 在 API 接受并启动 Job 后立即返回。需要终态时用 `status --wait` 或 `submit --wait`。
 :::
 
 完整参数、退出码约定和 `kubectl` 排查方式见 [命令参考](commands.md)。

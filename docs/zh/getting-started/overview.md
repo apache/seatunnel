@@ -30,7 +30,7 @@ SeaTunnel 是一个分布式数据集成平台，用统一的连接器模型处�
 ## 如何选择 Zeta 部署模式
 
 - **常驻集群**：部署并维护共享的 Zeta 集群，再向集群提交作业。根据运行环境选择 [独立主机部署](../engines/zeta/deployment.md)、[Kubernetes 部署](./kubernetes/kubernetes.mdx) 或 [YARN 部署](./yarn/yarn.mdx)。
-- **Application Mode（实验性）**：在 Kubernetes 上为一个作业启动独立的 Master 和固定数量的 Worker，应用结束后释放计算资源。参见 [Application Mode 总览](./application/overview.md)。
+- **Application Mode（实验性）**：在 Kubernetes 上为一次提交的一个或多个作业启动专用 Master 和固定数量的 Worker，应用结束后释放计算资源。参见 [Application Mode 总览](./application/overview.md)。
 
 在 Kubernetes 上试用 Application Mode，请阅读 [Application Mode 快速开始](./application/kubernetes/quick-start.md)。Application Mode 是 Zeta 引擎的一种部署模式。
 

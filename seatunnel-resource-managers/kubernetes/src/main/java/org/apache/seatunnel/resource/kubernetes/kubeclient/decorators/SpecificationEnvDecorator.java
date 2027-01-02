@@ -33,11 +33,8 @@ import java.util.Base64;
 /**
  * Injects the localized application specification into the master container environment.
  *
- * <p>The specification, including the inline job configuration, is Base64 encoded in the {@link
- * KubernetesConstants#SPECIFICATION_ENV} environment variable, so submission never requires the
- * permission to create a Secret. A mounted {@code job.conf} from the configured application Secret
- * replaces the inline job configuration on the master. Only the master reads this specification, so
- * this decorator is part of the master decorator list and absent from the worker list.
+ * <p>The Base64 value of {@link KubernetesConstants#SPECIFICATION_ENV} contains the job documents
+ * and deployment settings. Only the master receives this variable.
  */
 public final class SpecificationEnvDecorator extends AbstractKubernetesStepDecorator {
     /** Linux limits one environment string to 128 KiB; leave room for the launcher overhead. */
@@ -70,7 +67,7 @@ public final class SpecificationEnvDecorator extends AbstractKubernetesStepDecor
                                 + encoded.length()
                                 + " characters, limit "
                                 + MAX_SPECIFICATION_LENGTH
-                                + "); move the job configuration into job.conf or reduce inline options");
+                                + "). Reduce the combined size of job files and deployment options.");
             }
             return encoded;
         } catch (IOException failure) {

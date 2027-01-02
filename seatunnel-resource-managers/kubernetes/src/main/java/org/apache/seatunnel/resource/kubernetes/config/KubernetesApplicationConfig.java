@@ -25,7 +25,6 @@ import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants;
 
 import lombok.Getter;
-import lombok.extern.slf4j.Slf4j;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -35,7 +34,6 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -59,7 +57,6 @@ import java.util.stream.Collectors;
  * resolved values and contain no configuration parsing logic.
  */
 @Getter
-@Slf4j
 public final class KubernetesApplicationConfig {
 
     /** Prefixes of options whose keys are dynamic, for example {@code kubernetes.env.<NAME>}. */
@@ -110,7 +107,6 @@ public final class KubernetesApplicationConfig {
     private final String jvmOptions;
     private final String seatunnelConfigFile;
     private final String log4jConfigFile;
-    private final String jobConfigFile;
     private final String applicationSecretRef;
     private final String applicationSecretName;
     private final Map<String, String> applicationSecretData;
@@ -154,8 +150,6 @@ public final class KubernetesApplicationConfig {
         this.jvmOptions = jvmOptionsFile(options, KubernetesOptions.JVM_OPTIONS, seatunnelHome);
         this.seatunnelConfigFile = seatunnelConfigFile(options, seatunnelHome);
         this.log4jConfigFile = log4jConfigFile(options, seatunnelHome);
-        this.jobConfigFile = resolveJobConfigFile(options, seatunnelHome);
-        requireJobConfiguration(specification.getJobConfig(), jobConfigFile);
         Map<String, String> rawOptions = rawOptions(options);
         validateDeclaredOptions(rawOptions);
         this.applicationSecretRef = optionalNonBlank(options, KubernetesOptions.SECRET_REF);
@@ -222,56 +216,13 @@ public final class KubernetesApplicationConfig {
     /**
      * Reads the master's Base64 encoded localized specification.
      *
-     * <p>When the file resolved from {@code kubernetes.job-config-file} exists in the Pod, it
-     * replaces the inline job configuration. By default that is {@code job.conf} inside the mounted
-     * application Secret; a ConfigMap key mounted at an absolute path works the same way.
-     *
-     * <p>Submitters omit the inline job text whenever {@code kubernetes.job-config-file} is set, so
-     * a missing file fails here instead of starting without the job the file was meant to provide.
-     * A specification written by an older submitter still carries the text and falls back to it
-     * with a warning.
-     *
      * @param encodedSpecification value of {@link
      *     org.apache.seatunnel.resource.kubernetes.kubeclient.KubernetesConstants#SPECIFICATION_ENV}
      * @return parsed Kubernetes application settings
      * @throws IOException if the specification is missing, malformed or cannot be read
      */
     public static KubernetesApplicationConfig read(String encodedSpecification) throws IOException {
-        Properties properties = decode(encodedSpecification);
-        ReadonlyConfig options = ReadonlyConfig.fromMap(kubernetesOptions(properties));
-        String inlineJobConfiguration = inlineJobConfiguration(properties);
-        String jobConfigFile =
-                resolveJobConfigFile(options, options.get(KubernetesOptions.SEATUNNEL_HOME));
-        if (jobConfigFile != null) {
-            Path mountedJobConfig = Paths.get(jobConfigFile);
-            if (Files.isRegularFile(mountedJobConfig)) {
-                properties.setProperty(
-                        SeatunnelApplicationConfig.JOB_CONFIG_KEY,
-                        new String(Files.readAllBytes(mountedJobConfig), StandardCharsets.UTF_8));
-            } else if (inlineJobConfiguration.isEmpty()) {
-                throw new IOException(
-                        KubernetesOptions.JOB_CONFIG_FILE.key()
-                                + " "
-                                + jobConfigFile
-                                + " does not exist in the Pod and the localized specification carries no"
-                                + " inline job configuration");
-            } else {
-                // Only reachable for specifications written before the inline text was omitted.
-                log.warn(
-                        "Configured {} {} does not exist; using the inline job configuration",
-                        KubernetesOptions.JOB_CONFIG_FILE.key(),
-                        jobConfigFile);
-            }
-        }
-        return from(SeatunnelApplicationConfig.fromProperties(properties), options);
-    }
-
-    private static String inlineJobConfiguration(Properties properties) {
-        String inline = properties.getProperty(SeatunnelApplicationConfig.JOB_CONFIG_KEY);
-        if (inline == null) {
-            return "";
-        }
-        return inline.trim();
+        return read(decode(encodedSpecification));
     }
 
     private static Properties decode(String encodedSpecification) throws IOException {
@@ -315,10 +266,6 @@ public final class KubernetesApplicationConfig {
      * <p>The master reads this content from its container environment to recreate the settings it
      * needs when it creates workers. Common fields and the generated job ID come from the
      * specification; the explicit fields below are the Kubernetes settings needed after submission.
-     *
-     * <p>When {@code kubernetes.job-config-file} is configured the inline job text is dropped: the
-     * master reads the mounted file instead, so credentials inside {@code -c} never reach the Job
-     * object.
      */
     public void write(Writer writer) throws IOException {
         Properties properties = SeatunnelApplicationConfig.toProperties(specification);
@@ -331,12 +278,6 @@ public final class KubernetesApplicationConfig {
         properties.setProperty(KubernetesOptions.SEATUNNEL_HOME.key(), seatunnelHome);
         properties.setProperty(KubernetesOptions.CHECKPOINT_DIRECTORY.key(), checkpointDirectory);
         properties.setProperty(KubernetesOptions.SECRET_DIRECTORY.key(), secretDirectory);
-        if (jobConfigFile != null) {
-            // The master replaces the inline job with the mounted file. Keeping the submitted text
-            // as well would expose it through the Job object for the retention period.
-            properties.remove(SeatunnelApplicationConfig.JOB_CONFIG_KEY);
-            properties.setProperty(KubernetesOptions.JOB_CONFIG_FILE.key(), jobConfigFile);
-        }
         if (masterHazelcastConfig != null) {
             properties.setProperty(
                     KubernetesOptions.MASTER_HAZELCAST_CONFIG.key(), masterHazelcastConfig);
@@ -917,57 +858,6 @@ public final class KubernetesApplicationConfig {
                             + " must reference a .yaml or .yml file");
         }
         return path;
-    }
-
-    /**
-     * Resolves the container path whose file replaces the inline job configuration. A file name
-     * resolves under {@code <seatunnel-home>/config} (the ConfigMap-friendly form, no Secret
-     * permission needed); an absolute path supports any mounted file, for example {@code job.conf}
-     * inside the application Secret directory.
-     *
-     * @param options resolved deployment settings
-     * @param seatunnelHome distribution home used for relative file names
-     * @return absolute job configuration path, or {@code null} when the submitter's content is used
-     *     as-is
-     */
-    private static String resolveJobConfigFile(ReadonlyConfig options, String seatunnelHome) {
-        String value = options.get(KubernetesOptions.JOB_CONFIG_FILE);
-        if (value == null || value.trim().isEmpty()) {
-            return null;
-        }
-        if (value.startsWith("/")) {
-            if (value.contains(":")) {
-                throw new IllegalArgumentException(
-                        KubernetesOptions.JOB_CONFIG_FILE.key() + " must not contain ':'");
-            }
-            return value;
-        }
-        if (!value.matches(FILE_NAME_PATTERN)) {
-            throw new IllegalArgumentException(
-                    KubernetesOptions.JOB_CONFIG_FILE.key()
-                            + " must be a file name under <seatunnel-home>/config or an absolute path");
-        }
-        return configDirectory(seatunnelHome) + value;
-    }
-
-    /**
-     * Requires a job configuration source: the content the submitter carried, or the file mounted
-     * through {@code kubernetes.job-config-file}. Providers validate this before creating the first
-     * resource so a submission without any job fails immediately.
-     *
-     * @param inlineJobConfiguration job content the submitter carried, possibly empty
-     * @param jobConfigFile resolved mounted file, or {@code null} when no replacement is configured
-     */
-    private static void requireJobConfiguration(
-            String inlineJobConfiguration, String jobConfigFile) {
-        boolean mountedFileConfigured = jobConfigFile != null;
-        boolean inlineContentSubmitted =
-                inlineJobConfiguration != null && !inlineJobConfiguration.trim().isEmpty();
-        if (!mountedFileConfigured && !inlineContentSubmitted) {
-            throw new IllegalArgumentException(
-                    "The submission carries no job configuration; pass -c or configure "
-                            + KubernetesOptions.JOB_CONFIG_FILE.key());
-        }
     }
 
     private static String configDirectory(String seatunnelHome) {
