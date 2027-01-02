@@ -23,13 +23,14 @@ import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.e2e.singleflight.CheckpointSingleFlightSink;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.client.config.ClientConfig;
@@ -65,10 +66,10 @@ public class RealtimeMetricsRestIT {
     private SeaTunnelConfig config;
     private ClientJobProxy jobProxy;
 
-    @BeforeEach
-    void beforeEach() throws Exception {
+    private void startJob(String resource, QueueType queueType) throws Exception {
         String testClusterName = TestUtils.getClusterName("RealtimeMetricsRestIT");
         config = ConfigProvider.locateAndGetSeaTunnelConfig();
+        config.getEngineConfig().setQueueType(queueType);
         config.getEngineConfig().getHttpConfig().setPort(getAvailablePort());
         config.getEngineConfig().getHttpConfig().setEnabled(true);
         config.getHazelcastConfig().setClusterName(testClusterName);
@@ -79,10 +80,9 @@ public class RealtimeMetricsRestIT {
         config.getHazelcastConfig().setMemberAttributeConfig(tags);
         node = SeaTunnelServerStarter.createHazelcastInstance(config);
 
-        String filePath =
-                TestUtils.getResource("multi_pipeline_fake_to_console_observability.conf");
+        String filePath = TestUtils.getResource(resource);
         JobConfig jobConfig = new JobConfig();
-        jobConfig.setName("multi_pipeline_fake_to_console_observability_realtime_metrics");
+        jobConfig.setName(resource);
 
         ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
         clientConfig.setClusterName(testClusterName);
@@ -108,7 +108,55 @@ public class RealtimeMetricsRestIT {
     }
 
     @Test
-    public void testRealtimeMetricsEndpointsReturnData() {
+    public void testDisruptorCountsBarrierWhileSinkIsTakingSnapshot() throws Exception {
+        CheckpointSingleFlightSink.reset();
+        try {
+            startJob("disruptor_barrier_metrics.conf", QueueType.DISRUPTOR);
+            Assertions.assertTrue(
+                    CheckpointSingleFlightSink.awaitFirstSnapshot(60, TimeUnit.SECONDS));
+            // With no rows or timer signals, the held barrier is the only occupied slot.
+            String url =
+                    HOST
+                            + config.getEngineConfig().getHttpConfig().getPort()
+                            + "/metrics/realtime/jobs/"
+                            + jobProxy.getJobId()
+                            + "/edges?windowMs=60000";
+            Awaitility.await()
+                    .atMost(60, TimeUnit.SECONDS)
+                    .pollInterval(1, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                List<Map<String, Object>> points =
+                                        given().get(url)
+                                                .then()
+                                                .statusCode(200)
+                                                .extract()
+                                                .path("edges[0].points");
+                                Assertions.assertNotNull(points);
+                                Assertions.assertFalse(points.isEmpty());
+                                Map<String, Object> latest = points.get(points.size() - 1);
+                                long capacity = toLong(latest.get("queueCapacity"));
+                                Assertions.assertTrue(capacity > 0);
+                                Assertions.assertEquals(1L, toLong(latest.get("queueSize")));
+                                Assertions.assertEquals(
+                                        1D / capacity,
+                                        toDouble(latest.get("queueFillRatio")),
+                                        1e-9);
+                            });
+        } finally {
+            CheckpointSingleFlightSink.releaseFirstSnapshot();
+            if (jobProxy != null) {
+                jobProxy.cancelJob();
+                Awaitility.await()
+                        .atMost(60, TimeUnit.SECONDS)
+                        .until(() -> jobProxy.getJobStatus().isEndState());
+            }
+        }
+    }
+
+    @Test
+    public void testRealtimeMetricsEndpointsReturnData() throws Exception {
+        startJob("multi_pipeline_fake_to_console_observability.conf", QueueType.BLOCKINGQUEUE);
         String baseUrl = HOST + config.getEngineConfig().getHttpConfig().getPort();
         long jobId = jobProxy.getJobId();
 

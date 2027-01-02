@@ -47,6 +47,11 @@ public class RecordEventProducer {
             Counter flushSignalQueueSuccessTotal,
             Counter flushSignalQueueFailureTotal) {
 
+        boolean metricsEnabled =
+                intermediateQueueFlowLifeCycle != null
+                        && intermediateQueueFlowLifeCycle.getRunningTask() != null
+                        && intermediateQueueFlowLifeCycle.getRunningTask().isObservabilityEnabled();
+
         if (record.getData() instanceof Barrier) {
             CheckpointBarrier barrier = (CheckpointBarrier) record.getData();
             intermediateQueueFlowLifeCycle.getRunningTask().ack(barrier);
@@ -54,7 +59,7 @@ public class RecordEventProducer {
                     intermediateQueueFlowLifeCycle.getRunningTask().getTaskLocation())) {
                 intermediateQueueFlowLifeCycle.setPrepareClose(true);
             }
-            publishRecord(record, ringBuffer, totalQueueSize);
+            publishBarrier(record, ringBuffer, totalQueueSize, queueSize, metricsEnabled);
         } else if (record.getData() instanceof Signal) {
             if (intermediateQueueFlowLifeCycle.getPrepareClose()) {
                 return;
@@ -63,6 +68,8 @@ public class RecordEventProducer {
                     record,
                     ringBuffer,
                     totalQueueSize,
+                    queueSize,
+                    metricsEnabled,
                     flushSignalQueueSuccessTotal,
                     flushSignalQueueFailureTotal);
         } else {
@@ -75,19 +82,24 @@ public class RecordEventProducer {
                     intermediateQueueFlowLifeCycle,
                     putBlockedNs,
                     totalQueueSize,
-                    queueSize);
+                    queueSize,
+                    metricsEnabled);
         }
     }
 
     /** Publishes a barrier record without backpressure metrics, but tracks queue size. */
-    private static void publishRecord(
-            Record<?> record, RingBuffer<RecordEvent> ringBuffer, Counter totalQueueSize) {
+    private static void publishBarrier(
+            Record<?> record,
+            RingBuffer<RecordEvent> ringBuffer,
+            Counter totalQueueSize,
+            Counter queueSize,
+            boolean metricsEnabled) {
         long sequence = ringBuffer.next();
         try {
             ringBuffer.get(sequence).setRecord(record);
         } finally {
             ringBuffer.publish(sequence);
-            totalQueueSize.inc();
+            incrementQueueSizes(totalQueueSize, queueSize, metricsEnabled);
         }
     }
 
@@ -96,11 +108,13 @@ public class RecordEventProducer {
             Record<?> record,
             RingBuffer<RecordEvent> ringBuffer,
             Counter totalQueueSize,
+            Counter queueSize,
+            boolean metricsEnabled,
             Counter flushSignalQueueSuccessTotal,
             Counter flushSignalQueueFailureTotal) {
         boolean published = ringBuffer.tryPublishEvent((event, seq) -> event.setRecord(record));
         if (published) {
-            totalQueueSize.inc();
+            incrementQueueSizes(totalQueueSize, queueSize, metricsEnabled);
             flushSignalQueueSuccessTotal.inc();
         } else {
             flushSignalQueueFailureTotal.inc();
@@ -114,12 +128,8 @@ public class RecordEventProducer {
             IntermediateQueueFlowLifeCycle intermediateQueueFlowLifeCycle,
             Counter putBlockedNs,
             Counter totalQueueSize,
-            Counter queueSize) {
-
-        boolean metricsEnabled =
-                intermediateQueueFlowLifeCycle != null
-                        && intermediateQueueFlowLifeCycle.getRunningTask() != null
-                        && intermediateQueueFlowLifeCycle.getRunningTask().isObservabilityEnabled();
+            Counter queueSize,
+            boolean metricsEnabled) {
 
         long sequence;
         if (metricsEnabled) {
@@ -150,10 +160,15 @@ public class RecordEventProducer {
             }
         } finally {
             ringBuffer.publish(sequence);
-            totalQueueSize.inc();
-            if (metricsEnabled) {
-                queueSize.inc();
-            }
+            incrementQueueSizes(totalQueueSize, queueSize, metricsEnabled);
+        }
+    }
+
+    private static void incrementQueueSizes(
+            Counter totalQueueSize, Counter queueSize, boolean metricsEnabled) {
+        totalQueueSize.inc();
+        if (metricsEnabled) {
+            queueSize.inc();
         }
     }
 }
