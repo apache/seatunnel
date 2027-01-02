@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jar.ConnectorJarRefCountStateStore;
 
 import java.util.Objects;
 
@@ -26,14 +27,18 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
 
     private final CounterStateStore<String> checkpointCounterStore;
     private final CounterStateStore<String> errorHandlerCounterStore;
+    private final ConnectorJarRefCountStateStore connectorJarRefCountStore;
 
     public DefaultAuthoritativeStateStores(
             CounterStateStore<String> checkpointCounterStore,
-            CounterStateStore<String> errorHandlerCounterStore) {
+            CounterStateStore<String> errorHandlerCounterStore,
+            ConnectorJarRefCountStateStore connectorJarRefCountStore) {
         this.checkpointCounterStore =
                 Objects.requireNonNull(checkpointCounterStore, "checkpointCounterStore");
         this.errorHandlerCounterStore =
                 Objects.requireNonNull(errorHandlerCounterStore, "errorHandlerCounterStore");
+        this.connectorJarRefCountStore =
+                Objects.requireNonNull(connectorJarRefCountStore, "connectorJarRefCountStore");
     }
 
     @Override
@@ -44,5 +49,10 @@ public class DefaultAuthoritativeStateStores implements AuthoritativeStateStores
     @Override
     public CounterStateStore<String> errorHandlerCounterStore() {
         return errorHandlerCounterStore;
+    }
+
+    @Override
+    public ConnectorJarRefCountStateStore connectorJarRefCountStore() {
+        return connectorJarRefCountStore;
     }
 }

@@ -33,6 +33,7 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
+import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.IdGenerator;
@@ -46,6 +47,7 @@ import org.apache.seatunnel.engine.core.job.ConnectorJarIdentifier;
 import org.apache.seatunnel.engine.core.job.ConnectorJarType;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
+import org.apache.seatunnel.engine.core.job.RefCount;
 import org.apache.seatunnel.engine.core.parse.MultipleTableJobConfigParser;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.task.operation.DeleteConnectorJarInExecutionNode;
@@ -58,11 +60,13 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
 import com.hazelcast.spi.properties.ClusterProperty;
 import lombok.extern.slf4j.Slf4j;
@@ -72,6 +76,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -120,7 +125,13 @@ public class ConnectorPackageServiceTest {
                         + "            connector-jar-storage-mode: SHARED\n"
                         + "            connector-jar-storage-path: \"\"\n"
                         + "            connector-jar-cleanup-task-interval: 3600\n"
-                        + "            connector-jar-expiry-time: 600";
+                        + "            connector-jar-expiry-time: 600\n"
+                        // Without this section the config takes the default telemetry object,
+                        // which every config in the JVM shares, so a test that turns metrics
+                        // export on would turn it on for the servers of this class too.
+                        + "        telemetry:\n"
+                        + "            metric:\n"
+                        + "                enabled: false";
 
         SEATUNNEL_CONFIG = ConfigProvider.locateAndGetSeaTunnelConfigFromString(yaml);
         // Keep the failover test fast when a listener registration briefly targets the old master.
@@ -234,6 +245,124 @@ public class ConnectorPackageServiceTest {
             }
             if (instance1 != null && instance1.node.isRunning()) {
                 instance1.shutdown();
+            }
+        }
+    }
+
+    @Test
+    public void testSharedConnectorJarReferenceCounting(@TempDir Path storageDir) {
+        SEATUNNEL_CONFIG
+                .getHazelcastConfig()
+                .setClusterName(
+                        TestUtils.getClusterName(
+                                "ConnectorPackageServiceTest_testSharedConnectorJarReferenceCounting"));
+        ConnectorJarStorageConfig jarStorageConfig =
+                SEATUNNEL_CONFIG.getEngineConfig().getConnectorJarStorageConfig();
+        String originalStoragePath = jarStorageConfig.getStoragePath();
+        Integer originalCleanupTaskInterval = jarStorageConfig.getCleanupTaskInterval();
+        // Store jars in a temp directory and run the cleanup task every second, so that the test
+        // can observe an unreferenced jar being removed.
+        jarStorageConfig.setStoragePath(storageDir.toString());
+        jarStorageConfig.setCleanupTaskInterval(1);
+        HazelcastInstanceImpl instance = null;
+        try {
+            instance = SeaTunnelServerStarter.createHazelcastInstance(SEATUNNEL_CONFIG);
+            SeaTunnelServer server =
+                    instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            await().atMost(20000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(() -> Assertions.assertTrue(server.isCoordinatorActive()));
+            ConnectorPackageService connectorPackageService = server.getConnectorPackageService();
+
+            byte[] jarContent = "shared-connector-jar".getBytes(StandardCharsets.UTF_8);
+            ConnectorJar connectorJar =
+                    ConnectorJar.createConnectorJar(
+                            MDUtil.createMessageDigest().digest(jarContent),
+                            ConnectorJarType.CONNECTOR_PLUGIN_JAR,
+                            jarContent,
+                            "shared-ref-count-connector.jar");
+            Data connectorJarData =
+                    instance.node.getNodeEngine().getSerializationService().toData(connectorJar);
+
+            // The first upload stores the jar and starts its reference count at one.
+            ConnectorJarIdentifier identifier =
+                    connectorPackageService.storageConnectorJarFile(1L, connectorJarData);
+            Path storedJar = Paths.get(identifier.getStoragePath());
+            Assertions.assertTrue(Files.exists(storedJar));
+            Assertions.assertEquals(1, connectorPackageService.getTrackedConnectorJarCount());
+            Assertions.assertEquals(1L, connectorPackageService.getTotalConnectorJarReferences());
+
+            // A second job uploading the same jar only adds a reference.
+            Assertions.assertEquals(
+                    identifier,
+                    connectorPackageService.storageConnectorJarFile(2L, connectorJarData));
+            Assertions.assertEquals(1, connectorPackageService.getTrackedConnectorJarCount());
+            Assertions.assertEquals(2L, connectorPackageService.getTotalConnectorJarReferences());
+
+            // The counters must stay in the map that existing clusters and metrics read by name.
+            IMap<ConnectorJarIdentifier, RefCount> refCounters =
+                    instance.getMap("engine_connectorJarRefCounters");
+            Assertions.assertEquals(2L, refCounters.get(identifier).getReferences());
+
+            connectorPackageService.cleanUpWhenJobFinished(
+                    1L, Collections.singletonList(identifier));
+            Assertions.assertEquals(1L, connectorPackageService.getTotalConnectorJarReferences());
+
+            connectorPackageService.cleanUpWhenJobFinished(
+                    2L, Collections.singletonList(identifier));
+
+            // With no reference left, the cleanup task deletes the jar file and its counter.
+            await().atMost(20000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        0, connectorPackageService.getTrackedConnectorJarCount());
+                                Assertions.assertFalse(refCounters.containsKey(identifier));
+                                Assertions.assertFalse(Files.exists(storedJar));
+                            });
+        } finally {
+            jarStorageConfig.setStoragePath(originalStoragePath);
+            jarStorageConfig.setCleanupTaskInterval(originalCleanupTaskInterval);
+            if (instance != null && instance.node.isRunning()) {
+                instance.shutdown();
+            }
+        }
+    }
+
+    @Test
+    public void testRefCounterMapIsNotCreatedWhenJarStorageIsDisabled() {
+        SEATUNNEL_CONFIG
+                .getHazelcastConfig()
+                .setClusterName(
+                        TestUtils.getClusterName(
+                                "ConnectorPackageServiceTest_testRefCounterMapIsNotCreatedWhenJarStorageIsDisabled"));
+        ConnectorJarStorageConfig jarStorageConfig =
+                SEATUNNEL_CONFIG.getEngineConfig().getConnectorJarStorageConfig();
+        Boolean originalEnable = jarStorageConfig.getEnable();
+        jarStorageConfig.setEnable(false);
+        HazelcastInstanceImpl instance = null;
+        try {
+            instance = SeaTunnelServerStarter.createHazelcastInstance(SEATUNNEL_CONFIG);
+            SeaTunnelServer server =
+                    instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            await().atMost(20000, TimeUnit.MILLISECONDS)
+                    .untilAsserted(() -> Assertions.assertTrue(server.isCoordinatorActive()));
+
+            // Only shared connector jar storage uses the counters, so building the state store
+            // bundle must not create their map on a cluster that does not use that storage.
+            // Metrics export is off in this class: its exporter reads every engine map when it is
+            // registered, which would create the map as well.
+            Assertions.assertNotNull(
+                    server.getEngineContext().getStateStores().connectorJarRefCountStore());
+            Assertions.assertFalse(
+                    instance.getDistributedObjects().stream()
+                            .anyMatch(
+                                    distributedObject ->
+                                            "engine_connectorJarRefCounters"
+                                                    .equals(distributedObject.getName())));
+        } finally {
+            jarStorageConfig.setEnable(originalEnable);
+            if (instance != null && instance.node.isRunning()) {
+                instance.shutdown();
             }
         }
     }

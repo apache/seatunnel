@@ -26,6 +26,8 @@ import org.apache.seatunnel.engine.server.common.statestore.checkpoint.Checkpoin
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.hazelcast.HazelcastCheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.hazelcast.HazelcastCounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jar.ConnectorJarRefCountStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jar.hazelcast.HazelcastConnectorJarRefCountStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.hazelcast.HazelcastMetricsSnapshotStateStore;
 
@@ -35,6 +37,7 @@ import java.util.Objects;
 
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_ID;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CHECKPOINT_MONITOR;
+import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.CONNECTOR_JAR_REF_COUNTERS;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.ERROR_HANDLER_COUNTER;
 import static org.apache.seatunnel.engine.server.common.statestore.EngineStateStoreNames.RUNNING_JOB_METRICS;
 
@@ -79,9 +82,16 @@ public class HazelcastEngineStateStores implements EngineStateStores {
             CheckpointOverviewStateStore checkpointOverviewStateStore =
                     new HazelcastCheckpointOverviewStateStore(
                             nodeEngine.getHazelcastInstance().getMap(CHECKPOINT_MONITOR));
+            // The store resolves the map by name on each call, so building the bundle does not
+            // create it; the first read or write (including metric export) does.
+            ConnectorJarRefCountStateStore connectorJarRefCountStore =
+                    new HazelcastConnectorJarRefCountStateStore(
+                            nodeEngine.getHazelcastInstance(), CONNECTOR_JAR_REF_COUNTERS);
             this.authoritativeStateStores =
                     new DefaultAuthoritativeStateStores(
-                            checkpointCounterStore, errorHandlerCounterStore);
+                            checkpointCounterStore,
+                            errorHandlerCounterStore,
+                            connectorJarRefCountStore);
             this.auxiliaryStateStores =
                     new DefaultAuxiliaryStateStores(
                             metricsSnapshotStore, checkpointOverviewStateStore);

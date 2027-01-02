@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.server.common.statestore;
 
 import org.apache.seatunnel.engine.server.common.statestore.checkpoint.CheckpointOverviewStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
+import org.apache.seatunnel.engine.server.common.statestore.jar.ConnectorJarRefCountStateStore;
 import org.apache.seatunnel.engine.server.common.statestore.metrics.MetricsSnapshotStateStore;
 
 /**
@@ -74,6 +75,15 @@ public interface EngineStateStores extends AutoCloseable {
      */
     default CounterStateStore<String> errorHandlerCounterStore() {
         return authoritative().errorHandlerCounterStore();
+    }
+
+    /**
+     * Returns the store for the reference counts of shared connector jars.
+     *
+     * @return connector jar reference count store
+     */
+    default ConnectorJarRefCountStateStore connectorJarRefCountStore() {
+        return authoritative().connectorJarRefCountStore();
     }
 
     /**
