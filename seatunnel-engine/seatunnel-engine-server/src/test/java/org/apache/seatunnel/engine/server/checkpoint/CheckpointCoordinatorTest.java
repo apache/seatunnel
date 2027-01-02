@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointIDCounter;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointType;
@@ -52,6 +53,7 @@ import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1549,6 +1551,163 @@ public class CheckpointCoordinatorTest
                 expected,
                 delivered,
                 scenario + ": every checkpointed subtask state must be restored exactly once");
+    }
+
+    @Test
+    void testCompletedCheckpointHistoryDoesNotPreallocateMaxRetained() {
+        int maxRetained =
+                ServerConfigOptions.MasterServerConfigOptions.MAX_CHECKPOINT_STORAGE_MAX_RETAINED;
+        CheckpointStorageConfig storageConfig = new CheckpointStorageConfig();
+        storageConfig.setMaxRetainedCheckpoints(maxRetained);
+        CheckpointConfig checkpointConfig = new CheckpointConfig();
+        checkpointConfig.setStorage(storageConfig);
+
+        CheckpointPlan plan = CheckpointPlan.builder().pipelineId(1).build();
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        @SuppressWarnings("unchecked")
+        IMap<Object, Object> mockIMap = Mockito.mock(IMap.class);
+        CheckpointCoordinator coordinator =
+                new CheckpointCoordinator(
+                        Mockito.mock(CheckpointManager.class),
+                        Mockito.mock(CheckpointStorage.class),
+                        checkpointConfig,
+                        1L,
+                        plan,
+                        Mockito.mock(CheckpointIDCounter.class),
+                        null,
+                        executorService,
+                        mockIMap,
+                        false,
+                        null);
+        try {
+            ArrayDeque<?> completedIds =
+                    ReflectionUtils.getField(coordinator, "completedCheckpointIds")
+                            .map(ArrayDeque.class::cast)
+                            .orElseThrow(
+                                    () ->
+                                            new IllegalStateException(
+                                                    "completedCheckpointIds field not found"));
+            Object[] backingArray =
+                    ReflectionUtils.getField(completedIds, "elements")
+                            .map(Object[].class::cast)
+                            .orElseThrow(
+                                    () ->
+                                            new IllegalStateException(
+                                                    "ArrayDeque.elements field not found"));
+            Assertions.assertTrue(
+                    backingArray.length < maxRetained,
+                    "completedCheckpointIds should not preallocate max-retained ("
+                            + maxRetained
+                            + "), backing array length was "
+                            + backingArray.length);
+            Assertions.assertTrue(
+                    backingArray.length <= 32,
+                    "completedCheckpointIds initial backing array should stay small, was "
+                            + backingArray.length);
+        } finally {
+            ReflectionUtils.getField(coordinator, "scheduler")
+                    .map(ScheduledExecutorService.class::cast)
+                    .ifPresent(ScheduledExecutorService::shutdownNow);
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void testBatchedRetentionPrunesAtMultipleOfMaxRetained() throws Exception {
+        CheckpointStorageConfig storageConfig = new CheckpointStorageConfig();
+        storageConfig.setMaxRetainedCheckpoints(2);
+        CheckpointConfig checkpointConfig = new CheckpointConfig();
+        checkpointConfig.setStorage(storageConfig);
+
+        CheckpointStorage checkpointStorage = Mockito.mock(CheckpointStorage.class);
+        CheckpointPlan plan = CheckpointPlan.builder().pipelineId(1).build();
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        @SuppressWarnings("unchecked")
+        IMap<Object, Object> mockIMap = Mockito.mock(IMap.class);
+        CheckpointCoordinator coordinator =
+                Mockito.spy(
+                        new CheckpointCoordinator(
+                                Mockito.mock(CheckpointManager.class),
+                                checkpointStorage,
+                                checkpointConfig,
+                                1L,
+                                plan,
+                                Mockito.mock(CheckpointIDCounter.class),
+                                null,
+                                executorService,
+                                mockIMap,
+                                false,
+                                null));
+        Mockito.doReturn(new InvocationFuture<?>[0])
+                .when(coordinator)
+                .notifyCheckpointCompleted(Mockito.any(CompletedCheckpoint.class));
+        Mockito.doReturn(new InvocationFuture<?>[0])
+                .when(coordinator)
+                .notifyCheckpointEnd(Mockito.any(CompletedCheckpoint.class));
+
+        try {
+            @SuppressWarnings("unchecked")
+            ArrayDeque<String> completedIds =
+                    ReflectionUtils.getField(coordinator, "completedCheckpointIds")
+                            .map(value -> (ArrayDeque<String>) value)
+                            .orElseThrow(
+                                    () ->
+                                            new IllegalStateException(
+                                                    "completedCheckpointIds field not found"));
+
+            for (long checkpointId = 1; checkpointId <= 6; checkpointId++) {
+                long now = System.currentTimeMillis();
+                CompletedCheckpoint checkpoint =
+                        new CompletedCheckpoint(
+                                1L,
+                                1,
+                                checkpointId,
+                                now,
+                                CheckpointType.CHECKPOINT_TYPE,
+                                now,
+                                new HashMap<>(),
+                                new HashMap<>());
+                coordinator.completePendingCheckpoint(checkpoint);
+
+                if (checkpointId == 1) {
+                    Assertions.assertEquals(
+                            Collections.singletonList("1"), new ArrayList<>(completedIds));
+                    Mockito.verify(checkpointStorage, Mockito.never())
+                            .deleteCheckpoint(
+                                    Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+                } else if (checkpointId == 2) {
+                    Assertions.assertEquals(Arrays.asList("1", "2"), new ArrayList<>(completedIds));
+                    Mockito.verify(checkpointStorage, Mockito.never())
+                            .deleteCheckpoint(
+                                    Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+                } else if (checkpointId == 3) {
+                    // Between batched prunes, up to 2 * max-retained - 1 (3) checkpoints remain.
+                    Assertions.assertEquals(
+                            Arrays.asList("1", "2", "3"), new ArrayList<>(completedIds));
+                    Mockito.verify(checkpointStorage, Mockito.never())
+                            .deleteCheckpoint(
+                                    Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+                } else if (checkpointId == 4) {
+                    Mockito.verify(checkpointStorage)
+                            .deleteCheckpoint("1", "1", Arrays.asList("1", "2"));
+                    Assertions.assertEquals(Arrays.asList("3", "4"), new ArrayList<>(completedIds));
+                } else if (checkpointId == 5) {
+                    Assertions.assertEquals(
+                            Arrays.asList("3", "4", "5"), new ArrayList<>(completedIds));
+                } else if (checkpointId == 6) {
+                    Mockito.verify(checkpointStorage)
+                            .deleteCheckpoint("1", "1", Arrays.asList("3", "4"));
+                    Assertions.assertEquals(Arrays.asList("5", "6"), new ArrayList<>(completedIds));
+                }
+            }
+            Mockito.verify(checkpointStorage, Mockito.times(2))
+                    .deleteCheckpoint(Mockito.anyString(), Mockito.anyString(), Mockito.anyList());
+        } finally {
+            ReflectionUtils.getField(coordinator, "scheduler")
+                    .map(ScheduledExecutorService.class::cast)
+                    .ifPresent(ScheduledExecutorService::shutdownNow);
+            executorService.shutdownNow();
+        }
     }
 }
 

@@ -37,6 +37,10 @@
 
 作业被取消后是否保留已完成的检查点数据，以便后续可以从检查点恢复。配置后将覆盖集群级默认值 `retain-after-job-cancelled`（位于 `seatunnel.yaml` 的 `seatunnel.engine.checkpoint` 下）。仅适用于 Zeta 引擎。集群级默认值与恢复行为详见 [State Storage and Recovery](../../engines/zeta/state-storage-and-recovery.md)。
 
+### checkpoint.max-retained
+
+该作业在每次批量清理后保留的检查点数量（取值范围为 `1` 到 `4096`）。Zeta 按批次清理已完成检查点：当累计完成 `2 * N` 个检查点时删除最早的 `N` 个，因此在两次批量清理之间，存储上最多会临时保留 `2 * N - 1` 个已完成检查点。配置后将覆盖集群级默认值 `max-retained`（位于 `seatunnel.yaml` 的 `seatunnel.engine.checkpoint.storage` 下）。仅适用于 Zeta 引擎。集群级默认值与保留策略详见 [State Storage and Recovery](../../engines/zeta/state-storage-and-recovery.md)。
+
 ### metalake_enabled
 
 是否开启元数据湖，默认 `false`。开启后，引擎会在运行时从元数据湖获取数据源凭据，并替换作业配置中的 `${}` 占位符。详见 [METALAKE](./metalake.md)。

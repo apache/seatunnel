@@ -17,14 +17,20 @@
 
 package org.apache.seatunnel.engine.server.checkpoint;
 
+import org.apache.seatunnel.api.options.EnvCommonOptions;
+import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.AbstractCheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
+import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.TestUtils;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 
@@ -32,6 +38,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+
+import com.hazelcast.internal.serialization.Data;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -251,6 +259,101 @@ public class CheckpointStorageRetentionPruneTest extends AbstractSeaTunnelServer
                                             + ": "
                                             + onDisk);
                         });
+    }
+
+    @Test
+    public void testJobLevelMaxRetainedOverridesClusterDefaultDuringPruning() throws Exception {
+        long jobId = instance.getFlakeIdGenerator(Constant.SEATUNNEL_ID_GENERATOR_NAME).newId();
+        int jobMaxRetained = 1;
+        CheckpointStorage checkpointStorage = server.getCheckpointService().getCheckpointStorage();
+        Assertions.assertTrue(
+                checkpointStorage instanceof AbstractCheckpointStorage,
+                "expected a file based checkpoint storage but got " + checkpointStorage.getClass());
+        Assertions.assertEquals(
+                MAX_RETAINED_CHECKPOINTS,
+                server.getSeaTunnelConfig()
+                        .getEngineConfig()
+                        .getCheckpointConfig()
+                        .getStorage()
+                        .getMaxRetainedCheckpoints());
+
+        Path jobCheckpointDir =
+                Paths.get(
+                        ((AbstractCheckpointStorage) checkpointStorage).getStorageParentDirectory(),
+                        String.valueOf(jobId));
+
+        LogicalDag testLogicalDag =
+                TestUtils.createTestLogicalPlan(
+                        STREAM_CONF_WITH_CHECKPOINT_PATH, "job_level_max_retained_" + jobId, jobId);
+        testLogicalDag
+                .getJobConfig()
+                .getEnvOptions()
+                .put(EnvCommonOptions.CHECKPOINT_MAX_RETAINED.key(), jobMaxRetained);
+        JobImmutableInformation jobImmutableInformation =
+                new JobImmutableInformation(
+                        jobId,
+                        "Test",
+                        false,
+                        nodeEngine.getSerializationService(),
+                        testLogicalDag,
+                        Collections.emptyList(),
+                        Collections.emptyList());
+        Data data = nodeEngine.getSerializationService().toData(jobImmutableInformation);
+        server.getCoordinatorService().submitJob(jobId, data, false).join();
+
+        await().atMost(120000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.RUNNING,
+                                        server.getCoordinatorService().getJobStatus(jobId)));
+
+        JobMaster jobMaster = server.getCoordinatorService().getJobMaster(jobId);
+        CheckpointConfig jobCheckpointConfig =
+                ReflectionUtils.getField(jobMaster, "jobCheckpointConfig")
+                        .map(CheckpointConfig.class::cast)
+                        .orElse(null);
+        Assertions.assertNotNull(jobCheckpointConfig);
+        Assertions.assertEquals(
+                jobMaxRetained, jobCheckpointConfig.getStorage().getMaxRetainedCheckpoints());
+
+        String pipelineId =
+                String.valueOf(
+                        jobMaster.getPhysicalPlan().getPipelineList().get(0).getPipelineId());
+        Set<Long> observedCheckpointIds = ConcurrentHashMap.newKeySet();
+        await().atMost(PRUNE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+                .pollInterval(200, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () -> {
+                            Set<Long> retained =
+                                    listCheckpointIdsThroughApi(
+                                            checkpointStorage, jobId, pipelineId);
+                            observedCheckpointIds.addAll(retained);
+                            Set<Long> pruned = new TreeSet<>(observedCheckpointIds);
+                            pruned.removeAll(retained);
+                            Assertions.assertFalse(pruned.isEmpty());
+                            // With cluster max-retained=2, retained never shrinks below 2 after
+                            // pruning; seeing a single retained checkpoint proves the job-level
+                            // override max-retained=1 drove pruning.
+                            Assertions.assertEquals(jobMaxRetained, retained.size());
+                            Set<Long> onDisk =
+                                    listCheckpointIdsOnDisk(jobCheckpointDir, pipelineId);
+                            Assertions.assertEquals(retained, onDisk);
+                        });
+
+        jobMaster.cancelJob();
+        await().atMost(120000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertEquals(
+                                        JobStatus.CANCELED,
+                                        server.getCoordinatorService().getJobStatus(jobId)));
+        await().atMost(30000, TimeUnit.MILLISECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertTrue(
+                                        listCheckpointIdsOnDisk(jobCheckpointDir, pipelineId)
+                                                .isEmpty()));
     }
 
     /**
