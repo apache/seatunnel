@@ -45,6 +45,9 @@ public class KafkaSourceFetcherManager
 
     private static final Logger logger = LoggerFactory.getLogger(KafkaSourceFetcherManager.class);
 
+    /** Reader of the newest fetcher. An idle fetcher may still be closing when the next starts. */
+    private KafkaPartitionSplitReader lastReader;
+
     public KafkaSourceFetcherManager(
             BlockingQueue<RecordsWithSplitIds<ConsumerRecord<byte[], byte[]>>> elementsQueue,
             Supplier<SplitReader<ConsumerRecord<byte[], byte[]>, KafkaSourceSplit>>
@@ -60,14 +63,28 @@ public class KafkaSourceFetcherManager
         super(elementsQueue, splitReaderSupplier, splitFinishedHook);
     }
 
-    public void commitOffsets(
+    @Override
+    protected synchronized SplitFetcher<ConsumerRecord<byte[], byte[]>, KafkaSourceSplit>
+            createSplitFetcher() {
+        SplitFetcher<ConsumerRecord<byte[], byte[]>, KafkaSourceSplit> splitFetcher =
+                super.createSplitFetcher();
+        KafkaPartitionSplitReader reader =
+                (KafkaPartitionSplitReader) splitFetcher.getSplitReader();
+        if (lastReader != null) {
+            reader.commitAfter(lastReader);
+        }
+        lastReader = reader;
+        return splitFetcher;
+    }
+
+    public synchronized void commitOffsets(
             Map<TopicPartition, OffsetAndMetadata> offsetsToCommit, OffsetCommitCallback callback) {
         logger.debug("Committing offsets {}", offsetsToCommit);
         if (offsetsToCommit.isEmpty()) {
             return;
         }
         SplitFetcher<ConsumerRecord<byte[], byte[]>, KafkaSourceSplit> splitFetcher =
-                fetchers.get(0);
+                getRunningFetcher();
         if (splitFetcher != null) {
             // The fetcher thread is still running. This should be the majority of the cases.
             enqueueOffsetsCommitTask(splitFetcher, offsetsToCommit, callback);
@@ -85,11 +102,12 @@ public class KafkaSourceFetcherManager
         KafkaPartitionSplitReader kafkaReader =
                 (KafkaPartitionSplitReader) splitFetcher.getSplitReader();
 
+        kafkaReader.addPendingCommit(offsetsToCommit, callback);
         splitFetcher.addTask(
                 new SplitFetcherTask() {
                     @Override
                     public void run() throws IOException {
-                        kafkaReader.notifyCheckpointComplete(offsetsToCommit, callback);
+                        kafkaReader.sendPendingCommits();
                     }
 
                     @Override

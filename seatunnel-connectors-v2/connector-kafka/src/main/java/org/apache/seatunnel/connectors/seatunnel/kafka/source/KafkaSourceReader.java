@@ -157,9 +157,9 @@ public class KafkaSourceReader
                                         e);
                                 return;
                             }
-                            offsetsOfFinishedSplits
-                                    .keySet()
-                                    .removeIf(committedPartitions::containsKey);
+                            // A split may have finished after this checkpoint. Its final offset
+                            // differs from the committed one and still has to be committed.
+                            committedPartitions.forEach(offsetsOfFinishedSplits::remove);
                             removeAllOffsetsToCommitUpToCheckpoint(checkpointId);
                         });
     }
