@@ -15,16 +15,18 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.ipc;
+package org.apache.seatunnel.engine.ipc.transport;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.ipc.IpcChannel;
+import org.apache.seatunnel.engine.ipc.IpcSettings;
 import org.apache.seatunnel.engine.ipc.codec.SchedulableFrame;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
-import org.apache.seatunnel.engine.ipc.transport.IpcWriteScheduler;
+import org.apache.seatunnel.engine.ipc.support.AbstractIpcChannelTest;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

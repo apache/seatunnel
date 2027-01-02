@@ -15,8 +15,10 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.ipc;
+package org.apache.seatunnel.engine.ipc.support;
 
+import org.apache.seatunnel.engine.ipc.IpcChannel;
+import org.apache.seatunnel.engine.ipc.IpcSettings;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException.Reason;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
@@ -38,11 +40,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Small segments and budgets let real pipes exercise boundaries without large test fixtures. */
 @Timeout(15)
-abstract class AbstractIpcTest {
-    static final int NORMAL = 231;
-    static final int PRIORITY = 17;
-    static final int SEGMENT = 16;
-    static final IpcSettings SETTINGS =
+public abstract class AbstractIpcTest {
+    protected static final int NORMAL = 231;
+    protected static final int PRIORITY = 17;
+    protected static final int SEGMENT = 16;
+    protected static final IpcSettings SETTINGS =
             IpcSettings.builder()
                     .segmentBytes(SEGMENT)
                     .maxMessageBytes(64)
@@ -51,24 +53,24 @@ abstract class AbstractIpcTest {
                     .priorityTypes(type -> type == PRIORITY)
                     .build();
 
-    static OutboundFrame<?> normalFrame(long id, OutboundFrame.PayloadWriter payload) {
+    protected static OutboundFrame<?> normalFrame(long id, OutboundFrame.PayloadWriter payload) {
         return new OutboundFrame<>(id, NORMAL, payload);
     }
 
-    static OutboundFrame<?> priorityFrame(long id, OutboundFrame.PayloadWriter payload) {
+    protected static OutboundFrame<?> priorityFrame(long id, OutboundFrame.PayloadWriter payload) {
         return new OutboundFrame<>(id, PRIORITY, payload);
     }
 
-    static OutboundFrame<?> emptyFrame(long id, int type) {
+    protected static OutboundFrame<?> emptyFrame(long id, int type) {
         return new OutboundFrame<>(id, type, out -> {});
     }
 
-    static ByteArrayInputStream interleaved(byte[] priority) throws IOException {
+    protected static ByteArrayInputStream interleaved(byte[] priority) throws IOException {
         return interleaved(PRIORITY, priority);
     }
 
     /** One ordinary frame interrupted just before its last byte. */
-    static ByteArrayInputStream interleaved(int type, byte[] payload) throws IOException {
+    protected static ByteArrayInputStream interleaved(int type, byte[] payload) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream data = new DataOutputStream(bytes);
         data.write(new byte[SEGMENT]);
@@ -80,7 +82,7 @@ abstract class AbstractIpcTest {
         return wire(SEGMENT + 1, bytes.toByteArray());
     }
 
-    static ByteArrayInputStream wire(int length, byte[] payload) throws IOException {
+    protected static ByteArrayInputStream wire(int length, byte[] payload) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream data = new DataOutputStream(bytes);
         new IpcFramingProfile(SETTINGS).writeTo(data);
@@ -89,18 +91,19 @@ abstract class AbstractIpcTest {
         return new ByteArrayInputStream(bytes.toByteArray());
     }
 
-    static void assertWriteRejected(IpcChannel channel, Reason reason, OutboundFrame<?> frame) {
+    protected static void assertWriteRejected(
+            IpcChannel channel, Reason reason, OutboundFrame<?> frame) {
         assertBudgetRejected(reason, () -> channel.write(frame));
     }
 
-    static void assertBudgetRejected(Reason expected, Executable submission) {
+    protected static void assertBudgetRejected(Reason expected, Executable submission) {
         // Existing callers can still catch the JDK type without knowing about IPC-specific reasons.
         RejectedExecutionException failure =
                 assertThrows(RejectedExecutionException.class, submission);
         assertBudgetRejected(expected, failure);
     }
 
-    static void assertBudgetRejected(Reason expected, Throwable failure) {
+    protected static void assertBudgetRejected(Reason expected, Throwable failure) {
         assertEquals(expected, assertInstanceOf(IpcBudgetException.class, failure).getReason());
     }
 }

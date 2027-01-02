@@ -15,9 +15,10 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.ipc;
+package org.apache.seatunnel.engine.ipc.support;
 
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
+import org.apache.seatunnel.engine.ipc.IpcChannel;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcChannelInitializer;
@@ -49,31 +50,31 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Real streams and codecs. Each test controls registration, activation and shutdown. */
-abstract class AbstractIpcChannelTest extends AbstractIpcTest {
-    static <T> T await(Future<T> result) {
+public abstract class AbstractIpcChannelTest extends AbstractIpcTest {
+    protected static <T> T await(Future<T> result) {
         return assertDoesNotThrow(() -> result.get(5, TimeUnit.SECONDS));
     }
 
-    static IpcChannel loopback(Consumer<Throwable> disconnected) throws IOException {
+    protected static IpcChannel loopback(Consumer<Throwable> disconnected) throws IOException {
         return loopbackBuilder().disconnected(disconnected).build();
     }
 
-    static IpcChannel.Builder loopbackBuilder() throws IOException {
+    protected static IpcChannel.Builder loopbackBuilder() throws IOException {
         PipedInputStream input = new PipedInputStream();
         return IpcChannel.builder(input, new PipedOutputStream(input)).settings(SETTINGS);
     }
 
     /** A connected pipe with no writes keeps the reader blocked until the transport stops it. */
-    static PipedInputStream idleInput() throws IOException {
+    protected static PipedInputStream idleInput() throws IOException {
         return new PipedInputStream(new PipedOutputStream());
     }
 
-    static IpcChannelInitializer onFrame(IpcFrameHandler handler) {
+    protected static IpcChannelInitializer onFrame(IpcFrameHandler handler) {
         return pipeline -> pipeline.addLast(handler);
     }
 
     /** A finite stream reports EOF only after all synchronous callbacks have returned. */
-    static Throwable read(
+    protected static Throwable read(
             InputStream input, IntFunction<IpcBudget> pools, IpcFrameHandler handler) {
         CompletableFuture<Throwable> closed = new CompletableFuture<>();
         IpcBudgetPolicy policy =
@@ -91,12 +92,12 @@ abstract class AbstractIpcChannelTest extends AbstractIpcTest {
         }
     }
 
-    static IpcChannel sender(OutputStream output, Consumer<Throwable> disconnected)
+    protected static IpcChannel sender(OutputStream output, Consumer<Throwable> disconnected)
             throws IOException {
         return new IpcChannel(idleInput(), output, SETTINGS, disconnected);
     }
 
-    static OutputStream failingOutput(IOException failure) {
+    protected static OutputStream failingOutput(IOException failure) {
         return new OutputStream() {
             @Override
             public void write(int value) throws IOException {
@@ -106,26 +107,28 @@ abstract class AbstractIpcChannelTest extends AbstractIpcTest {
     }
 
     @FunctionalInterface
-    interface OnActive extends IpcChannelHandler {
+    protected interface OnActive extends IpcChannelHandler {
         @Override
         void channelActive(IpcChannelHandlerContext ctx);
     }
 
     /** A one-shot pause that survives transport interrupts and unblocks on test failure. */
-    static final class Pause implements AutoCloseable {
+    protected static final class Pause implements AutoCloseable {
+        public Pause() {}
+
         private final CountDownLatch entered = new CountDownLatch(1);
         private final CompletableFuture<Void> resumed = new CompletableFuture<>();
 
-        void block() {
+        public void block() {
             entered.countDown();
             resumed.orTimeout(5, TimeUnit.SECONDS).join();
         }
 
-        void awaitBlocked() throws InterruptedException {
+        public void awaitBlocked() throws InterruptedException {
             assertTrue(entered.await(5, TimeUnit.SECONDS));
         }
 
-        void resume() {
+        public void resume() {
             resumed.complete(null);
         }
 
@@ -136,13 +139,13 @@ abstract class AbstractIpcChannelTest extends AbstractIpcTest {
     }
 
     /** Expose the real pipeline so tests can preload it and inspect failures before shutdown. */
-    static final class WriterFixture implements AutoCloseable {
-        final CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
-        final IpcFramingProfile profile;
-        final IpcChannelPipeline pipeline;
+    protected static final class WriterFixture implements AutoCloseable {
+        public final CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
+        public final IpcFramingProfile profile;
+        public final IpcChannelPipeline pipeline;
         private final IpcTransport transport;
 
-        WriterFixture(OutputStream output) throws IOException {
+        public WriterFixture(OutputStream output) throws IOException {
             this(
                     output,
                     new IpcFramingProfile(SETTINGS),
@@ -150,7 +153,7 @@ abstract class AbstractIpcChannelTest extends AbstractIpcTest {
                     new DefaultIpcWriteScheduler());
         }
 
-        <K> WriterFixture(
+        public <K> WriterFixture(
                 OutputStream output,
                 IpcFramingProfile profile,
                 Class<K> keyType,

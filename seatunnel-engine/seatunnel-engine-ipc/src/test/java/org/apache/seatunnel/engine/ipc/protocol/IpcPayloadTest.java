@@ -15,11 +15,11 @@
  * limitations under the License.
  */
 
-package org.apache.seatunnel.engine.ipc;
+package org.apache.seatunnel.engine.ipc.protocol;
 
-import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
-import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
-import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
+import org.apache.seatunnel.engine.ipc.IpcChannel;
+import org.apache.seatunnel.engine.ipc.IpcSettings;
+import org.apache.seatunnel.engine.ipc.support.AbstractIpcChannelTest;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
