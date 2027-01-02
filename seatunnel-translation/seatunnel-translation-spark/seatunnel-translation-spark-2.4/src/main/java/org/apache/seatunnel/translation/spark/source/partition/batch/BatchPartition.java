@@ -29,6 +29,9 @@ import org.apache.spark.sql.catalyst.InternalRow;
 import org.apache.spark.sql.sources.v2.reader.InputPartition;
 import org.apache.spark.sql.sources.v2.reader.InputPartitionReader;
 
+import lombok.Getter;
+
+import java.util.List;
 import java.util.Map;
 
 public class BatchPartition implements InputPartition<InternalRow> {
@@ -40,6 +43,12 @@ public class BatchPartition implements InputPartition<InternalRow> {
 
     private final MultiTableManager multiTableManager;
 
+    /**
+     * Pre-assigned serialized splits from driver enumeration, or {@code null} when falling back to
+     * executor-side split enumeration
+     */
+    @Getter private final List<byte[]> assignedSplits;
+
     public BatchPartition(
             SeaTunnelSource<SeaTunnelRow, ?, ?> source,
             Integer parallelism,
@@ -47,12 +56,24 @@ public class BatchPartition implements InputPartition<InternalRow> {
             Integer subtaskId,
             Map<String, String> envOptions,
             MultiTableManager multiTableManager) {
+        this(source, parallelism, jobId, subtaskId, envOptions, multiTableManager, null);
+    }
+
+    public BatchPartition(
+            SeaTunnelSource<SeaTunnelRow, ?, ?> source,
+            Integer parallelism,
+            String jobId,
+            Integer subtaskId,
+            Map<String, String> envOptions,
+            MultiTableManager multiTableManager,
+            List<byte[]> assignedSplits) {
         this.source = source;
         this.parallelism = parallelism;
         this.jobId = jobId;
         this.subtaskId = subtaskId;
         this.envOptions = envOptions;
         this.multiTableManager = multiTableManager;
+        this.assignedSplits = assignedSplits;
     }
 
     @Override
@@ -65,7 +86,13 @@ public class BatchPartition implements InputPartition<InternalRow> {
         } else {
             partitionReader =
                     new ParallelBatchPartitionReader(
-                            source, parallelism, jobId, subtaskId, envOptions, multiTableManager);
+                            source,
+                            parallelism,
+                            jobId,
+                            subtaskId,
+                            envOptions,
+                            multiTableManager,
+                            assignedSplits);
         }
         return new SeaTunnelInputPartitionReader(partitionReader);
     }

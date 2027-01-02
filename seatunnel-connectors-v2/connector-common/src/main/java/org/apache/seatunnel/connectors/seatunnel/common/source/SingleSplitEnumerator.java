@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -38,6 +39,7 @@ public class SingleSplitEnumerator
     protected final SourceSplitEnumerator.Context<SingleSplit> context;
     protected SingleSplit pendingSplit;
     protected volatile boolean assigned = false;
+    private final Set<Integer> noMoreSplitsSignaledReaders = new HashSet<>();
 
     public SingleSplitEnumerator(SourceSplitEnumerator.Context<SingleSplit> context) {
         this.context = context;
@@ -76,11 +78,13 @@ public class SingleSplitEnumerator
     @Override
     public synchronized void addSplitsBack(List<SingleSplit> splits, int subtaskId) {
         log.debug("Taking back {} split(s) of reader {}", splits.size(), subtaskId);
+        noMoreSplitsSignaledReaders.remove(subtaskId);
         if (splits.isEmpty()) {
             return;
         }
         pendingSplit = splits.get(0);
         assigned = false;
+        noMoreSplitsSignaledReaders.clear();
         assignSplit();
     }
 
@@ -92,6 +96,24 @@ public class SingleSplitEnumerator
         if (!readers.isEmpty()) {
             context.assignSplit(readers.stream().findFirst().get(), pendingSplit);
             assigned = true;
+            signalNoMoreSplitsToRegisteredReaders();
+        }
+    }
+
+    /**
+     * Signals {@code NoMoreSplits} once to every currently registered reader after the single split
+     * has been assigned. Must be called under {@code this} monitor.
+     */
+    private void signalNoMoreSplitsToRegisteredReaders() {
+        if (!assigned) {
+            return;
+        }
+        Set<Integer> readers = context.registeredReaders();
+        noMoreSplitsSignaledReaders.retainAll(readers);
+        for (Integer reader : readers) {
+            if (noMoreSplitsSignaledReaders.add(reader)) {
+                context.signalNoMoreSplits(reader);
+            }
         }
     }
 
@@ -108,6 +130,7 @@ public class SingleSplitEnumerator
     @Override
     public synchronized void registerReader(int subtaskId) {
         assignSplit();
+        signalNoMoreSplitsToRegisteredReaders();
     }
 
     @Override

@@ -64,7 +64,13 @@ public class SeaTunnelBatchPartitionReaderFactory implements PartitionReaderFact
         } else {
             partitionReader =
                     new ParallelBatchPartitionReader(
-                            source, parallelism, jobId, partitionId, envOptions, multiTableManager);
+                            source,
+                            parallelism,
+                            jobId,
+                            partitionId,
+                            envOptions,
+                            multiTableManager,
+                            inputPartition.getAssignedSplits());
         }
         return new SeaTunnelBatchPartitionReader(partitionReader);
     }

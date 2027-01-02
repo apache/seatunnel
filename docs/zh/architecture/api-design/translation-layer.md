@@ -137,24 +137,23 @@ Spark 2.4 的入口是 `SeaTunnelSourceSupport`（批处理由 `BatchSourceReade
 
 **适配点（语义级）**：
 - `readSchema`：把 SeaTunnel `CatalogTable/TableSchema` 映射为 Spark `StructType`
-- `planInputPartitions`：分片不会在 Driver 侧枚举。它按并行度为每个 subtask 生成一个虚拟分区；如果 Source 实现了
-  `SupportCoordinate`，则只生成一个分区
-
-每个分区在 executor 任务中运行 SeaTunnel 的 enumerator 和 reader（通过 `ParallelSource` 或 `CoordinatedSource`），
-因此 split 的生成与分配发生在 executor 侧，而不是 Spark 的规划阶段。
+- `planInputPartitions`：
+  - 若 Source 实现了 `SupportCoordinate`，则只生成 1 个分区并在 Executor 上运行 `CoordinatedSource`。
+  - 对于未实现 `SupportCoordinate` 的有界（`BOUNDED`）Source，默认在 Spark Driver 侧通过 `SparkDriverSplitEnumerator` 枚举一次分片并缓存规划结果：当 Enumerator 在规划阶段为所有 subtask 发送了 `NoMoreSplits` 完成信号时，仅针对分配到非空 split 的 subtask 生成 `InputPartition`（因此实际分区数可能小于 `parallelism`，空数据源时甚至为 `0`），并把序列化后的 split 列表附着在分区上下发给 Executor（因此 Driver 节点在规划阶段需要具备访问外部数据源的网络连通性与认证凭据）。
+  - 对于无界（`UNBOUNDED`）Source，或在规划阶段未给所有 subtask 发送 `NoMoreSplits`（依赖运行期异步/周期性分片发现）的有界 Source，则回退为按并行度生成 `parallelism` 个虚拟分区，在 Executor 任务内运行 `ParallelSource`。
 
 ### 3.2 BatchPartition
 
 **适配点（语义级）**：
-- 每个 `InputPartition`（Spark 2.4 为 `BatchPartition`，Spark 3.3 为 `SeaTunnelBatchInputPartition`）对应一个 subtask，而不是一个 split
-- `createPartitionReader` 创建 `ParallelBatchPartitionReader`（或 `CoordinatedBatchPartitionReader`），由它在本地创建 enumerator 和 reader，并把输出转换为 Spark `InternalRow`
+- 每个 `InputPartition`（Spark 2.4 为 `BatchPartition`，Spark 3.3 为 `SeaTunnelBatchInputPartition`）对应一个 subtask（预分配模式下携带该 subtask 的序列化 split 列表，回退模式下仅携带 `subtaskId`）
+- `createPartitionReader` 创建 `ParallelBatchPartitionReader`（或 `CoordinatedBatchPartitionReader`）：预分配模式下通过 `AssignedSplitsSource` 直接用 `SourceReader` 读取已分配的 split（不再创建 Enumerator）；回退或协调模式下在 Executor 本地运行 `ParallelSource` 或 `CoordinatedSource`，并将输出转换为 Spark `InternalRow`
 
 ### 3.3 SeaTunnelInputPartitionReader
 
 **适配点（语义级）**：
-- 初始化：创建并打开本 subtask 的 SeaTunnel enumerator 和 reader，由 enumerator 分配 split
-- 读取循环：从 SeaTunnel reader 拉取记录并转换为 Spark `InternalRow`（必要时使用缓冲队列适配 pull-based API）
-- 资源释放：关闭 reader 并释放外部资源
+- 初始化：预分配模式下反序列化并注入 Driver 已分配的 split、直接打开 SeaTunnel reader；回退或协调模式下在本地一并创建并打开 enumerator 和 reader
+- 读取循环：从 SeaTunnel reader 拉取记录并转换为 Spark `InternalRow`（通过缓冲队列适配 pull-based API，并将后台读取线程的 `Throwable` 异常桥接传播到 Spark 任务线程）
+- 资源释放：确保单次安全关闭 reader 并释放外部资源
 
 ### 3.4 SparkSink 适配器
 
