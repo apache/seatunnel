@@ -135,6 +135,8 @@ Hazelcast IMap, so the `backend` label value is `hazelcast`. Local metrics are e
 | engine_state_store_local_backup_entries         | Gauge | **address**, server instance address. **store**, state store name. **backend**, state store backend. | Local backup entries of an engine state store on this node.                 |
 | engine_state_store_local_heap_cost_bytes        | Gauge | **address**, server instance address. **store**, state store name. **backend**, state store backend. | Local heap cost in bytes when the backend exposes it.                       |
 
+The exported `store` label values include `engine_pendingJobCleanup` (pending job cleanup backlog) alongside the other engine state stores such as `engine_pendingPipelineCleanup`.
+
 Example PromQL:
 
 ```promql
@@ -269,7 +271,9 @@ This metric is exported by the active master only. It reports only an aggregate 
 
 | MetricName | Type  | Labels                                                                                                                      | DESCRIPTION                         |
 |------------|-------|-----------------------------------------------------------------------------------------------------------------------------|-------------------------------------|
-| job_count  | Gauge | **type**, the type of job, including: "canceled" "cancelling" "created" "failed" "failing" "finished" "pending" "running" "scheduled" | All job counts of seatunnel cluster |
+| job_count  | Gauge | **type**, the type of job, including: "canceled" "cancelling" "created" "doing_savepoint" "failed" "failing" "finished" "pending" "running" "savepoint_done" "scheduled" | All job counts of seatunnel cluster |
+
+Note that `doing_savepoint` reflects active jobs currently executing a savepoint, while `savepoint_done` reflects jobs retained in job history (`finishedJobStateImap`) until history expiration.
 
 ### JVM Metrics
 

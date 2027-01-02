@@ -32,4 +32,30 @@ public class JobCounter {
     private long cancellingJobCount;
     private long canceledJobCount;
     private long finishedJobCount;
+    private long doingSavepointJobCount;
+    private long savepointDoneJobCount;
+
+    public JobCounter(
+            long createdJobCount,
+            long pendingJobCount,
+            long scheduledJobCount,
+            long runningJobCount,
+            long failingJobCount,
+            long failedJobCount,
+            long cancellingJobCount,
+            long canceledJobCount,
+            long finishedJobCount) {
+        this(
+                createdJobCount,
+                pendingJobCount,
+                scheduledJobCount,
+                runningJobCount,
+                failingJobCount,
+                failedJobCount,
+                cancellingJobCount,
+                canceledJobCount,
+                finishedJobCount,
+                0L,
+                0L);
+    }
 }

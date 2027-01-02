@@ -128,6 +128,8 @@ entry 总量，请在 Prometheus 中聚合 `engine_state_store_local_owned_entri
 | engine_state_store_local_backup_entries         | Gauge | **address**，服务器实例地址。**store**，状态存储名称。**backend**，状态存储后端。 | 当前节点上该引擎状态存储的本地 backup entry 数。      |
 | engine_state_store_local_heap_cost_bytes        | Gauge | **address**，服务器实例地址。**store**，状态存储名称。**backend**，状态存储后端。 | 后端支持时，当前节点上该引擎状态存储的本地堆内存成本，单位为字节。 |
 
+`store` 标签导出的状态存储名称包含 `engine_pendingJobCleanup`（待清理作业积压），与 `engine_pendingPipelineCleanup` 等引擎状态存储一致。
+
 PromQL 示例：
 
 ```promql
@@ -254,7 +256,9 @@ worker 发送 `RequestSlotOperation` 请求以预留 slot。这些指标用于�
 
 | MetricName | Type  | Labels                                                                                                  | 描述                  |
 |------------|-------|---------------------------------------------------------------------------------------------------------|---------------------|
-| job_count  | Gauge | **type**，作业的类型，包括："canceled" "cancelling" "created" "failed" "failing" "finished" "pending" "running" "scheduled" | seatunnel 集群的所有作业计数 |
+| job_count  | Gauge | **type**，作业的类型，包括："canceled" "cancelling" "created" "doing_savepoint" "failed" "failing" "finished" "pending" "running" "savepoint_done" "scheduled" | seatunnel 集群的所有作业计数 |
+
+其中 `doing_savepoint` 统计当前正在执行 savepoint 的活跃作业数，`savepoint_done` 基于保留在作业历史（`finishedJobStateImap`）中的记录统计，随历史记录过期而回收。
 
 ### JVM 指标
 

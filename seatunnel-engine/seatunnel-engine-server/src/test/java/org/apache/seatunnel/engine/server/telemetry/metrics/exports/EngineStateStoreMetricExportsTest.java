@@ -119,7 +119,8 @@ class EngineStateStoreMetricExportsTest {
                                 Constant.IMAP_CONNECTOR_JAR_REF_COUNTERS,
                                 EngineStateStoreNames.CHECKPOINT_ID,
                                 EngineStateStoreNames.ERROR_HANDLER_COUNTER,
-                                Constant.IMAP_PENDING_PIPELINE_CLEANUP)),
+                                Constant.IMAP_PENDING_PIPELINE_CLEANUP,
+                                Constant.IMAP_PENDING_JOB_CLEANUP)),
                 exportedStores);
     }
 

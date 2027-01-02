@@ -61,6 +61,10 @@ public class JobMetricExports extends AbstractCollector {
             metricFamily.addMetric(labelValues("running"), jobCountMetrics.getRunningJobCount());
             metricFamily.addMetric(
                     labelValues("scheduled"), jobCountMetrics.getScheduledJobCount());
+            metricFamily.addMetric(
+                    labelValues("doing_savepoint"), jobCountMetrics.getDoingSavepointJobCount());
+            metricFamily.addMetric(
+                    labelValues("savepoint_done"), jobCountMetrics.getSavepointDoneJobCount());
 
             mfs.add(metricFamily);
         }

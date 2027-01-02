@@ -230,7 +230,9 @@ class JobHistoryServiceJobCountTest {
                         expected.getOrDefault(JobStatus.FAILED, 0L),
                         expected.getOrDefault(JobStatus.CANCELING, 0L),
                         expected.getOrDefault(JobStatus.CANCELED, 0L),
-                        expected.getOrDefault(JobStatus.FINISHED, 0L)),
+                        expected.getOrDefault(JobStatus.FINISHED, 0L),
+                        expected.getOrDefault(JobStatus.DOING_SAVEPOINT, 0L),
+                        expected.getOrDefault(JobStatus.SAVEPOINT_DONE, 0L)),
                 coordinator.getJobCountMetrics());
     }
 

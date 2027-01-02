@@ -2237,7 +2237,11 @@ public class CoordinatorService {
                         "canceledJobCount",
                         jobCounter.getCanceledJobCount(),
                         "finishedJobCount",
-                        jobCounter.getFinishedJobCount()));
+                        jobCounter.getFinishedJobCount(),
+                        "doingSavepointJobCount",
+                        jobCounter.getDoingSavepointJobCount(),
+                        "savepointDoneJobCount",
+                        jobCounter.getSavepointDoneJobCount()));
     }
 
     public JobCounter getJobCountMetrics() {
@@ -2254,7 +2258,9 @@ public class CoordinatorService {
                 counts.getOrDefault(JobStatus.FAILED, 0L),
                 counts.getOrDefault(JobStatus.CANCELING, 0L),
                 counts.getOrDefault(JobStatus.CANCELED, 0L),
-                counts.getOrDefault(JobStatus.FINISHED, 0L));
+                counts.getOrDefault(JobStatus.FINISHED, 0L),
+                counts.getOrDefault(JobStatus.DOING_SAVEPOINT, 0L),
+                counts.getOrDefault(JobStatus.SAVEPOINT_DONE, 0L));
     }
 
     public ThreadPoolStatus getThreadPoolStatusMetrics() {
