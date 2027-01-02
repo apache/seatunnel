@@ -36,6 +36,8 @@ Write data to OceanBase through JDBC. The sink supports batch and streaming jobs
 
 ## Data Type Mapping
 
+When SeaTunnel creates the sink table from an OceanBase source table of the same compatible mode, read with `table_path`, it keeps the source column types. Between MySQL mode and Oracle mode the types are converted.
+
 ### Mysql Mode
 
 |                                                          Mysql Data type                                                          |                                                                 SeaTunnel Data type                                                                 |

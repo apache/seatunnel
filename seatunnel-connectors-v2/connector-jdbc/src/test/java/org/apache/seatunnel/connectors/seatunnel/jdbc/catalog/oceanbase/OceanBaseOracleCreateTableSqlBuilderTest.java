@@ -20,12 +20,21 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.oceanbase;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.catalog.Column;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.TableIdentifier;
+import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcCommonOptions;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -83,5 +92,36 @@ public class OceanBaseOracleCreateTableSqlBuilderTest {
         when(column.getName()).thenReturn("col1");
         result = sqlBuilder.buildColumnSql(column);
         Assertions.assertEquals("\"col1\" OTHERTYPE NOT NULL", result);
+    }
+
+    /** Both modes have the same catalog name, but MySQL types are not valid in Oracle mode. */
+    @Test
+    public void testConvertSourceTypesOfMysqlModeTable() {
+        Column column =
+                PhysicalColumn.builder()
+                        .name("cnt")
+                        .dataType(BasicType.LONG_TYPE)
+                        .nullable(true)
+                        .sourceType("int(10) unsigned")
+                        .build();
+
+        Assertions.assertEquals("\"cnt\" INTEGER", buildColumnSql("mysql", column));
+        // Oracle mode tables do not record a mode and keep their source types.
+        Assertions.assertEquals("\"cnt\" int(10) unsigned", buildColumnSql(null, column));
+    }
+
+    private static String buildColumnSql(String mode, Column column) {
+        Map<String, String> options = new HashMap<>();
+        if (mode != null) {
+            options.put(JdbcCommonOptions.COMPATIBLE_MODE.key(), mode);
+        }
+        CatalogTable catalogTable =
+                CatalogTable.of(
+                        TableIdentifier.of(DatabaseIdentifier.OCEANBASE, "test_db", "orders"),
+                        TableSchema.builder().column(column).build(),
+                        options,
+                        Collections.emptyList(),
+                        "");
+        return new OceanBaseOracleCreateTableSqlBuilder(catalogTable, false).buildColumnSql(column);
     }
 }

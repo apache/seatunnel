@@ -31,6 +31,8 @@ import org.apache.seatunnel.api.table.catalog.exception.CatalogException;
 import org.apache.seatunnel.api.table.converter.BasicTypeDefine;
 import org.apache.seatunnel.common.utils.JdbcUrlUtil;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.catalog.AbstractJdbcCatalog;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.config.JdbcCommonOptions;
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.DatabaseIdentifier;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.mysql.MySqlTypeConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oceanbase.OceanBaseMySqlTypeConverter;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oceanbase.OceanBaseMysqlType;
@@ -50,6 +52,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 @Slf4j
 public class OceanBaseMySqlCatalog extends AbstractJdbcCatalog {
@@ -62,6 +65,8 @@ public class OceanBaseMySqlCatalog extends AbstractJdbcCatalog {
 
     private static final String SELECT_TABLE_EXISTS =
             "SELECT TABLE_SCHEMA,TABLE_NAME FROM information_schema.tables WHERE table_schema = '%s' AND table_name = '%s'";
+
+    private static final String MYSQL_MODE = "mysql";
 
     private OceanBaseMySqlTypeConverter typeConverter;
 
@@ -185,6 +190,23 @@ public class OceanBaseMySqlCatalog extends AbstractJdbcCatalog {
                         .comment(comment)
                         .build();
         return typeConverter.convert(typeDefine);
+    }
+
+    /**
+     * Records the compatible mode of the table. Both modes use the same catalog name, so a sink
+     * cannot tell from the name alone whether the source column types are MySQL or Oracle types.
+     */
+    @Override
+    protected Map<String, String> buildConnectorOptions(TablePath tablePath) {
+        Map<String, String> options = super.buildConnectorOptions(tablePath);
+        options.put(JdbcCommonOptions.COMPATIBLE_MODE.key(), MYSQL_MODE);
+        return options;
+    }
+
+    /** Whether the source column types of the table are MySQL types read by this catalog. */
+    static boolean isMysqlModeTable(String catalogName, Map<String, String> options) {
+        return StringUtils.equalsIgnoreCase(catalogName, DatabaseIdentifier.OCEANBASE)
+                && MYSQL_MODE.equals(options.get(JdbcCommonOptions.COMPATIBLE_MODE.key()));
     }
 
     @Override

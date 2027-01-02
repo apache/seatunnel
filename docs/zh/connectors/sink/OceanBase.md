@@ -36,6 +36,8 @@ import ChangeLog from '../changelog/connector-jdbc.md';
 
 ## 数据类型映射
 
+当 SeaTunnel 根据兼容模式相同的 OceanBase 源表（通过 `table_path` 读取）创建目标表时，会保留源表的列类型。在 MySQL 模式与 Oracle 模式之间，列类型会进行转换。
+
 ### MySQL 模式
 
 |                                                        MySQL 数据类型                                                        |                                                                 SeaTunnel 数据类型                                                                 |

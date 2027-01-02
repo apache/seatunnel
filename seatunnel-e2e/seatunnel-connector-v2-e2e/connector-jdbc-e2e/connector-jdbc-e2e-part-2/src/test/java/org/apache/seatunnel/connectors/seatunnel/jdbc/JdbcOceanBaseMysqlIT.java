@@ -20,6 +20,8 @@ package org.apache.seatunnel.connectors.seatunnel.jdbc;
 import org.apache.seatunnel.shade.com.google.common.collect.Lists;
 import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.Pair;
 
+import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.type.BasicType;
@@ -397,6 +399,51 @@ public class JdbcOceanBaseMysqlIT extends JdbcOceanBaseITBase {
                 Locale.setDefault(Locale.Category.DISPLAY, saved[2]);
                 statement.execute(
                         "DROP TABLE IF EXISTS `" + OCEANBASE_DATABASE + "`.`" + tableName + "`");
+            }
+        }
+    }
+
+    /**
+     * A table created from another MySQL mode table must keep its column types. They used to be
+     * converted, for example {@code varchar(64)} to {@code TEXT}, which cannot be a primary key
+     * without a length.
+     */
+    @Test
+    public void testCreateTableKeepsSourceColumnTypes() throws SQLException {
+        TablePath source = TablePath.of(OCEANBASE_DATABASE, "column_type_source");
+        TablePath sink = TablePath.of(OCEANBASE_DATABASE, "column_type_sink");
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "CREATE TABLE "
+                            + source.getFullName()
+                            + " (`c_code` varchar(64) NOT NULL,"
+                            + " `c_json` json DEFAULT NULL,"
+                            + " `c_int_unsigned` int(10) unsigned DEFAULT NULL,"
+                            + " `c_char` char(10) DEFAULT NULL,"
+                            + " `c_enum` enum('a','b') DEFAULT NULL,"
+                            + " `c_text` text,"
+                            + " PRIMARY KEY (`c_code`),"
+                            + " KEY `idx_text` (`c_text`(100)))");
+            try {
+                CatalogTable sourceTable = catalog.getTable(source);
+                catalog.createTable(sink, sourceTable, false, true);
+
+                TableSchema expected = sourceTable.getTableSchema();
+                TableSchema actual = catalog.getTable(sink).getTableSchema();
+                Assertions.assertEquals(
+                        expected.getPrimaryKey().getColumnNames(),
+                        actual.getPrimaryKey().getColumnNames());
+                Assertions.assertEquals(
+                        expected.getConstraintKeys().size(), actual.getConstraintKeys().size());
+                for (Column column : expected.getColumns()) {
+                    Assertions.assertEquals(
+                            column.getSourceType(),
+                            actual.getColumn(column.getName()).getSourceType(),
+                            column.getName());
+                }
+            } finally {
+                statement.execute("DROP TABLE IF EXISTS " + sink.getFullName());
+                statement.execute("DROP TABLE IF EXISTS " + source.getFullName());
             }
         }
     }

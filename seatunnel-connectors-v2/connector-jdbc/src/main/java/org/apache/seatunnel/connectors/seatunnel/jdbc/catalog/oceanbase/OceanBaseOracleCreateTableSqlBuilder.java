@@ -27,8 +27,13 @@ import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.oracle.Or
 
 public class OceanBaseOracleCreateTableSqlBuilder extends OracleCreateTableSqlBuilder {
 
+    private final boolean mysqlModeSource;
+
     public OceanBaseOracleCreateTableSqlBuilder(CatalogTable catalogTable, boolean createIndex) {
         super(catalogTable, createIndex);
+        this.mysqlModeSource =
+                OceanBaseMySqlCatalog.isMysqlModeTable(
+                        catalogTable.getCatalogName(), catalogTable.getOptions());
     }
 
     @Override
@@ -39,7 +44,7 @@ public class OceanBaseOracleCreateTableSqlBuilder extends OracleCreateTableSqlBu
         String columnType = null;
         if (column.getSinkType() != null) {
             columnType = column.getSinkType();
-        } else if (StringUtils.isNotBlank(column.getSourceType())) {
+        } else if (!mysqlModeSource && StringUtils.isNotBlank(column.getSourceType())) {
             if (StringUtils.equalsIgnoreCase(DatabaseIdentifier.OCEANBASE, sourceCatalogName)) {
                 columnType = column.getSourceType();
             } else if (StringUtils.equalsIgnoreCase(DatabaseIdentifier.ORACLE, sourceCatalogName)) {
