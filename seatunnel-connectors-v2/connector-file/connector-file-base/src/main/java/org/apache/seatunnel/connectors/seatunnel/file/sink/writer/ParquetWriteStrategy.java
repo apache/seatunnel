@@ -66,17 +66,20 @@ import java.time.temporal.JulianFields;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 public class ParquetWriteStrategy extends AbstractWriteStrategy<ParquetWriter<GenericRecord>> {
     private final LinkedHashMap<String, ParquetWriter<GenericRecord>> beingWrittenWriter;
+    private transient GenericData dataModel;
+    private transient Map<SeaTunnelRowType, Schema> nestedSchemaCache;
     private AvroSchemaConverter schemaConverter;
     private Schema schema;
     private Set<String> writePathsAsInt96;
@@ -118,6 +121,9 @@ public class ParquetWriteStrategy extends AbstractWriteStrategy<ParquetWriter<Ge
                     AvroWriteSupport.WRITE_FIXED_AS_INT96, String.join(",", writePathsAsInt96));
         }
         schemaConverter = new AvroSchemaConverter(configuration);
+        if (nestedSchemaCache != null) {
+            nestedSchemaCache.clear();
+        }
     }
 
     @Override
@@ -168,9 +174,45 @@ public class ParquetWriteStrategy extends AbstractWriteStrategy<ParquetWriter<Ge
                     }
                 });
         this.beingWrittenWriter.clear();
+        if (this.nestedSchemaCache != null) {
+            this.nestedSchemaCache.clear();
+        }
         if (!closeErrors.isEmpty()) {
             throw closeErrors.get(0);
         }
+    }
+
+    private GenericData getOrCreateDataModel() {
+        if (dataModel == null) {
+            GenericData model = new GenericData();
+            model.addLogicalTypeConversion(new Conversions.DecimalConversion());
+            model.addLogicalTypeConversion(new TimeConversions.DateConversion());
+            // LocalTimestampMillisConversion is not needed here because
+            // seaTunnelDataType2ParquetDataType maps TIMESTAMP to
+            // INT64.as(OriginalType.TIMESTAMP_MILLIS), which AvroSchemaConverter
+            // converts to Avro's timestamp-millis (not local-timestamp-millis).
+            // resolveObject also handles TIMESTAMP values manually (converting to
+            // epoch millis), bypassing the data model entirely.
+            // See https://github.com/apache/seatunnel/issues/11743
+            dataModel = model;
+        }
+        return dataModel;
+    }
+
+    private Schema getOrCreateNestedSchema(SeaTunnelRowType rowType) {
+        if (nestedSchemaCache == null) {
+            nestedSchemaCache = new HashMap<>();
+        }
+        return nestedSchemaCache.computeIfAbsent(
+                rowType,
+                type -> {
+                    int numFields = type.getFieldNames().length;
+                    List<Integer> sinkColumnsIndex = new ArrayList<>(numFields);
+                    for (int i = 0; i < numFields; i++) {
+                        sinkColumnsIndex.add(i);
+                    }
+                    return buildAvroSchemaWithRowType(type, sinkColumnsIndex);
+                });
     }
 
     @Override
@@ -179,17 +221,8 @@ public class ParquetWriteStrategy extends AbstractWriteStrategy<ParquetWriter<Ge
             schema = buildAvroSchemaWithRowType(seaTunnelRowType, sinkColumnsIndexInRow);
         }
         ParquetWriter<GenericRecord> writer = this.beingWrittenWriter.get(filePath);
-        GenericData dataModel = new GenericData();
-        dataModel.addLogicalTypeConversion(new Conversions.DecimalConversion());
-        dataModel.addLogicalTypeConversion(new TimeConversions.DateConversion());
-        // LocalTimestampMillisConversion is not needed here because
-        // seaTunnelDataType2ParquetDataType maps TIMESTAMP to
-        // INT64.as(OriginalType.TIMESTAMP_MILLIS), which AvroSchemaConverter
-        // converts to Avro's timestamp-millis (not local-timestamp-millis).
-        // resolveObject also handles TIMESTAMP values manually (converting to
-        // epoch millis), bypassing the data model entirely.
-        // See https://github.com/apache/seatunnel/issues/11743
         if (writer == null) {
+            GenericData resolvedDataModel = getOrCreateDataModel();
             Path path = new Path(filePath);
             // initialize the kerberos login
             return hadoopFileSystemProxy.doWithHadoopAuth(
@@ -206,7 +239,7 @@ public class ParquetWriteStrategy extends AbstractWriteStrategy<ParquetWriter<Ge
                             ParquetWriter<GenericRecord> newWriter =
                                     AvroParquetWriter.<GenericRecord>builder(outputFile)
                                             .withWriteMode(ParquetFileWriter.Mode.OVERWRITE)
-                                            .withDataModel(dataModel)
+                                            .withDataModel(resolvedDataModel)
                                             .withConf(configuration)
                                             // use parquet v1 to improve compatibility
                                             .withWriterVersion(
@@ -303,17 +336,11 @@ public class ParquetWriteStrategy extends AbstractWriteStrategy<ParquetWriter<Ge
                 return ByteBuffer.wrap((byte[]) data);
             case ROW:
                 SeaTunnelRow seaTunnelRow = (SeaTunnelRow) data;
-                SeaTunnelDataType<?>[] fieldTypes =
-                        ((SeaTunnelRowType) seaTunnelDataType).getFieldTypes();
-                String[] fieldNames = ((SeaTunnelRowType) seaTunnelDataType).getFieldNames();
-                List<Integer> sinkColumnsIndex =
-                        IntStream.rangeClosed(0, fieldNames.length - 1)
-                                .boxed()
-                                .collect(Collectors.toList());
-                Schema recordSchema =
-                        buildAvroSchemaWithRowType(
-                                (SeaTunnelRowType) seaTunnelDataType, sinkColumnsIndex);
+                SeaTunnelRowType rowType = (SeaTunnelRowType) seaTunnelDataType;
+                Schema recordSchema = getOrCreateNestedSchema(rowType);
                 GenericRecordBuilder recordBuilder = new GenericRecordBuilder(recordSchema);
+                String[] fieldNames = rowType.getFieldNames();
+                SeaTunnelDataType<?>[] fieldTypes = rowType.getFieldTypes();
                 for (int i = 0; i < fieldNames.length; i++) {
                     String parquetFieldName = normalizeFieldName(fieldNames[i]);
                     recordBuilder.set(
@@ -456,6 +483,9 @@ public class ParquetWriteStrategy extends AbstractWriteStrategy<ParquetWriter<Ge
     @Override
     protected void onSchemaChanged() {
         this.schema = null;
+        if (this.nestedSchemaCache != null) {
+            this.nestedSchemaCache.clear();
+        }
         // Rebuild writePathsAsInt96 so that any TIMESTAMP columns added via schema evolution
         // are included. Without this, new TIMESTAMP columns get INT64 encoding instead of INT96
         // when parquetWriteTimestampAsInt96=true — silent data corruption.
