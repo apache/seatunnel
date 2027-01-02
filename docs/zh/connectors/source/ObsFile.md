@@ -437,6 +437,64 @@ PDF 特有的解析行为如下：
 
 ```
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：从华为云 OBS 读取文本文件，并把每一行数据打印到 SeaTunnel 日志。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-file-obs
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/obsfile-to-console.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+
+
+source {
+  ObsFile {
+    bucket = "obs://your-bucket"
+    path = "/seatunnel/input"
+    access_key = "your-access-key"
+    access_secret = "your-access-secret"
+    endpoint = "obs.cn-north-4.myhuaweicloud.com"
+    file_format_type = "text"
+    field_delimiter = "\t"
+    schema {
+      fields {
+        name = string
+        age = int
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/obsfile-to-console.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，其上方会逐行打印读到的数据。
+
 ## 变更日志
 
 

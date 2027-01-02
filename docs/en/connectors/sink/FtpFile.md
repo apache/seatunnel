@@ -422,6 +422,65 @@ FtpFile {
 The `FtpFile` sink only speaks the plain FTP protocol — its connection is always built as `ftp://<host>:<port>` from the `host`/`port` options, and options such as `fs.defaultFS`, `ftp_properties`, or `known_hosts` are not supported. To write files over SFTP (SSH File Transfer), use the [SftpFile](SftpFile.md) sink instead.
 
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates five rows with FakeSource and uploads them as a text file to `/upload/seatunnel` on the FTP server.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-file-ftp
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-ftpfile.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        name = string
+        age = int
+      }
+    }
+  }
+}
+
+sink {
+  FtpFile {
+    host = "ftp.example.com"
+    port = 21
+    user = "ftp-user"
+    password = "ftp-password"
+    path = "/upload/seatunnel"
+    file_format_type = "text"
+    field_delimiter = "\t"
+    row_delimiter = "\n"
+  }
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-ftpfile.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and the output file under the configured path contains one line per row.
+
 ## Changelog
 
 <ChangeLog />
