@@ -126,7 +126,14 @@ public class OracleCDCIT extends AbstractOracleCDCIT implements TestResource {
 
     @TestTemplate
     public void testOracleCdcCheckDataE2e(TestContainer container) throws Exception {
-        checkDataForTheJob(container, "/oraclecdc_to_oracle.conf", false);
+        // A quoted, lower-case neighbor must not supply the schema for FULL_TYPES.
+        String neighbor = SCEHMA_NAME + ".\"full_types\"";
+        executeSql("CREATE TABLE " + neighbor + " (OTHER_ID NUMBER PRIMARY KEY)");
+        try {
+            checkDataForTheJob(container, "/oraclecdc_to_oracle.conf", false);
+        } finally {
+            executeSql("DROP TABLE " + neighbor + " PURGE");
+        }
     }
 
     @TestTemplate

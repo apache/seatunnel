@@ -31,6 +31,7 @@ import io.debezium.relational.history.TableChanges;
 import io.debezium.relational.history.TableChanges.TableChange;
 
 import java.sql.SQLException;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -48,10 +49,7 @@ public class OracleSchema {
         this.tableMap = tableMap;
     }
 
-    /**
-     * Gets table schema for the given table path. It will request to MySQL server by running `SHOW
-     * CREATE TABLE` if cache missed.
-     */
+    /** Reads the Oracle dictionary on a schema cache miss. */
     public TableChange getTableSchema(JdbcConnection jdbc, TableId tableId) {
         // read schema from cache first
         TableChange schema = schemasByTableId.get(tableId);
@@ -66,15 +64,26 @@ public class OracleSchema {
         Tables tables = new Tables();
 
         try {
+            // In a CDB/PDB deployment the schema lives in the PDB; without switching the session
+            // the data dictionary lookup runs against the root container and finds nothing.
+            setSessionToPdbIfNeeded(oracleConnection);
             oracleConnection.readSchema(
                     tables,
                     tableId.catalog(),
                     tableId.schema(),
-                    connectorConfig.getTableFilters().dataCollectionFilter(),
+                    getSchemaReadTableFilter(tableId),
                     null,
                     false);
-            for (TableId id : tables.tableIds()) {
+            Collection<TableId> readIds = tables.tableIds();
+            TableId selected = selectRequestedTable(readIds, tableId);
+            for (TableId id : readIds) {
                 TableId tableMapId = resolveTableId(id, tableId, tableMap);
+                if (id.equals(selected)) {
+                    tableMapId = tableId;
+                } else if (tableId.equals(tableMapId)) {
+                    // Do not overwrite a better match or use an ambiguous dictionary entry.
+                    continue;
+                }
                 if (tableMap.containsKey(tableMapId)) {
                     Table table =
                             CatalogTableUtils.mergeCatalogTableConfig(
@@ -92,10 +101,44 @@ public class OracleSchema {
 
         if (!schemasByTableId.containsKey(tableId)) {
             throw new SeaTunnelException(
-                    String.format("Can't obtain schema for table %s ", tableId));
+                    String.format(
+                            "Can't obtain schema for table %s. Read schema table ids: %s. Configured table ids: %s",
+                            tableId, tables.tableIds(), tableMap.keySet()));
         }
 
         return schemasByTableId.get(tableId);
+    }
+
+    /**
+     * Prefer the full id, then an exact schema and table under a different catalog. Only accept a
+     * case-insensitive match if it is unique and belongs to no other configured table. Oracle
+     * quoted identifiers can differ only by case.
+     */
+    private TableId selectRequestedTable(Collection<TableId> readIds, TableId requested) {
+        if (readIds.contains(requested)) {
+            return requested;
+        }
+        TableId exact = null;
+        TableId fallback = null;
+        int exactCount = 0;
+        int matchCount = 0;
+        for (TableId id : readIds) {
+            if (!hasSameSchemaAndTable(requested, id)) {
+                continue;
+            }
+            matchCount++;
+            TableId configured = resolveTableId(id, requested, tableMap);
+            if (requested.equals(configured)) {
+                exact = id;
+                exactCount++;
+            } else if (!tableMap.containsKey(configured)) {
+                fallback = id;
+            }
+        }
+        if (exactCount > 0) {
+            return exactCount == 1 ? exact : null;
+        }
+        return matchCount == 1 ? fallback : null;
     }
 
     static TableId resolveTableId(
@@ -111,5 +154,40 @@ public class OracleSchema {
         }
 
         return readTableId;
+    }
+
+    private void setSessionToPdbIfNeeded(OracleConnection oracleConnection) throws SQLException {
+        String pdbName = connectorConfig.getPdbName();
+        if (pdbName != null) {
+            oracleConnection.setSessionToPdb(pdbName);
+        }
+    }
+
+    /**
+     * Widens the connector's table filter so the requested table is read even when the dictionary
+     * reports it under another catalog or identifier case that the configured filter rejects.
+     */
+    private Tables.TableFilter getSchemaReadTableFilter(TableId requestedTableId) {
+        Tables.TableFilter dataCollectionFilter =
+                connectorConfig.getTableFilters().dataCollectionFilter();
+        if (!tableMap.containsKey(requestedTableId)) {
+            return dataCollectionFilter;
+        }
+
+        return tableId ->
+                dataCollectionFilter.isIncluded(tableId)
+                        || hasSameSchemaAndTable(requestedTableId, tableId);
+    }
+
+    private static boolean hasSameSchemaAndTable(TableId left, TableId right) {
+        return equalsIgnoreCase(left.schema(), right.schema())
+                && equalsIgnoreCase(left.table(), right.table());
+    }
+
+    private static boolean equalsIgnoreCase(String left, String right) {
+        if (left == null || right == null) {
+            return left == right;
+        }
+        return left.equalsIgnoreCase(right);
     }
 }
