@@ -23,8 +23,14 @@ public interface IpcChannelInitializer {
     /**
      * Registers the handlers for one endpoint in read order.
      *
-     * <p>The initializer runs exactly once during channel startup. A handler should keep
-     * per-connection state on its own instance because subsequent calls may run concurrently.
+     * <p>The initializer runs once during startup. If registration fails or the channel closes
+     * before the pipeline is published, the channel skips {@code channelInactive} even for handlers
+     * already registered. The caller must arrange cleanup for resources acquired during
+     * registration independently of handler callbacks.
+     *
+     * <p>Prefer acquiring per-connection resources in {@link IpcChannelHandler#channelActive} and
+     * releasing them in {@link IpcChannelHandler#channelInactive}. Keep state on each handler
+     * instance because subsequent calls may run concurrently.
      *
      * @param pipeline mutable chain that is frozen when initialization returns
      */

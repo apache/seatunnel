@@ -29,6 +29,7 @@ import org.apache.seatunnel.engine.ipc.channel.IpcFrameHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
+import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
 
@@ -224,9 +225,6 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
             owner.set(channel);
             IpcChannelInitializer initializer =
                     pipeline -> {
-                        if (initializerFails) {
-                            throw failure;
-                        }
                         pipeline.addLast(
                                 new IpcChannelHandler() {
                                     @Override
@@ -243,6 +241,9 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
                                         events.add("inactive");
                                     }
                                 });
+                        if (initializerFails) {
+                            throw failure;
+                        }
                     };
             if (initializerFails) {
                 assertSame(
@@ -258,6 +259,40 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
                         ? List.of("owner", "close")
                         : List.of("owner", "return", "inactive", "close"),
                 events);
+    }
+
+    @Test
+    void failedActivationReleasesResourcesAndNotifiesUnstartedHandlers() throws IOException {
+        IpcBudget budget = new IpcBudget(1, 1);
+        IllegalStateException failure = new IllegalStateException("activation");
+        IpcChannelHandler first =
+                new IpcChannelHandler() {
+                    private IpcBudget.Reservation reservation;
+
+                    @Override
+                    public void channelActive(IpcChannelHandlerContext ctx) {
+                        reservation = budget.acquire(1);
+                        throw failure;
+                    }
+
+                    @Override
+                    public void channelInactive(IpcChannelHandlerContext ctx, Throwable cause) {
+                        if (reservation != null) {
+                            reservation.close();
+                        }
+                    }
+                };
+        List<Throwable> inactive = new ArrayList<>();
+        OnInactive next = (ctx, cause) -> inactive.add(cause);
+        try (IpcChannel channel = loopbackBuilder().build()) {
+            IpcChannelInitializer initializer = pipeline -> pipeline.addLast(first).addLast(next);
+            assertSame(
+                    failure,
+                    assertThrows(IllegalStateException.class, () -> channel.start(initializer)));
+            // Startup failure alone must return the slot and byte before an explicit close.
+            assertDoesNotThrow(() -> budget.acquire(1).close());
+        }
+        assertEquals(List.of(failure), inactive);
     }
 
     @ParameterizedTest
@@ -292,10 +327,11 @@ class IpcChannelLifecycleTest extends AbstractIpcChannelTest {
                     };
             IpcChannelInitializer initializer =
                     pipeline -> {
+                        pipeline.addLast(handler);
                         if (duringInit) {
                             close.run();
                         }
-                        pipeline.addLast(handler).addLast(late);
+                        pipeline.addLast(late);
                     };
             if (duringInit) {
                 assertThrows(IllegalStateException.class, () -> channel.start(initializer));
