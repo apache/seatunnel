@@ -20,6 +20,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import i18n from '@/locales'
 import checkpoints from '@/views/jobs/checkpoints'
 import { JobsService } from '@/service/job'
+import type { CheckpointInfo } from '@/service/job/types'
 
 const routerState = vi.hoisted(() => ({
   push: vi.fn()
@@ -206,6 +207,150 @@ describe('checkpoints', () => {
       name: 'jobs',
       query: { restoreMode: 'CHECKPOINT', restoreSourceJobId: '123456789' }
     })
+    wrapper.unmount()
+  })
+
+  test('renders "-" and hides savepoint restore when latestSavepoint is an empty object', async () => {
+    vi.spyOn(JobsService, 'getCheckpointOverview').mockResolvedValue({
+      jobId: '123456789',
+      updatedAt: 1720000000123,
+      pipelines: [
+        {
+          pipelineId: 1,
+          counts: {
+            triggered: 1,
+            completed: 1,
+            failed: 0,
+            inProgress: 0,
+            restored: 0
+          },
+          latestCompleted: {
+            checkpointId: 10,
+            checkpointType: 'checkpoint',
+            status: 'COMPLETED'
+          },
+          latestFailed: {} as CheckpointInfo,
+          latestSavepoint: {} as CheckpointInfo
+        }
+      ]
+    })
+    vi.spyOn(JobsService, 'getCheckpointHistory').mockResolvedValue([])
+
+    const wrapper = mount(checkpoints, {
+      props: {
+        jobId: '123456789',
+        jobStatus: 'FINISHED'
+      },
+      global: {
+        plugins: [i18n]
+      }
+    })
+
+    await flushPromises()
+    expect(wrapper.text()).toContain('checkpoint #10')
+    expect(wrapper.text()).not.toContain('- #undefined')
+    expect(wrapper.text()).not.toContain('undefined')
+
+    const pipelineRowCells = wrapper.findAll('tbody tr')[0]?.findAll('td') || []
+    expect(pipelineRowCells[pipelineRowCells.length - 1]?.text()).toBe('-')
+
+    const checkpointRestoreButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Restore From Checkpoint')
+    const savepointRestoreButton = wrapper
+      .findAll('button')
+      .find((button) => button.text() === 'Restore From Savepoint')
+    expect(checkpointRestoreButton).toBeTruthy()
+    expect(savepointRestoreButton).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  test('handles empty, null, and undefined checkpoint payloads without exposing restore actions', async () => {
+    vi.spyOn(JobsService, 'getCheckpointOverview').mockResolvedValue({
+      jobId: '123456789',
+      updatedAt: 1720000000123,
+      pipelines: [
+        {
+          pipelineId: 1,
+          counts: { triggered: 0, completed: 0, failed: 0, inProgress: 0, restored: 0 },
+          latestCompleted: {} as CheckpointInfo,
+          latestSavepoint: {} as CheckpointInfo
+        },
+        {
+          pipelineId: 2,
+          counts: { triggered: 0, completed: 0, failed: 0, inProgress: 0, restored: 0 },
+          latestCompleted: null,
+          latestSavepoint: undefined
+        }
+      ]
+    })
+    vi.spyOn(JobsService, 'getCheckpointHistory').mockResolvedValue([
+      {
+        pipelineId: 1,
+        checkpoint: {} as CheckpointInfo
+      }
+    ])
+
+    const wrapper = mount(checkpoints, {
+      props: {
+        jobId: '123456789',
+        jobStatus: 'FINISHED'
+      },
+      global: {
+        plugins: [i18n]
+      }
+    })
+
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('#undefined')
+    expect(
+      wrapper.findAll('button').find((button) => button.text() === 'Restore From Checkpoint')
+    ).toBeUndefined()
+    expect(
+      wrapper.findAll('button').find((button) => button.text() === 'Restore From Savepoint')
+    ).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  test('hides savepoint restore when another pipeline returns an empty latestSavepoint object', async () => {
+    vi.spyOn(JobsService, 'getCheckpointOverview').mockResolvedValue({
+      jobId: '123456789',
+      updatedAt: 1720000000123,
+      pipelines: [
+        {
+          pipelineId: 1,
+          counts: { triggered: 1, completed: 1, failed: 0, inProgress: 0, restored: 0 },
+          latestSavepoint: {
+            checkpointId: 11,
+            checkpointType: 'savepoint',
+            status: 'COMPLETED'
+          }
+        },
+        {
+          pipelineId: 2,
+          counts: { triggered: 1, completed: 1, failed: 0, inProgress: 0, restored: 0 },
+          latestSavepoint: {} as CheckpointInfo
+        }
+      ]
+    })
+    vi.spyOn(JobsService, 'getCheckpointHistory').mockResolvedValue([])
+
+    const wrapper = mount(checkpoints, {
+      props: {
+        jobId: '123456789',
+        jobStatus: 'FINISHED'
+      },
+      global: {
+        plugins: [i18n]
+      }
+    })
+
+    await flushPromises()
+    expect(wrapper.text()).toContain('savepoint #11')
+    expect(wrapper.text()).not.toContain('#undefined')
+    expect(
+      wrapper.findAll('button').find((button) => button.text() === 'Restore From Savepoint')
+    ).toBeUndefined()
     wrapper.unmount()
   })
 })
