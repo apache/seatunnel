@@ -36,10 +36,15 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.engine.common.Constant.IMAP_RUNNING_JOB_STATE;
 
@@ -357,5 +362,219 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
         Assertions.assertTrue(
                 checkpointStorage.getAllCheckpoints(jobId + "").isEmpty(),
                 "Checkpoint should be cleaned up after cancel when retain is disabled (default)");
+    }
+
+    /**
+     * Legacy plugins implement the original SPI only and must never trigger a payload-based
+     * enumeration fallback when recovering retention bookkeeping.
+     */
+    @Test
+    public void testLegacyStorageKeepsPriorRetentionWithoutPayloadFallback() throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage storage = createCheckpointStorage();
+        for (long checkpointId = 1; checkpointId <= 5; checkpointId++) {
+            storeCompletedCheckpoint(storage, jobId, checkpointId);
+        }
+        // This adapter intentionally inherits the new optional method from the interface.
+        CheckpointStorage legacyStorage =
+                new CheckpointStorage() {
+                    @Override
+                    public String storeCheckPoint(PipelineState state)
+                            throws CheckpointStorageException {
+                        return storage.storeCheckPoint(state);
+                    }
+
+                    @Override
+                    public void asyncStoreCheckPoint(PipelineState state)
+                            throws CheckpointStorageException {
+                        storage.asyncStoreCheckPoint(state);
+                    }
+
+                    @Override
+                    public List<PipelineState> getAllCheckpoints(String id)
+                            throws CheckpointStorageException {
+                        return storage.getAllCheckpoints(id);
+                    }
+
+                    @Override
+                    public List<PipelineState> getLatestCheckpoint(String id)
+                            throws CheckpointStorageException {
+                        return storage.getLatestCheckpoint(id);
+                    }
+
+                    @Override
+                    public PipelineState getLatestCheckpointByJobIdAndPipelineId(
+                            String id, String pipeline) throws CheckpointStorageException {
+                        return storage.getLatestCheckpointByJobIdAndPipelineId(id, pipeline);
+                    }
+
+                    @Override
+                    public List<PipelineState> getCheckpointsByJobIdAndPipelineId(
+                            String id, String pipeline) {
+                        throw new AssertionError(
+                                "Retention must not read full checkpoint payloads");
+                    }
+
+                    @Override
+                    public void deleteCheckpoint(String id) {
+                        storage.deleteCheckpoint(id);
+                    }
+
+                    @Override
+                    public PipelineState getCheckpoint(
+                            String id, String pipeline, String checkpoint)
+                            throws CheckpointStorageException {
+                        return storage.getCheckpoint(id, pipeline, checkpoint);
+                    }
+
+                    @Override
+                    public void deleteCheckpoint(String id, String pipeline, String checkpoint)
+                            throws CheckpointStorageException {
+                        storage.deleteCheckpoint(id, pipeline, checkpoint);
+                    }
+
+                    @Override
+                    public void deleteCheckpoint(
+                            String id, String pipeline, List<String> checkpoints)
+                            throws CheckpointStorageException {
+                        storage.deleteCheckpoint(id, pipeline, checkpoints);
+                    }
+                };
+        instance.getMap(IMAP_RUNNING_JOB_STATE)
+                .put("checkpoint_state_" + jobId + "_1", CheckpointCoordinatorStatus.RUNNING);
+        CheckpointManager manager =
+                createCheckpointManager(jobId, false, legacyStorage, new CheckpointConfig());
+        manager.getCheckpointCoordinator(1)
+                .completePendingCheckpoint(
+                        new CompletedCheckpoint(
+                                jobId,
+                                1,
+                                6L,
+                                Instant.now().toEpochMilli(),
+                                CheckpointType.CHECKPOINT_TYPE,
+                                Instant.now().toEpochMilli(),
+                                new HashMap<>(),
+                                new HashMap<>()));
+        List<Long> checkpointIds =
+                storage.getCheckpointIdsByJobIdAndPipelineId(String.valueOf(jobId), "1").get()
+                        .stream()
+                        .sorted()
+                        .collect(Collectors.toList());
+        Assertions.assertEquals(Arrays.asList(1L, 2L, 3L, 4L, 5L, 6L), checkpointIds);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testCheckpointRetentionAfterCoordinatorRecreation(boolean explicitRestore)
+            throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        for (long checkpointId = 1; checkpointId <= 5; checkpointId++) {
+            storeCompletedCheckpoint(checkpointStorage, jobId, checkpointId);
+        }
+
+        CheckpointStorageConfig storageConfig = new CheckpointStorageConfig();
+        storageConfig.setMaxRetainedCheckpoints(3);
+        CheckpointConfig config = new CheckpointConfig();
+        config.setStorage(storageConfig);
+        if (!explicitRestore) {
+            // Active-master reconstruction is also identified by persisted coordinator state. The
+            // id counter is persisted per job and pipeline as well, so the recreated coordinator
+            // continues issuing ids after the five stored checkpoints.
+            instance.getMap(IMAP_RUNNING_JOB_STATE)
+                    .put("checkpoint_state_" + jobId + "_1", CheckpointCoordinatorStatus.RUNNING);
+            server.getEngineContext()
+                    .getStateStores()
+                    .checkpointCounterStore()
+                    .set(StateStoreCheckpointIDCounter.convertLongIntToBase64(jobId, 1), 6L);
+        }
+        CheckpointManager checkpointManager =
+                createCheckpointManager(
+                        jobId,
+                        explicitRestore,
+                        explicitRestore ? RestoreMode.CHECKPOINT : RestoreMode.NONE,
+                        explicitRestore ? jobId : null,
+                        checkpointStorage,
+                        config);
+
+        completeCheckpoint(checkpointManager, jobId, 6L);
+
+        Assertions.assertEquals(Arrays.asList(4L, 5L, 6L), storedIds(checkpointStorage, jobId));
+    }
+
+    /**
+     * A job that is restored with {@code -r} from savepoint 5 keeps the job id, so its directory
+     * still holds the periodic checkpoints 6, 7 and 8 of the earlier execution, and the new
+     * checkpoints continue at id 6. The restored retention history has to leave out the savepoint,
+     * which is operator-managed and is never rotated out, and the stale ids at or above the next id
+     * issued, because the id-based deletion would remove a new checkpoint together with the old
+     * file of the same id. Otherwise the fresh checkpoint 6 is deleted right after it was written
+     * and the savepoint disappears after a few more completions.
+     */
+    @Test
+    public void testRetentionAfterSavepointRestoreKeepsTheSavepointAndTheReusedIds()
+            throws Exception {
+        long jobId = (long) (Math.random() * 1000000L);
+        CheckpointStorage checkpointStorage = createCheckpointStorage();
+        storeCompletedCheckpoint(checkpointStorage, jobId, 5L, CheckpointType.SAVEPOINT_TYPE);
+        for (long checkpointId = 6; checkpointId <= 8; checkpointId++) {
+            storeCompletedCheckpoint(checkpointStorage, jobId, checkpointId);
+        }
+
+        CheckpointStorageConfig storageConfig = new CheckpointStorageConfig();
+        storageConfig.setMaxRetainedCheckpoints(3);
+        CheckpointConfig config = new CheckpointConfig();
+        config.setStorage(storageConfig);
+        CheckpointManager checkpointManager =
+                createCheckpointManager(
+                        jobId, true, RestoreMode.SAVEPOINT, jobId, checkpointStorage, config);
+        Assertions.assertEquals(
+                6L, checkpointManager.getCheckpointCoordinator(1).getCheckpointIdCounter().get());
+
+        completeCheckpoint(checkpointManager, jobId, 6L);
+        Assertions.assertEquals(
+                Arrays.asList(5L, 6L, 6L, 7L, 8L),
+                storedIds(checkpointStorage, jobId),
+                "the fresh checkpoint 6 must survive right after it was written next to the stale "
+                        + "file of the same id, and the savepoint 5 must stay");
+
+        completeCheckpoint(checkpointManager, jobId, 7L);
+        completeCheckpoint(checkpointManager, jobId, 8L);
+        Assertions.assertEquals(
+                Arrays.asList(5L, 6L, 6L, 7L, 7L, 8L, 8L),
+                storedIds(checkpointStorage, jobId),
+                "nothing may be deleted while the three new checkpoints fit the budget");
+
+        completeCheckpoint(checkpointManager, jobId, 9L);
+        Assertions.assertEquals(
+                Arrays.asList(5L, 7L, 7L, 8L, 8L, 9L),
+                storedIds(checkpointStorage, jobId),
+                "the oldest new checkpoint rotates out together with the stale file of its id, "
+                        + "while the savepoint and the stale 7 and 8 stay until their ids rotate");
+    }
+
+    private void completeCheckpoint(
+            CheckpointManager checkpointManager, long jobId, long checkpointId) {
+        checkpointManager
+                .getCheckpointCoordinator(1)
+                .completePendingCheckpoint(
+                        new CompletedCheckpoint(
+                                jobId,
+                                1,
+                                checkpointId,
+                                Instant.now().toEpochMilli(),
+                                CheckpointType.CHECKPOINT_TYPE,
+                                Instant.now().toEpochMilli(),
+                                new HashMap<>(),
+                                new HashMap<>()));
+    }
+
+    private List<Long> storedIds(CheckpointStorage checkpointStorage, long jobId)
+            throws CheckpointStorageException {
+        return checkpointStorage.getCheckpointsByJobIdAndPipelineId(String.valueOf(jobId), "1")
+                .stream()
+                .map(PipelineState::getCheckpointId)
+                .sorted()
+                .collect(Collectors.toList());
     }
 }

@@ -427,3 +427,34 @@ seatunnel:
           disable.cache: false
           fs.defaultFS: file:///
 ```
+
+### Retention after recovery
+
+When a checkpoint coordinator is recreated for recovery, retention bookkeeping
+includes that job and pipeline's persisted checkpoints. After another checkpoint
+completes, the oldest checkpoint IDs are removed until the retained count is at
+most `checkpoint.storage.max-retained`. Fresh submissions and checkpoint-disabled
+batch jobs do not enumerate checkpoint storage during coordinator construction.
+
+Two kinds of persisted IDs are left out of that bookkeeping. The savepoint a job
+was restored from with `-r` is operator-managed recovery state and is never
+rotated out by the automatic retention. Checkpoint IDs at or above the next ID
+the recreated coordinator issues are leftover files of an earlier execution whose
+IDs the new checkpoints reuse; the ID-based deletion would otherwise remove a new
+checkpoint together with the old file of the same ID, so those files are only
+deleted once their ID has been reused and rotates out again.
+
+The built-in LocalFile and HDFS storage implementations enumerate checkpoint IDs
+from filesystem metadata without loading checkpoint payloads. This also applies
+to object stores accessed through the HDFS storage plugin. Corrupt payload files
+with valid checkpoint filenames remain eligible for normal retention deletion.
+
+External storage plugins remain binary compatible through the default
+`CheckpointStorage.getCheckpointIdsByJobIdAndPipelineId` method. Its empty
+optional means metadata enumeration is unsupported; the coordinator logs one
+warning during recreation and retains the plugin's prior behavior, so checkpoints
+created before recovery are excluded from its retention bookkeeping. To enable
+recovery-aware retention, implement this method using metadata only and return a
+present list (including an empty list when no checkpoint exists). Reading payloads
+as a fallback is deliberately avoided. Existing checkpoint loading and restore
+error behavior is unchanged.

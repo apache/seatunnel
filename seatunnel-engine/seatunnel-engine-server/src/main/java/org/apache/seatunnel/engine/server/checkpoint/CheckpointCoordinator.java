@@ -66,6 +66,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -269,6 +270,12 @@ public class CheckpointCoordinator {
         // For job restore from master node active switch
         CheckpointCoordinatorStatus checkpointCoordinatorStatus =
                 (CheckpointCoordinatorStatus) runningJobStateIMap.get(checkpointStateImapKey);
+        // Fresh submissions, especially checkpoint-disabled batch jobs, have no retention history
+        // to restore. Restart is still detected when the coordinator status entry is unavailable.
+        if (coordinatorConfig.isCheckpointEnable()
+                && (isStartWithSavePoint || checkpointCoordinatorStatus != null)) {
+            restoreCompletedCheckpointIds();
+        }
 
         // This is not a new job
         if (isStartWithSavePoint) {
@@ -1449,15 +1456,10 @@ public class CheckpointCoordinator {
                                 .build());
             }
             if (completedCheckpointIds.size()
-                                    % coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
-                            == 0
-                    && completedCheckpointIds.size()
-                                    / coordinatorConfig.getStorage().getMaxRetainedCheckpoints()
-                            > 1) {
+                    > coordinatorConfig.getStorage().getMaxRetainedCheckpoints()) {
                 List<String> needDeleteCheckpointId = new ArrayList<>();
-                for (int i = 0;
-                        i < coordinatorConfig.getStorage().getMaxRetainedCheckpoints();
-                        i++) {
+                while (completedCheckpointIds.size()
+                        > coordinatorConfig.getStorage().getMaxRetainedCheckpoints()) {
                     needDeleteCheckpointId.add(completedCheckpointIds.removeFirst());
                 }
                 checkpointStorage.deleteCheckpoint(
@@ -1499,6 +1501,64 @@ public class CheckpointCoordinator {
                 checkpointCoordinatorFuture.complete(
                         new CheckpointCoordinatorState(CheckpointCoordinatorStatus.FINISHED, null));
             }
+        }
+    }
+
+    /**
+     * Restores persisted checkpoint IDs so retention survives coordinator recreation.
+     *
+     * <p>Ascending IDs are appended at the deque tail so retention removes the oldest checkpoint
+     * first via {@code removeFirst()} when the configured limit is exceeded.
+     *
+     * <p>Two kinds of on-disk IDs are left out of the deque. The restored savepoint is
+     * operator-managed recovery state that stays until it is deleted explicitly, so the automatic
+     * retention must never rotate it out. IDs at or above the next ID this coordinator issues are
+     * leftover files of an earlier execution whose IDs the new checkpoints reuse; the ID-based
+     * deletion would remove a new checkpoint together with the old file of the same ID, so those
+     * files are only deleted once their ID has been reused and rotates out again.
+     */
+    private void restoreCompletedCheckpointIds() {
+        try {
+            Optional<List<Long>> checkpointIds =
+                    checkpointStorage.getCheckpointIdsByJobIdAndPipelineId(
+                            String.valueOf(jobId), String.valueOf(pipelineId));
+            if (!checkpointIds.isPresent()) {
+                // Older storage plugins keep their prior retention behavior until they implement
+                // metadata-only enumeration. Never materialize checkpoint payloads as a fallback.
+                LOG.warn(
+                        "Checkpoint storage {} does not support metadata-only ID enumeration; "
+                                + "pre-recovery checkpoints are excluded from retention bookkeeping "
+                                + "for job {}, pipeline {}",
+                        checkpointStorage.getClass().getName(),
+                        jobId,
+                        pipelineId);
+                return;
+            }
+            long nextCheckpointId = checkpointIdCounter.get();
+            long restoredSavepointId =
+                    latestCompletedCheckpoint != null
+                                    && latestCompletedCheckpoint.getCheckpointType() != null
+                                    && latestCompletedCheckpoint.getCheckpointType().isSavepoint()
+                            ? latestCompletedCheckpoint.getCheckpointId()
+                            : Long.MIN_VALUE;
+            LOG.info(
+                    "Restore retained checkpoint ids, job id: {}, pipeline id: {}, next checkpoint id: {}, restored savepoint id: {}",
+                    jobId,
+                    pipelineId,
+                    nextCheckpointId,
+                    restoredSavepointId);
+            checkpointIds.get().stream()
+                    .distinct()
+                    .sorted()
+                    .filter(id -> id < nextCheckpointId && id != restoredSavepointId)
+                    .map(String::valueOf)
+                    .forEach(completedCheckpointIds::addLast);
+        } catch (Exception e) {
+            LOG.warn(
+                    "Failed to restore retained checkpoint IDs, job id: {}, pipeline id: {}",
+                    jobId,
+                    pipelineId,
+                    e);
         }
     }
 
