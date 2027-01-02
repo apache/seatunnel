@@ -45,6 +45,7 @@ public class StarRocksStreamLoadVisitor {
     private static final Logger LOG = LoggerFactory.getLogger(StarRocksStreamLoadVisitor.class);
 
     private final HttpHelper httpHelper;
+    private final StreamLoadCompression compression;
     private static final int MAX_SLEEP_TIME = 5;
     private static final long DEFAULT_LABEL_STATE_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(3);
 
@@ -104,6 +105,7 @@ public class StarRocksStreamLoadVisitor {
         }
         this.labelStateTimeoutMs = Math.max(1, configuredTimeoutMs);
         checkBatchMaxBytes(sinkConfig.getBatchMaxBytes(), sinkConfig.getBatchMaxSize());
+        this.compression = StreamLoadCompression.from(sinkConfig);
     }
 
     public Boolean doStreamLoad(StarRocksFlushTuple flushData) throws IOException {
@@ -132,7 +134,7 @@ public class StarRocksStreamLoadVisitor {
         Map<String, Object> loadResult =
                 httpHelper.doHttpPut(
                         loadUrl,
-                        joinRows(flushData.getRows(), flushData.getBytes()),
+                        compression.compress(joinRows(flushData.getRows(), flushData.getBytes())),
                         getStreamLoadHttpHeader(flushData.getLabel()));
         final String keyStatus = "Status";
         if (null == loadResult || !loadResult.containsKey(keyStatus)) {

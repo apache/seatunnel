@@ -21,9 +21,17 @@ import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.config.SinkConfig;
 import org.apache.seatunnel.connectors.seatunnel.starrocks.exception.StarRocksConnectorException;
 
-import org.junit.jupiter.api.Test;
+import org.apache.commons.compress.compressors.CompressorStreamFactory;
 
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collections;
@@ -31,6 +39,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -39,6 +48,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -47,6 +57,58 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class StarRocksStreamLoadVisitorTest {
+
+    @ParameterizedTest
+    @CsvSource({
+        "compression,ZSTD,zstd",
+        "Content-Encoding,lz4_frame,lz4-framed",
+        "Compression,GZIP,gz",
+        "content-encoding,BZIP2,bzip2"
+    })
+    void compressesJsonWithTheDeclaredEncoding(String header, String codec, String decoder)
+            throws Exception {
+        SinkConfig config = createSinkConfig();
+        when(config.getStreamLoadProps()).thenReturn(Map.of(header, codec));
+        HttpHelper http = mock(HttpHelper.class);
+        when(http.tryHttpConnection(anyString())).thenReturn(true);
+        when(http.doHttpPut(anyString(), any(), any())).thenReturn(createLoadResult("Success"));
+        StarRocksStreamLoadVisitor visitor =
+                new StarRocksStreamLoadVisitor(config, createTableSchema(), http);
+        assertTrue(visitor.doStreamLoad(createFlushTuple()));
+
+        ArgumentCaptor<byte[]> body = ArgumentCaptor.forClass(byte[].class);
+        verify(http)
+                .doHttpPut(
+                        anyString(),
+                        body.capture(),
+                        argThat(headers -> codec.equals(headers.get(header))));
+        try (InputStream decoded =
+                new CompressorStreamFactory()
+                        .createCompressorInputStream(
+                                decoder, new ByteArrayInputStream(body.getValue()))) {
+            assertArrayEquals("[{}]".getBytes(StandardCharsets.UTF_8), decoded.readAllBytes());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "ZSTD", "GZIP"})
+    void rejectsConflictingCompressionHeaders(String compression) {
+        SinkConfig config = createSinkConfig();
+        when(config.getStreamLoadProps())
+                .thenReturn(Map.of("compression", compression, "Content-Encoding", "GZIP"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new StarRocksStreamLoadVisitor(config, createTableSchema()));
+    }
+
+    @Test
+    void rejectsUnknownJsonCompression() {
+        SinkConfig config = createSinkConfig();
+        when(config.getStreamLoadProps()).thenReturn(Map.of("compression", "LZ4"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new StarRocksStreamLoadVisitor(config, createTableSchema()));
+    }
 
     @Test
     void throwsExceptionWhenBatchMaxBytesExceedsLimitForCSVFormat() {

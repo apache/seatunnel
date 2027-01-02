@@ -547,3 +547,10 @@ applies to its copy in this module.
 Sentry source HTTP transport:
      (Apache-2.0) httpclient (org.apache.httpcomponents:httpclient:4.5.13 - https://github.com/apache/httpcomponents-client)
      (Apache-2.0) httpcore (org.apache.httpcomponents:httpcore:4.4.16 - https://hc.apache.org/)
+
+StarRocks Stream Load compression
+
+     (Apache-2.0) lz4-java (at.yawk.lz4:lz4-java:1.11.4 - https://github.com/yawkat/lz4-java)
+         See licenses/LICENSE-lz4-java.txt for the bundled LZ4 and xxHash libraries (BSD-2-Clause).
+     (BSD-2-Clause) zstd-jni (com.github.luben:zstd-jni:1.5.5-5 - https://github.com/luben/zstd-jni)
+         See licenses/LICENSE-zstd-jni.txt for the JNI bindings and bundled Zstandard library (BSD-3-Clause).

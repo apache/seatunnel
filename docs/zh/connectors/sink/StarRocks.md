@@ -312,6 +312,8 @@ sink {
 
 ### JSON格式数据导入示例
 
+StarRocks 3.2.7 及以上版本支持 JSON 传输压缩。在 `starrocks.config` 中设置 `compression = "ZSTD"` 即可对每批 JSON 请求体进行压缩。支持 `ZSTD`、`LZ4_FRAME`、`GZIP` 和 `BZIP2`，默认不压缩。`compression` 和 `Content-Encoding` 只能设置其中一个。
+
 ```
 sink {
   StarRocks {
