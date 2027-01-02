@@ -20,12 +20,14 @@ package org.apache.seatunnel.engine.server.master;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
+import org.apache.seatunnel.engine.common.exception.JobFailedException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
+import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.SubPlan;
@@ -38,6 +40,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.map.IMap;
@@ -47,6 +50,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
@@ -131,6 +135,47 @@ public class JobMasterMasterFailoverResourceTest
         } finally {
             resourceManager.releaseResources(jobId + 1, blockerSlots).join();
             releasePersistedSlots(resourceManager, original, jobId);
+        }
+    }
+
+    @Test
+    void checkpointPreparationFailureReleasesOnlyNewGrants() throws Exception {
+        long jobId = instance.getFlakeIdGenerator("master-failover-checkpoint").newId();
+        ResourceManager resources =
+                server.awaitCoordinatorService(TimeUnit.SECONDS.toMillis(30)).getResourceManager();
+        Data jobData = createJobImmutableInformationData(jobId);
+        JobMaster original = newJobMaster(jobId, jobData);
+        original.init(System.currentTimeMillis(), false);
+        Assertions.assertTrue(original.preApplyResources());
+        persistPreAppliedSlots(original);
+
+        // Force the new master to replace one assignment while retaining the other live slots.
+        SlotProfile expired = getFirstPersistedSlot(original);
+        resources.releaseResource(jobId, expired).join();
+        try {
+            Set<SlotProfile> retained =
+                    Set.copyOf(resources.getAssignedSlots(Collections.emptyMap()));
+            Assertions.assertFalse(retained.isEmpty());
+            JobMaster restored = newJobMaster(jobId, jobData);
+            restored.init(System.currentTimeMillis(), true);
+            CheckpointManager checkpoints = Mockito.mock(CheckpointManager.class);
+            IllegalStateException failure =
+                    new IllegalStateException("Checkpoint store unavailable");
+            Mockito.doThrow(failure)
+                    .when(checkpoints)
+                    .prepareForDeployment(Mockito.anyList(), Mockito.anyMap(), Mockito.anyLong());
+            ReflectionUtils.setField(restored, "checkpointManager", checkpoints);
+
+            JobFailedException error =
+                    Assertions.assertThrows(JobFailedException.class, restored::preApplyResources);
+
+            Assertions.assertSame(failure, error.getCause());
+            Assertions.assertTrue(
+                    restored.getPhysicalPlan().getPreApplyResourceFutures().isEmpty());
+            Assertions.assertEquals(
+                    retained, Set.copyOf(resources.getAssignedSlots(Collections.emptyMap())));
+        } finally {
+            releasePersistedSlotsExcept(resources, original, jobId, expired);
         }
     }
 

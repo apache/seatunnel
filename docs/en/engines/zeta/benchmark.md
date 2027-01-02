@@ -224,6 +224,97 @@ java -jar seatunnel-benchmarks/target/benchmarks.jar \
 Change one workload parameter at a time when exploring its effect. Keep the selector, parameters,
 thread count, JDK, and JVM settings identical when comparing revisions.
 
+### Job Process IPC and Admission
+
+`JobProcessIpcBenchmark` and `ProcessAdmissionBenchmark` default to average time in ns/op with
+one caller, three forks, three warmup iterations and five measurement iterations. Each JMH fork
+pre-touches a 4 GiB G1 heap. IPC trials also start a worker peer with a 2 GiB heap limit.
+
+The JMH parent plays the executor and sends uploads and lease requests to the child through the
+production IPC channel. In production the child initiates these calls. Each data RPC includes
+serialization, transfer and a CRC32 check at the peer. Startup, handshake and payload generation
+happen before measurement. The peer acknowledges leases immediately. These tests exclude
+ownership checks, cluster coordination and checkpoint storage.
+
+The examples select latency percentiles with `-bm sample -tu us` and throughput with
+`-bm thrpt -tu s`. Omit these options for average time in ns/op.
+
+```bash
+JAR=seatunnel-benchmarks/target/benchmarks.jar
+java -jar "$JAR" 'JobProcessIpcBenchmark.ipc(RoundTrip|NestedCall)$' \
+  -t 8 -p messageBytes=1024,65536 -bm sample -tu us -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.leaseIdle$' \
+  -t 1 -p segmentKiB=64,256 -bm sample -tu us -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.leaseDuringCheckpoint$' \
+  -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -p checkpointFormat=BYTES,TASK_ACK \
+  -bm sample -tu us -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.checkpointTransfer$' \
+  -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -p checkpointFormat=BYTES,TASK_ACK \
+  -bm thrpt -tu s -foe true
+java -jar "$JAR" ProcessAdmissionBenchmark -p activeJobs=1,10,50,100 -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.concurrentTaskAcknowledgements$' -p producers=1,4,8,16 -p totalMiB=8,48 -bm sample -tu ms -foe true
+java -jar "$JAR" 'ProcessDeploymentBenchmark.*' -p groupCount=1,8 -foe true
+java -jar "$JAR" 'ProcessSlot(Grant|Release)Benchmark.*' -p batchSize=16,64,256 -foe true
+java -jar "$JAR" '(PipelineSlotLookup|ProcessOwnership)Benchmark.*' -p groupCount=16,64,256 -prof gc -foe true
+java -jar "$JAR" 'WorkerProfileBenchmark.*' -p slotCount=64,256 -p activeJobs=1,8 -foe true
+java -jar "$JAR" 'ProcessTaskMetricsBenchmark.*' -p tasksPerGroup=1,2,8 -p workerGroups=1,64,512 -foe true
+```
+
+| Method | What one operation measures |
+| --- | --- |
+| `ipcRoundTrip` | Send `messageBytes` and receive its checksum. All caller threads share a channel. |
+| `ipcNestedCall` | The peer sends a callback over the same channel and waits for its reply before returning the outer result. |
+| `checkpointTransfer` | Send a checkpoint payload and wait for its checksum. In throughput mode, multiply ops/s by `checkpointMiB` for payload MiB/s. |
+| `leaseIdle` | Time a lease round trip without an upload. |
+| `leaseDuringCheckpoint` | Queue a lease behind the first checkpoint segment and time the wait for its acknowledgement. |
+| `processAdmission` / `processReuse` | Time the worker's eligibility check for a new job or an existing job with a free slot in ns. |
+
+Both checkpoint methods default to `checkpointFormat=BYTES`, which sends one byte array.
+`TASK_ACK` splits the same state into 64 KiB blocks and sends a
+`TaskAcknowledgeOperation` through `TaskCommands.CHECKPOINT_MASTER`. The payload size counts state
+bytes only. The block size is independent of the IPC segment size.
+
+For lease comparisons, keep one caller and one operation per invocation. Choose a checkpoint
+larger than one segment. The benchmark pauses the writer before the first full segment, queues
+the lease and releases the writer. The lease timer includes waking the writer and waiting for
+the reply. Checkpoint encoding and final verification happen outside it. Compare idle and
+contended lease p99 alongside throughput when tuning `segmentKiB` (`segment-size-kb` at both ends).
+
+`ProcessAdmissionBenchmark` prepares `activeJobs` allocations and samples worker load once before
+timing. Each decision uses the same reservations and a 128 MiB heap request. No job JVMs start.
+A rejection or an invalid IPC reply fails the benchmark.
+
+### Process worker benchmarks
+
+| Benchmark | One operation |
+| --- | --- |
+| `JobProcessIpcBenchmark.concurrentTaskAcknowledgements` | Split a fixed total payload across concurrent tasks and wait for the last verified ACK. Includes scheduling and excludes master aggregation |
+| `ProcessDeploymentBenchmark` | Measure launch through READY separately from deploying a batch of groups in a warm child. Cleanup runs outside the timed interval |
+| `ProcessSlotGrantBenchmark` and `ProcessSlotReleaseBenchmark` | Request, replay or roll back a batch of slots, or release it with or without retained callbacks |
+| `PipelineSlotLookupBenchmark` | Look up all grants in a pipeline. Takeover also checks each grant against the live worker |
+| `WorkerProfileBenchmark` | Measure snapshot construction, serialization and deserialization separately |
+| `ProcessOwnershipBenchmark` | Check a local batch of claims. With `stale=true`, one in four claims has a stale slot sequence |
+| `ProcessTaskMetricsBenchmark` | Encode and decode final group metrics or a worker report, excluding transport and storage |
+
+Keep batch sizes fixed between runs. `groupCount` counts task groups and can differ from source parallelism. Allocation figures from `-prof gc` can include setup and cleanup.
+
+### Checkpoint Acknowledgements
+
+Measure the cost of collecting a complete checkpoint on the master after IPC decoding. Each
+subtask reports one 32-byte state. The benchmark reads the acknowledged and total subtask
+counts after each report and completes the pending checkpoint on the last ACK. Setup and
+verification of each state run outside the timed interval.
+
+```bash
+java -jar seatunnel-benchmarks/target/benchmarks.jar \
+  'CheckpointAcknowledgementBenchmark.aggregateAcknowledgements$' \
+  -p parallelism=1,64,1024 -foe true
+```
+
+The default score is **ns per checkpoint**, including all `parallelism` reports. Divide by
+`parallelism` for the mean cost per report. One thread submits the reports sequentially.
+The run excludes transport, metrics publication, storage and task notification.
+
 ## Performance Diagnostics and Comparison
 
 ### Compare a PR

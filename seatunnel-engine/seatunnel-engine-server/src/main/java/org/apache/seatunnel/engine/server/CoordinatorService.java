@@ -37,6 +37,7 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.JobException;
+import org.apache.seatunnel.engine.common.exception.JobFailedException;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.JobRestoreInProgressException;
 import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
@@ -75,11 +76,15 @@ import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.master.JobMaster;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipStatus;
+import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.jar.ConnectorPackageService;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
 import org.apache.seatunnel.engine.server.task.operation.GetMetricsOperation;
@@ -101,6 +106,7 @@ import lombok.Getter;
 import lombok.NonNull;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -245,7 +251,7 @@ public class CoordinatorService {
 
     @Getter private EventProcessor eventProcessor;
 
-    private PassiveCompletableFuture restoreAllJobFromMasterNodeSwitchFuture;
+    private volatile PassiveCompletableFuture restoreAllJobFromMasterNodeSwitchFuture;
 
     private final boolean isWaitStrategy;
 
@@ -382,11 +388,43 @@ public class CoordinatorService {
             if (Objects.isNull(pendingJobInfo)) {
                 return null;
             }
+            if (isWaitStrategy
+                    && pendingJobInfo.getCheckTimes() > 0
+                    && pendingJobQueue.size() > 1) {
+                pendingJobInfo = selectRestoringOwner(pendingJobInfo);
+            }
             schedulingPendingJobIds.add(pendingJobInfo.getJobId());
             return pendingJobInfo;
         } finally {
             pendingJobScheduleLock.unlock();
         }
+    }
+
+    /**
+     * Parallel restore can enqueue a waiter before the job holding the last process or slot. After
+     * a failed WAIT check, give a live owner a turn without moving the queue head. Only owners with
+     * fewer failed attempts can bypass it, so a partial restore cannot monopolize retries. The
+     * normal pre-allocation still validates each slot's identity and sequence.
+     */
+    private PendingJobInfo selectRestoringOwner(PendingJobInfo head) {
+        ResourceManager manager = getInitializedResourceManager();
+        if (manager == null) {
+            return head;
+        }
+        PendingJobInfo selected = head;
+        for (SlotProfile slot : manager.getAssignedSlots(Collections.emptyMap())) {
+            PendingJobInfo owner = pendingJobQueue.getById(slot.getOwnerJobID());
+            if (owner != null
+                    && owner.getPendingSourceState() == PendingSourceState.RESTORE
+                    && !schedulingPendingJobIds.contains(owner.getJobId())
+                    && owner.getCheckTimes() < selected.getCheckTimes()) {
+                selected = owner;
+                if (owner.getCheckTimes() == 0) {
+                    break;
+                }
+            }
+        }
+        return selected;
     }
 
     /**
@@ -439,17 +477,24 @@ public class CoordinatorService {
                 String.format(
                         "Start calculating whether pending task resources are enough: %s", jobId));
 
-        boolean preApplyResources;
-        schedulingJobMasters.add(jobMaster);
         try {
-            preApplyResources = jobMaster.preApplyResources();
-        } catch (Throwable e) {
-            releasePendingJobInfo(pendingJobInfo);
-            throw e;
-        } finally {
-            schedulingJobMasters.remove(jobMaster);
-        }
-        try {
+            boolean preApplyResources;
+            schedulingJobMasters.add(jobMaster);
+            try {
+                preApplyResources = jobMaster.preApplyResources();
+            } catch (JobFailedException failure) {
+                // A restore may still own running tasks. Leave it to the scheduler's recovery
+                // path instead of completing it as a never-started submission.
+                if (pendingJobInfo.getPendingSourceState() == PendingSourceState.RESTORE
+                        || !isPendingJobSchedulerCurrent(scheduleEpoch)) {
+                    throw failure;
+                }
+                completeFailJob(jobMaster, failure);
+                pendingJobQueue.remove(pendingJobInfo);
+                return;
+            } finally {
+                schedulingJobMasters.remove(jobMaster);
+            }
             if (!isPendingJobSchedulerCurrent(scheduleEpoch)) {
                 jobMaster.interrupt();
                 // Drop the poisoned PendingJobInfo from the queue: its JobMaster has been
@@ -460,6 +505,7 @@ public class CoordinatorService {
                 return;
             }
             if (!preApplyResources) {
+                pendingJobInfo.recordFailedCheck();
                 try {
                     PendingJobDiagnostic diagnostic =
                             PendingDiagnosticsCollector.collectJobDiagnostic(
@@ -483,7 +529,7 @@ public class CoordinatorService {
                     }
                     return;
                 } else {
-                    completeFailJob(jobMaster);
+                    completeFailJob(jobMaster, new NoEnoughResourceException());
                     pendingJobQueue.remove(pendingJobInfo);
                     return;
                 }
@@ -493,58 +539,52 @@ public class CoordinatorService {
             // jobMaster in the runningJobMasterMap
             runningJobMasterMap.put(jobId, jobMaster);
             pendingJobQueue.remove(pendingJobInfo);
-            PendingSourceState pendingSourceState = pendingJobInfo.getPendingSourceState();
-            MDCExecutorService mdcExecutorService = MDCTracer.tracing(jobId, executorService);
-            mdcExecutorService.submit(
-                    () -> {
-                        try {
-                            String jobFullName = jobMaster.getPhysicalPlan().getJobFullName();
-                            JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
-                            if (pendingSourceState == PendingSourceState.RESTORE
-                                    && !jobStatus.isEndState()) {
-                                jobMaster
-                                        .getPhysicalPlan()
-                                        .getPipelineList()
-                                        .forEach(SubPlan::restorePipelineState);
-                            }
-                            logger.info(
-                                    String.format(
-                                            "The %s %s is in %s state, restore pipeline and take over this job running",
-                                            pendingSourceState, jobFullName, jobStatus));
-                            jobMaster.run();
-                        } finally {
-                            if (jobMasterCompletedSuccessfully(jobMaster, pendingSourceState)) {
-                                runningJobMasterMap.remove(jobId);
-                            }
-                        }
-                    });
+            submitJobMaster(jobId, jobMaster, pendingJobInfo.getPendingSourceState());
         } finally {
             releasePendingJobInfo(pendingJobInfo);
         }
     }
 
-    /**
-     * Completes a pending job as failed before it ever enters the running phase.
-     *
-     * <p>This path is used when the scheduling strategy does not permit waiting for resources. At
-     * this point no task has been deployed to workers, so the coordinator only needs to mark the
-     * physical plan failed and complete the job future rather than execute full runtime teardown.
-     */
-    private void completeFailJob(JobMaster jobMaster) {
-        // If the pending queue is not enabled and resources are insufficient, stop the task from
-        // running
-        JobResult jobResult =
-                new JobResult(
-                        JobStatus.FAILED,
-                        ExceptionUtils.getMessage(new NoEnoughResourceException()));
+    private void submitJobMaster(
+            long jobId, JobMaster jobMaster, PendingSourceState pendingSourceState) {
+        MDCExecutorService mdcExecutorService = MDCTracer.tracing(jobId, executorService);
+        mdcExecutorService.submit(
+                () -> {
+                    try {
+                        String jobFullName = jobMaster.getPhysicalPlan().getJobFullName();
+                        JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
+                        if (pendingSourceState == PendingSourceState.RESTORE
+                                && jobStatus != JobStatus.CANCELING
+                                && !jobStatus.isEndState()) {
+                            jobMaster.getPhysicalPlan().getPipelineList().stream()
+                                    // A never-started pipeline must consume its first grant in
+                                    // startJob, not cancel and request a second set of slots.
+                                    .filter(
+                                            pipeline ->
+                                                    pipeline.getPipelineState()
+                                                            != PipelineStatus.CREATED)
+                                    .forEach(SubPlan::restorePipelineState);
+                        }
+                        logger.info(
+                                String.format(
+                                        "The %s %s is in %s state, restore pipeline and take over this job running",
+                                        pendingSourceState, jobFullName, jobStatus));
+                        jobMaster.run();
+                    } finally {
+                        if (jobMasterCompletedSuccessfully(jobMaster, pendingSourceState)) {
+                            runningJobMasterMap.remove(jobId, jobMaster);
+                        }
+                    }
+                });
+    }
+
+    /** Complete a pending job with the original scheduling failure before deployment. */
+    private void completeFailJob(JobMaster jobMaster, Throwable failure) {
+        JobResult jobResult = new JobResult(JobStatus.FAILED, ExceptionUtils.getMessage(failure));
         jobMaster.getPhysicalPlan().updateJobState(JobStatus.FAILED);
         jobMaster.getPhysicalPlan().completeJobEndFuture(jobResult);
-        // wait job complete
         jobMaster.getJobMasterCompleteFuture().join();
-        logger.info(
-                String.format(
-                        "The job %s is not running because the resources is not enough insufficient",
-                        jobMaster.getJobId()));
+        logger.warning("Failed to schedule job " + jobMaster.getJobId(), failure);
     }
 
     private boolean jobMasterCompletedSuccessfully(JobMaster jobMaster, PendingSourceState state) {
@@ -621,6 +661,35 @@ public class CoordinatorService {
             return pendingJobInfo.getJobMaster();
         }
         return runningJobMasterMap.get(jobId);
+    }
+
+    /**
+     * Check a worker's assignments across jobs against the current scheduling and recovery state.
+     *
+     * @param worker local member or remote invocation caller
+     * @param claims task groups, original grants, execution IDs and callback permissions
+     * @return one ownership status per claim in request order
+     */
+    public byte[] checkTaskGroupOwnership(Address worker, List<OwnershipClaim> claims) {
+        // An address can become master again while a slot read from its former term is blocked.
+        long epoch = pendingJobScheduleEpoch.get();
+        if (isActive) {
+            byte[] result =
+                    TaskGroupOwnershipChecker.check(
+                            worker, claims, this::getJobMaster, this::isJobRestoreInProgress);
+            if (isPendingJobSchedulerCurrent(epoch)) {
+                return result;
+            }
+        }
+        byte[] retry = new byte[claims.size()];
+        Arrays.fill(retry, OwnershipStatus.RETRYABLE);
+        return retry;
+    }
+
+    /** A missing owner during coordinator recovery cannot definitively revoke a worker lease. */
+    public boolean isJobRestoreInProgress() {
+        PassiveCompletableFuture future = restoreAllJobFromMasterNodeSwitchFuture;
+        return !isActive || (future != null && !future.isDone());
     }
 
     private void initCoordinatorService() {
@@ -973,6 +1042,22 @@ public class CoordinatorService {
     }
 
     private void cleanupPendingJobStateMaps(JobCleanupRecord record) {
+        // Clear handover state before discarding the pipeline keys needed by a retried cleanup.
+        engineContext
+                .getStateStores()
+                .authoritative()
+                .finalCheckpointStore()
+                .ifPresent(
+                        store ->
+                                record.getStateKeys().stream()
+                                        .filter(PipelineLocation.class::isInstance)
+                                        .map(PipelineLocation.class::cast)
+                                        .forEach(
+                                                pipeline ->
+                                                        store.removeIfOwned(
+                                                                pipeline,
+                                                                record
+                                                                        .getOwnerInitializationTimestamp())));
         removeKeys(runningJobStateIMap, record.getStateKeys());
         removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
     }
@@ -996,6 +1081,41 @@ public class CoordinatorService {
                     e);
             return false;
         }
+    }
+
+    /**
+     * Keeps the same restore pending while the resource manager is unavailable. A timed-out release
+     * may already have succeeded, so retry initialization from a fresh worker snapshot instead of
+     * replaying the previous releases.
+     */
+    private boolean awaitWorkersForRestore() {
+        while (!Thread.currentThread().isInterrupted() && seaTunnelServer.isMasterNode()) {
+            try {
+                if (getResourceManager().workerCount(Collections.emptyMap()) > 0) {
+                    return seaTunnelServer.isMasterNode();
+                }
+                logger.info("Waiting for workers to register");
+            } catch (RuntimeException failure) {
+                Throwable cause = ExceptionUtils.getRootException(failure);
+                if (cause instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+                if (!(cause instanceof TimeoutException)
+                        && !ExceptionUtil.isOperationNeedRetryException(cause)) {
+                    throw failure;
+                }
+                logger.warning(
+                        "Resource manager unavailable during master switch, retrying", failure);
+            }
+            try {
+                Thread.sleep(1000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1063,15 +1183,8 @@ public class CoordinatorService {
         if (needRestoreFromMasterNodeSwitchJobs.isEmpty()) {
             return;
         }
-        // waiting have worker registered
-        while (getResourceManager().workerCount(Collections.emptyMap()) == 0) {
-            try {
-                logger.info("Waiting for worker registered");
-                Thread.sleep(1000);
-            } catch (InterruptedException e) {
-                logger.severe(ExceptionUtils.getMessage(e));
-                throw new SeaTunnelEngineException("wait worker register error", e);
-            }
+        if (!awaitWorkersForRestore()) {
+            return;
         }
         List<CompletableFuture<Void>> collect =
                 needRestoreFromMasterNodeSwitchJobs.stream()
@@ -1174,6 +1287,18 @@ public class CoordinatorService {
             throw new SeaTunnelEngineException(String.format("Job id %s init failed", jobId), e);
         }
 
+        // A cancellation already owns any slots it needs to release. Queuing it behind
+        // resource requests can deadlock a full cluster and PENDING would erase user intent.
+        if (jobState == JobStatus.CANCELING) {
+            if (!isActive || !nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress())) {
+                jobMaster.interrupt();
+                return;
+            }
+            jobMaster.neverNeedRestore();
+            runningJobMasterMap.put(jobId, jobMaster);
+            submitJobMaster(jobId, jobMaster, PendingSourceState.RESTORE);
+            return;
+        }
         PendingJobInfo pendingJobInfo = new PendingJobInfo(PendingSourceState.RESTORE, jobMaster);
         try {
             pendingJobQueue.put(pendingJobInfo);
@@ -1197,8 +1322,7 @@ public class CoordinatorService {
     }
 
     private void cleanupPendingJobStateForRestore(long jobId, JobCleanupRecord record) {
-        removeKeys(runningJobStateIMap, record.getStateKeys());
-        removeKeys(runningJobStateTimestampsIMap, record.getTimestampKeys());
+        cleanupPendingJobStateMaps(record);
         removePendingJobCleanupRecord(jobId, record);
         runningJobInfoIMap.remove(jobId);
     }
@@ -1389,19 +1513,84 @@ public class CoordinatorService {
         }
     }
 
-    /** Lazy load for resource manager */
+    /** Publishes the manager to scheduling and heartbeat callers only after takeover completes. */
     public ResourceManager getResourceManager() {
         if (resourceManager == null) {
             synchronized (this) {
                 if (resourceManager == null) {
-                    ResourceManager manager =
-                            resourceManagerFactory.createResourceManager(nodeEngine, engineConfig);
-                    manager.init();
-                    resourceManager = manager;
+                    resourceManager = initializeResourceManager();
                 }
             }
         }
         return resourceManager;
+    }
+
+    private ResourceManager initializeResourceManager() {
+        ResourceManager manager =
+                resourceManagerFactory.createResourceManager(nodeEngine, engineConfig);
+        // Each manager handles its own init failure. We own cleanup once init succeeds.
+        manager.init();
+        try {
+            reconcileProcessSlots(manager);
+            return manager;
+        } catch (RuntimeException failure) {
+            try {
+                manager.close();
+            } catch (RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * Releases reservations left by a master that failed between a worker grant and publication of
+     * the pipeline assignments. No child exists yet to expire such a reservation.
+     *
+     * <p>Only the initial worker snapshot is safe to reconcile. During normal scheduling an
+     * unpublished slot may belong to an in-flight request from this master.
+     */
+    private void reconcileProcessSlots(ResourceManager manager) {
+        Map<Long, Set<SlotProfile>> unclaimed = new HashMap<>();
+        for (WorkerProfile worker : manager.getRegisterWorker().values()) {
+            if (!worker.isProcessWorker()) {
+                continue;
+            }
+            for (SlotProfile slot : worker.getAssignedSlots()) {
+                unclaimed
+                        .computeIfAbsent(slot.getOwnerJobID(), ignored -> new HashSet<>())
+                        .add(slot);
+            }
+        }
+        if (unclaimed.isEmpty()) {
+            return;
+        }
+
+        for (Map<TaskGroupLocation, SlotProfile> pipeline : ownedSlotProfilesIMap.values()) {
+            pipeline.forEach(
+                    (group, slot) -> {
+                        Set<SlotProfile> grants = unclaimed.get(group.getJobId());
+                        if (grants != null) {
+                            // SlotProfile equality includes the worker, slot ID and grant sequence.
+                            grants.remove(slot);
+                        }
+                    });
+        }
+        if (!nodeEngine.getThisAddress().equals(nodeEngine.getMasterAddress())) {
+            return;
+        }
+        List<CompletableFuture<Void>> releases = new ArrayList<>();
+        unclaimed.forEach(
+                (jobId, slots) -> {
+                    if (!slots.isEmpty()) {
+                        logger.info(
+                                String.format(
+                                        "Releasing %d unpublished slot grants for job %s",
+                                        slots.size(), jobId));
+                        releases.add(manager.releaseResources(jobId, new ArrayList<>(slots)));
+                    }
+                });
+        CompletableFuture.allOf(releases.toArray(new CompletableFuture[0])).join();
     }
 
     /**
@@ -2090,7 +2279,8 @@ public class CoordinatorService {
             return ((TaskGroupLocation) key).getJobId() == jobId;
         }
         if (key instanceof String) {
-            return ((String) key).startsWith("checkpoint_state_" + jobId + "_");
+            return ((String) key).startsWith("checkpoint_state_" + jobId + "_")
+                    || ((String) key).startsWith(PhysicalVertex.executionIdPrefix(jobId));
         }
         return false;
     }
@@ -2108,17 +2298,26 @@ public class CoordinatorService {
         TaskGroupLocation taskGroupLocation = taskExecutionState.getTaskGroupLocation();
         JobMaster runningJobMaster = runningJobMasterMap.get(taskGroupLocation.getJobId());
 
-        if (runningJobMaster == null && !restoreAllJobFromMasterNodeSwitchFuture.isDone()) {
-            // Restore still in progress, return early and let worker retry
-            // This is acceptable because worker already has retry logic
-            logger.info(
-                    String.format(
-                            "Job %s not found and restore still in progress, worker will retry",
-                            taskGroupLocation.getJobId()));
-            throw new JobRestoreInProgressException(
-                    String.format(
-                            "Job %s not running (restore in progress)",
-                            taskGroupLocation.getJobId()));
+        if (runningJobMaster == null) {
+            // Recovery publishes the pending entry before the scan completes. Scheduling
+            // publishes the running entry before removing the pending one.
+            boolean restoring = isJobRestoreInProgress();
+            PendingJobInfo pending = pendingJobQueue.getById(taskGroupLocation.getJobId());
+            runningJobMaster = runningJobMasterMap.get(taskGroupLocation.getJobId());
+            if (runningJobMaster == null
+                    && (restoring
+                            || (pending != null
+                                    && pending.getPendingSourceState()
+                                            == PendingSourceState.RESTORE))) {
+                logger.info(
+                        String.format(
+                                "Job %s not found and restore still in progress, worker will retry",
+                                taskGroupLocation.getJobId()));
+                throw new JobRestoreInProgressException(
+                        String.format(
+                                "Job %s not running (restore in progress)",
+                                taskGroupLocation.getJobId()));
+            }
         }
         if (runningJobMaster == null) {
             throw new JobNotFoundException(

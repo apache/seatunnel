@@ -116,33 +116,14 @@ public class DefaultSlotService implements SlotService {
                         LOGGER.fine(
                                 "start send heartbeat to resource manager, this address: "
                                         + nodeEngine.getClusterService().getThisAddress());
-                        // Must first obtain SYSTEM_LOAD and then obtain workProfile. If you obtain
-                        // workProfile first and then obtain SYSTEM_LOAD, resource information will
-                        // be reported inaccurately.
-                        SystemLoadInfo systemLoadInfo =
-                                Optional.of(systemLoadSendCountDown.decrementAndGet())
-                                        .filter(
-                                                count ->
-                                                        count == 0
-                                                                && config.getAllocateStrategy()
-                                                                        == AllocateStrategy
-                                                                                .SYSTEM_LOAD)
-                                        .map(
-                                                count -> {
-                                                    systemLoadSendCountDown.set(
-                                                            SYSTEM_LOAD_SEND_INTERVAL);
-                                                    SystemLoadInfo info = new SystemLoadInfo();
-                                                    info.setCpuPercentage(getCpuPercentage());
-                                                    info.setMemPercentage(getMemPercentage());
-                                                    LOGGER.fine("send system load info to master");
-                                                    return info;
-                                                })
-                                        .orElse(null);
-
-                        WorkerProfile workerProfile = getWorkerProfile();
-                        Optional.ofNullable(systemLoadInfo)
-                                .ifPresent(workerProfile::setSystemLoadInfo);
-
+                        WorkerProfile workerProfile;
+                        if (config.getAllocateStrategy() == AllocateStrategy.SYSTEM_LOAD
+                                && systemLoadSendCountDown.decrementAndGet() == 0) {
+                            systemLoadSendCountDown.set(SYSTEM_LOAD_SEND_INTERVAL);
+                            workerProfile = getWorkerProfileWithSystemLoad();
+                        } else {
+                            workerProfile = getWorkerProfile();
+                        }
                         sendToMaster(new WorkerHeartbeatOperation(workerProfile)).join();
                     } catch (Exception e) {
                         LOGGER.warning(
@@ -153,6 +134,15 @@ public class DefaultSlotService implements SlotService {
                 0,
                 DEFAULT_HEARTBEAT_TIMEOUT,
                 TimeUnit.MILLISECONDS);
+    }
+
+    /** Sample load before taking the slot snapshot so slow OS reads do not age the slot counts. */
+    protected WorkerProfile getWorkerProfileWithSystemLoad() {
+        double cpu = getCpuPercentage();
+        SystemLoadInfo load = new SystemLoadInfo(getMemPercentage(), cpu);
+        WorkerProfile profile = getWorkerProfile();
+        profile.setSystemLoadInfo(load);
+        return profile;
     }
 
     @Override
@@ -168,14 +158,41 @@ public class DefaultSlotService implements SlotService {
     }
 
     @Override
+    public SlotAndWorkerProfile requestSlot(long jobId, ResourceProfile resourceProfile) {
+        return requestSlot(jobId, resourceProfile, UUID.randomUUID().toString());
+    }
+
+    @Override
+    public SlotAndWorkerProfile requestSlot(
+            long jobId, ResourceProfile resourceProfile, String sequence) {
+        return requestSlot(jobId, resourceProfile, sequence, 0);
+    }
+
+    @Override
     public synchronized SlotAndWorkerProfile requestSlot(
-            long jobId, ResourceProfile resourceProfile) {
+            long jobId, ResourceProfile resourceProfile, String sequence, int requestedHeapMb) {
+        SlotProfile slot = allocateSlot(jobId, resourceProfile, sequence, requestedHeapMb);
+        if (LOGGER.isFineEnabled()) {
+            LOGGER.fine(
+                    String.format(
+                            "received slot request, jobID: %d, resource profile: %s, return: %s",
+                            jobId, resourceProfile, slot));
+        }
+        return new SlotAndWorkerProfile(getWorkerProfile(), slot);
+    }
+
+    /**
+     * Assigns a slot under the slot service monitor. Implementations finish any additional
+     * reservations or roll back the grant before the caller takes the worker snapshot.
+     *
+     * @return the granted slot, or null when the request cannot be satisfied
+     */
+    protected SlotProfile allocateSlot(
+            long jobId, ResourceProfile resourceProfile, String sequence, int requestedHeapMb) {
         initStatus = false;
-        SlotProfile profile = selectBestMatchSlot(resourceProfile);
+        SlotProfile profile = selectBestMatchSlot(resourceProfile, sequence);
         if (profile != null) {
-            // A fixed slot can return to the same job after release, so every assignment needs a
-            // new identity instead of reusing the worker-service sequence.
-            profile.assign(jobId, UUID.randomUUID().toString());
+            profile.assign(jobId);
             assignedResource.accumulateAndGet(profile.getResourceProfile(), ResourceProfile::merge);
             unassignedResource.accumulateAndGet(
                     profile.getResourceProfile(), ResourceProfile::subtract);
@@ -185,27 +202,25 @@ public class DefaultSlotService implements SlotService {
                     profile.getSlotID(),
                     p -> new SlotContext(profile.getSlotID(), taskExecutionService));
         }
-        LOGGER.fine(
-                String.format(
-                        "received slot request, jobID: %d, resource profile: %s, return: %s",
-                        jobId, resourceProfile, profile));
-        return new SlotAndWorkerProfile(getWorkerProfile(), profile);
+        return profile;
     }
 
     @Override
-    public SlotContext getSlotContext(SlotProfile slotProfile) {
-        if (!contexts.containsKey(slotProfile.getSlotID())) {
-            throw new WrongTargetSlotException(
-                    "Unknown slot in slot service, slot profile: " + slotProfile);
+    public synchronized SlotContext getSlotContext(SlotProfile slotProfile) {
+        // A restored job can reuse the same slot ID with a different allocation sequence.
+        if (!slotProfile.equals(assignedSlots.get(slotProfile.getSlotID()))) {
+            throw new WrongTargetSlotException("Expired slot allocation " + slotProfile);
         }
         return contexts.get(slotProfile.getSlotID());
     }
 
     @Override
     public synchronized void releaseSlot(long jobId, SlotProfile profile) {
-        LOGGER.info(
-                String.format(
-                        "received slot release request, jobID: %d, slot: %s", jobId, profile));
+        if (LOGGER.isInfoEnabled()) {
+            LOGGER.info(
+                    String.format(
+                            "received slot release request, jobID: %d, slot: %s", jobId, profile));
+        }
         SlotProfile assignedSlot = assignedSlots.get(profile.getSlotID());
         if (assignedSlot == null) {
             throw new WrongTargetSlotException(
@@ -226,9 +241,16 @@ public class DefaultSlotService implements SlotService {
                 assignedSlot.getResourceProfile(), ResourceProfile::subtract);
         unassignedResource.accumulateAndGet(
                 assignedSlot.getResourceProfile(), ResourceProfile::merge);
-        assignedSlot.unassigned();
         if (!config.isDynamicSlot()) {
-            unassignedSlots.put(assignedSlot.getSlotID(), assignedSlot);
+            // Local RPCs can return the very same object to the master. Never recycle a grant
+            // that a delayed release or a previous worker snapshot may still reference.
+            unassignedSlots.put(
+                    assignedSlot.getSlotID(),
+                    new SlotProfile(
+                            assignedSlot.getWorker(),
+                            assignedSlot.getSlotID(),
+                            assignedSlot.getResourceProfile(),
+                            slotServiceSequence));
         }
         assignedSlots.remove(assignedSlot.getSlotID());
         contexts.remove(assignedSlot.getSlotID());
@@ -246,7 +268,7 @@ public class DefaultSlotService implements SlotService {
      *
      * @return the best match slot, null if no suitable slot found.
      */
-    private SlotProfile selectBestMatchSlot(ResourceProfile profile) {
+    private SlotProfile selectBestMatchSlot(ResourceProfile profile, String sequence) {
         if (unassignedSlots.isEmpty() && !config.isDynamicSlot()) {
             return null;
         }
@@ -256,7 +278,7 @@ public class DefaultSlotService implements SlotService {
                         nodeEngine.getThisAddress(),
                         (int) idGenerator.getNextId(),
                         profile,
-                        slotServiceSequence);
+                        sequence);
             }
         } else {
             Optional<SlotProfile> result =
@@ -282,7 +304,15 @@ public class DefaultSlotService implements SlotService {
                                                     - slot2.getResourceProfile().getCpu().getCore();
                                         }
                                     });
-            return result.orElse(null);
+            // A heartbeat may still reference the free slot. Publish a distinct assignment.
+            return result.map(
+                            slot ->
+                                    new SlotProfile(
+                                            slot.getWorker(),
+                                            slot.getSlotID(),
+                                            slot.getResourceProfile(),
+                                            sequence))
+                    .orElse(null);
         }
         return null;
     }

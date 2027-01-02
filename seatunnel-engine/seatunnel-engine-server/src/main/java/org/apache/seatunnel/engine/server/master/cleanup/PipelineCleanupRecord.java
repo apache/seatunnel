@@ -33,6 +33,8 @@ import lombok.NoArgsConstructor;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
@@ -101,9 +103,11 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
         finalStatus = statusName == null ? null : PipelineStatus.valueOf(statusName);
         savepointEnd = in.readBoolean();
 
+        // Hazelcast compares serialized values for conditional replace and remove. Preserve
+        // both wire orders so a record read from the map still matches its stored bytes.
         int taskGroupsSize = in.readInt();
         if (taskGroupsSize >= 0) {
-            taskGroups = new HashMap<>(taskGroupsSize);
+            taskGroups = new LinkedHashMap<>(taskGroupsSize);
             for (int i = 0; i < taskGroupsSize; i++) {
                 TaskGroupLocation taskGroupLocation = in.readObject();
                 Address address = in.readObject();
@@ -115,7 +119,7 @@ public class PipelineCleanupRecord implements IdentifiedDataSerializable {
 
         int cleanedTaskGroupsSize = in.readInt();
         if (cleanedTaskGroupsSize >= 0) {
-            cleanedTaskGroups = new HashSet<>(cleanedTaskGroupsSize);
+            cleanedTaskGroups = new LinkedHashSet<>(cleanedTaskGroupsSize);
             for (int i = 0; i < cleanedTaskGroupsSize; i++) {
                 cleanedTaskGroups.add(in.readObject());
             }

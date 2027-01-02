@@ -23,7 +23,6 @@ import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotAllocationStrategy;
-import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
@@ -34,7 +33,6 @@ import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -47,8 +45,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Supplier;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
+
+import static org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager.ALL_WORKERS;
 
 /** Handle each slot request from resource manager */
 public class ResourceRequestHandler {
@@ -57,13 +57,15 @@ public class ResourceRequestHandler {
     private final CompletableFuture<List<SlotProfile>> completableFuture;
     // Keep every acknowledged slot until the whole round succeeds or rollback finishes.
     private final ConcurrentMap<Integer, SlotProfile> resultSlotProfiles;
-    private final Supplier<ConcurrentMap<Address, WorkerProfile>> workerSupplier;
+    private final ConcurrentMap<Address, WorkerProfile> registerWorker;
+    private final Predicate<WorkerProfile> workerFilter;
 
     private static final int MAX_RETRY_TIMES = 3;
     private static final long INITIAL_RETRY_BACKOFF_MILLIS = 50L;
     private static final long MAX_RETRY_BACKOFF_MILLIS = 1000L;
 
     private final long jobId;
+    private final int requestedHeapMb;
 
     private final List<ResourceProfile> resourceProfile;
 
@@ -95,21 +97,33 @@ public class ResourceRequestHandler {
             ConcurrentMap<Address, WorkerProfile> registerWorker,
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy) {
-        this(jobId, resourceProfile, () -> registerWorker, resourceManager, slotAllocationStrategy);
-    }
-
-    ResourceRequestHandler(
-            long jobId,
-            List<ResourceProfile> resourceProfile,
-            Supplier<ConcurrentMap<Address, WorkerProfile>> workerSupplier,
-            AbstractResourceManager resourceManager,
-            SlotAllocationStrategy slotAllocationStrategy) {
         this(
                 jobId,
                 resourceProfile,
-                workerSupplier,
+                registerWorker,
                 resourceManager,
                 slotAllocationStrategy,
+                ALL_WORKERS,
+                0);
+    }
+
+    /** Retain the filter so slot replies and heartbeats can replace workers between attempts. */
+    ResourceRequestHandler(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            ConcurrentMap<Address, WorkerProfile> registerWorker,
+            AbstractResourceManager resourceManager,
+            SlotAllocationStrategy slotAllocationStrategy,
+            Predicate<WorkerProfile> workerFilter,
+            int requestedHeapMb) {
+        this(
+                jobId,
+                resourceProfile,
+                registerWorker,
+                resourceManager,
+                slotAllocationStrategy,
+                workerFilter,
+                requestedHeapMb,
                 MAX_RETRY_TIMES,
                 INITIAL_RETRY_BACKOFF_MILLIS,
                 MAX_RETRY_BACKOFF_MILLIS);
@@ -128,9 +142,11 @@ public class ResourceRequestHandler {
         this(
                 jobId,
                 resourceProfile,
-                () -> registerWorker,
+                registerWorker,
                 resourceManager,
                 slotAllocationStrategy,
+                ALL_WORKERS,
+                0,
                 maxRetryTimes,
                 initialRetryBackoffMillis,
                 maxRetryBackoffMillis);
@@ -139,17 +155,21 @@ public class ResourceRequestHandler {
     private ResourceRequestHandler(
             long jobId,
             List<ResourceProfile> resourceProfile,
-            Supplier<ConcurrentMap<Address, WorkerProfile>> workerSupplier,
+            ConcurrentMap<Address, WorkerProfile> registerWorker,
             AbstractResourceManager resourceManager,
             SlotAllocationStrategy slotAllocationStrategy,
+            Predicate<WorkerProfile> workerFilter,
+            int requestedHeapMb,
             int maxRetryTimes,
             long initialRetryBackoffMillis,
             long maxRetryBackoffMillis) {
         this.completableFuture = new CompletableFuture<>();
         this.resultSlotProfiles = new ConcurrentHashMap<>();
         this.jobId = jobId;
+        this.requestedHeapMb = requestedHeapMb;
         this.resourceProfile = Collections.unmodifiableList(new ArrayList<>(resourceProfile));
-        this.workerSupplier = workerSupplier;
+        this.registerWorker = registerWorker;
+        this.workerFilter = workerFilter;
         this.resourceManager = resourceManager;
         this.allocateStrategy =
                 resourceManager.getEngineConfig().getSlotServiceConfig().getAllocateStrategy();
@@ -353,17 +373,15 @@ public class ResourceRequestHandler {
      */
     private List<CompletableFuture<SlotAndWorkerProfile>> requestSlotsWithStaleSnapshotRefresh(
             List<Integer> requestIndexes) {
-        ConcurrentMap<Address, WorkerProfile> workers = workerSupplier.get();
-        SlotRequestRound firstRound = requestSlots(requestIndexes, workers);
+        SlotRequestRound firstRound = requestSlots(requestIndexes);
         List<CompletableFuture<SlotAndWorkerProfile>> allRequestFuture =
                 new ArrayList<>(firstRound.futures);
         if (firstRound.unsentIndexes.isEmpty()) {
             return allRequestFuture;
         }
         try {
-            if (refreshWorkerProfilesFromLiveMembers(workers)) {
-                SlotRequestRound refreshedRound =
-                        requestSlots(firstRound.unsentIndexes, workerSupplier.get());
+            if (refreshWorkerProfilesFromLiveMembers()) {
+                SlotRequestRound refreshedRound = requestSlots(firstRound.unsentIndexes);
                 allRequestFuture.addAll(refreshedRound.futures);
             }
         } catch (Throwable error) {
@@ -375,15 +393,14 @@ public class ResourceRequestHandler {
         return allRequestFuture;
     }
 
-    private SlotRequestRound requestSlots(
-            List<Integer> requestIndexes, ConcurrentMap<Address, WorkerProfile> workers) {
+    private SlotRequestRound requestSlots(List<Integer> requestIndexes) {
         List<CompletableFuture<SlotAndWorkerProfile>> allRequestFuture = new ArrayList<>();
         List<Integer> unsentIndexes = new ArrayList<>();
 
         for (int index : requestIndexes) {
             try {
                 ResourceProfile resource = resourceProfile.get(index);
-                WorkerSelection selection = selectWorker(resource, workers);
+                WorkerSelection selection = selectWorker(resource);
                 if (selection.workerProfile.isPresent()) {
                     allRequestFuture.add(
                             singleResourceRequestToMember(
@@ -408,6 +425,16 @@ public class ResourceRequestHandler {
         return new SlotRequestRound(allRequestFuture, unsentIndexes);
     }
 
+    /** Each selection needs a fresh, mutable snapshot for the random allocation strategy. */
+    private List<WorkerProfile> getCandidateWorkers() {
+        if (workerFilter == ALL_WORKERS) {
+            return new ArrayList<>(registerWorker.values());
+        }
+        return registerWorker.values().stream()
+                .filter(workerFilter)
+                .collect(Collectors.toCollection(ArrayList::new));
+    }
+
     /**
      * Replaces cached worker profiles with live ones from {@link
      * AbstractResourceManager#syncLiveWorkerProfile}. Runs outside {@link
@@ -416,17 +443,20 @@ public class ResourceRequestHandler {
      *
      * @return {@code true} if at least one live worker profile was fetched in this sweep
      */
-    private boolean refreshWorkerProfilesFromLiveMembers(
-            ConcurrentMap<Address, WorkerProfile> workers) {
+    private boolean refreshWorkerProfilesFromLiveMembers() {
         if (!refreshRound.tryStartRefresh()) {
             return false;
         }
         boolean refreshedAny = false;
-        for (Address address : new ArrayList<>(workers.keySet())) {
+        for (WorkerProfile candidate : getCandidateWorkers()) {
             checkRunning();
+            Address address = candidate.getAddress();
             WorkerProfile fresh = resourceManager.syncLiveWorkerProfile(address);
             if (fresh != null) {
-                workers.put(address, fresh);
+                // The manager publishes its own snapshots in heartbeat order.
+                if (registerWorker != resourceManager.getRegisterWorker()) {
+                    registerWorker.put(address, fresh);
+                }
                 refreshedAny = true;
             }
         }
@@ -441,10 +471,9 @@ public class ResourceRequestHandler {
      * with {@link NoEnoughResourceException} when the worker rejects the extra request. Dynamic
      * slots are not reserved; the worker mints a new slot when unassigned resource remains.
      */
-    private WorkerSelection selectWorker(
-            ResourceProfile resource, ConcurrentMap<Address, WorkerProfile> workers) {
+    private WorkerSelection selectWorker(ResourceProfile resource) {
         synchronized (resourceManager.fixedSlotReservationLock()) {
-            Optional<WorkerProfile> workerProfile = preCheckWorkerResource(resource, workers);
+            Optional<WorkerProfile> workerProfile = preCheckWorkerResource(resource);
             if (!workerProfile.isPresent() || workerProfile.get().isDynamicSlot()) {
                 return new WorkerSelection(workerProfile, null);
             }
@@ -511,9 +540,7 @@ public class ResourceRequestHandler {
         try {
             future =
                     Objects.requireNonNull(
-                            resourceManager.sendToMember(
-                                    new RequestSlotOperation(jobId, r),
-                                    workerProfile.getAddress()));
+                            resourceManager.requestSlot(jobId, r, workerProfile, requestedHeapMb));
         } catch (Throwable error) {
             future = new CompletableFuture<>();
             future.completeExceptionally(error);
@@ -570,16 +597,11 @@ public class ResourceRequestHandler {
      */
     @VisibleForTesting
     public Optional<WorkerProfile> preCheckWorkerResource(ResourceProfile r) {
-        return preCheckWorkerResource(r, workerSupplier.get());
-    }
-
-    private Optional<WorkerProfile> preCheckWorkerResource(
-            ResourceProfile r, ConcurrentMap<Address, WorkerProfile> registerWorker) {
-        List<WorkerProfile> workerProfiles =
-                Arrays.asList(registerWorker.values().toArray(new WorkerProfile[0]));
+        List<WorkerProfile> workerProfiles = getCandidateWorkers();
 
         List<WorkerProfile> availableWorkers =
                 workerProfiles.stream()
+                        .filter(worker -> worker.accepts(jobId, requestedHeapMb))
                         .filter(worker -> resourceManager.hasUnreservedFixedSlot(worker, r))
                         .collect(Collectors.toList());
 
@@ -594,6 +616,7 @@ public class ResourceRequestHandler {
             workerProfile =
                     workerProfiles.stream()
                             .filter(WorkerProfile::isDynamicSlot)
+                            .filter(worker -> worker.accepts(jobId, requestedHeapMb))
                             .filter(worker -> worker.getUnassignedResource().enoughThan(r))
                             .findAny();
         }
@@ -608,7 +631,7 @@ public class ResourceRequestHandler {
         resourceManager.findNewWorker(resources, tags);
         checkRunning();
         resourceManager
-                .applyResources(jobId, resources, tags)
+                .applyResources(jobId, resources, tags, requestedHeapMb)
                 .whenComplete(
                         (slots, error) -> {
                             try {
@@ -766,7 +789,8 @@ public class ResourceRequestHandler {
         return current;
     }
 
-    private <T> CompletableFuture<Void> getAllOfFuture(List<CompletableFuture<T>> futures) {
+    private static CompletableFuture<Void> getAllOfFuture(
+            List<? extends CompletableFuture<?>> futures) {
         return CompletableFuture.allOf(futures.toArray(new CompletableFuture<?>[0]));
     }
 

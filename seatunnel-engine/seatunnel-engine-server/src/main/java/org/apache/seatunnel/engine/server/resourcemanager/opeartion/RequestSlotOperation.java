@@ -21,6 +21,7 @@ import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.serializable.ResourceDataSerializerHook;
 import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotService;
 import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
@@ -31,13 +32,40 @@ import java.io.IOException;
 
 public class RequestSlotOperation extends TracingOperation implements IdentifiedDataSerializable {
 
+    // Keep the original payload for thread workers. The operation factory selects the layout
+    // before deserialization so a truncated sequence cannot turn into an untracked grant.
+    private final int typeId;
     private ResourceProfile resourceProfile;
     private long jobID;
+    private String sequence;
+    private int requestedHeapMb;
     private SlotAndWorkerProfile result;
 
-    public RequestSlotOperation() {}
+    public RequestSlotOperation() {
+        this(ResourceDataSerializerHook.REQUEST_SLOT_TYPE);
+    }
+
+    public RequestSlotOperation(int typeId) {
+        this.typeId = typeId;
+    }
 
     public RequestSlotOperation(long jobID, ResourceProfile resourceProfile) {
+        this(jobID, resourceProfile, null);
+    }
+
+    public RequestSlotOperation(long jobID, ResourceProfile resourceProfile, String sequence) {
+        this(jobID, resourceProfile, sequence, 0);
+    }
+
+    /** Only a tracked process request carries the heap shared by this job's slots. */
+    public RequestSlotOperation(
+            long jobID, ResourceProfile resourceProfile, String sequence, int requestedHeapMb) {
+        this(
+                sequence == null
+                        ? ResourceDataSerializerHook.REQUEST_SLOT_TYPE
+                        : ResourceDataSerializerHook.REQUEST_SLOT_WITH_SEQUENCE_TYPE);
+        this.sequence = sequence;
+        this.requestedHeapMb = sequence == null ? 0 : requestedHeapMb;
         this.resourceProfile = resourceProfile;
         this.jobID = jobID;
     }
@@ -45,7 +73,20 @@ public class RequestSlotOperation extends TracingOperation implements Identified
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        result = server.getSlotService().requestSlot(jobID, resourceProfile);
+        SlotService slots = server.getSlotService();
+        // Serialize the authority check with the takeover snapshot. A delayed request from the
+        // previous master must not create an untracked grant after the new master has synced.
+        synchronized (slots) {
+            if (getCallerAddress() == null
+                    || !getCallerAddress().equals(getNodeEngine().getMasterAddress())) {
+                throw new IllegalStateException(
+                        "Slot request from former master " + getCallerAddress());
+            }
+            result =
+                    sequence == null
+                            ? slots.requestSlot(jobID, resourceProfile)
+                            : slots.requestSlot(jobID, resourceProfile, sequence, requestedHeapMb);
+        }
     }
 
     @Override
@@ -53,6 +94,10 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         super.writeInternal(out);
         out.writeObject(resourceProfile);
         out.writeLong(jobID);
+        if (sequence != null) {
+            out.writeString(sequence);
+            out.writeInt(requestedHeapMb);
+        }
     }
 
     @Override
@@ -65,6 +110,16 @@ public class RequestSlotOperation extends TracingOperation implements Identified
         super.readInternal(in);
         resourceProfile = in.readObject();
         jobID = in.readLong();
+        if (typeId == ResourceDataSerializerHook.REQUEST_SLOT_WITH_SEQUENCE_TYPE) {
+            sequence = in.readString();
+            requestedHeapMb = in.readInt();
+            if (requestedHeapMb < 0) {
+                throw new IOException("Negative heap request for job " + jobID);
+            }
+            if (sequence == null || sequence.isEmpty()) {
+                throw new IOException("Missing slot request sequence for job " + jobID);
+            }
+        }
     }
 
     @Override
@@ -79,6 +134,6 @@ public class RequestSlotOperation extends TracingOperation implements Identified
 
     @Override
     public int getClassId() {
-        return ResourceDataSerializerHook.REQUEST_SLOT_TYPE;
+        return typeId;
     }
 }

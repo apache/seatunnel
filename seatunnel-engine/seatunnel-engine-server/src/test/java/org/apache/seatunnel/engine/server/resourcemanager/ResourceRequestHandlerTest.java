@@ -162,6 +162,49 @@ class ResourceRequestHandlerTest {
         assertEquals(2, resourceManager.releaseAttempts.get(2).get());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void retryPreservesTheJobHeapWithoutChargingEachSlot(boolean dynamic) throws Exception {
+        Address address = new Address("localhost", 5801);
+        SlotProfile granted = slot(address, 1);
+        WorkerProfile worker =
+                workers(address, dynamic ? new SlotProfile[0] : new SlotProfile[] {granted})
+                        .get(address);
+        worker.setDynamicSlot(dynamic);
+        worker.setProcessCapacity(0, Set.of(), Set.of());
+        worker.recordProcessMemory(4096, 16384, 0, 2048L << 20, 1);
+        AtomicInteger attempts = new AtomicInteger();
+        AbstractResourceManager manager =
+                new AbstractResourceManager(null, isolatedEngineConfig()) {
+                    @Override
+                    CompletableFuture<SlotAndWorkerProfile> requestSlot(
+                            long jobId,
+                            ResourceProfile resources,
+                            WorkerProfile candidate,
+                            int requestedHeapMb) {
+                        assertEquals(2048, requestedHeapMb);
+                        assertEquals(0, resources.getHeapMemory().getBytes());
+                        return CompletableFuture.completedFuture(
+                                new SlotAndWorkerProfile(
+                                        candidate,
+                                        attempts.getAndIncrement() == 0 ? null : granted));
+                    }
+
+                    @Override
+                    public void heartbeat(WorkerProfile profile) {}
+                };
+        try {
+            manager.getRegisterWorker().put(address, worker);
+            assertEquals(
+                    granted,
+                    manager.applyResource(99L, new ResourceProfile(), null, 2048)
+                            .get(10, TimeUnit.SECONDS));
+            assertEquals(2, attempts.get());
+        } finally {
+            manager.close();
+        }
+    }
+
     @Test
     void retryPreservesOriginalRequestIndexes() throws Exception {
         Address workerAddress = new Address("localhost", 5801);
@@ -309,6 +352,45 @@ class ResourceRequestHandlerTest {
     }
 
     @Test
+    void taggedRetryExcludesAWorkerWhoseReplyNoLongerMatches() throws Exception {
+        Address address = new Address("localhost", 5801);
+        Map<String, String> tags = Map.of("group", "etl");
+        WorkerProfile original = workers(address).get(address);
+        original.setAttributes(tags);
+        // Both snapshots advertise free slots. Only the worker's tags changed.
+        WorkerProfile replacement = workers(address).get(address);
+        replacement.setAttributes(Map.of("group", "other"));
+        AbstractResourceManager manager =
+                new AbstractResourceManager(null, new EngineConfig()) {
+                    @Override
+                    CompletableFuture<SlotAndWorkerProfile> requestSlot(
+                            long jobId,
+                            ResourceProfile resources,
+                            WorkerProfile worker,
+                            int requestedHeapMb) {
+                        return CompletableFuture.completedFuture(
+                                new SlotAndWorkerProfile(replacement, null));
+                    }
+                };
+        try {
+            manager.getRegisterWorker().put(address, original);
+
+            CompletableFuture<SlotProfile> request =
+                    manager.applyResource(301L, new ResourceProfile(), tags);
+            ExecutionException failure =
+                    assertThrows(ExecutionException.class, () -> request.get(10, TimeUnit.SECONDS));
+
+            assertTrue(failure.getCause() instanceof NoEnoughResourceException);
+            assertEquals(1, manager.getRequestSlotOperationStats().getNoSlotCount());
+            assertEquals(0, manager.workerCount(tags));
+            assertTrue(manager.getUnassignedSlots(tags).isEmpty());
+            assertEquals(2, manager.getUnassignedSlots(Collections.emptyMap()).size());
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
     void nullSlotResponseReleasesReservationSoRetryCanSendAgain() throws Exception {
         Address workerAddress = new Address("localhost", 5801);
         AtomicInteger sends = new AtomicInteger();
@@ -431,6 +513,36 @@ class ResourceRequestHandlerTest {
 
         gate.complete(new SlotAndWorkerProfile(worker, dynamicSlot));
         assertEquals(Collections.singletonList(dynamicSlot), request.join());
+    }
+
+    @Test
+    void fullWorkerAcceptsOnlyJobsWithReusableExecutorsForBothSlotTypes() throws Exception {
+        Address address = new Address("localhost", 5801);
+        AbstractResourceManager manager = new AbstractResourceManager(null, new EngineConfig()) {};
+        for (boolean dynamic : new boolean[] {false, true}) {
+            ConcurrentMap<Address, WorkerProfile> profiles = workers(address);
+            WorkerProfile profile = profiles.get(address);
+            if (dynamic) {
+                profile.setDynamicSlot(true);
+                profile.setUnassignedSlots(new SlotProfile[0]);
+            }
+            ResourceRequestHandler handler =
+                    new ResourceRequestHandler(
+                            11L,
+                            Collections.singletonList(new ResourceProfile()),
+                            profiles,
+                            manager,
+                            new RandomStrategy());
+            profile.setProcessCapacity(0, Set.of(22L), Set.of(22L));
+            assertFalse(handler.preCheckWorkerResource(new ResourceProfile()).isPresent());
+            profile.setProcessCapacity(0, Set.of(11L), Set.of(11L));
+            assertSame(
+                    profile, handler.preCheckWorkerResource(new ResourceProfile()).orElseThrow());
+            profile.setProcessCapacity(1, Set.of(11L), Set.of());
+            assertFalse(handler.preCheckWorkerResource(new ResourceProfile()).isPresent());
+            profile.setProcessCapacity(1, Set.of(22L), Set.of());
+            assertTrue(handler.preCheckWorkerResource(new ResourceProfile()).isPresent());
+        }
     }
 
     @Test
@@ -2046,7 +2158,8 @@ class ResourceRequestHandlerTest {
                     public CompletableFuture<List<SlotProfile>> applyResources(
                             long jobId,
                             List<ResourceProfile> resourceProfiles,
-                            Map<String, String> tagFilter) {
+                            Map<String, String> tagFilter,
+                            int requestedHeapMb) {
                         return CompletableFuture.completedFuture(Collections.emptyList());
                     }
                 };
@@ -2552,7 +2665,10 @@ class ResourceRequestHandlerTest {
 
         @Override
         public CompletableFuture<List<SlotProfile>> applyResources(
-                long jobId, List<ResourceProfile> resourceProfiles, Map<String, String> tagFilter) {
+                long jobId,
+                List<ResourceProfile> resourceProfiles,
+                Map<String, String> tagFilter,
+                int requestedHeapMb) {
             dynamicRequestIssued.countDown();
             if (resourceProfiles.isEmpty()) {
                 CompletableFuture<List<SlotProfile>> failed = new CompletableFuture<>();

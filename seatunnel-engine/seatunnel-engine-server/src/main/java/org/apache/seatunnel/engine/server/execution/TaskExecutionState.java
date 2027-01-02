@@ -35,29 +35,39 @@ public class TaskExecutionState implements Serializable {
 
     private final String throwableMsg;
 
+    private final Long executionId;
+
     public TaskExecutionState(
             TaskGroupLocation taskGroupLocation,
             ExecutionState executionState,
             Throwable throwable) {
-        this(
-                taskGroupLocation,
-                executionState,
-                throwable == null ? "" : ExceptionUtils.getMessage(throwable));
+        this(taskGroupLocation, executionState, failureMessage(throwable));
+    }
+
+    private static String failureMessage(Throwable cause) {
+        return cause == null ? "" : ExceptionUtils.getMessage(cause);
     }
 
     public TaskExecutionState(TaskGroupLocation taskGroupLocation, ExecutionState executionState) {
-        this.taskGroupLocation = taskGroupLocation;
-        this.executionState = executionState;
-        this.throwableMsg = null;
+        this(taskGroupLocation, executionState, null, null);
     }
 
     public TaskExecutionState(
             TaskGroupLocation taskGroupLocation,
             ExecutionState executionState,
             String throwableMsg) {
+        this(taskGroupLocation, executionState, throwableMsg, null);
+    }
+
+    private TaskExecutionState(
+            TaskGroupLocation taskGroupLocation,
+            ExecutionState executionState,
+            String throwableMsg,
+            Long executionId) {
         this.taskGroupLocation = taskGroupLocation;
         this.executionState = executionState;
         this.throwableMsg = throwableMsg;
+        this.executionId = executionId;
     }
 
     public ExecutionState getExecutionState() {
@@ -70,5 +80,17 @@ public class TaskExecutionState implements Serializable {
 
     public TaskGroupLocation getTaskGroupLocation() {
         return taskGroupLocation;
+    }
+
+    public Long getExecutionId() {
+        return executionId;
+    }
+
+    /** Adds the reporting attempt without mutating the child JVM's status message. */
+    public TaskExecutionState withExecutionId(long executionId) {
+        if (this.executionId != null && this.executionId == executionId) {
+            return this;
+        }
+        return new TaskExecutionState(taskGroupLocation, executionState, throwableMsg, executionId);
     }
 }

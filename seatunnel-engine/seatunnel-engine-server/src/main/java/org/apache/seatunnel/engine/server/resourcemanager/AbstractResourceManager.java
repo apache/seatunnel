@@ -28,11 +28,13 @@ import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.Sl
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SlotRatioStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ReleaseSlotOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.ResetResourceOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.opeartion.SyncWorkerProfileOperation;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
@@ -63,12 +65,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Slf4j
 public abstract class AbstractResourceManager implements ResourceManager {
 
     private static final long DEFAULT_WORKER_CHECK_INTERVAL = 500;
+    static final Predicate<WorkerProfile> ALL_WORKERS = worker -> true;
 
     @Getter public final ConcurrentMap<Address, WorkerProfile> registerWorker;
 
@@ -89,6 +94,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
     @Getter private final SlotAllocationStrategy slotAllocationStrategy;
 
     private final FixedSlotReservations fixedSlotReservations = new FixedSlotReservations();
+    private final SlotRequestTracker slotRequestTracker = new SlotRequestTracker();
 
     /**
      * Refresh round opened by the caller for one resource pre-apply round. Handlers created on the
@@ -156,13 +162,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
                                                 .thenAccept(
                                                         p -> {
                                                             if (p != null) {
-                                                                registerWorker.put(
-                                                                        node, (WorkerProfile) p);
-                                                                log.info(
-                                                                        "received new worker register: "
-                                                                                + ((WorkerProfile)
-                                                                                                p)
-                                                                                        .getAddress());
+                                                                updateWorkerProfile(
+                                                                        (WorkerProfile) p);
                                                             }
                                                         }))
                         .collect(Collectors.toList());
@@ -230,10 +231,11 @@ public abstract class AbstractResourceManager implements ResourceManager {
         try {
             WorkerProfile profile =
                     (WorkerProfile) sendToMember(new SyncWorkerProfileOperation(), worker).join();
-            if (profile != null) {
-                heartbeat(profile);
+            if (profile == null) {
+                return null;
             }
-            return profile;
+            heartbeat(profile);
+            return registerWorker.get(worker);
         } catch (Exception e) {
             log.warn("Failed to sync live worker profile from {}: {}", worker, e.getMessage());
             return null;
@@ -244,8 +246,22 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<SlotProfile> applyResource(
             long jobId, ResourceProfile resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        return applyResource(jobId, resourceProfile, tagFilter, 0);
+    }
+
+    @Override
+    public CompletableFuture<SlotProfile> applyResource(
+            long jobId,
+            ResourceProfile resourceProfile,
+            Map<String, String> tagFilter,
+            int requestedHeapMb)
+            throws NoEnoughResourceException {
         CompletableFuture<SlotProfile> completableFuture = new CompletableFuture<>();
-        applyResources(jobId, Collections.singletonList(resourceProfile), tagFilter)
+        applyResources(
+                        jobId,
+                        Collections.singletonList(resourceProfile),
+                        tagFilter,
+                        requestedHeapMb)
                 .whenComplete(
                         (profile, error) -> {
                             try {
@@ -318,6 +334,7 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + event.getMember().getAddress());
         Address workerAddress = event.getMember().getAddress();
         registerWorker.remove(workerAddress);
+        slotRequestTracker.onWorkerRemoved(event.getMember().getUuid());
         releaseFixedSlotReservationsForWorker(workerAddress);
     }
 
@@ -330,19 +347,35 @@ public abstract class AbstractResourceManager implements ResourceManager {
     public CompletableFuture<List<SlotProfile>> applyResources(
             long jobId, List<ResourceProfile> resourceProfile, Map<String, String> tagFilter)
             throws NoEnoughResourceException {
+        return applyResources(jobId, resourceProfile, tagFilter, 0);
+    }
+
+    /** Keep the same job heap on fallback, including after provisioning another worker. */
+    CompletableFuture<List<SlotProfile>> applyResources(
+            long jobId,
+            List<ResourceProfile> resourceProfile,
+            Map<String, String> tagFilter,
+            int requestedHeapMb)
+            throws NoEnoughResourceException {
         waitingWorkerRegister();
         Map<String, String> frozenTagFilter = copyTagFilter(tagFilter);
-        ConcurrentMap<Address, WorkerProfile> matchedWorker = filterWorkerByTag(frozenTagFilter);
-        if (matchedWorker.isEmpty()) {
+        Predicate<WorkerProfile> filter = workerFilter(frozenTagFilter);
+        boolean hasMatch =
+                filter == ALL_WORKERS
+                        ? !registerWorker.isEmpty()
+                        : registerWorker.values().stream().anyMatch(filter);
+        if (!hasMatch) {
             log.error("No matched worker with tag filter {}.", frozenTagFilter);
             throw new NoEnoughResourceException();
         }
         return new ResourceRequestHandler(
                         jobId,
                         resourceProfile,
-                        () -> filterWorkerByTag(frozenTagFilter),
+                        registerWorker,
                         this,
-                        slotAllocationStrategy)
+                        slotAllocationStrategy,
+                        filter,
+                        requestedHeapMb)
                 .request(frozenTagFilter);
     }
 
@@ -596,6 +629,18 @@ public abstract class AbstractResourceManager implements ResourceManager {
                 NodeEngineUtil.sendOperationToMemberNode(nodeEngine, operation, address));
     }
 
+    /** Dispatch through the tracker before the worker can publish the grant in a heartbeat. */
+    CompletableFuture<SlotAndWorkerProfile> requestSlot(
+            long jobId, ResourceProfile resources, WorkerProfile worker, int requestedHeapMb) {
+        return slotRequestTracker.request(
+                worker,
+                sequence ->
+                        sendToMember(
+                                new RequestSlotOperation(
+                                        jobId, resources, sequence, requestedHeapMb),
+                                worker.getAddress()));
+    }
+
     void recordRequestSlotOperationSuccess(long elapsedMillis) {
         updateRequestSlotOperationLatency(elapsedMillis);
         requestSlotOperationSuccessCount.incrementAndGet();
@@ -651,7 +696,10 @@ public abstract class AbstractResourceManager implements ResourceManager {
         if (nodeEngine.getClusterService().getMember(profile.getWorker()) != null) {
             CompletableFuture<WorkerProfile> future =
                     sendToMember(new ReleaseSlotOperation(jobId, profile), profile.getWorker());
-            return future.thenAccept(this::heartbeat);
+            return future.thenAccept(this::heartbeat)
+                    .whenComplete(
+                            (ignored, error) ->
+                                    slotRequestTracker.onReleaseComplete(jobId, profile));
         } else {
             return CompletableFuture.completedFuture(null);
         }
@@ -684,15 +732,40 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
-            log.info("received new worker register: " + workerProfile.getAddress());
-            sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
-        } else {
-            log.debug("received worker heartbeat from: " + workerProfile.getAddress());
+        Address address = workerProfile.getAddress();
+        if (!registerWorker.containsKey(address)) {
+            if (workerProfile.isStale(null, this::lookupMember)) {
+                return;
+            }
+            sendToMember(new ResetResourceOperation(), address).join();
         }
-        registerWorker.put(workerProfile.getAddress(), workerProfile);
+        updateWorkerProfile(workerProfile);
+        if (isRunning && registerWorker.get(address) == workerProfile) {
+            slotRequestTracker.onHeartbeat(
+                    workerProfile, slot -> releaseResource(slot.getOwnerJobID(), slot));
+        }
+    }
 
-        this.updateWorkerLoad(workerProfile);
+    private Member lookupMember(Address address) {
+        return nodeEngine.getClusterService().getMember(address);
+    }
+
+    /** Order startup syncs, heartbeats and slot replies at the point of publication. */
+    private void updateWorkerProfile(WorkerProfile profile) {
+        registerWorker.compute(
+                profile.getAddress(),
+                (address, current) -> {
+                    if (profile.isStale(current, this::lookupMember)) {
+                        return current;
+                    }
+                    if (current == null) {
+                        log.info("received new worker register: {}", address);
+                    } else {
+                        log.debug("received worker heartbeat from: {}", address);
+                    }
+                    updateWorkerLoad(profile);
+                    return profile;
+                });
     }
 
     /** Update worker load info. */
@@ -707,46 +780,41 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public List<SlotProfile> getUnassignedSlots(Map<String, String> tags) {
-        return filterWorkerByTag(tags).values().stream()
+        return matchingWorkers(tags)
                 .flatMap(workerProfile -> Arrays.stream(workerProfile.getUnassignedSlots()))
                 .collect(Collectors.toList());
     }
 
     @Override
     public List<SlotProfile> getAssignedSlots(Map<String, String> tags) {
-        return filterWorkerByTag(tags).values().stream()
+        return matchingWorkers(tags)
                 .flatMap(workerProfile -> Arrays.stream(workerProfile.getAssignedSlots()))
                 .collect(Collectors.toList());
     }
 
     @Override
     public int workerCount(Map<String, String> tags) {
-        return filterWorkerByTag(tags).size();
+        if (tags == null || tags.isEmpty()) {
+            return registerWorker.size();
+        }
+        return Math.toIntExact(matchingWorkers(tags).count());
     }
 
-    private ConcurrentMap<Address, WorkerProfile> filterWorkerByTag(Map<String, String> tagFilter) {
-        if (tagFilter == null || tagFilter.isEmpty()) {
-            return registerWorker;
+    private Stream<WorkerProfile> matchingWorkers(Map<String, String> tags) {
+        Stream<WorkerProfile> workers = registerWorker.values().stream();
+        Predicate<WorkerProfile> filter = workerFilter(tags);
+        return filter == ALL_WORKERS ? workers : workers.filter(filter);
+    }
+
+    /** Share the same tag criteria across slot queries, placement and retries. */
+    private static Predicate<WorkerProfile> workerFilter(Map<String, String> tags) {
+        if (tags == null || tags.isEmpty()) {
+            return ALL_WORKERS;
         }
-        return registerWorker.entrySet().stream()
-                .filter(
-                        e -> {
-                            Map<String, String> workerAttr = e.getValue().getAttributes();
-                            if (workerAttr == null || workerAttr.isEmpty()) {
-                                return false;
-                            }
-                            boolean match = true;
-                            for (Map.Entry<String, String> entry : tagFilter.entrySet()) {
-                                if (!workerAttr.containsKey(entry.getKey())
-                                        || !workerAttr
-                                                .get(entry.getKey())
-                                                .equals(entry.getValue())) {
-                                    return false;
-                                }
-                            }
-                            return match;
-                        })
-                .collect(Collectors.toConcurrentMap(Map.Entry::getKey, Map.Entry::getValue));
+        return worker -> {
+            Map<String, String> attributes = worker.getAttributes();
+            return attributes != null && attributes.entrySet().containsAll(tags.entrySet());
+        };
     }
 
     /**

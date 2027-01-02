@@ -218,7 +218,7 @@ if [[ -n "$GC_LOG_PATH" ]]; then
   fi
 fi
 
-CLASS_PATH=${APP_DIR}/lib/*:${APP_JAR}
+CLASS_PATH=${APP_DIR}/lib/*:${APP_DIR}/resource-managers/seatunnel-worker-process/*:${APP_JAR}
 
 echo "start ${NODE_ROLE} node"
 

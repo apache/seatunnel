@@ -81,6 +81,11 @@ public class StateStoreErrorHandlerCounter implements ErrorHandlerCounter {
     @Override
     public void notifyCheckpointAborted(long checkpointId) {}
 
+    // Match the complete job segment so job 12 cannot use a counter belonging to job 123.
+    public static boolean belongsToJob(String key, long jobId) {
+        return key != null && key.startsWith(KEY_VERSION + ":" + jobId + ":");
+    }
+
     static String buildScopeKey(long jobId, int pipelineId, long actionId, String stageName) {
         return String.join(
                 ":",

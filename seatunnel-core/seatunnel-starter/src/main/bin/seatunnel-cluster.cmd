@@ -160,7 +160,7 @@ IF NOT EXIST "%HAZELCAST_CONFIG%" (
 )
 set "JAVA_OPTS=!JAVA_OPTS! -Dseatunnel.config=%SEATUNNEL_CONFIG%"
 set "JAVA_OPTS=!JAVA_OPTS! -Dhazelcast.config=%HAZELCAST_CONFIG%"
-set "CLASS_PATH=%APP_DIR%\lib\*;%APP_JAR%"
+set "CLASS_PATH=%APP_DIR%\lib\*;%APP_DIR%\resource-managers\seatunnel-worker-process\*;%APP_JAR%"
 
 if "%HELP%"=="false" (
     if not exist "%APP_DIR%\logs\" mkdir "%APP_DIR%\logs"

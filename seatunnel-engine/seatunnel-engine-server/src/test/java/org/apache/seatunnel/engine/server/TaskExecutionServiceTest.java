@@ -23,13 +23,19 @@ import org.apache.seatunnel.api.sink.SeaTunnelSink;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.common.Constant;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.classloader.DefaultClassLoaderService;
 import org.apache.seatunnel.engine.core.dag.actions.SinkAction;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointEndOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointFinishedOperation;
+import org.apache.seatunnel.engine.server.checkpoint.operation.NotifyTaskRestoreOperation;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.BlockTask;
+import org.apache.seatunnel.engine.server.execution.CooperativeTaskCalls;
 import org.apache.seatunnel.engine.server.execution.ExceptionTestTask;
 import org.apache.seatunnel.engine.server.execution.FixedCallTestTimeTask;
 import org.apache.seatunnel.engine.server.execution.ProgressState;
@@ -45,13 +51,18 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
+import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
+import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.flow.SinkFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.operation.CleanTaskGroupContextOperation;
+import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.engine.server.task.operation.sink.SinkRegisterOperation;
+import org.apache.seatunnel.engine.server.task.operation.source.SourceRegisterOperation;
 import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 
 import org.junit.jupiter.api.Assertions;
@@ -61,6 +72,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
+import org.mockito.stubbing.Answer;
 
 import com.hazelcast.flakeidgen.FlakeIdGenerator;
 import com.hazelcast.internal.serialization.Data;
@@ -90,6 +102,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -272,6 +285,53 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
     }
 
     @Test
+    void cancelledCallCannotInterruptTheNextGroupOnTheSameWorker() throws Exception {
+        CooperativeTaskCalls first = new CooperativeTaskCalls();
+        CooperativeTaskCalls next = new CooperativeTaskCalls();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch secondEntered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Task blocked = Mockito.mock(Task.class);
+        Task healthy = Mockito.mock(Task.class);
+        Mockito.when(blocked.call())
+                .thenAnswer(
+                        invocation -> {
+                            entered.countDown();
+                            release.await(10, TimeUnit.SECONDS);
+                            return ProgressState.DONE;
+                        });
+        Mockito.when(healthy.call())
+                .thenAnswer(
+                        invocation -> {
+                            secondEntered.countDown();
+                            assertTrue(release.await(10, TimeUnit.SECONDS));
+                            return ProgressState.DONE;
+                        });
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Future<Boolean> result =
+                    worker.submit(
+                            () -> {
+                                Assertions.assertThrows(
+                                        InterruptedException.class, () -> first.invoke(blocked));
+                                Assertions.assertFalse(Thread.currentThread().isInterrupted());
+                                Assertions.assertFalse(first.invoke(blocked));
+                                return next.invoke(healthy);
+                            });
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            first.cancel();
+            assertTrue(secondEntered.await(10, TimeUnit.SECONDS));
+            first.cancel();
+            release.countDown();
+            assertTrue(result.get(10, TimeUnit.SECONDS));
+            Mockito.verify(blocked).call();
+        } finally {
+            release.countDown();
+            worker.shutdownNow();
+        }
+    }
+
+    @Test
     public void testCancel() {
         TaskExecutionService taskExecutionService = server.getTaskExecutionService();
 
@@ -331,16 +391,17 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         TestTask testTask1 = new TestTask(stop, sleepTime, true);
         TestTask testTask2 = new TestTask(stop, sleepTime, false);
 
+        TaskGroupLocation location =
+                new TaskGroupLocation(jobId, pipeLineId, FLAKE_ID_GENERATOR.newId());
+        Assertions.assertFalse(taskExecutionService.isGroupActive(location));
         final CompletableFuture<TaskExecutionState> completableFuture =
                 deployLocalTask(
                         taskExecutionService,
                         new TaskGroupDefaultImpl(
-                                new TaskGroupLocation(
-                                        jobId, pipeLineId, FLAKE_ID_GENERATOR.newId()),
-                                "ts",
-                                Lists.newArrayList(testTask1, testTask2)));
+                                location, "ts", Lists.newArrayList(testTask1, testTask2)));
         final CompletableFuture<TaskExecutionState> completionCallback =
                 completableFuture.whenComplete((unused, throwable) -> futureMark.set(true));
+        assertTrue(taskExecutionService.isGroupActive(location));
         stop.set(true);
 
         await().atMost(sleepTime + 10000, TimeUnit.MILLISECONDS)
@@ -349,6 +410,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                             assertEquals(FINISHED, completionCallback.get().getExecutionState());
                         });
         assertTrue(futureMark.get());
+        Assertions.assertFalse(taskExecutionService.isGroupActive(location));
     }
 
     @Test
@@ -507,7 +569,13 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         Mockito.verify(taskExecutionService, Mockito.timeout(5000))
                 .notifyTaskStatusToMaster(
                         Mockito.eq(location),
-                        Mockito.argThat(state -> state.getExecutionState() == FAILED));
+                        Mockito.argThat(
+                                state ->
+                                        state.getExecutionState() == FAILED
+                                                && Long.valueOf(
+                                                                taskGroupImmutableInformation
+                                                                        .getExecutionId())
+                                                        .equals(state.getExecutionId())));
         testJar.delete();
     }
 
@@ -761,10 +829,10 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
         CompletableFuture<?> oldAsyncFuture = new CompletableFuture<>();
         CompletableFuture<?> newAsyncFuture = new CompletableFuture<>();
-        Map<String, CompletableFuture<?>> oldAsyncFutures = new ConcurrentHashMap<>();
-        Map<String, CompletableFuture<?>> newAsyncFutures = new ConcurrentHashMap<>();
-        oldAsyncFutures.put("old-generation-async", oldAsyncFuture);
-        newAsyncFutures.put("new-generation-async", newAsyncFuture);
+        Set<Future<?>> oldAsyncFutures = ConcurrentHashMap.newKeySet();
+        Set<Future<?>> newAsyncFutures = ConcurrentHashMap.newKeySet();
+        oldAsyncFutures.add(oldAsyncFuture);
+        newAsyncFutures.add(newAsyncFuture);
         TaskLocation oldTaskLocation = new TaskLocation(location, oldTask.getTaskID(), 0);
         TaskLocation newTaskLocation =
                 new TaskLocation(
@@ -784,8 +852,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                 getField(taskExecutionService, "finishedExecutionContexts");
         ConcurrentMap<TaskGroupContext, CompletableFuture<Void>> cancellationFutures =
                 getField(taskExecutionService, "cancellationFutures");
-        ConcurrentMap<TaskGroupContext, Map<String, CompletableFuture<?>>> asyncFutures =
-                getField(taskExecutionService, "taskAsyncFunctionFuture");
+        ConcurrentMap<TaskGroupContext, Set<Future<?>>> asyncFutures =
+                getField(taskExecutionService, "asyncTasks");
         ConcurrentMap<TaskGroupContext, ConcurrentMap<TaskLocation, ScheduledFuture<?>>>
                 timerFlushFutures = getField(taskExecutionService, "timerFlushFutures");
         executionContexts.put(location, newContext);
@@ -887,10 +955,10 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
         CompletableFuture<?> oldAsyncFuture = new CompletableFuture<>();
         CompletableFuture<?> newAsyncFuture = new CompletableFuture<>();
-        Map<String, CompletableFuture<?>> oldAsyncFutures = new ConcurrentHashMap<>();
-        Map<String, CompletableFuture<?>> newAsyncFutures = new ConcurrentHashMap<>();
-        oldAsyncFutures.put("old-generation-async", oldAsyncFuture);
-        newAsyncFutures.put("new-generation-async", newAsyncFuture);
+        Set<Future<?>> oldAsyncFutures = ConcurrentHashMap.newKeySet();
+        Set<Future<?>> newAsyncFutures = ConcurrentHashMap.newKeySet();
+        oldAsyncFutures.add(oldAsyncFuture);
+        newAsyncFutures.add(newAsyncFuture);
         ScheduledFuture<?> oldTimerFlushFuture = newPendingScheduledFuture();
         ScheduledFuture<?> newTimerFlushFuture = newPendingScheduledFuture();
         ConcurrentMap<TaskLocation, ScheduledFuture<?>> oldTimerFlushFutures =
@@ -906,8 +974,8 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
 
         ConcurrentMap<TaskGroupLocation, TaskGroupContext> executionContexts =
                 getField(taskExecutionService, "executionContexts");
-        ConcurrentMap<TaskGroupContext, Map<String, CompletableFuture<?>>> asyncFutures =
-                getField(taskExecutionService, "taskAsyncFunctionFuture");
+        ConcurrentMap<TaskGroupContext, Set<Future<?>>> asyncFutures =
+                getField(taskExecutionService, "asyncTasks");
         ConcurrentMap<TaskGroupContext, ConcurrentMap<TaskLocation, ScheduledFuture<?>>>
                 timerFlushFutures = getField(taskExecutionService, "timerFlushFutures");
         executionContexts.put(location, newContext);
@@ -933,6 +1001,215 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             timerFlushFutures.remove(newContext);
             newAsyncFuture.cancel(true);
         }
+    }
+
+    @Test
+    void checkpointCallbacksStayOnTheResolvedExecutionAndRestoreTheCallerLoader() throws Exception {
+        TaskGroupLocation location = newTaskGroupLocation();
+        TaskLocation target = new TaskLocation(location, 1L, 0);
+        Task task = Mockito.mock(Task.class);
+        Mockito.when(task.getTaskID()).thenReturn(target.getTaskID());
+        TaskGroup group = new TaskGroupDefaultImpl(location, "checkpoint", List.of(task));
+        TaskGroupContext context = newTaskGroupContext(1L, group);
+        ClassLoader caller = Thread.currentThread().getContextClassLoader();
+        ClassLoader connector = Mockito.mock(ClassLoader.class);
+        context.getClassLoaders().put(target.getTaskID(), connector);
+        SeaTunnelServer server = Mockito.mock(SeaTunnelServer.class);
+        TaskExecutionService tasks = Mockito.mock(TaskExecutionService.class);
+        Mockito.doCallRealMethod().when(tasks).executeOperation(Mockito.any());
+        Mockito.when(server.getTaskExecutionService()).thenReturn(tasks);
+        Mockito.when(tasks.getExecutionContext(location)).thenReturn(context);
+        IllegalStateException failure = new IllegalStateException("commit failed");
+        Mockito.doAnswer(
+                        call -> {
+                            Assertions.assertSame(
+                                    connector, Thread.currentThread().getContextClassLoader());
+                            throw failure;
+                        })
+                .when(task)
+                .notifyCheckpointComplete(8L);
+
+        CheckpointFinishedOperation complete = new CheckpointFinishedOperation(target, 8L, true);
+        complete.setService(server);
+        Assertions.assertSame(
+                failure, Assertions.assertThrows(IllegalStateException.class, complete::run));
+        Assertions.assertSame(caller, Thread.currentThread().getContextClassLoader());
+
+        CheckpointFinishedOperation abort = new CheckpointFinishedOperation(target, 9L, false);
+        abort.setService(server);
+        abort.run();
+        CheckpointEndOperation end = new CheckpointEndOperation(target, 9L, false);
+        end.setService(server);
+        end.run();
+        Mockito.verify(task).notifyCheckpointAborted(9L);
+        Mockito.verify(task).notifyCheckpointEnd(9L);
+        Mockito.verify(tasks, Mockito.times(3)).getExecutionContext(location);
+        Assertions.assertSame(caller, Thread.currentThread().getContextClassLoader());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void lateEnumeratorErrorDoesNotFailReplacement(boolean restore) throws Exception {
+        TaskExecutionService tasks =
+                Mockito.mock(TaskExecutionService.class, Mockito.CALLS_REAL_METHODS);
+        SeaTunnelServer services = Mockito.mock(SeaTunnelServer.class);
+        Mockito.when(services.getTaskExecutionService()).thenReturn(tasks);
+        ConcurrentMap<TaskGroupLocation, TaskGroupContext> active = new ConcurrentHashMap<>();
+        ConcurrentMap<TaskGroupContext, Set<Future<?>>> pending = new ConcurrentHashMap<>();
+        ReflectionUtils.setField(tasks, "executionContexts", active);
+        ReflectionUtils.setField(tasks, "asyncTasks", pending);
+        TaskGroupLocation location = newTaskGroupLocation();
+        TaskLocation target = new TaskLocation(location, 1L, 0);
+        TaskExecutionContext sender = Mockito.mock(TaskExecutionContext.class);
+        TaskOperationGateway gateway = Mockito.mock(TaskOperationGateway.class);
+        Mockito.when(sender.getOperations()).thenReturn(gateway);
+        SourceSplitEnumeratorTask<?> enumerator = Mockito.mock(SourceSplitEnumeratorTask.class);
+        Mockito.when(enumerator.getTaskID()).thenReturn(target.getTaskID());
+        Mockito.when(enumerator.getExecutionContext()).thenReturn(sender);
+        TaskGroup group = new TaskGroupDefaultImpl(location, "enumerator", List.of(enumerator));
+        TaskGroupContext first = newTaskGroupContext(1L, group);
+        TaskGroupContext replacement = newTaskGroupContext(2L, group);
+        active.put(location, first);
+        pending.put(first, ConcurrentHashMap.newKeySet());
+        Mockito.doAnswer(
+                        call -> {
+                            call.<Runnable>getArgument(1).run();
+                            return null;
+                        })
+                .when(tasks)
+                .asyncExecuteFunction(Mockito.same(first), Mockito.any(Runnable.class));
+
+        // The first call fails while still active. On the next call cancellation and a
+        // replacement deployment win just before connector cleanup returns an error.
+        AtomicBoolean retry = new AtomicBoolean();
+        Answer<Void> fail =
+                call -> {
+                    if (retry.getAndSet(true)) {
+                        pending.remove(first);
+                        active.put(location, replacement);
+                        pending.put(replacement, ConcurrentHashMap.newKeySet());
+                    }
+                    throw new IllegalStateException("enumerator failed");
+                };
+        TracingOperation operation;
+        if (restore) {
+            Mockito.doAnswer(fail).when(enumerator).restoreState(Mockito.anyList());
+            operation = new NotifyTaskRestoreOperation(target, List.of());
+        } else {
+            Mockito.doAnswer(fail)
+                    .when(enumerator)
+                    .receivedReader(Mockito.eq(target), Mockito.any());
+            operation = new SourceRegisterOperation(target, target);
+        }
+        operation.setService(services);
+        operation.run();
+        Mockito.verify(gateway).sendToMaster(Mockito.any(CheckpointErrorReportOperation.class));
+        operation.run();
+        assertTrue(tasks.isActiveExecution(replacement));
+        Mockito.verify(gateway, Mockito.times(1))
+                .sendToMaster(Mockito.any(CheckpointErrorReportOperation.class));
+    }
+
+    @Test
+    void cancelQueuedAndRunningSnapshotsWithoutReleasingLiveState() throws Exception {
+        Semaphore snapshots = new Semaphore(1, true);
+        TaskExecutionService child =
+                new TaskExecutionService(
+                        new SeaTunnelConfig(),
+                        new DefaultClassLoaderService(false, null),
+                        "snapshot") {
+                    @Override
+                    protected boolean interruptAsyncTasksOnCancel() {
+                        return true;
+                    }
+
+                    @Override
+                    public void asyncExecuteBarrier(
+                            TaskGroupContext context, Task task, Runnable trigger) {
+                        asyncExecuteFunction(
+                                context,
+                                () -> {
+                                    try {
+                                        snapshots.acquire();
+                                    } catch (InterruptedException cancelled) {
+                                        Thread.currentThread().interrupt();
+                                        return;
+                                    }
+                                    try {
+                                        trigger.run();
+                                    } finally {
+                                        snapshots.release();
+                                    }
+                                });
+                    }
+                };
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch interrupted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch next = new CountDownLatch(1);
+        AtomicBoolean canceledReaderRan = new AtomicBoolean();
+        try {
+            Task reader = Mockito.mock(SourceSeaTunnelTask.class);
+            CompletableFuture<Void> first = new CompletableFuture<>();
+            CompletableFuture<Void> queued = new CompletableFuture<>();
+            TaskGroupContext a = registerSnapshot(child, first);
+            TaskGroupContext b = registerSnapshot(child, queued);
+            TaskGroupContext c = registerSnapshot(child, new CompletableFuture<>());
+            child.asyncExecuteBarrier(
+                    a,
+                    reader,
+                    () -> {
+                        entered.countDown();
+                        try {
+                            release.await(20, TimeUnit.SECONDS);
+                        } catch (InterruptedException canceled) {
+                            interrupted.countDown();
+                            // Simulate a connector releasing its state after cancellation.
+                            try {
+                                release.await(20, TimeUnit.SECONDS);
+                            } catch (InterruptedException again) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                    });
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            child.asyncExecuteBarrier(b, reader, () -> canceledReaderRan.set(true));
+            await().atMost(5, TimeUnit.SECONDS).until(snapshots::hasQueuedThreads);
+            queued.cancel(true);
+            await().atMost(5, TimeUnit.SECONDS).until(() -> !snapshots.hasQueuedThreads());
+            first.cancel(true);
+            assertTrue(interrupted.await(5, TimeUnit.SECONDS));
+            Assertions.assertFalse(child.isActiveExecution(a));
+            assertTrue(child.isActiveExecution(c));
+            assertEquals(0, snapshots.availablePermits());
+            child.asyncExecuteBarrier(c, reader, next::countDown);
+            await().atMost(5, TimeUnit.SECONDS).until(snapshots::hasQueuedThreads);
+            release.countDown();
+            assertTrue(next.await(5, TimeUnit.SECONDS));
+            Assertions.assertFalse(canceledReaderRan.get());
+            await().atMost(5, TimeUnit.SECONDS).until(() -> snapshots.availablePermits() == 1);
+        } finally {
+            release.countDown();
+            child.shutdown();
+        }
+    }
+
+    private TaskGroupContext registerSnapshot(
+            TaskExecutionService child, CompletableFuture<Void> cancellation) {
+        TaskGroupLocation location = newTaskGroupLocation();
+        TaskGroup group =
+                new TaskGroupDefaultImpl(
+                        location,
+                        "snapshot",
+                        List.of(new TestTask(new AtomicBoolean(true), 0, true)));
+        TaskGroupContext context = newTaskGroupContext(FLAKE_ID_GENERATOR.newId(), group);
+        ConcurrentMap<TaskGroupLocation, TaskGroupContext> active =
+                getField(child, "executionContexts");
+        active.put(location, context);
+        ConcurrentMap<TaskGroupContext, Set<Future<?>>> tasks = getField(child, "asyncTasks");
+        tasks.put(context, ConcurrentHashMap.newKeySet());
+        child.new TaskGroupExecutionTracker(cancellation, context, new CompletableFuture<>());
+        return context;
     }
 
     public List<Task> buildFixedTestTask(
@@ -1059,12 +1336,13 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         TaskLocation committer = new TaskLocation(newTaskGroupLocation(), 1L, 0);
         TaskLocation writer = new TaskLocation(newTaskGroupLocation(), 2L, 0);
 
-        InvocationFuture<Object> committerAddress = Mockito.mock(InvocationFuture.class);
-        Mockito.when(committerAddress.get()).thenReturn(nodeEngine.getThisAddress());
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
-        Mockito.when(context.sendToMaster(Mockito.any())).thenReturn(committerAddress);
+        TaskOperationGateway gateway = Mockito.mock(TaskOperationGateway.class);
+        Mockito.when(context.getOperations()).thenReturn(gateway);
+        Mockito.when(gateway.sendToMaster(Mockito.any()))
+                .thenReturn(CompletableFuture.completedFuture(nodeEngine.getThisAddress()));
         AtomicReference<InvocationFuture<Object>> registration = new AtomicReference<>();
-        Mockito.when(context.sendToMember(Mockito.any(), Mockito.any()))
+        Mockito.when(gateway.sendToMember(Mockito.any(), Mockito.any()))
                 .thenAnswer(
                         invocation -> {
                             InvocationFuture<Object> future =

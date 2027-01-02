@@ -26,6 +26,7 @@ import lombok.Getter;
 public class EngineStateStoreNames {
     private EngineStateStoreNames() {}
 
+    public static final String FINAL_CHECKPOINT = "engine_final_checkpoint";
     public static final String CHECKPOINT_ID = "engine_checkpoint-id-map";
     public static final String ERROR_HANDLER_COUNTER = "engine_error-handler-counter-map";
     public static final String RUNNING_JOB_METRICS = "engine_runningJobMetrics";

@@ -35,9 +35,9 @@ import org.apache.seatunnel.engine.core.dag.actions.TransformChainAction;
 import org.apache.seatunnel.engine.server.checkpoint.ActionStateKey;
 import org.apache.seatunnel.engine.server.checkpoint.ActionSubtaskState;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
+import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
-import org.apache.seatunnel.engine.server.task.error.DefaultErrorSinkWriter;
 import org.apache.seatunnel.engine.server.task.error.DefaultRowErrorClassifier;
 import org.apache.seatunnel.engine.server.task.error.ErrorHandler;
 import org.apache.seatunnel.engine.server.task.error.ErrorHandlerConfigUtil;
@@ -45,13 +45,12 @@ import org.apache.seatunnel.engine.server.task.error.ErrorHandlerConfigUtil.Stag
 import org.apache.seatunnel.engine.server.task.error.ErrorHandlerMode;
 import org.apache.seatunnel.engine.server.task.error.ErrorHandlingFlatMapTransform;
 import org.apache.seatunnel.engine.server.task.error.ErrorHandlingMapTransform;
-import org.apache.seatunnel.engine.server.task.error.ErrorSinkConfig;
 import org.apache.seatunnel.engine.server.task.error.ErrorSinkRowWriter;
+import org.apache.seatunnel.engine.server.task.error.ErrorSinkWriterFactory;
 import org.apache.seatunnel.engine.server.task.error.LocalErrorHandlerCounter;
 import org.apache.seatunnel.engine.server.task.error.RowErrorClassifier;
 import org.apache.seatunnel.engine.server.task.error.StageErrorConfig;
 import org.apache.seatunnel.engine.server.task.error.StateStoreErrorHandlerCounter;
-import org.apache.seatunnel.engine.server.task.error.SynchronizedErrorSinkRowWriter;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.trace.StainTraceConstants;
 import org.apache.seatunnel.engine.server.trace.StainTraceStage;
@@ -426,10 +425,7 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
         if (stageConfig.getMode() == ErrorHandlerMode.DISABLE) {
             return;
         }
-        ErrorSinkRowWriter<T> errorSinkWriter = createErrorSinkWriter(seaTunnelTask, stageConfig);
-        ErrorHandler<T> handler =
-                createErrorHandler(
-                        seaTunnelTask, stageConfig, errorSinkWriter, action.getId(), "TRANSFORM");
+        ErrorHandler<T> handler = createErrorHandler(stageConfig);
         this.errorHandler = handler;
         RowErrorClassifier<T> classifier = new DefaultRowErrorClassifier<>();
 
@@ -449,57 +445,34 @@ public class TransformFlowLifeCycle<T> extends ActionFlowLifeCycle
         }
     }
 
-    private ErrorHandler<T> createErrorHandler(
-            SeaTunnelTask seaTunnelTask,
-            StageErrorConfig stageConfig,
-            ErrorSinkRowWriter<T> errorSinkWriter,
-            long actionId,
-            String stageName) {
-        TaskLocation location = seaTunnelTask.getTaskLocation();
-        if (location == null || seaTunnelTask.getExecutionContext() == null) {
+    private ErrorHandler<T> createErrorHandler(StageErrorConfig stageConfig) {
+        TaskLocation location = runningTask.getTaskLocation();
+        TaskExecutionContext context = runningTask.getExecutionContext();
+        ErrorSinkRowWriter<T> errorSinkWriter =
+                ErrorSinkWriterFactory.create(
+                        stageConfig,
+                        location,
+                        context,
+                        runningTask.getMetricsContext(),
+                        event -> {});
+        if (location == null || context == null) {
             return new ErrorHandler<>(stageConfig, errorSinkWriter, new LocalErrorHandlerCounter());
         }
         return new ErrorHandler<>(
                 stageConfig,
                 errorSinkWriter,
                 new StateStoreErrorHandlerCounter(
-                        seaTunnelTask
-                                .getExecutionContext()
-                                .getStateStores()
-                                .errorHandlerCounterStore(),
+                        context.getStateStores().errorHandlerCounterStore(),
                         location.getJobId(),
                         location.getPipelineId(),
-                        actionId,
-                        stageName));
+                        action.getId(),
+                        "TRANSFORM"));
     }
 
     private static long getJobIdOrDefault(SeaTunnelTask seaTunnelTask) {
         return seaTunnelTask.getTaskLocation() == null
                 ? -1L
                 : seaTunnelTask.getTaskLocation().getJobId();
-    }
-
-    @SuppressWarnings("unchecked")
-    private ErrorSinkRowWriter<T> createErrorSinkWriter(
-            SeaTunnelTask seaTunnelTask, StageErrorConfig stageConfig) {
-        if (stageConfig.getMode() != ErrorHandlerMode.ROUTE) {
-            return null;
-        }
-        ErrorSinkConfig sinkConfig = stageConfig.getSink();
-        if (sinkConfig == null || !sinkConfig.isConfigured()) {
-            return null;
-        }
-        DefaultErrorSinkWriter<T> writer =
-                new DefaultErrorSinkWriter<>(
-                        stageConfig,
-                        sinkConfig,
-                        seaTunnelTask.getTaskLocation().getJobId(),
-                        seaTunnelTask.getTaskLocation().getTaskIndex(),
-                        seaTunnelTask.getExecutionContext().getClassLoaderService(),
-                        runningTask.getMetricsContext(),
-                        event -> {});
-        writer.open();
-        return (ErrorSinkRowWriter<T>) new SynchronizedErrorSinkRowWriter<>(writer);
     }
 
     private Counter getStainTraceEntriesTruncatedTotal() {

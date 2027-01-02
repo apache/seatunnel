@@ -140,7 +140,7 @@ public class CheckpointingTimeBenchmarkPipeline {
         long deadline = System.nanoTime() + CHECKPOINT_TIMEOUT.toNanos();
         while (System.nanoTime() < deadline) {
             if (latestCompletedCheckpointId() > previousCheckpointId
-                    && !CheckpointBenchmarkTrigger.hasPendingCheckpoint(checkpointCoordinator)) {
+                    && !checkpointCoordinator.hasPendingCheckpoint()) {
                 checkpointCompleted = true;
                 return;
             }

@@ -70,6 +70,19 @@ public interface ResourceManager {
             throws NoEnoughResourceException;
 
     /**
+     * Requests one slot with an optional job-wide JVM heap in MiB. Zero selects the target worker's
+     * default. Managers without process workers use ordinary slot placement.
+     */
+    default CompletableFuture<SlotProfile> applyResource(
+            long jobId,
+            ResourceProfile resourceProfile,
+            Map<String, String> tagFilter,
+            int requestedHeapMb)
+            throws NoEnoughResourceException {
+        return applyResource(jobId, resourceProfile, tagFilter);
+    }
+
+    /**
      * Requests the slots needed by a job's task groups from matching registered workers.
      *
      * <p>Completion requires all requested assignments. The existing request handler attempts to

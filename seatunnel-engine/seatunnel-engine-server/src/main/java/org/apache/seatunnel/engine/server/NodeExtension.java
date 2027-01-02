@@ -59,8 +59,13 @@ public class NodeExtension extends DefaultNodeExtension {
             @NonNull Node node,
             @NonNull SeaTunnelConfig seaTunnelConfig,
             @NonNull ResourceManagerFactory resourceManagerFactory) {
+        this(node, new SeaTunnelServer(seaTunnelConfig, resourceManagerFactory));
+    }
+
+    /** Binds the server selected by the member entry point to the new Hazelcast node. */
+    NodeExtension(@NonNull Node node, @NonNull SeaTunnelServer server) {
         super(node);
-        seaTunnelServer = new SeaTunnelServer(seaTunnelConfig, resourceManagerFactory);
+        seaTunnelServer = server;
         extCommon = new NodeExtensionCommon(node, seaTunnelServer);
         collectorRegistry = new CollectorRegistry(true);
     }

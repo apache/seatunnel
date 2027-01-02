@@ -21,22 +21,32 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.CheckpointDataSerializerHook;
-import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
+import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
+import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 import java.io.IOException;
 
 @NoArgsConstructor
-public class CheckpointErrorReportOperation extends TaskOperation {
+public class CheckpointErrorReportOperation extends TracingOperation
+        implements IdentifiedDataSerializable {
+
+    @Getter private TaskLocation taskLocation;
 
     private String errorMsg;
 
     public CheckpointErrorReportOperation(TaskLocation taskLocation, Throwable e) {
-        super(taskLocation);
+        this.taskLocation = taskLocation;
         this.errorMsg = ExceptionUtils.getMessage(e);
+    }
+
+    @Override
+    public String getServiceName() {
+        return SeaTunnelServer.SERVICE_NAME;
     }
 
     @Override
@@ -51,12 +61,14 @@ public class CheckpointErrorReportOperation extends TaskOperation {
     @Override
     protected void writeInternal(ObjectDataOutput out) throws IOException {
         super.writeInternal(out);
+        out.writeObject(taskLocation);
         out.writeString(errorMsg);
     }
 
     @Override
     protected void readInternal(ObjectDataInput in) throws IOException {
         super.readInternal(in);
+        taskLocation = in.readObject(TaskLocation.class);
         errorMsg = in.readString();
     }
 

@@ -39,8 +39,13 @@ public abstract class TracingOperation extends Operation {
     @Override
     public final void run() throws Exception {
         try (MDCContext ignored = context.activate()) {
-            runInternal();
+            dispatch();
         }
+    }
+
+    /** Dispatches the operation with the caller's tracing context active. */
+    protected void dispatch() throws Exception {
+        runInternal();
     }
 
     public abstract void runInternal() throws Exception;

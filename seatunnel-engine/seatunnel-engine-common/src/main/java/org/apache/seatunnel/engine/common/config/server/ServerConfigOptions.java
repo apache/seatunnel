@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.fasterxml.jackson.core.type.TypeReference;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.metadata.MetadataConfig;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 
 import java.util.Map;
 
@@ -546,6 +547,158 @@ public class ServerConfigOptions {
 
     /** The options for worker. */
     public static class WorkerServerConfigOptions {
+
+        public static final Option<WorkerExecutionMode> WORKER_RESOURCE_MANAGER =
+                Options.key("worker-resource-manager")
+                        .enumType(WorkerExecutionMode.class)
+                        .defaultValue(WorkerExecutionMode.STANDALONE)
+                        .withDescription(
+                                "Worker resource manager. Use standalone for threads or process for a local JVM per job.");
+
+        public static final Option<Integer> JOB_PROCESS_TOTAL_MEMORY_MB =
+                Options.key("job-process-total-memory-mb")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Total child memory budget in MiB per worker. Zero uses the process count alone for memory.");
+
+        public static final Option<Integer> JOB_PROCESS_TOTAL_CPU_MILLIS =
+                Options.key("job-process-total-cpu-millis")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Aggregate child CPU budget in millicores. Zero disables the aggregate CPU cap.");
+
+        public static final Option<Integer> JOB_PROCESS_MAX_CONCURRENT_STARTS =
+                Options.key("job-process-max-concurrent-starts")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Maximum reserved or starting job JVMs. Zero uses the process limit.");
+
+        public static final Option<Integer> WORKER_LOAD_SAMPLE_INTERVAL_MS =
+                Options.key("sample-interval-ms")
+                        .intType()
+                        .defaultValue(5000)
+                        .withDescription("Worker load sampling period in milliseconds.");
+        public static final Option<Integer> WORKER_LOAD_MAX_SAMPLE_AGE_MS =
+                Options.key("max-sample-age-ms")
+                        .intType()
+                        .defaultValue(15000)
+                        .withDescription("Maximum age of a usable load sample in milliseconds.");
+        public static final Option<Integer> WORKER_LOAD_MAX_GC_TIME_MS =
+                Options.key("max-gc-time-ms")
+                        .intType()
+                        .defaultValue(1000)
+                        .withDescription(
+                                "Cumulative worker GC milliseconds in one sample interval that pause grants.");
+        public static final Option<Integer> WORKER_LOAD_OVERLOAD_SAMPLES =
+                Options.key("overload-samples")
+                        .intType()
+                        .defaultValue(3)
+                        .withDescription(
+                                "Consecutive high CPU or JVM heap samples that pause grants.");
+        public static final Option<Integer> WORKER_LOAD_RECOVERY_SAMPLES =
+                Options.key("recovery-samples")
+                        .intType()
+                        .defaultValue(6)
+                        .withDescription("Healthy samples required to resume grants.");
+        public static final Option<Double> WORKER_LOAD_MAX_IPC_PENDING_RATIO =
+                Options.key("max-ipc-pending-ratio")
+                        .doubleType()
+                        .defaultValue(0.75)
+                        .withDescription("Channel pending request threshold for pausing new work.");
+        public static final Option<Double> WORKER_LOAD_MAX_IPC_BYTE_USAGE =
+                Options.key("max-ipc-byte-usage")
+                        .doubleType()
+                        .defaultValue(0.75)
+                        .withDescription("Channel byte window threshold for pausing new work.");
+        public static final Option<Double> WORKER_LOAD_MAX_SYSTEM_CPU_USAGE =
+                Options.key("max-system-cpu-usage")
+                        .doubleType()
+                        .defaultValue(0.8)
+                        .withDescription(
+                                "Sustained system CPU fraction above which to pause allocations.");
+
+        public static final Option<Double> WORKER_LOAD_MAX_SYSTEM_MEMORY_USAGE =
+                Options.key("max-system-memory-usage")
+                        .doubleType()
+                        .defaultValue(0.8)
+                        .withDescription("Maximum used fraction of host or cgroup memory.");
+
+        public static final Option<Double> WORKER_LOAD_MAX_JVM_HEAP_USAGE =
+                Options.key("max-jvm-heap-usage")
+                        .doubleType()
+                        .defaultValue(0.8)
+                        .withDescription(
+                                "Sustained worker JVM heap fraction above which to pause allocations.");
+
+        public static final Option<Double> WORKER_LOAD_MAX_DISK_USAGE =
+                Options.key("max-disk-usage")
+                        .doubleType()
+                        .defaultValue(0.9)
+                        .withDescription(
+                                "Maximum used fraction of the worker working directory filesystem.");
+
+        public static final Option<Integer> WORKER_LOAD_MIN_AVAILABLE_MEMORY_MB =
+                Options.key("min-available-memory-mb")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Additional free memory to retain after child allocations, in MiB.");
+
+        public static final Option<String> WORKER_LOAD_PROTECTION =
+                Options.key("worker-load-protection")
+                        .stringType()
+                        .noDefaultValue()
+                        .withDescription("Optional worker admission thresholds for job processes.");
+
+        public static final Option<Integer> JOB_PROCESS_MAX_HEAP_MB =
+                Options.key("job-process-max-heap-mb")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Upper bound for per-job heap requests in MiB. Zero uses job-process-heap-mb.");
+
+        public static final Option<String> JOB_PROCESS_CGROUP_ROOT =
+                Options.key("job-process-cgroup-root")
+                        .stringType()
+                        .defaultValue("")
+                        .withDescription(
+                                "Absolute path to a delegated Linux cgroup v2 subtree. Empty disables hard limits.");
+
+        public static final Option<Integer> JOB_PROCESS_CPU_MILLIS =
+                Options.key("job-process-cpu-millis")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "CPU quota per job process in millicores (1000 = one CPU). Requires a cgroup root.");
+
+        public static final Option<Integer> JOB_PROCESS_MEMORY_MB =
+                Options.key("job-process-memory-mb")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Total memory limit in MiB per job process, including native memory. Requires a cgroup root.");
+
+        public static final Option<Integer> JOB_PROCESS_LIMIT =
+                Options.key("job-process-limit")
+                        .intType()
+                        .defaultValue(1)
+                        .withDescription("Maximum concurrent job JVMs per worker in process mode.");
+
+        public static final Option<Integer> JOB_PROCESS_MAX_SLOTS =
+                Options.key("job-process-max-slots")
+                        .intType()
+                        .defaultValue(0)
+                        .withDescription(
+                                "Maximum assigned slots per job on a process worker. Zero uses the worker's slot capacity.");
+
+        public static final Option<Integer> JOB_PROCESS_HEAP_MB =
+                Options.key("job-process-heap-mb")
+                        .intType()
+                        .defaultValue(512)
+                        .withDescription("Maximum Java heap in MiB for one job JVM.");
 
         public static final Option<ThreadShareMode> TASK_EXECUTION_THREAD_SHARE_MODE =
                 Options.key("task_execution_thread_share_mode")

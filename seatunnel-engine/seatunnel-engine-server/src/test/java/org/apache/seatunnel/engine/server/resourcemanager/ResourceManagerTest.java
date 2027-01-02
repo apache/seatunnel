@@ -18,20 +18,29 @@
 package org.apache.seatunnel.engine.server.resourcemanager;
 
 import org.apache.seatunnel.engine.common.config.EngineConfig;
+import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.SeatunnelApplicationConfig;
 import org.apache.seatunnel.engine.common.config.server.AllocateStrategy;
 import org.apache.seatunnel.engine.common.config.server.ApplicationOptions;
+import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions.WorkerServerConfigOptions;
 import org.apache.seatunnel.engine.common.config.spec.ApplicationSpecification;
 import org.apache.seatunnel.engine.common.runtime.DeployType;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.SeaTunnelNodeContext;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.RandomStrategy;
+import org.apache.seatunnel.engine.server.resourcemanager.allocation.strategy.SystemLoadStrategy;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.CPU;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.Memory;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceID;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
+import org.apache.seatunnel.engine.server.service.slot.SlotAndWorkerProfile;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.RequestSlotOperationStats;
 
 import org.junit.jupiter.api.Assertions;
@@ -40,6 +49,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import com.hazelcast.cluster.Address;
+import com.hazelcast.cluster.impl.MemberImpl;
+import com.hazelcast.internal.cluster.ClusterService;
 import com.hazelcast.internal.services.MembershipServiceEvent;
 import com.hazelcast.spi.impl.NodeEngine;
 
@@ -49,8 +60,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
@@ -58,6 +71,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -101,6 +115,219 @@ public class ResourceManagerTest extends AbstractSeaTunnelServerTest<ResourceMan
         } finally {
             manager.close();
         }
+    }
+
+    @Test
+    void workerModeDoesNotChangeCoordinatorAllocationOrFallBackWhenTheProviderIsMissing() {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
+        ResourceManagerFactory factory = new ResourceManagerFactory();
+        ResourceManager manager =
+                factory.createResourceManager(nodeEngine, config.getEngineConfig());
+        try {
+            Assertions.assertEquals(StandaloneResourceManager.class, manager.getClass());
+            config.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.WORKER);
+            IllegalArgumentException failure =
+                    Assertions.assertThrows(
+                            IllegalArgumentException.class,
+                            () -> SeaTunnelServerStarter.createWorkerHazelcastInstance(config));
+            Assertions.assertTrue(
+                    failure.getMessage()
+                            .contains(WorkerServerConfigOptions.WORKER_RESOURCE_MANAGER.key()));
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    void workerConfigurationCannotReplaceAnInjectedKubernetesDriver() {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
+        config.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.MASTER);
+        ResourceManagerDriver<ResourceID> driver = mock(ResourceManagerDriver.class);
+        ResourceManagerFactory application =
+                new ResourceManagerFactory(
+                        DeployType.KUBERNETES,
+                        "application",
+                        applicationSpecification(DeployType.KUBERNETES),
+                        driver);
+        SeaTunnelNodeContext context = new SeaTunnelNodeContext(config, application);
+        SeaTunnelServer member = context.createNodeExtension(instance.node).getSeaTunnelServer();
+        Assertions.assertSame(application, member.getResourceManagerFactory());
+        ResourceManager manager =
+                application.createResourceManager(nodeEngine, config.getEngineConfig());
+        Assertions.assertEquals(ApplicationResourceManager.class, manager.getClass());
+        verifyNoInteractions(driver);
+        manager.close();
+    }
+
+    @Test
+    void explicitPlatformWorkerBypassesConfiguredWorkerDiscovery() {
+        SeaTunnelConfig config = new SeaTunnelConfig();
+        config.getEngineConfig().setWorkerResourceManager(WorkerExecutionMode.PROCESS);
+        config.getEngineConfig().setClusterRole(EngineConfig.ClusterRole.WORKER);
+        ResourceManagerFactory platform = new ResourceManagerFactory();
+        SeaTunnelNodeContext context = new SeaTunnelNodeContext(config, platform);
+        SeaTunnelServer worker = context.createNodeExtension(instance.node).getSeaTunnelServer();
+        Assertions.assertEquals(SeaTunnelServer.class, worker.getClass());
+        Assertions.assertSame(platform, worker.getResourceManagerFactory());
+    }
+
+    @Test
+    void processCapacityRoundTripsWithoutBecomingSchedulingTags() throws Exception {
+        Address address = new Address("localhost", 5801);
+        WorkerProfile profile =
+                new WorkerProfile(
+                        address,
+                        new ResourceProfile(),
+                        new ResourceProfile(),
+                        false,
+                        new SlotProfile[0],
+                        new SlotProfile[0],
+                        Map.of("zone", "west"));
+        profile.setProcessCapacity(0, Set.of(11L, 22L), Set.of(11L));
+        WorkerProfile received =
+                nodeEngine
+                        .getSerializationService()
+                        .toObject(nodeEngine.getSerializationService().toData(profile));
+        Assertions.assertEquals(Map.of("zone", "west"), received.getAttributes());
+        Assertions.assertEquals(received.getAttributes(), profile.getAttributes());
+        Assertions.assertTrue(received.accepts(11L));
+        Assertions.assertFalse(received.accepts(22L));
+        Assertions.assertFalse(received.accepts(33L));
+    }
+
+    @Test
+    void standaloneMasterKeepsTheNewestCapacityOfEachLiveWorker() throws Exception {
+        Address address = new Address("localhost", 5801);
+        NodeEngine node = mock(NodeEngine.class);
+        ClusterService cluster = mock(ClusterService.class);
+        MemberImpl member = mock(MemberImpl.class);
+        UUID original = UUID.randomUUID();
+        when(node.getClusterService()).thenReturn(cluster);
+        when(cluster.getMember(address)).thenReturn(member);
+        when(member.getUuid()).thenReturn(original);
+        EngineConfig engine = new EngineConfig();
+        engine.getSlotServiceConfig().setAllocateStrategy(AllocateStrategy.SYSTEM_LOAD);
+        StandaloneResourceManager manager = new StandaloneResourceManager(node, engine);
+        SystemLoadStrategy load = (SystemLoadStrategy) manager.getSlotAllocationStrategy();
+        try {
+            WorkerProfile full = processProfile(address, original, 2, 0);
+            manager.registerWorker.put(address, processProfile(address, original, 1, 1));
+            manager.heartbeat(full);
+            WorkerProfile stale = processProfile(address, original, 1, 1);
+            stale.setSystemLoadInfo(new SystemLoadInfo(0.9, 0.9));
+            manager.heartbeat(stale);
+            Assertions.assertFalse(load.hasLoadInfo(address));
+            manager.heartbeat(new WorkerProfile(address));
+            Assertions.assertSame(full, manager.registerWorker.get(address));
+
+            UUID replacement = UUID.randomUUID();
+            when(member.getUuid()).thenReturn(replacement);
+            WorkerProfile restarted = processProfile(address, replacement, 1, 1);
+            restarted.setSystemLoadInfo(new SystemLoadInfo(0.1, 0.1));
+            manager.heartbeat(restarted);
+            Assertions.assertTrue(load.hasLoadInfo(address));
+            manager.heartbeat(processProfile(address, original, 3, 0));
+            Assertions.assertSame(restarted, manager.registerWorker.get(address));
+
+            when(member.getUuid()).thenReturn(UUID.randomUUID());
+            WorkerProfile threadWorker = new WorkerProfile(address);
+            manager.heartbeat(threadWorker);
+            manager.heartbeat(restarted);
+            Assertions.assertSame(threadWorker, manager.registerWorker.get(address));
+
+            manager.registerWorker.remove(address);
+            when(cluster.getMember(address)).thenReturn(null);
+            manager.heartbeat(restarted);
+            Assertions.assertFalse(manager.registerWorker.containsKey(address));
+        } finally {
+            manager.close();
+        }
+    }
+
+    @Test
+    void workerWithoutTrackingIdentityAssignsItsOwnSequence() throws Exception {
+        WorkerProfile worker = new WorkerProfile(new Address("localhost", 5801));
+        SlotRequestTracker tracker = new SlotRequestTracker();
+        SlotProfile slot =
+                new SlotProfile(worker.getAddress(), 0, new ResourceProfile(), "worker-assigned");
+        SlotAndWorkerProfile reply =
+                tracker.request(
+                                worker,
+                                sequence -> {
+                                    Assertions.assertNull(sequence);
+                                    return CompletableFuture.completedFuture(
+                                            new SlotAndWorkerProfile(worker, slot));
+                                })
+                        .join();
+        Assertions.assertEquals(slot, reply.getSlotProfile());
+    }
+
+    /** A failed request can reach the worker after its caller has already abandoned it. */
+    @Test
+    void reclaimOnlyTheLostGrantAndRetryAfterReleaseFailure() throws Exception {
+        Address address = new Address("localhost", 5801);
+        WorkerProfile worker = processProfile(address, UUID.randomUUID(), 1, 0);
+        SlotRequestTracker requests = new SlotRequestTracker();
+        SlotProfile[] slots = new SlotProfile[2];
+        for (int i = 0; i < slots.length; i++) {
+            int id = i;
+            CompletableFuture<SlotAndWorkerProfile> reply = new CompletableFuture<>();
+            CompletableFuture<SlotAndWorkerProfile> result =
+                    requests.request(
+                            worker,
+                            sequence -> {
+                                slots[id] =
+                                        new SlotProfile(
+                                                address, id, new ResourceProfile(), sequence);
+                                slots[id].assign(91L);
+                                return reply;
+                            });
+            if (id == 0) {
+                reply.complete(new SlotAndWorkerProfile(worker, slots[id]));
+                Assertions.assertSame(slots[id], result.join().getSlotProfile());
+            } else {
+                reply.completeExceptionally(new IOException("Connection closed"));
+                Assertions.assertTrue(result.isCompletedExceptionally());
+            }
+        }
+
+        worker.setAssignedSlots(slots);
+        // Neither a wrong job nor a wrong slot with a copied sequence can revoke a sibling.
+        requests.onReleaseComplete(92L, slots[0]);
+        SlotProfile wrong =
+                new SlotProfile(address, 1, new ResourceProfile(), slots[0].getSequence());
+        wrong.assign(91L);
+        requests.onReleaseComplete(91L, wrong);
+        CompletableFuture<Void> pending = new CompletableFuture<>();
+        List<SlotProfile> released = new ArrayList<>();
+        Function<SlotProfile, CompletableFuture<Void>> release =
+                slot -> {
+                    released.add(slot);
+                    return pending;
+                };
+        // Another master reconciles inherited assignments against the published pipeline map.
+        new SlotRequestTracker().onHeartbeat(worker, release);
+        Assertions.assertTrue(released.isEmpty());
+        requests.onHeartbeat(worker, release);
+        requests.onHeartbeat(worker, release);
+        Assertions.assertEquals(List.of(slots[1]), released);
+        pending.completeExceptionally(new IOException("Release failed"));
+        requests.onHeartbeat(
+                worker,
+                slot -> {
+                    released.add(slot);
+                    return CompletableFuture.completedFuture(null);
+                });
+        Assertions.assertEquals(List.of(slots[1], slots[1]), released);
+    }
+
+    private static WorkerProfile processProfile(Address address, UUID id, long sequence, int free) {
+        WorkerProfile profile = new WorkerProfile(address);
+        profile.setProcessCapacity(free, Set.of(), Set.of());
+        profile.recordProcessUsage(1 - free, 0, id.toString(), sequence, 0);
+        return profile;
     }
 
     @Test

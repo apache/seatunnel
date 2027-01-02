@@ -148,6 +148,17 @@
             </includes>
             <scope>provided</scope>
         </dependencySet>
+        <!-- Worker-local provider, discovered only in process mode. -->
+        <dependencySet>
+            <useProjectArtifact>false</useProjectArtifact>
+            <useTransitiveDependencies>false</useTransitiveDependencies>
+            <unpack>false</unpack>
+            <outputDirectory>/resource-managers/seatunnel-worker-process</outputDirectory>
+            <includes>
+                <include>org.apache.seatunnel:seatunnel-resource-manager-process:jar</include>
+            </includes>
+            <scope>provided</scope>
+        </dependencySet>
         <!-- ============ Logging Jars ============  -->
         <dependencySet>
             <useProjectArtifact>false</useProjectArtifact>

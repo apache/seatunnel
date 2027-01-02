@@ -25,13 +25,14 @@ import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
+import lombok.Getter;
 
 import java.io.IOException;
 
 public class CloseIdleReaderOperation extends TracingOperation
         implements IdentifiedDataSerializable {
-    private long jobId;
-    private TaskLocation taskLocation;
+    @Getter private long jobId;
+    @Getter private TaskLocation taskLocation;
 
     public CloseIdleReaderOperation() {}
 

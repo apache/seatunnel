@@ -213,6 +213,87 @@ java -jar seatunnel-benchmarks/target/benchmarks.jar \
 研究负载的影响时，每轮只改变一个参数。跨版本对比时，选择器、参数、线程数、JDK 和
 JVM 设置应保持一致。
 
+### 作业进程 IPC 与准入
+
+`JobProcessIpcBenchmark` 和 `ProcessAdmissionBenchmark` 默认测量平均耗时（ns/op）。
+两者均使用单线程、3 个 fork、3 次预热、5 次测量。每个 JMH fork 使用 4 GiB 的 G1 堆并在启动时预触全部堆内存。
+IPC 测试另启一个最大堆为 2 GiB 的 JVM 模拟 Worker。
+
+JMH 父进程模拟执行端，通过生产环境的 IPC 通道向子进程发起上传和续约。生产环境则由子进程发起。
+数据请求的耗时包含序列化、传输和对端计算 CRC32。进程启动、握手和数据生成在计时前完成。
+对端直接确认续约，测试范围不含所有权校验、集群协调和存储。
+
+下面用 `-bm sample -tu us` 查看延迟分位数，用 `-bm thrpt -tu s` 测量吞吐量。
+去掉这两组覆盖参数即可使用默认的平均耗时（ns/op）。
+
+```bash
+JAR=seatunnel-benchmarks/target/benchmarks.jar
+java -jar "$JAR" 'JobProcessIpcBenchmark.ipc(RoundTrip|NestedCall)$' \
+  -t 8 -p messageBytes=1024,65536 -bm sample -tu us -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.leaseIdle$' \
+  -t 1 -p segmentKiB=64,256 -bm sample -tu us -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.leaseDuringCheckpoint$' \
+  -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -p checkpointFormat=BYTES,TASK_ACK \
+  -bm sample -tu us -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.checkpointTransfer$' \
+  -t 1 -p checkpointMiB=16,48 -p segmentKiB=64,256 -p checkpointFormat=BYTES,TASK_ACK \
+  -bm thrpt -tu s -foe true
+java -jar "$JAR" ProcessAdmissionBenchmark -p activeJobs=1,10,50,100 -foe true
+java -jar "$JAR" 'JobProcessIpcBenchmark.concurrentTaskAcknowledgements$' -p producers=1,4,8,16 -p totalMiB=8,48 -bm sample -tu ms -foe true
+java -jar "$JAR" 'ProcessDeploymentBenchmark.*' -p groupCount=1,8 -foe true
+java -jar "$JAR" 'ProcessSlot(Grant|Release)Benchmark.*' -p batchSize=16,64,256 -foe true
+java -jar "$JAR" '(PipelineSlotLookup|ProcessOwnership)Benchmark.*' -p groupCount=16,64,256 -prof gc -foe true
+java -jar "$JAR" 'WorkerProfileBenchmark.*' -p slotCount=64,256 -p activeJobs=1,8 -foe true
+java -jar "$JAR" 'ProcessTaskMetricsBenchmark.*' -p tasksPerGroup=1,2,8 -p workerGroups=1,64,512 -foe true
+```
+
+| 方法 | 单次操作的测量范围 |
+| --- | --- |
+| `ipcRoundTrip` | 多个线程共享一个通道，每次发送 `messageBytes` 字节并接收校验值。 |
+| `ipcNestedCall` | 对端通过同一通道反向发起一次调用，收到回调结果后再返回外层响应。 |
+| `checkpointTransfer` | 发送一次 Checkpoint 数据并等待校验值。吞吐模式下，ops/s 乘以 `checkpointMiB` 即为有效数据吞吐量（MiB/s）。 |
+| `leaseIdle` | 测量通道空闲时的续约往返延迟。 |
+| `leaseDuringCheckpoint` | 在 Checkpoint 首段后排入续约请求，测量从发起续约到收到确认的延迟。 |
+| `processAdmission` / `processReuse` | 测量 Worker 判断是否接纳新作业或为已有作业复用进程的耗时（ns）。 |
+
+两个 Checkpoint 方法默认使用 `checkpointFormat=BYTES`，
+直接发送字节数组。`TASK_ACK` 把同一份状态按 64 KiB 分块，封装为 `TaskAcknowledgeOperation`，
+通过 `TaskCommands.CHECKPOINT_MASTER` 发送。`checkpointMiB` 只统计状态数据量，状态块大小与 IPC 分段大小相互独立。
+
+对比续约延迟时，使用单线程，每次调用只发起一次续约，Checkpoint 大小应超过一个分段。
+基准在写出第一个完整分段前暂停写线程，等待续约请求入队后再放行。
+计时包含唤醒写线程和等待续约确认的耗时，Checkpoint 编码和最终校验在计时区间外完成。
+调整 `segmentKiB`（两端的 `segment-size-kb`）时，应同时比较空闲和竞争时的续约 p99 与数据吞吐量。
+
+`ProcessAdmissionBenchmark` 在计时前准备好 `activeJobs` 个已有作业并采样一次 Worker 负载。
+每次判断都基于相同的预留资源和 128 MiB 堆申请，不启动作业 JVM。准入被拒或 IPC 响应校验失败会使测试失败。
+
+### 进程模式的关键路径
+
+| 基准 | 一次操作测量的内容 |
+| --- | --- |
+| `JobProcessIpcBenchmark.concurrentTaskAcknowledgements` | 固定总字节数，由多个任务并发发送 ACK，等待最后一个校验通过。包含线程调度，不含 Master 汇总 |
+| `ProcessDeploymentBenchmark` | 分别测量启动子 JVM 到 READY，以及在已启动的 JVM 内部署一批任务组。清理在计时外 |
+| `ProcessSlotGrantBenchmark` 和 `ProcessSlotReleaseBenchmark` | 整批 Slot 的申请、重复申请、拒绝回滚，或有无终态回调时的释放 |
+| `PipelineSlotLookupBenchmark` | 整条 Pipeline 的部署查表和接管查表。接管时还会逐项检查 Worker 上的分配 |
+| `WorkerProfileBenchmark` | 分开测量资源快照构造、序列化和反序列化 |
+| `ProcessOwnershipBenchmark` | 本地批量校验，在 `stale=true` 时每四个请求有一个携带过期的 Slot 分配序号 |
+| `ProcessTaskMetricsBenchmark` | 单组终态指标和 Worker 汇总上报的编解码，不含网络及存储 |
+
+比较时固定每批大小。`groupCount` 表示任务组数量，与 Source 并行度无一一对应关系。使用 `-prof gc` 时，准备和清理阶段的分配也可能计入每次操作的字节数。
+
+### Checkpoint ACK 汇总
+
+这个基准单独衡量 Master 收到已解码的 ACK 后，汇总一次完整 Checkpoint 的成本。每个子任务上报一份 32 字节的状态，每次上报后读取已确认数和子任务总数，最后一条 ACK 触发完成。每轮的初始化和逐项状态校验都在计时区间外执行。
+
+```bash
+java -jar seatunnel-benchmarks/target/benchmarks.jar \
+  'CheckpointAcknowledgementBenchmark.aggregateAcknowledgements$' \
+  -p parallelism=1,64,1024 -foe true
+```
+
+默认结果为**每次 Checkpoint 的耗时（ns）**，包含 `parallelism` 次上报。除以 `parallelism` 可得到单次上报的平均耗时。基准由一个线程依次提交 ACK，不包含传输、监控指标发布、持久化和任务通知。
+
 ## 性能诊断与对比
 
 ### PR 对比

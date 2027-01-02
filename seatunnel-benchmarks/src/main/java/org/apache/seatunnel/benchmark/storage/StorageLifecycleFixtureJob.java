@@ -19,7 +19,6 @@ package org.apache.seatunnel.benchmark.storage;
 
 import org.apache.seatunnel.api.common.metrics.JobMetrics;
 import org.apache.seatunnel.benchmark.BenchmarkTemplates;
-import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
 import org.apache.seatunnel.engine.common.Constant;
@@ -42,7 +41,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /** Runs one real Zeta job to produce checkpoint and IMap fixtures outside JMH timing. */
 public final class StorageLifecycleFixtureJob implements AutoCloseable {
@@ -120,7 +118,7 @@ public final class StorageLifecycleFixtureJob implements AutoCloseable {
                             .getServer()
                             .getCheckpointMonitorService()
                             .getHistory(getJobId(), pipelineId, 1, CheckpointStatus.COMPLETED);
-            if (!completed.isEmpty() && !hasPendingCheckpoint()) {
+            if (!completed.isEmpty() && !checkpointCoordinator.hasPendingCheckpoint()) {
                 return completed.get(0).getCheckpointInfo().getCheckpointId();
             }
             Thread.sleep(1L);
@@ -268,16 +266,5 @@ public final class StorageLifecycleFixtureJob implements AutoCloseable {
 
     private IMap<Long, Object> finishedMap(String mapName) {
         return environment.getServer().getNodeEngine().getHazelcastInstance().getMap(mapName);
-    }
-
-    private boolean hasPendingCheckpoint() {
-        AtomicInteger pendingCounter =
-                (AtomicInteger)
-                        ReflectionUtils.getField(checkpointCoordinator, "pendingCounter")
-                                .orElseThrow(
-                                        () ->
-                                                new IllegalStateException(
-                                                        "Checkpoint pending counter is unavailable"));
-        return pendingCounter.get() > 0;
     }
 }

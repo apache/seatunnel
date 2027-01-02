@@ -26,11 +26,13 @@ import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
+import java.util.concurrent.CompletionStage;
 
 public class CleanTaskGroupContextOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
     private TaskGroupLocation taskGroupLocation;
+    private transient boolean asynchronous;
 
     public CleanTaskGroupContextOperation() {}
 
@@ -40,10 +42,21 @@ public class CleanTaskGroupContextOperation extends TracingOperation
 
     @Override
     public void runInternal() {
-
-        // remove TaskGroupContext for TaskExecutionService
         SeaTunnelServer service = getService();
-        service.getTaskExecutionService().notifyCleanTaskGroupContext(taskGroupLocation);
+        CompletionStage<Void> cleanup =
+                service.getTaskExecutionService().cleanTaskGroupContextAsync(taskGroupLocation);
+        if (cleanup.toCompletableFuture().isDone()) {
+            cleanup.toCompletableFuture().join();
+            return;
+        }
+        // A worker can still be draining a child JVM. Keep the operation thread available.
+        asynchronous = true;
+        cleanup.whenComplete((ignored, failure) -> sendResponse(failure));
+    }
+
+    @Override
+    public boolean returnsResponse() {
+        return !asynchronous;
     }
 
     @Override

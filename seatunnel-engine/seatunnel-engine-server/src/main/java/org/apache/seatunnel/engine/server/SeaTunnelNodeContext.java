@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.server.joiner.LiteNodeDropOutDiscoveryJoiner;
 import org.apache.seatunnel.engine.server.joiner.LiteNodeDropOutMulticastJoiner;
 import org.apache.seatunnel.engine.server.joiner.LiteNodeDropOutTcpIpJoiner;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManagerFactory;
+import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProcessFactory;
 
 import com.hazelcast.config.JoinConfig;
 import com.hazelcast.instance.impl.DefaultNodeContext;
@@ -31,6 +32,8 @@ import com.hazelcast.internal.config.AliasedDiscoveryConfigUtils;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.function.Supplier;
+
 import static com.hazelcast.config.ConfigAccessor.getActiveMemberNetworkConfig;
 import static com.hazelcast.spi.properties.ClusterProperty.DISCOVERY_SPI_ENABLED;
 
@@ -38,22 +41,20 @@ import static com.hazelcast.spi.properties.ClusterProperty.DISCOVERY_SPI_ENABLED
 public class SeaTunnelNodeContext extends DefaultNodeContext {
 
     private final SeaTunnelConfig seaTunnelConfig;
-    private final ResourceManagerFactory resourceManagerFactory;
+    private final Supplier<SeaTunnelServer> serverFactory;
 
-    /**
-     * Creates a node context preserving the existing jar-path behavior.
-     *
-     * @param seaTunnelConfig node configuration retained for node initialization
-     */
+    /** Resolves the constructor once, before Hazelcast starts the member. */
     public SeaTunnelNodeContext(@NonNull SeaTunnelConfig seaTunnelConfig) {
-        this(seaTunnelConfig, new ResourceManagerFactory());
+        this.seaTunnelConfig = seaTunnelConfig;
+        this.serverFactory = WorkerProcessFactory.resolve(seaTunnelConfig);
     }
 
+    /** Platform entry points own their resource manager and bypass worker discovery. */
     public SeaTunnelNodeContext(
             @NonNull SeaTunnelConfig seaTunnelConfig,
             @NonNull ResourceManagerFactory resourceManagerFactory) {
         this.seaTunnelConfig = seaTunnelConfig;
-        this.resourceManagerFactory = resourceManagerFactory;
+        this.serverFactory = () -> new SeaTunnelServer(seaTunnelConfig, resourceManagerFactory);
     }
 
     /**
@@ -64,7 +65,7 @@ public class SeaTunnelNodeContext extends DefaultNodeContext {
      */
     @Override
     public NodeExtension createNodeExtension(@NonNull Node node) {
-        return new NodeExtension(node, seaTunnelConfig, resourceManagerFactory);
+        return new NodeExtension(node, serverFactory.get());
     }
 
     @Override

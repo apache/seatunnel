@@ -85,10 +85,12 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
                         .map(split -> sneaky(() -> task.getSplitSerializer().serialize(split)))
                         .collect(Collectors.toList());
         task.getExecutionContext()
+                .getOperations()
                 .sendToMember(
                         new AssignSplitOperation<>(
                                 task.getTaskMemberLocationByIndex(subtaskIndex), splitBytes),
                         task.getTaskMemberAddressByIndex(subtaskIndex))
+                .toCompletableFuture()
                 .join();
     }
 
@@ -97,10 +99,12 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
         noMoreSplitsSignaledReaders.add(subtaskIndex);
         List<byte[]> emptySplits = Collections.emptyList();
         task.getExecutionContext()
+                .getOperations()
                 .sendToMember(
                         new AssignSplitOperation<>(
                                 task.getTaskMemberLocationByIndex(subtaskIndex), emptySplits),
                         task.getTaskMemberAddressByIndex(subtaskIndex))
+                .toCompletableFuture()
                 .join();
     }
 
@@ -120,6 +124,7 @@ public class SeaTunnelSplitEnumeratorContext<SplitT extends SourceSplit>
         // operation system. A lost event is safe to drop: sources that rely on acknowledgements
         // re-send their reports.
         task.getExecutionContext()
+                .getOperations()
                 .sendToMember(
                         new SourceEnumeratorEventOperation(
                                 targetLocation, task.getTaskLocation(), event),

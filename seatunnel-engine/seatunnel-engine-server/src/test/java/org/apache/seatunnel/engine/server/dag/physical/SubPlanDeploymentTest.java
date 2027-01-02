@@ -21,6 +21,9 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
+import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
+import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +31,7 @@ import com.hazelcast.map.IMap;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -36,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SubPlanDeploymentTest {
@@ -62,6 +67,30 @@ class SubPlanDeploymentTest {
                 SubPlan.areAllVerticesRunningOrFinished(
                         Collections.singletonList(vertexIn(ExecutionState.RUNNING)),
                         Collections.singletonList(vertexIn(ExecutionState.RUNNING))));
+    }
+
+    @Test
+    void coordinatorAndTaskDeployFromTheSamePipelineSnapshot() {
+        AtomicReference<PipelineStatus> state = new AtomicReference<>(PipelineStatus.DEPLOYING);
+        PhysicalVertex coordinator = vertexIn(ExecutionState.CREATED);
+        PhysicalVertex task = vertexIn(ExecutionState.CREATED);
+        TaskGroupLocation first = new TaskGroupLocation(1L, 1, 1L);
+        TaskGroupLocation second = new TaskGroupLocation(1L, 1, 2L);
+        when(coordinator.getTaskGroupLocation()).thenReturn(first);
+        when(task.getTaskGroupLocation()).thenReturn(second);
+        JobMaster master = mock(JobMaster.class);
+        SubPlan plan = subPlanIn(state, List.of(task), List.of(coordinator));
+        plan.setJobMaster(master);
+        SlotProfile coordinatorGrant = mock(SlotProfile.class);
+        SlotProfile taskGrant = mock(SlotProfile.class);
+        when(master.getPipelineSlots(plan.getPipelineLocation()))
+                .thenReturn(Map.of(first, coordinatorGrant, second, taskGrant));
+
+        plan.startSubPlanStateProcess();
+
+        verify(master).getPipelineSlots(plan.getPipelineLocation());
+        verify(coordinator).makeTaskGroupDeploy(coordinatorGrant);
+        verify(task).makeTaskGroupDeploy(taskGrant);
     }
 
     @Test

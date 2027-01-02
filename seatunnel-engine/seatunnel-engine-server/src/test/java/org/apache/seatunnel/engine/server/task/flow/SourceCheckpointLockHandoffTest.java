@@ -40,6 +40,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointBarrier;
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelSourceCollector;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
@@ -51,7 +52,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -469,9 +469,11 @@ public class SourceCheckpointLockHandoffTest {
             Mockito.when(task.getExecutionContext()).thenReturn(execution);
             Mockito.when(task.isObservabilityEnabled()).thenReturn(true);
             Mockito.when(execution.getTaskExecutionService()).thenReturn(service);
-            InvocationFuture<Object> address = Mockito.mock(InvocationFuture.class);
-            Mockito.when(address.get()).thenReturn(new Address("localhost", 5801));
-            Mockito.doReturn(address).when(execution).sendToMaster(Mockito.any());
+            CompletableFuture<Object> address =
+                    CompletableFuture.completedFuture(new Address("localhost", 5801));
+            TaskOperationGateway gateway = Mockito.mock(TaskOperationGateway.class);
+            Mockito.when(execution.getOperations()).thenReturn(gateway);
+            Mockito.doReturn(address).when(gateway).sendToMaster(Mockito.any());
             Mockito.doAnswer(
                             call -> {
                                 timerTick.set(call.getArgument(1));

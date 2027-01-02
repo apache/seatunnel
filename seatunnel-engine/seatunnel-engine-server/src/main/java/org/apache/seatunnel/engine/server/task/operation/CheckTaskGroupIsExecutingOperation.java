@@ -18,7 +18,6 @@
 package org.apache.seatunnel.engine.server.task.operation;
 
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 
@@ -27,12 +26,13 @@ import com.hazelcast.nio.ObjectDataOutput;
 import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
+import java.io.Serializable;
 
 public class CheckTaskGroupIsExecutingOperation extends TracingOperation
         implements IdentifiedDataSerializable {
 
     private TaskGroupLocation taskGroupLocation;
-    private Boolean response;
+    private Serializable response;
 
     public CheckTaskGroupIsExecutingOperation() {}
 
@@ -43,13 +43,7 @@ public class CheckTaskGroupIsExecutingOperation extends TracingOperation
     @Override
     public void runInternal() {
         SeaTunnelServer server = getService();
-        try {
-            response =
-                    server.getTaskExecutionService().getActiveExecutionContext(taskGroupLocation)
-                            != null;
-        } catch (TaskGroupContextNotFoundException e) {
-            response = false;
-        }
+        response = server.getTaskExecutionService().probeTaskGroup(taskGroupLocation);
     }
 
     @Override

@@ -23,7 +23,7 @@ import lombok.Getter;
 /** Fixed worker resource envelope for an application. */
 @Getter
 @EqualsAndHashCode
-public final class WorkerSpecification {
+public class WorkerSpecification {
     /** Total container memory in MiB, including JVM overhead. */
     private final int memoryMb;
     /** Requested CPU core count. */

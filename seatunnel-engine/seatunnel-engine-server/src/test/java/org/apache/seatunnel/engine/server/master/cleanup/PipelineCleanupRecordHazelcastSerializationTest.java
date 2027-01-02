@@ -36,9 +36,8 @@ import com.hazelcast.map.IMap;
 
 import java.io.IOException;
 import java.net.ServerSocket;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -61,7 +60,10 @@ class PipelineCleanupRecordHazelcastSerializationTest {
             PipelineLocation pipelineLocation = new PipelineLocation(1L, 1);
             TaskGroupLocation taskGroupLocation = new TaskGroupLocation(1L, 1, 1L);
             Address workerAddress = instance1.getCluster().getLocalMember().getAddress();
-            Map<TaskGroupLocation, Address> taskGroups = new HashMap<>();
+            // A worker can report task groups in a different order from their hash buckets.
+            Map<TaskGroupLocation, Address> taskGroups = new LinkedHashMap<>();
+            taskGroups.put(new TaskGroupLocation(1L, 1, 4L), workerAddress);
+            taskGroups.put(new TaskGroupLocation(1L, 1, 3L), workerAddress);
             taskGroups.put(taskGroupLocation, workerAddress);
 
             PipelineCleanupRecord record =
@@ -70,7 +72,7 @@ class PipelineCleanupRecordHazelcastSerializationTest {
                             PipelineStatus.CANCELED,
                             false,
                             taskGroups,
-                            new HashSet<>(Collections.singleton(taskGroupLocation)),
+                            new LinkedHashSet<>(taskGroups.keySet()),
                             true,
                             100L,
                             200L,
@@ -97,6 +99,14 @@ class PipelineCleanupRecordHazelcastSerializationTest {
             Assertions.assertEquals(workerAddress, read.getTaskGroups().get(taskGroupLocation));
             Assertions.assertTrue(read.getCleanedTaskGroups().contains(taskGroupLocation));
             Assertions.assertTrue(read.isCleaned());
+            Assertions.assertEquals(record, read);
+
+            // Cleanup compares the serialized value on both update and removal.
+            PipelineCleanupRecord updated = map1.get(pipelineLocation);
+            updated.setAttemptCount(read.getAttemptCount() + 1);
+            Assertions.assertTrue(map2.replace(pipelineLocation, read, updated));
+            Assertions.assertEquals(updated, map1.get(pipelineLocation));
+            Assertions.assertTrue(map1.remove(pipelineLocation, map2.get(pipelineLocation)));
         } finally {
             instance1.shutdown();
             instance2.shutdown();

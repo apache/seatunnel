@@ -43,6 +43,7 @@ import org.apache.seatunnel.engine.common.config.EngineConfig;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.CheckpointStorageConfig;
+import org.apache.seatunnel.engine.common.exception.JobFailedException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
@@ -69,6 +70,7 @@ import org.apache.seatunnel.engine.server.checkpoint.CheckpointManager;
 import org.apache.seatunnel.engine.server.checkpoint.CheckpointPlan;
 import org.apache.seatunnel.engine.server.dag.DAGUtils;
 import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalVertex;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.dag.physical.PlanUtils;
 import org.apache.seatunnel.engine.server.dag.physical.ResourceUtils;
@@ -78,6 +80,8 @@ import org.apache.seatunnel.engine.server.execution.TaskExecutionState;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.cleanup.JobCleanupRecord;
 import org.apache.seatunnel.engine.server.master.cleanup.PipelineCleanupRecord;
+import org.apache.seatunnel.engine.server.master.ownership.OwnershipClaim;
+import org.apache.seatunnel.engine.server.master.ownership.TaskGroupOwnershipChecker;
 import org.apache.seatunnel.engine.server.metrics.JobMetricsUtil;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
 import org.apache.seatunnel.engine.server.resourcemanager.ResourceManager;
@@ -101,21 +105,21 @@ import lombok.NonNull;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static com.hazelcast.jet.impl.util.ExceptionUtil.withTryCatch;
 import static org.apache.seatunnel.api.common.SeaTunnelAPIErrorCode.HANDLE_SAVE_MODE_FAILED;
@@ -127,6 +131,10 @@ public class JobMaster {
     private final Object metricsLock = new Object();
 
     private PhysicalPlan physicalPlan;
+
+    // Built on the first process ownership request. Vertices survive pipeline retries. Their
+    // execution IDs and states are read afresh for every check, never cached in this index.
+    private volatile Map<TaskGroupLocation, PhysicalVertex> ownershipVertices;
 
     private final Data jobImmutableInformationData;
 
@@ -147,6 +155,9 @@ public class JobMaster {
     private JobImmutableInformation jobImmutableInformation;
 
     private long initializationTimestamp;
+
+    // Zero leaves the choice of the job JVM heap to the selected worker.
+    private int requestedHeapMb;
 
     private LogicalDag logicalDag;
 
@@ -169,7 +180,7 @@ public class JobMaster {
 
     private final EngineConfig engineConfig;
 
-    private boolean isRunning = true;
+    private volatile boolean isRunning = true;
 
     private Map<Integer, CheckpointPlan> checkpointPlanMap;
 
@@ -244,6 +255,8 @@ public class JobMaster {
         this.masterFailoverRestore = restart;
         jobImmutableInformation =
                 nodeEngine.getSerializationService().toObject(jobImmutableInformationData);
+        requestedHeapMb =
+                ResourceUtils.requestedProcessHeapMb(jobImmutableInformation.getJobConfig());
         jobCheckpointConfig =
                 createJobCheckpointConfig(
                         engineConfig.getCheckpointConfig(), jobImmutableInformation.getJobConfig());
@@ -360,6 +373,9 @@ public class JobMaster {
                         runningJobStateIMap,
                         seaTunnelServer.getEngineContext(),
                         seaTunnelServer.getCheckpointMonitorService());
+        if (restart) {
+            checkpointManager.prepareForMasterFailover(physicalPlan.getPipelineList());
+        }
     }
 
     private CheckpointStorage resolveCheckpointStorageOrFallback(boolean restart) {
@@ -514,19 +530,17 @@ public class JobMaster {
                         }));
     }
 
-    /**
-     * Apply for all resources
-     *
-     * @return true if apply resources successfully, otherwise false
-     */
+    /** Prepare every pipeline before the scheduler can start the job. */
     public boolean preApplyResources() {
         return preApplyResources(null);
     }
 
     /**
-     * Apply for resources
+     * Publish an allocation only after the whole round is ready for deployment.
      *
-     * @return true if apply resources successfully, otherwise false
+     * @param subPlan the pipeline being retried, or null for a job-wide allocation
+     * @return false if the workers could not grant all requested slots
+     * @throws JobFailedException if deployment preparation failed after obtaining the slots
      */
     public boolean preApplyResources(SubPlan subPlan) {
         AbstractResourceManager abstractResourceManager = (AbstractResourceManager) resourceManager;
@@ -562,121 +576,80 @@ public class JobMaster {
         // object instance surviving unchanged.
         Set<SlotProfile> reusedSlotProfiles = new HashSet<>();
 
-        boolean isSubPlan = Objects.nonNull(subPlan);
-
-        if (isSubPlan) {
+        if (subPlan == null) {
+            preApplyResourcesForAll(preApplyResourceFutures, reusedSlotProfiles);
+        } else {
             preApplyResourcesForSubPlan(
                     subPlan, preApplyResourceFutures, reusedSlotProfiles, false);
-        } else {
-            preApplyResourcesForAll(preApplyResourceFutures, reusedSlotProfiles);
         }
 
-        AtomicLong successCount = new AtomicLong(0);
-        AtomicLong failedCount = new AtomicLong(0);
+        Map<TaskGroupLocation, SlotProfile> grants =
+                ResourceUtils.collectAssignedSlots(preApplyResourceFutures);
+        if (grants.size() != preApplyResourceFutures.size()) {
+            releaseNewSlots(grants.values(), reusedSlotProfiles);
+            return false;
+        }
 
-        boolean enoughResource =
-                preApplyResourceFutures.values().stream()
-                                .filter(
-                                        value -> {
-                                            try {
-                                                if (value != null && value.join() != null) {
-                                                    successCount.incrementAndGet();
-                                                    return true;
-                                                }
-                                                failedCount.incrementAndGet();
-                                                return false;
-                                            } catch (CompletionException e) {
-                                                long failed = failedCount.incrementAndGet();
-                                                LOGGER.warning(
-                                                        String.format(
-                                                                "Pre resource application failed for job: %s, success: %d, failed: %d/%d, error: %s",
-                                                                jobImmutableInformation.getJobId(),
-                                                                successCount.get(),
-                                                                failed,
-                                                                preApplyResourceFutures.size(),
-                                                                e.getCause() != null
-                                                                        ? e.getCause().getMessage()
-                                                                        : e.getMessage()));
-                                                return false;
-                                            }
-                                        })
-                                .count()
-                        == preApplyResourceFutures.size();
+        try {
+            checkpointManager.prepareForDeployment(
+                    subPlan == null
+                            ? physicalPlan.getPipelineList()
+                            : Collections.singletonList(subPlan),
+                    ResourceUtils.resolvePipelineExecutionModes(resourceManager, grants),
+                    initializationTimestamp);
+        } catch (RuntimeException failure) {
+            releaseNewSlots(grants.values(), reusedSlotProfiles);
+            throw new JobFailedException(
+                    "Cannot prepare checkpoints for job " + jobImmutableInformation.getJobId(),
+                    failure);
+        }
 
-        if (enoughResource) {
-            for (Map.Entry<TaskGroupLocation, CompletableFuture<SlotProfile>> entry :
-                    preApplyResourceFutures.entrySet()) {
-                try {
-                    Address worker = entry.getValue().get().getWorker();
-                    historyExecutionAddress.add(
-                            new ExecutionAddress(worker.getHost(), worker.getPort()));
-
-                } catch (Exception e) {
-                    LOGGER.warning("history execution plan add worker failed", e);
-                }
-            }
-            if (isSubPlan) {
-                // SubPlan applies for resources separately and needs to be merged into the entire
-                // job's resources
-                physicalPlan.getPreApplyResourceFutures().putAll(preApplyResourceFutures);
-            } else {
-                // Adequate resources, pass on resources to the plan
-                physicalPlan.setPreApplyResourceFutures(preApplyResourceFutures);
-            }
-            // Retained slots are valid only for the first successful allocation after failover.
-            // A later pipeline retry must obtain a fresh allocation instead of reusing them.
-            masterFailoverRestore = false;
-        } else {
-            // Release the resource that has been applied
+        for (SlotProfile slot : grants.values()) {
             try {
-                RetryUtils.retryWithException(
-                        () -> {
-                            resourceManager
-                                    .releaseResources(
-                                            jobImmutableInformation.getJobId(),
-                                            preApplyResourceFutures.values().stream()
-                                                    .filter(
-                                                            value -> {
-                                                                try {
-                                                                    return value != null
-                                                                            && value.join() != null;
-                                                                } catch (CompletionException e) {
-                                                                    LOGGER.warning(
-                                                                            String.format(
-                                                                                    "Filtering failed resource for job %s during release: %s",
-                                                                                    jobImmutableInformation
-                                                                                            .getJobId(),
-                                                                                    e.getCause()
-                                                                                                    != null
-                                                                                            ? e.getCause()
-                                                                                                    .getMessage()
-                                                                                            : e
-                                                                                                    .getMessage()));
-                                                                    return false;
-                                                                }
-                                                            })
-                                                    .map(CompletableFuture::join)
-                                                    .filter(
-                                                            slotProfile ->
-                                                                    !reusedSlotProfiles.contains(
-                                                                            slotProfile))
-                                                    .collect(Collectors.toList()))
-                                    .join();
-                            return null;
-                        },
-                        new RetryUtils.RetryMaterial(
-                                Constant.OPERATION_RETRY_TIME,
-                                true,
-                                ExceptionUtil::isOperationNeedRetryException,
-                                Constant.OPERATION_RETRY_SLEEP));
-            } catch (Exception e) {
-                LOGGER.warning(
-                        String.format(
-                                "Pre resource application failed %s",
-                                ExceptionUtils.getMessage(e)));
+                Address worker = slot.getWorker();
+                historyExecutionAddress.add(
+                        new ExecutionAddress(worker.getHost(), worker.getPort()));
+            } catch (RuntimeException failure) {
+                LOGGER.warning("Failed to record worker in job history", failure);
             }
         }
-        return enoughResource;
+        if (subPlan == null) {
+            physicalPlan.setPreApplyResourceFutures(preApplyResourceFutures);
+        } else {
+            physicalPlan.getPreApplyResourceFutures().putAll(preApplyResourceFutures);
+        }
+        // Only the first successful allocation after failover can reuse retained slots.
+        masterFailoverRestore = false;
+        return true;
+    }
+
+    /** Roll back only this round's grants. Retained slots may still be running on the worker. */
+    private void releaseNewSlots(
+            Collection<SlotProfile> grants, Set<SlotProfile> reusedSlotProfiles) {
+        List<SlotProfile> newSlots =
+                grants.stream()
+                        .filter(slot -> !reusedSlotProfiles.contains(slot))
+                        .collect(Collectors.toList());
+        if (newSlots.isEmpty()) {
+            return;
+        }
+        try {
+            RetryUtils.retryWithException(
+                    () ->
+                            resourceManager
+                                    .releaseResources(jobImmutableInformation.getJobId(), newSlots)
+                                    .join(),
+                    new RetryUtils.RetryMaterial(
+                            Constant.OPERATION_RETRY_TIME,
+                            true,
+                            ExceptionUtil::isOperationNeedRetryException,
+                            Constant.OPERATION_RETRY_SLEEP));
+        } catch (Exception e) {
+            LOGGER.warning(
+                    "Failed to roll back slot allocations for job "
+                            + jobImmutableInformation.getJobId(),
+                    e);
+        }
     }
 
     /**
@@ -720,73 +693,38 @@ public class JobMaster {
             Set<SlotProfile> reusedSlotProfiles,
             boolean skipFinishedGroups) {
 
-        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> coordinatorFutures = new HashMap<>();
-        subPlan.getCoordinatorVertexList().stream()
+        // Each map read deserializes every grant. Scope the snapshot to this single allocation
+        // round.
+        Map<TaskGroupLocation, SlotProfile> previous =
+                masterFailoverRestore
+                        ? getPipelineSlots(subPlan.getPipelineLocation())
+                        : Collections.emptyMap();
+        // Preserve the deployment order. Both kinds of vertex use the same grant and rollback
+        // rules.
+        vertices(subPlan)
                 .filter(
                         vertex ->
                                 !skipFinishedGroups
                                         || vertex.getExecutionState() != ExecutionState.FINISHED)
                 .forEach(
-                        coordinator -> {
-                            SlotProfile reusableSlot =
-                                    getReusableSlot(coordinator.getTaskGroupLocation());
-                            coordinatorFutures.put(
-                                    coordinator.getTaskGroupLocation(),
-                                    reusableSlot == null
-                                            ? ResourceUtils.applyResourceForTask(
-                                                    resourceManager, coordinator, subPlan.getTags())
-                                            : CompletableFuture.completedFuture(reusableSlot));
-                            if (reusableSlot != null) {
-                                reusedSlotProfiles.add(reusableSlot);
+                        vertex -> {
+                            TaskGroupLocation location = vertex.getTaskGroupLocation();
+                            SlotProfile retained = previous.get(location);
+                            if (retained != null && resourceManager.slotActiveCheck(retained)) {
+                                reusedSlotProfiles.add(retained);
+                                preApplyResourceFutures.put(
+                                        location, CompletableFuture.completedFuture(retained));
+                            } else {
+                                preApplyResourceFutures.put(
+                                        location,
+                                        ResourceUtils.applyResourceForTask(
+                                                resourceManager,
+                                                vertex,
+                                                subPlan.getTags(),
+                                                requestedHeapMb));
                             }
                         });
-
-        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> taskFutures = new HashMap<>();
-        subPlan.getPhysicalVertexList().stream()
-                .filter(
-                        vertex ->
-                                !skipFinishedGroups
-                                        || vertex.getExecutionState() != ExecutionState.FINISHED)
-                .forEach(
-                        task -> {
-                            SlotProfile reusableSlot = getReusableSlot(task.getTaskGroupLocation());
-                            taskFutures.put(
-                                    task.getTaskGroupLocation(),
-                                    reusableSlot == null
-                                            ? ResourceUtils.applyResourceForTask(
-                                                    resourceManager, task, subPlan.getTags())
-                                            : CompletableFuture.completedFuture(reusableSlot));
-                            if (reusableSlot != null) {
-                                reusedSlotProfiles.add(reusableSlot);
-                            }
-                        });
-
-        preApplyResourceFutures.putAll(coordinatorFutures);
-        preApplyResourceFutures.putAll(taskFutures);
         LOGGER.fine("preApplyResourceFutures size: " + preApplyResourceFutures.size());
-    }
-
-    /**
-     * Reuses an active slot retained by a Worker while the active master was unavailable.
-     *
-     * <p>The slot-to-task mapping is stored in Hazelcast before task deployment. After a master
-     * failover, requesting those slots again cannot succeed with fixed slots because Workers still
-     * own them for this job. A slot is reused only after the current ResourceManager confirms that
-     * the Worker still has the matching allocation sequence and that the slot's owner job ID still
-     * matches this job (see {@link ResourceManager#slotActiveCheck}).
-     *
-     * @param taskGroupLocation task group whose previously persisted slot assignment is checked
-     * @return the persisted {@link SlotProfile} if the Worker still actively holds it for this job,
-     *     or {@code null} if this is not a post-failover restore or the slot is no longer valid
-     */
-    private SlotProfile getReusableSlot(TaskGroupLocation taskGroupLocation) {
-        if (!masterFailoverRestore) {
-            return null;
-        }
-        SlotProfile slotProfile = getOwnedSlotProfiles(taskGroupLocation);
-        return slotProfile != null && resourceManager.slotActiveCheck(slotProfile)
-                ? slotProfile
-                : null;
     }
 
     public void run() {
@@ -876,17 +814,26 @@ public class JobMaster {
     }
 
     public void handleCheckpointError(long pipelineId, boolean neverRestore) {
+        handleCheckpointError(pipelineId, neverRestore, () -> true);
+    }
+
+    public void handleCheckpointError(
+            long pipelineId, boolean neverRestore, BooleanSupplier sameAttempt) {
         if (neverRestore) {
             this.neverNeedRestore();
         }
-        this.physicalPlan
-                .getPipelineList()
-                .forEach(
-                        pipeline -> {
-                            if (pipeline.getPipelineLocation().getPipelineId() == pipelineId) {
-                                pipeline.handleCheckpointError();
-                            }
-                        });
+        for (SubPlan pipeline : physicalPlan.getPipelineList()) {
+            if (pipeline.getPipelineId() == pipelineId) {
+                pipeline.handleCheckpointError(sameAttempt);
+                return;
+            }
+        }
+    }
+
+    private static Stream<PhysicalVertex> vertices(SubPlan pipeline) {
+        return Stream.concat(
+                pipeline.getCoordinatorVertexList().stream(),
+                pipeline.getPhysicalVertexList().stream());
     }
 
     private JobCleanupRecord createJobCleanupRecord() {
@@ -902,21 +849,15 @@ public class JobMaster {
                         pipeline -> {
                             stateKeys.add(pipeline.getPipelineLocation());
                             timestampKeys.add(pipeline.getPipelineLocation());
-                            pipeline.getCoordinatorVertexList()
+                            vertices(pipeline)
+                                    .map(PhysicalVertex::getTaskGroupLocation)
                                     .forEach(
-                                            coordinator -> {
-                                                stateKeys.add(coordinator.getTaskGroupLocation());
-                                                timestampKeys.add(
-                                                        coordinator.getTaskGroupLocation());
+                                            location -> {
+                                                stateKeys.add(location);
+                                                stateKeys.add(
+                                                        PhysicalVertex.executionIdKey(location));
+                                                timestampKeys.add(location);
                                             });
-
-                            pipeline.getPhysicalVertexList()
-                                    .forEach(
-                                            task -> {
-                                                stateKeys.add(task.getTaskGroupLocation());
-                                                timestampKeys.add(task.getTaskGroupLocation());
-                                            });
-
                             if (checkpointManager != null) {
                                 CheckpointCoordinator checkpointCoordinator =
                                         checkpointManager.getCheckpointCoordinator(
@@ -987,14 +928,17 @@ public class JobMaster {
         return local;
     }
 
+    /** Releases the current assignment. Terminal callbacks must retain their original slot. */
     public void releaseTaskGroupResource(
             PipelineLocation pipelineLocation, TaskGroupLocation taskGroupLocation) {
-        Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
-                ownedSlotProfilesIMap.get(pipelineLocation);
-        if (taskGroupLocationSlotProfileMap == null) {
-            return;
+        Map<TaskGroupLocation, SlotProfile> slots = ownedSlotProfilesIMap.get(pipelineLocation);
+        if (slots != null) {
+            releaseTaskGroupSlot(taskGroupLocation, slots.get(taskGroupLocation));
         }
-        SlotProfile taskGroupSlotProfile = taskGroupLocationSlotProfileMap.get(taskGroupLocation);
+    }
+
+    private void releaseTaskGroupSlot(
+            TaskGroupLocation taskGroupLocation, SlotProfile taskGroupSlotProfile) {
         if (taskGroupSlotProfile == null) {
             return;
         }
@@ -1013,7 +957,7 @@ public class JobMaster {
                                 .join();
                         releasedSlotWhenTaskGroupFinished
                                 .computeIfAbsent(
-                                        pipelineLocation.getPipelineId(),
+                                        taskGroupLocation.getPipelineId(),
                                         k -> new CopyOnWriteArrayList<>())
                                 .add(taskGroupSlotProfile);
                         return null;
@@ -1104,6 +1048,36 @@ public class JobMaster {
         }
         throw new IllegalArgumentException(
                 "can't find task group address from taskGroupLocation: " + taskGroupLocation);
+    }
+
+    /** Resolve one grant snapshot per pipeline and index vertices only for process jobs. */
+    public Map<OwnershipClaim, Byte> checkTaskGroupOwnership(
+            int pipelineId, Collection<OwnershipClaim> claims, Address worker) {
+        Map<TaskGroupLocation, SlotProfile> slots =
+                getPipelineSlots(
+                        new PipelineLocation(jobImmutableInformation.getJobId(), pipelineId));
+        if (slots.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<TaskGroupLocation, PhysicalVertex> index = ownershipVertices;
+        if (index == null) {
+            // Publishing equivalent indexes from concurrent first requests avoids taking the
+            // job monitor on the deployment path.
+            Map<TaskGroupLocation, PhysicalVertex> built = new HashMap<>();
+            physicalPlan.getPipelineList().stream()
+                    .flatMap(JobMaster::vertices)
+                    .forEach(vertex -> built.put(vertex.getTaskGroupLocation(), vertex));
+            ownershipVertices = index = built;
+        }
+        Map<OwnershipClaim, Byte> decisions = new HashMap<>();
+        for (OwnershipClaim claim : claims) {
+            TaskGroupLocation group = claim.getLocation();
+            decisions.put(
+                    claim,
+                    TaskGroupOwnershipChecker.checkAssignment(
+                            claim, worker, slots.get(group), index.get(group)));
+        }
+        return decisions;
     }
 
     public synchronized void cancelJob() {
@@ -1416,17 +1390,20 @@ public class JobMaster {
                                                     return;
                                                 }
 
-                                                task.updateStateByExecutionService(
-                                                        taskExecutionState);
-                                                if (taskExecutionState
-                                                        .getExecutionState()
-                                                        .isEndState()) {
-                                                    releaseTaskGroupResource(
-                                                            pipeline.getPipelineLocation(),
-                                                            task.getTaskGroupLocation());
-                                                }
+                                                finishTaskGroup(task, taskExecutionState);
                                             });
                         });
+    }
+
+    private void finishTaskGroup(PhysicalVertex task, TaskExecutionState report) {
+        TaskGroupLocation group = task.getTaskGroupLocation();
+        // Completing the task future can start a retry and reassign this group before the
+        // callback returns. Keep the original sequence for the worker's release check.
+        SlotProfile slot = getOwnedSlotProfiles(group);
+        if (task.tryUpdateStateByExecutionService(report)
+                && report.getExecutionState().isEndState()) {
+            releaseTaskGroupSlot(group, slot);
+        }
     }
 
     /** Execute savePoint, which will cause the job to end. */
@@ -1632,16 +1609,17 @@ public class JobMaster {
         }
     }
 
-    public SlotProfile getOwnedSlotProfiles(@NonNull TaskGroupLocation taskGroupLocation) {
-        Map<TaskGroupLocation, SlotProfile> taskGroupLocationSlotProfileMap =
-                ownedSlotProfilesIMap.get(
-                        new PipelineLocation(
-                                taskGroupLocation.getJobId(), taskGroupLocation.getPipelineId()));
-        if (taskGroupLocationSlotProfileMap == null) {
-            return null;
-        }
+    /**
+     * Read one pipeline for a deployment or recovery pass. Callbacks must fetch current ownership.
+     */
+    public Map<TaskGroupLocation, SlotProfile> getPipelineSlots(
+            @NonNull PipelineLocation pipeline) {
+        Map<TaskGroupLocation, SlotProfile> slots = ownedSlotProfilesIMap.get(pipeline);
+        return slots == null ? Collections.emptyMap() : slots;
+    }
 
-        return taskGroupLocationSlotProfileMap.get(taskGroupLocation);
+    public SlotProfile getOwnedSlotProfiles(@NonNull TaskGroupLocation taskGroupLocation) {
+        return getPipelineSlots(taskGroupLocation.getPipelineLocation()).get(taskGroupLocation);
     }
 
     public ExecutorService getExecutorService() {

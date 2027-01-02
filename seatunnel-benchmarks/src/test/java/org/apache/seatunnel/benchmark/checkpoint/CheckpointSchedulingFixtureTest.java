@@ -185,8 +185,8 @@ class CheckpointSchedulingFixtureTest {
         IllegalStateException failure =
                 assertThrows(
                         IllegalStateException.class,
-                        () -> BenchmarkReflection.requireField(Object.class, "pendingCounter"));
+                        () -> BenchmarkReflection.requireField(Object.class, "barrier"));
 
-        assertTrue(failure.getMessage().contains("java.lang.Object#pendingCounter"));
+        assertTrue(failure.getMessage().contains("java.lang.Object#barrier"));
     }
 }

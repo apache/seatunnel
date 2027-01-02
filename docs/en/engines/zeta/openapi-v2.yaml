@@ -183,6 +183,11 @@ components:
         memUsage:
           type: number
           format: double
+        processAdmission:
+          type: object
+          description: Optional job JVM admission counters and blocking reason. Values are strings.
+          additionalProperties:
+            type: string
         runningJobIds:
           type: array
           items:

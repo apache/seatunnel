@@ -59,6 +59,7 @@ import org.apache.seatunnel.engine.server.task.flow.SinkFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.TransformFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.group.AbstractTaskGroupWithIntermediateQueue;
+import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
@@ -66,6 +67,7 @@ import com.hazelcast.internal.metrics.MetricDescriptor;
 import com.hazelcast.internal.metrics.MetricsCollectionContext;
 import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngineImpl;
+import com.hazelcast.spi.impl.operationservice.Operation;
 import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
@@ -212,7 +214,7 @@ public abstract class SeaTunnelTask extends AbstractTask {
             if (executionContext == null
                     || executionContext.getTaskExecutionService() == null
                     || executionContext.getTaskExecutionService().getNodeEngine() == null) {
-                return Collections.emptyMap();
+                return envOptions == null ? Collections.emptyMap() : envOptions;
             }
             NodeEngineImpl nodeEngine = executionContext.getTaskExecutionService().getNodeEngine();
             IMap<Long, JobInfo> jobInfoMap =
@@ -233,6 +235,17 @@ public abstract class SeaTunnelTask extends AbstractTask {
             log.debug("Resolve job env options failed, jobId={}", jobID, t);
             return Collections.emptyMap();
         }
+    }
+
+    /** Wait for the requested schema barrier over the current task transport. */
+    public void requestSchemaCheckpoint(boolean before) throws Exception {
+        TracingOperation operation;
+        if (before) {
+            operation = new TriggerSchemaChangeBeforeCheckpointOperation(taskLocation);
+        } else {
+            operation = new TriggerSchemaChangeAfterCheckpointOperation(taskLocation);
+        }
+        getExecutionContext().getOperations().sendToMaster(operation).toCompletableFuture().get();
     }
 
     private boolean resolveObservabilityEnabled() {
@@ -261,6 +274,11 @@ public abstract class SeaTunnelTask extends AbstractTask {
     protected void stateProcess() throws Exception {
         switch (currState) {
             case INIT:
+                if (!getExecutionContext().getExecutionPolicy().tryStartRestore(restoreComplete)) {
+                    // Yield before requesting state so the enumerator can open on this worker.
+                    Thread.sleep(10);
+                    break;
+                }
                 currState = WAITING_RESTORE;
                 reportTaskStatus(WAITING_RESTORE);
                 break;
@@ -528,11 +546,13 @@ public abstract class SeaTunnelTask extends AbstractTask {
             }
             if (barrier.snapshot()) {
                 this.getExecutionContext()
+                        .getOperations()
                         .sendToMaster(
                                 new TaskAcknowledgeOperation(
                                         this.taskLocation,
                                         (CheckpointBarrier) barrier,
                                         checkpointStates.remove(barrier.getId())))
+                        .toCompletableFuture()
                         .join();
             }
         }
@@ -551,8 +571,8 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 "trigger schema-change-before checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
                 taskLocation);
-        return this.getExecutionContext()
-                .sendToMaster(new TriggerSchemaChangeBeforeCheckpointOperation(taskLocation));
+        Operation operation = new TriggerSchemaChangeBeforeCheckpointOperation(taskLocation);
+        return getExecutionContext().sendToMaster(operation);
     }
 
     /**
@@ -568,8 +588,8 @@ public abstract class SeaTunnelTask extends AbstractTask {
                 "trigger schema-change-after checkpoint. jobID[{}], taskLocation[{}]",
                 jobID,
                 taskLocation);
-        return this.getExecutionContext()
-                .sendToMaster(new TriggerSchemaChangeAfterCheckpointOperation(taskLocation));
+        Operation operation = new TriggerSchemaChangeAfterCheckpointOperation(taskLocation);
+        return getExecutionContext().sendToMaster(operation);
     }
 
     /**

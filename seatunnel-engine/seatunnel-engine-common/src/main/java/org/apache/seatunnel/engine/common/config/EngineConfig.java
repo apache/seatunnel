@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.common.config.server.CheckpointConfig;
 import org.apache.seatunnel.engine.common.config.server.ConnectorJarStorageConfig;
 import org.apache.seatunnel.engine.common.config.server.CoordinatorServiceConfig;
 import org.apache.seatunnel.engine.common.config.server.HttpConfig;
+import org.apache.seatunnel.engine.common.config.server.JobProcessIpcConfig;
 import org.apache.seatunnel.engine.common.config.server.QueueType;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.config.server.ServerConfigOptions;
@@ -29,6 +30,7 @@ import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.config.server.TelemetryConfig;
 import org.apache.seatunnel.engine.common.config.server.ThreadShareMode;
 import org.apache.seatunnel.engine.common.runtime.ExecutionMode;
+import org.apache.seatunnel.engine.common.runtime.WorkerExecutionMode;
 
 import lombok.Data;
 
@@ -59,6 +61,67 @@ public class EngineConfig {
     private int jobMetricsPartitionCount =
             ServerConfigOptions.MasterServerConfigOptions.JOB_METRICS_PARTITION_COUNT
                     .defaultValue();
+
+    private WorkerExecutionMode workerResourceManager =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_RESOURCE_MANAGER.defaultValue();
+    private String jobProcessCgroupRoot =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CGROUP_ROOT.defaultValue();
+    private int jobProcessCpuMillis =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_CPU_MILLIS.defaultValue();
+    private int jobProcessMemoryMb =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MEMORY_MB.defaultValue();
+    private int jobProcessTotalMemoryMb =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_TOTAL_MEMORY_MB
+                    .defaultValue();
+    private int jobProcessTotalCpuMillis =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_TOTAL_CPU_MILLIS
+                    .defaultValue();
+    private int jobProcessMaxConcurrentStarts =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_CONCURRENT_STARTS
+                    .defaultValue();
+    private final JobProcessIpcConfig jobProcessIpcConfig = new JobProcessIpcConfig();
+    private int workerLoadSampleIntervalMs =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_SAMPLE_INTERVAL_MS
+                    .defaultValue();
+    private int workerLoadMaxSampleAgeMs =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_SAMPLE_AGE_MS
+                    .defaultValue();
+    private int workerLoadMaxGcTimeMs =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_GC_TIME_MS.defaultValue();
+    private int workerLoadOverloadSamples =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_OVERLOAD_SAMPLES
+                    .defaultValue();
+    private int workerLoadRecoverySamples =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_RECOVERY_SAMPLES
+                    .defaultValue();
+    private double workerLoadMaxIpcPendingRatio =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_IPC_PENDING_RATIO
+                    .defaultValue();
+    private double workerLoadMaxIpcByteUsage =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_IPC_BYTE_USAGE
+                    .defaultValue();
+    private double workerLoadMaxSystemCpuUsage =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_SYSTEM_CPU_USAGE
+                    .defaultValue();
+    private double workerLoadMaxSystemMemoryUsage =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_SYSTEM_MEMORY_USAGE
+                    .defaultValue();
+    private double workerLoadMaxJvmHeapUsage =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_JVM_HEAP_USAGE
+                    .defaultValue();
+    private double workerLoadMaxDiskUsage =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MAX_DISK_USAGE.defaultValue();
+    private int workerLoadMinAvailableMemoryMb =
+            ServerConfigOptions.WorkerServerConfigOptions.WORKER_LOAD_MIN_AVAILABLE_MEMORY_MB
+                    .defaultValue();
+    private int jobProcessMaxHeapMb =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_HEAP_MB.defaultValue();
+    private int jobProcessLimit =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_LIMIT.defaultValue();
+    private int jobProcessMaxSlots =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_SLOTS.defaultValue();
+    private int jobProcessHeapMb =
+            ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_HEAP_MB.defaultValue();
 
     private ThreadShareMode taskExecutionThreadShareMode =
             ServerConfigOptions.WorkerServerConfigOptions.TASK_EXECUTION_THREAD_SHARE_MODE
@@ -190,6 +253,46 @@ public class EngineConfig {
         this.reportNonTerminalJobState = reportNonTerminalJobState;
     }
 
+    /** Returns the largest job heap permitted on this worker, including the default heap. */
+    public int jobProcessHeapLimitMb() {
+        if (jobProcessMaxHeapMb == 0) {
+            return jobProcessHeapMb;
+        }
+        if (jobProcessMaxHeapMb < jobProcessHeapMb) {
+            throw new IllegalArgumentException(
+                    ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_HEAP_MB.key()
+                            + " must be zero or at least "
+                            + ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_HEAP_MB
+                                    .key());
+        }
+        return jobProcessMaxHeapMb;
+    }
+
+    public void setJobProcessLimit(int limit) {
+        checkPositive(
+                limit,
+                ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_LIMIT.key()
+                        + " must be positive");
+        this.jobProcessLimit = limit;
+    }
+
+    public void setJobProcessMaxSlots(int slots) {
+        if (slots < 0) {
+            throw new IllegalArgumentException(
+                    ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_MAX_SLOTS.key()
+                            + " must be non-negative");
+        }
+        this.jobProcessMaxSlots = slots;
+    }
+
+    public void setJobProcessHeapMb(int heapMb) {
+        checkPositive(
+                heapMb,
+                ServerConfigOptions.WorkerServerConfigOptions.JOB_PROCESS_HEAP_MB.key()
+                        + " must be positive");
+        this.jobProcessHeapMb = heapMb;
+    }
+
     public void setTaskExecutionThreadShareMode(ThreadShareMode taskExecutionThreadShareMode) {
         checkNotNull(queueType);
         this.taskExecutionThreadShareMode = taskExecutionThreadShareMode;
@@ -221,7 +324,17 @@ public class EngineConfig {
     public enum ClusterRole {
         MASTER_AND_WORKER,
         MASTER,
-        WORKER
+        WORKER;
+
+        /** Whether the member participates in coordinator election. */
+        public boolean hasMaster() {
+            return this == MASTER || this == MASTER_AND_WORKER;
+        }
+
+        /** Whether the member starts task execution and advertises slots. */
+        public boolean hasWorker() {
+            return this == WORKER || this == MASTER_AND_WORKER;
+        }
     }
 
     public EngineConfig setEventReportHttpApi(String eventReportHttpApi) {

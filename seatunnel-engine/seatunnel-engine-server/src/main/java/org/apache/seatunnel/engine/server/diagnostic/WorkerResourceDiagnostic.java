@@ -17,7 +17,6 @@
 
 package org.apache.seatunnel.engine.server.diagnostic;
 
-import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
@@ -34,7 +33,6 @@ import java.util.Map;
  */
 @Data
 @NoArgsConstructor
-@AllArgsConstructor
 public class WorkerResourceDiagnostic implements Serializable {
     // Preserve compatibility with diagnostics serialized before resource fields were added.
     private static final long serialVersionUID = 1347570277332453777L;
@@ -52,4 +50,36 @@ public class WorkerResourceDiagnostic implements Serializable {
     private Double cpuUsage;
     private Double memUsage;
     private List<Long> runningJobIds;
+    // Absent for thread workers and snapshots from older members.
+    private Map<String, String> processAdmission;
+
+    /** Preserve the existing diagnostic constructor for callers built against the original view. */
+    public WorkerResourceDiagnostic(
+            String address,
+            Map<String, String> tags,
+            int totalSlots,
+            int freeSlots,
+            int usedSlots,
+            boolean dynamicSlot,
+            Integer totalCpuCores,
+            Integer availableCpuCores,
+            Long totalHeapMemoryBytes,
+            Long availableHeapMemoryBytes,
+            Double cpuUsage,
+            Double memUsage,
+            List<Long> runningJobIds) {
+        this.address = address;
+        this.tags = tags;
+        this.totalSlots = totalSlots;
+        this.freeSlots = freeSlots;
+        this.usedSlots = usedSlots;
+        this.dynamicSlot = dynamicSlot;
+        this.totalCpuCores = totalCpuCores;
+        this.availableCpuCores = availableCpuCores;
+        this.totalHeapMemoryBytes = totalHeapMemoryBytes;
+        this.availableHeapMemoryBytes = availableHeapMemoryBytes;
+        this.cpuUsage = cpuUsage;
+        this.memUsage = memUsage;
+        this.runningJobIds = runningJobIds;
+    }
 }
