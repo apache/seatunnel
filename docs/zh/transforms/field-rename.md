@@ -57,7 +57,9 @@ FieldRename 转换用于在不改变表名和行数据的前提下重命名表�
 | replace_to | String | 是 | - | 替换文本。字段名中每个 `replace_from` 的匹配都会被替换为该文本。 |
 | is_regex | Boolean | 否 | `true` | 为 `true` 时，`replace_from` 按正则表达式处理；为 `false` 时，`replace_from` 必须与完整字段名匹配。 |
 
-字段名中每个 `replace_from` 的匹配都会被替换为 `replace_to`。匹配针对原始字段名进行，`convert_case` 不会影响哪些规则匹配。替换文本在 `convert_case` 之后拼接，本身不参与大小写转换：例如 `convert_case = "UPPER"`、`replace_to = "_x"` 时，输出中保留小写的 `_x`。如果多个规则匹配同一个字段名，使用列表中最后一个匹配的规则。`replace_to` 首尾的空白会被忽略。
+FieldRename 在应用 `convert_case` 之前，用 `replace_from` 匹配原始字段名。如果多条规则匹配同一字段名，最后一条匹配规则生效，替换该规则匹配的所有内容。FieldRename 会去除 `replace_to` 首尾的空白，并保留其大小写。
+
+例如，设置 `convert_case = "UPPER"`、`replace_from = "_id$"` 和 `replace_to = "_key"` 后，`straße_id` 变为 `STRASSE_key`。即使 `ß` 转换为 `SS` 后占了两个字符，替换的仍是原来的 `_id` 后缀。
 
 :::caution
 

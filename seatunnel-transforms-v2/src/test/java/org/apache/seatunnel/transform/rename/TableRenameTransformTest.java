@@ -183,6 +183,34 @@ public class TableRenameTransformTest {
     }
 
     @Test
+    public void testReplacementAfterUnicodeExpansion() {
+        TableRenameConfig config =
+                new TableRenameConfig()
+                        .setConvertCase(ConvertCase.UPPER)
+                        .setReplacementsWithRegex(
+                                Arrays.asList(
+                                        new TableRenameConfig.ReplacementsWithRegex("_id$", "_key"),
+                                        new TableRenameConfig.ReplacementsWithRegex("ßx", "tag")));
+        TableRenameTransform transform = new TableRenameTransform(config, DEFAULT_TABLE);
+
+        Assertions.assertEquals("STRASSE_key", transform.convertName("straße_id"));
+        Assertions.assertEquals("SStagAtagB", transform.convertName("ßßxaßxb"));
+    }
+
+    @Test
+    public void testLowercasePreservesContextAcrossMatch() {
+        TableRenameConfig config =
+                new TableRenameConfig()
+                        .setConvertCase(ConvertCase.LOWER)
+                        .setReplacementsWithRegex(
+                                Collections.singletonList(
+                                        new TableRenameConfig.ReplacementsWithRegex("A$", "_key")));
+        TableRenameTransform transform = new TableRenameTransform(config, DEFAULT_TABLE);
+
+        Assertions.assertEquals("i\u0307σ_key", transform.convertName("İΣA"));
+    }
+
+    @Test
     public void testConvertCaseIsLocaleIndependent() {
         Locale original = Locale.getDefault();
         try {

@@ -42,7 +42,6 @@ import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
@@ -167,18 +166,7 @@ public class TableRenameTransform extends AbstractCatalogSupportMapTransform {
     }
 
     public String convertCase(String name) {
-        if (config.getConvertCase() != null) {
-            switch (config.getConvertCase()) {
-                case UPPER:
-                    return name.toUpperCase(Locale.ROOT);
-                case LOWER:
-                    return name.toLowerCase(Locale.ROOT);
-                default:
-                    throw new UnsupportedOperationException(
-                            "Unsupported convert case: " + config.getConvertCase());
-            }
-        }
-        return name;
+        return RenameUtils.convertCase(name, config.getConvertCase());
     }
 
     @VisibleForTesting
@@ -211,18 +199,9 @@ public class TableRenameTransform extends AbstractCatalogSupportMapTransform {
             }
         }
 
-        tableName = convertCase(tableName);
-
-        int offset = 0;
-        for (Map.Entry<Integer, Integer> index : replaceIndex.entrySet()) {
-            int indexStart = index.getKey();
-            int indexEnd = index.getValue();
-            tableName =
-                    tableName.substring(0, indexStart + offset)
-                            + replaceTo.trim()
-                            + tableName.substring(indexEnd + offset);
-            offset += replaceTo.trim().length() - (indexEnd - indexStart);
-        }
+        tableName =
+                RenameUtils.applyReplacements(
+                        tableName, config.getConvertCase(), replaceIndex, replaceTo);
         if (StringUtils.isNotBlank(config.getPrefix())) {
             tableName = config.getPrefix().trim() + tableName;
         }

@@ -244,6 +244,40 @@ public class FieldRenameTransformTest {
     }
 
     @Test
+    public void testReplacementAfterUnicodeExpansion() {
+        FieldRenameConfig config =
+                new FieldRenameConfig()
+                        .setConvertCase(ConvertCase.UPPER)
+                        .setReplacementsWithRegex(
+                                Arrays.asList(
+                                        new FieldRenameConfig.ReplacementsWithRegex(
+                                                "straße_id", "ignored", false),
+                                        new FieldRenameConfig.ReplacementsWithRegex(
+                                                "_id$", "_key", true),
+                                        new FieldRenameConfig.ReplacementsWithRegex(
+                                                "straße", "street", false)));
+        FieldRenameTransform transform = new FieldRenameTransform(config, DEFAULT_TABLE);
+
+        Assertions.assertEquals("STRASSE_key", transform.convertName("straße_id"));
+        Assertions.assertEquals("street", transform.convertName("straße"));
+        Assertions.assertEquals("STRASSE_ID", transform.convertName("straße_ID"));
+    }
+
+    @Test
+    public void testZeroWidthReplacementAfterLowercaseExpansion() {
+        FieldRenameConfig config =
+                new FieldRenameConfig()
+                        .setConvertCase(ConvertCase.LOWER)
+                        .setReplacementsWithRegex(
+                                Collections.singletonList(
+                                        new FieldRenameConfig.ReplacementsWithRegex(
+                                                "(?=ID)", "_", true)));
+        FieldRenameTransform transform = new FieldRenameTransform(config, DEFAULT_TABLE);
+
+        Assertions.assertEquals("i\u0307d_id", transform.convertName("İDID"));
+    }
+
+    @Test
     public void testRegexReplacementEnabledByDefault() {
         FieldRenameConfig.ReplacementsWithRegex rule =
                 new FieldRenameConfig.ReplacementsWithRegex();

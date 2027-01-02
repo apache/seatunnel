@@ -18,6 +18,10 @@ TableRename transform plugin for rename table name.
 |     table_transform     | array  | no       | []            | Per-table rules, see [Multi-Table Transform](transform-multi-table.md).                                                |
 |     rule_match_mode     | string | no       | `FIRST_MATCH` | How multiple `table_transform` entries with the same `table_path` are evaluated.                                       |
 
+TableRename matches `replace_from` against the original table name before applying `convert_case`. If several rules match, the last matching rule replaces every occurrence. The replacement text keeps its configured case.
+
+For example, with `convert_case = "UPPER"`, `replace_from = "_id$"` and `replace_to = "_key"`, `straße_id` becomes `STRASSE_key`. The suffix still matches when `ß` expands to `SS`.
+
 ## Examples
 
 ### Convert table name to uppercase

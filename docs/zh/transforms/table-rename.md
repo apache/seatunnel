@@ -18,6 +18,10 @@ TableRename 转换插件用于重命名表名。
 |     table_transform     | array  | 否   | []     | 针对单表的规则，参见 [多表转换](transform-multi-table.md)。 |
 |     rule_match_mode     | string | 否   | `FIRST_MATCH` | 当多个 `table_transform` 条目的 `table_path` 相同时，决定它们的匹配方式。 |
 
+TableRename 在应用 `convert_case` 之前，用 `replace_from` 匹配原始表名。如果多条规则匹配同一表名，最后一条匹配规则生效，替换该规则匹配的所有内容。替换文本保留配置中的大小写。
+
+例如，设置 `convert_case = "UPPER"`、`replace_from = "_id$"` 和 `replace_to = "_key"` 后，`straße_id` 变为 `STRASSE_key`。即使 `ß` 转换为 `SS` 后占了两个字符，替换的仍是原来的 `_id` 后缀。
+
 ## 示例
 
 ### 将表名转为大写
