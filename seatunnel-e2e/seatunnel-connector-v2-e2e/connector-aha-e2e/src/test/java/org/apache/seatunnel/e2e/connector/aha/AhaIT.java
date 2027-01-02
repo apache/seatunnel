@@ -642,12 +642,16 @@ class AhaIT extends TestSuiteBase {
                     assertEquals(1, fixture.hits(target));
                 }
                 success(engine.savepointJob(job));
+                // The checkpoint monitor view is released when the job reaches a terminal
+                // status (#13992), so its REST body no longer answers latestSavepoint after
+                // SAVEPOINT_DONE and the old hasCompletedSavepoint await can never settle.
+                // The savepoint itself stays in the checkpoint storage: the restoreJob call
+                // right below fails without a readable savepoint, which is the stronger
+                // completed-savepoint proof. The sibling resume flow settles the same way on
+                // status plus CLI exit code.
                 Awaitility.await()
                         .atMost(30, TimeUnit.SECONDS)
-                        .until(
-                                () ->
-                                        "SAVEPOINT_DONE".equals(engine.getJobStatus(job))
-                                                && engine.hasCompletedSavepoint(job));
+                        .until(() -> "SAVEPOINT_DONE".equals(engine.getJobStatus(job)));
                 success(running.get(30, TimeUnit.SECONDS));
                 List<String> savedPrefix = engine.readRows(prefix);
                 assertTrue(savedPrefix.size() >= 2 && savedPrefix.size() < 40);
@@ -933,14 +937,6 @@ class AhaIT extends TestSuiteBase {
             } catch (IOException e) {
                 throw new IllegalStateException("Cannot read Aha test checkpoint count", e);
             }
-        }
-
-        private boolean hasCompletedSavepoint(String id) throws IOException {
-            JsonNode overview = control("/jobs/checkpoints/" + id, null);
-            JsonNode savepoint = overview.path("pipelines").path(0).path("latestSavepoint");
-            return id.equals(overview.path("jobId").asText())
-                    && "savepoint".equals(savepoint.path("checkpointType").asText())
-                    && "COMPLETED".equals(savepoint.path("status").asText());
         }
 
         /**

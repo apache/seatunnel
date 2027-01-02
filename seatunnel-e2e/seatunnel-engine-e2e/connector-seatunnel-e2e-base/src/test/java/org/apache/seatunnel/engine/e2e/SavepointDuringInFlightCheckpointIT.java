@@ -19,6 +19,7 @@ package org.apache.seatunnel.engine.e2e;
 
 import org.apache.seatunnel.common.config.Common;
 import org.apache.seatunnel.common.config.DeployMode;
+import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
@@ -26,11 +27,11 @@ import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
-import org.apache.seatunnel.engine.core.checkpoint.CheckpointCounts;
 import org.apache.seatunnel.engine.core.checkpoint.CheckpointOverview;
-import org.apache.seatunnel.engine.core.checkpoint.CheckpointStatus;
 import org.apache.seatunnel.engine.core.checkpoint.InProgressCheckpoint;
 import org.apache.seatunnel.engine.core.checkpoint.PipelineCheckpointOverview;
+import org.apache.seatunnel.engine.core.job.JobPipelineCheckpointData;
+import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 
@@ -43,8 +44,10 @@ import com.hazelcast.instance.impl.HazelcastInstanceImpl;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 /**
  * End-to-end regression coverage for a savepoint request that lands while a periodic checkpoint is
@@ -74,10 +77,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * for most of the job's lifetime. The test waits (white-box, through the checkpoint overview state
  * store) for a checkpoint that was triggered less than two seconds ago, immediately issues a real
  * client savepoint, and then requires that: the savepoint completes within a bounded time and the
- * job reaches {@link JobStatus#SAVEPOINT_DONE}; the previously in-flight checkpoint appears in the
- * completed history (it was waited for, not abandoned); no checkpoint is recorded as failed or
- * canceled; no pipeline was restored; and the savepoint id is newer than the checkpoint it waited
- * for.
+ * job reaches {@link JobStatus#SAVEPOINT_DONE}; the previously in-flight checkpoint is present in
+ * the checkpoint storage (a checkpoint only reaches the storage by completing, so its presence is
+ * the proof it was waited for instead of abandoned); and the savepoint data is readable with an id
+ * newer than the checkpoint it waited for. The terminal-state evidence deliberately comes from the
+ * storage rather than the checkpoint monitor, because the monitor entry is released as soon as the
+ * job reaches a terminal status (issue #13992).
  */
 @Slf4j
 public class SavepointDuringInFlightCheckpointIT {
@@ -158,53 +163,45 @@ public class SavepointDuringInFlightCheckpointIT {
 
             awaitJobStatus(clientJobProxy, JobStatus.SAVEPOINT_DONE);
 
-            CheckpointOverview overview = awaitCheckpointOverview(masterNode, jobId);
-            PipelineCheckpointOverview pipelineOverview = overview.getPipelines().get(PIPELINE_ID);
-            Assertions.assertNotNull(
-                    pipelineOverview,
-                    "The pipeline checkpoint overview disappeared after the savepoint");
-            CheckpointCounts counts = pipelineOverview.getCounts();
-
-            // The decisive assertion: the checkpoint that was pending when the savepoint was
-            // requested must have been waited for and recorded as completed, not abandoned.
-            // The overview state store carries the same history the client-facing history API
-            // reads; it is inspected directly because that API is not usable from this test's
-            // in-process master (it performs a blocking map read on an operation thread).
+            // The checkpoint monitor entry is released as soon as the job reaches a terminal
+            // status (issue #13992), so the post-savepoint evidence comes from the checkpoint
+            // storage, which a savepoint-stopped job keeps as its restore source. A checkpoint
+            // only reaches the storage by completing, so the decisive assertion below proves the
+            // in-flight checkpoint was waited for and completed instead of abandoned: a failed,
+            // canceled or restored-around checkpoint is never stored under its own id.
+            List<PipelineState> storedCheckpoints =
+                    seaTunnelServer(masterNode)
+                            .getCheckpointService()
+                            .getCheckpointStorage()
+                            .getAllCheckpoints(String.valueOf(jobId));
             Assertions.assertTrue(
-                    pipelineOverview.getHistory().stream()
+                    storedCheckpoints.stream()
                             .anyMatch(
-                                    entry ->
-                                            entry.getCheckpointInfo().getCheckpointId()
-                                                            == inFlightCheckpointId
-                                                    && entry.getCheckpointInfo().getStatus()
-                                                            == CheckpointStatus.COMPLETED),
-                    "The checkpoint in flight when the savepoint was requested must still complete,"
-                            + " but it is absent from the completed history. Observed history: "
-                            + historySummary(pipelineOverview));
+                                    state ->
+                                            state.getPipelineId() == PIPELINE_ID
+                                                    && state.getCheckpointId()
+                                                            == inFlightCheckpointId),
+                    "The checkpoint in flight when the savepoint was requested must still"
+                            + " complete, but it is absent from the checkpoint storage. Stored"
+                            + " checkpoints: "
+                            + describeStoredCheckpoints(storedCheckpoints));
 
-            Assertions.assertNull(
-                    pipelineOverview.getLatestFailed(),
-                    "No checkpoint may fail or be canceled just because a savepoint was requested"
-                            + " while it was in flight");
+            // The savepoint itself: readable as the stop-with-savepoint restore source, with an
+            // id newer than the checkpoint it had to wait for.
+            List<JobPipelineCheckpointData> savepointData =
+                    finalEngineClient
+                            .createJobClient()
+                            .getCheckpointData(jobId, RestoreMode.SAVEPOINT);
+            List<JobPipelineCheckpointData> pipelineSavepoints =
+                    savepointData.stream()
+                            .filter(data -> data.getPipelineId() == PIPELINE_ID)
+                            .collect(Collectors.toList());
             Assertions.assertEquals(
-                    0L,
-                    counts.getFailed(),
-                    "The coordinator recorded failed checkpoints around the savepoint");
-            Assertions.assertEquals(
-                    0L,
-                    counts.getRestored(),
-                    "A pipeline was restored around the savepoint, which means the in-flight"
-                            + " checkpoint was aborted instead of completed");
-            Assertions.assertTrue(
-                    pipelineOverview.getInProgress().isEmpty(),
-                    "No checkpoint may remain pending after the job reached SAVEPOINT_DONE, but"
-                            + " found: "
-                            + pipelineOverview.getInProgress());
-
-            Assertions.assertNotNull(
-                    pipelineOverview.getLatestSavepoint(),
-                    "The savepoint checkpoint was not recorded in the checkpoint overview");
-            long savepointId = pipelineOverview.getLatestSavepoint().getCheckpointId();
+                    1,
+                    pipelineSavepoints.size(),
+                    "The stopped job must expose exactly one savepoint for its pipeline: "
+                            + savepointData);
+            long savepointId = pipelineSavepoints.get(0).getCheckpointId();
             Assertions.assertTrue(
                     savepointId > inFlightCheckpointId,
                     "The savepoint must allocate an id newer than the checkpoint it waited for: "
@@ -222,16 +219,6 @@ public class SavepointDuringInFlightCheckpointIT {
                 masterNode.shutdown();
             }
         }
-    }
-
-    private static String historySummary(PipelineCheckpointOverview pipelineOverview) {
-        return pipelineOverview.getHistory().stream()
-                .map(
-                        entry ->
-                                entry.getCheckpointInfo().getCheckpointId()
-                                        + ":"
-                                        + entry.getCheckpointInfo().getStatus())
-                .collect(java.util.stream.Collectors.joining(", "));
     }
 
     private static void awaitJobStatus(ClientJobProxy jobProxy, JobStatus expectedStatus) {
@@ -306,18 +293,10 @@ public class SavepointDuringInFlightCheckpointIT {
         return observed.get();
     }
 
-    private static CheckpointOverview awaitCheckpointOverview(
-            HazelcastInstanceImpl masterNode, long jobId) {
-        Awaitility.await()
-                .atMost(30, TimeUnit.SECONDS)
-                .pollInterval(100, TimeUnit.MILLISECONDS)
-                .until(
-                        () -> {
-                            CheckpointOverview overview = checkpointOverview(masterNode, jobId);
-                            return overview != null
-                                    && overview.getPipelines().get(PIPELINE_ID) != null;
-                        });
-        return checkpointOverview(masterNode, jobId);
+    private static String describeStoredCheckpoints(List<PipelineState> storedCheckpoints) {
+        return storedCheckpoints.stream()
+                .map(state -> state.getPipelineId() + ":" + state.getCheckpointId())
+                .collect(Collectors.joining(", ", "[", "]"));
     }
 
     private static CheckpointOverview checkpointOverview(

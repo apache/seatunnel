@@ -30,6 +30,7 @@ import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.core.job.RestoreMode;
 import org.apache.seatunnel.engine.serializer.protobuf.ProtoStuffSerializer;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
+import org.apache.seatunnel.engine.server.checkpoint.monitor.CheckpointMonitorService;
 import org.apache.seatunnel.engine.server.common.statestore.counter.CounterStateStore;
 
 import org.junit.jupiter.api.Assertions;
@@ -284,6 +285,26 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
             boolean masterFailoverRestore,
             CheckpointStorage checkpointStorage,
             CheckpointConfig checkpointConfig) {
+        return createCheckpointManager(
+                jobId,
+                isRestoreJob,
+                restoreMode,
+                restoreSourceJobId,
+                masterFailoverRestore,
+                checkpointStorage,
+                checkpointConfig,
+                null);
+    }
+
+    private CheckpointManager createCheckpointManager(
+            long jobId,
+            boolean isRestoreJob,
+            RestoreMode restoreMode,
+            Long restoreSourceJobId,
+            boolean masterFailoverRestore,
+            CheckpointStorage checkpointStorage,
+            CheckpointConfig checkpointConfig,
+            CheckpointMonitorService checkpointMonitorService) {
         Map<Integer, CheckpointPlan> planMap = new HashMap<>();
         planMap.put(1, CheckpointPlan.builder().pipelineId(1).build());
         return new CheckpointManager(
@@ -300,7 +321,56 @@ public class CheckpointManagerTest extends AbstractSeaTunnelServerTest {
                 instance.getExecutorService("test"),
                 nodeEngine.getHazelcastInstance().getMap(IMAP_RUNNING_JOB_STATE),
                 server.getEngineContext(),
-                null);
+                checkpointMonitorService);
+    }
+
+    /**
+     * A job that ends {@code FAILED} or {@code SAVEPOINT_DONE} must release its checkpoint monitor
+     * entry - the entry is pure observability state and would otherwise grow the monitor map
+     * without bound on a long-lived cluster - while keeping the checkpoint <em>storage</em>, which
+     * is the operator's recovery point for a failed job and the restore source of a savepoint
+     * (issue #13992).
+     */
+    @Test
+    public void testMonitorEntryReleasedButCheckpointStorageKeptForFailedAndSavepointEnd()
+            throws CheckpointStorageException {
+        for (JobStatus terminalStatus :
+                new JobStatus[] {JobStatus.FAILED, JobStatus.SAVEPOINT_DONE}) {
+            long jobId = (long) (Math.random() * 1000000L);
+            CheckpointStorage checkpointStorage = createCheckpointStorage();
+            storeCompletedCheckpoint(checkpointStorage, jobId, 1L);
+
+            CheckpointMonitorService checkpointMonitorService =
+                    server.getCheckpointMonitorService();
+            CheckpointManager checkpointManager =
+                    createCheckpointManager(
+                            jobId,
+                            false,
+                            RestoreMode.NONE,
+                            null,
+                            false,
+                            checkpointStorage,
+                            new CheckpointConfig(),
+                            checkpointMonitorService);
+
+            // The monitor entry exists, fed by a real monitor event, before the job ends.
+            checkpointMonitorService.onCheckpointTriggered(
+                    jobId, 1, 1L, CheckpointType.CHECKPOINT_TYPE, 1L, 1);
+            Assertions.assertFalse(
+                    checkpointMonitorService.getOverview(jobId).isEmpty(),
+                    "The monitor entry of job " + jobId + " must exist before it ends");
+
+            checkpointManager.clearCheckpointIfNeed(terminalStatus);
+
+            Assertions.assertTrue(
+                    checkpointMonitorService.getOverview(jobId).isEmpty(),
+                    "A job that ended " + terminalStatus + " must release its monitor entry");
+            Assertions.assertFalse(
+                    checkpointStorage.getAllCheckpoints(jobId + "").isEmpty(),
+                    "A job that ended "
+                            + terminalStatus
+                            + " must keep its checkpoint storage as the recovery point");
+        }
     }
 
     @Test
