@@ -22,7 +22,6 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelHandlerContext;
 import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
-import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
@@ -34,14 +33,12 @@ import java.io.IOException;
  */
 public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame> {
     private final IpcSettings settings;
-    private final IpcFramingProfile profile;
     private final IpcBudget normal;
     private final IpcBudget priority;
 
     /** @param settings per-connection limits shared with the decoder */
     public IpcFrameEncoder(IpcSettings settings) {
         this.settings = settings;
-        profile = new IpcFramingProfile(settings);
         normal = new IpcBudget(settings.maxPending, settings.maxQueuedBytes);
         priority = new IpcBudget(settings.maxPending, settings.segmentBytes);
     }
@@ -55,19 +52,24 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame> 
     public void write(IpcChannelHandlerContext ctx, OutboundFrame message) throws Exception {
         boolean urgent = settings.trafficClass(message.type) == TrafficClass.PRIORITY;
         int limit = urgent ? settings.segmentBytes : settings.maxMessageBytes;
-        long retainedBytes = 0;
-        if (message.payload instanceof IpcPayload) {
-            IpcPayload payload = (IpcPayload) message.payload;
-            // The peer sees the logical length, but the writer retains the complete arrays.
-            if (payload.length() > limit) {
-                throw new IOException("IPC payload too large");
-            }
-            retainedBytes = payload.retainedBytes();
+        IpcPayload transferred =
+                message.payload instanceof IpcPayload ? (IpcPayload) message.payload : null;
+        // The peer sees the logical length, but the writer retains the complete arrays.
+        if (transferred != null && transferred.length() > limit) {
+            throw new IOException("IPC payload too large");
         }
-        IpcBudget.Reservation reservation = (urgent ? priority : normal).acquire(retainedBytes);
+        IpcBudget budget = urgent ? priority : normal;
+        IpcBudget.Reservation reservation =
+                transferred == null
+                        ? budget.acquire()
+                        : budget.acquire(transferred.retainedBytes());
         boolean submitted = false;
         try {
-            ctx.write(new EncodedFrame(message, urgent, limit, profile, reservation));
+            EncodedFrame frame =
+                    transferred == null
+                            ? EncodedFrame.encode(message, settings, limit, reservation)
+                            : EncodedFrame.transfer(message, settings, transferred, reservation);
+            ctx.write(frame);
             submitted = true;
         } finally {
             // Ownership changes only after the writer has accepted the frame.

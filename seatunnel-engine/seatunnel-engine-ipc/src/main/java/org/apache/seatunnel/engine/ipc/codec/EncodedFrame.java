@@ -17,9 +17,10 @@
 
 package org.apache.seatunnel.engine.ipc.codec;
 
+import org.apache.seatunnel.engine.ipc.IpcSettings;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
+import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
-import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
@@ -40,50 +41,64 @@ public final class EncodedFrame {
     private final IpcFrameHeader header;
     private final Buffer buffer;
     private final IpcPayload transferred;
-    private final boolean priority;
-    private final IpcFramingProfile profile;
+    private final IpcSettings settings;
     private final IpcBudget.Reservation reservation;
 
-    EncodedFrame(
+    private EncodedFrame(
+            IpcFrameHeader header,
+            IpcSettings settings,
+            IpcBudget.Reservation reservation,
+            Buffer buffer,
+            IpcPayload transferred) {
+        this.header = header;
+        this.settings = settings;
+        this.reservation = reservation;
+        this.buffer = buffer;
+        this.transferred = transferred;
+    }
+
+    /**
+     * Retain the validated bytes without calling the application serializer or allocating pages.
+     */
+    static EncodedFrame transfer(
             OutboundFrame message,
-            boolean priority,
+            IpcSettings settings,
+            IpcPayload payload,
+            IpcBudget.Reservation reservation) {
+        IpcFrameHeader header = new IpcFrameHeader(message.id, message.type, payload.length());
+        return new EncodedFrame(header, settings, reservation, null, payload);
+    }
+
+    /** Build pages on the submitting thread, then prevent writes through a retained stream. */
+    static EncodedFrame encode(
+            OutboundFrame message,
+            IpcSettings settings,
             int limit,
-            IpcFramingProfile profile,
             IpcBudget.Reservation reservation)
             throws IOException {
-        this.priority = priority;
-        this.profile = profile;
-        this.reservation = reservation;
-        if (message.payload instanceof IpcPayload) {
-            transferred = (IpcPayload) message.payload;
-            // The encoder already validated the length and reserved all retained bytes.
-            buffer = null;
-            header = new IpcFrameHeader(message.id, message.type, transferred.length());
-            return;
-        }
-        transferred = null;
-        buffer = new Buffer(limit, profile.segmentBytes, reservation);
+        Buffer buffer = new Buffer(limit, settings.segmentBytes, reservation);
         try {
             message.payload.writeTo(buffer);
         } finally {
             buffer.sealed = true;
         }
-        header = new IpcFrameHeader(message.id, message.type, buffer.length);
+        IpcFrameHeader header = new IpcFrameHeader(message.id, message.type, buffer.length);
+        return new EncodedFrame(header, settings, reservation, buffer, null);
     }
 
     /** @return whether this frame fits in one segment and may pass an ordinary transfer */
     public boolean isPriority() {
-        return priority;
+        return settings.trafficClass(header.type) == TrafficClass.PRIORITY;
     }
 
-    /** The writer emits the first dequeued frame's profile once, regardless of traffic class. */
+    /** Standalone streams use the same immutable profile as the channel decoder. */
     public void writeProfileTo(DataOutputStream output) throws IOException {
-        profile.writeTo(output);
+        settings.framingProfile.writeTo(output);
     }
 
     /**
-     * Writes at most one priority frame between consecutive segments. There is no marker after the
-     * last segment, even when the payload length is an exact multiple of the segment size.
+     * Compatibility entry point for standalone codecs. The channel uses {@link #writeSegments} so
+     * its writer owns every frame it dequeues, including priority frames.
      *
      * @param output stream owned exclusively by the writer
      * @param pollPriority removes one pending priority frame or returns null
@@ -91,25 +106,42 @@ public final class EncodedFrame {
      */
     public void writeTo(DataOutputStream output, Supplier<EncodedFrame> pollPriority)
             throws IOException {
-        int segmentBytes = profile.segmentBytes;
+        writeSegments(output, () -> writeBoundary(output, pollPriority.get()));
+    }
+
+    // Retain the original standalone API for callers supplying their own priority queue.
+    private static void writeBoundary(DataOutputStream output, EncodedFrame next)
+            throws IOException {
+        if (next == null) {
+            output.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
+            return;
+        }
+        try {
+            output.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
+            next.header.writeTo(output);
+            next.writeSegment(output, 0, next.header.length);
+            output.flush();
+        } finally {
+            next.release();
+        }
+    }
+
+    /** The stream writer chooses what to send between two consecutive payload segments. */
+    @FunctionalInterface
+    public interface SegmentBoundary {
+        void write() throws IOException;
+    }
+
+    /** Write the header and payload, yielding only between segments, never after the last. */
+    public void writeSegments(DataOutputStream output, SegmentBoundary boundary)
+            throws IOException {
+        int segmentBytes = settings.segmentBytes;
         header.writeTo(output);
         int offset = 0;
         while (header.length - offset > segmentBytes) {
             writeSegment(output, offset, segmentBytes);
             offset += segmentBytes;
-            EncodedFrame next = pollPriority.get();
-            if (next == null) {
-                output.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
-            } else {
-                try {
-                    output.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
-                    next.header.writeTo(output);
-                    next.writeSegment(output, 0, next.header.length);
-                    output.flush();
-                } finally {
-                    next.release();
-                }
-            }
+            boundary.write();
         }
         writeSegment(output, offset, header.length - offset);
     }
@@ -120,7 +152,7 @@ public final class EncodedFrame {
         } else if (offset + length == header.length) {
             output.write(buffer.tail, 0, length);
         } else {
-            output.write(buffer.full.get(offset / profile.segmentBytes));
+            output.write(buffer.full.get(offset / settings.segmentBytes));
         }
     }
 

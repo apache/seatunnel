@@ -23,7 +23,6 @@ import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
-import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 
 import java.io.DataInputStream;
@@ -54,7 +53,7 @@ public final class IpcFrameDecoder implements IpcInboundHandler<DataInputStream>
     @Override
     public void channelRead(IpcChannelHandlerContext ctx, DataInputStream input) throws Exception {
         if (!profileVerified) {
-            new IpcFramingProfile(settings).verify(input);
+            settings.framingProfile.verify(input);
             profileVerified = true;
         }
         IpcFrameHeader header = IpcFrameHeader.readFrom(input, settings.maxMessageBytes);

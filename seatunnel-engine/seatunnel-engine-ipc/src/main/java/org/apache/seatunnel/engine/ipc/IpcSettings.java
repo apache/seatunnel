@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.ipc;
 
 import org.apache.seatunnel.engine.ipc.flow.TrafficClass;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 
 import java.util.Objects;
 import java.util.function.IntPredicate;
@@ -61,6 +62,11 @@ public final class IpcSettings {
      * use a separate budget of one segment.
      */
     public final int maxQueuedBytes;
+
+    /**
+     * Immutable wire settings shared by both directions. Verification state belongs to each stream.
+     */
+    public final IpcFramingProfile framingProfile;
 
     // Snapshot all unsigned wire types once. Both framing verification and dispatch use this table.
     private final TrafficClass[] classes = new TrafficClass[256];
@@ -109,6 +115,7 @@ public final class IpcSettings {
         for (int type = 0; type < classes.length; type++) {
             classes[type] = priorityTypes.test(type) ? TrafficClass.PRIORITY : TrafficClass.NORMAL;
         }
+        framingProfile = new IpcFramingProfile(this);
     }
 
     /**

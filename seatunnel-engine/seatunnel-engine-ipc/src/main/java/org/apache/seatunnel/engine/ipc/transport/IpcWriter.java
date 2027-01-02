@@ -18,6 +18,7 @@
 package org.apache.seatunnel.engine.ipc.transport;
 
 import org.apache.seatunnel.engine.ipc.codec.EncodedFrame;
+import org.apache.seatunnel.engine.ipc.protocol.IpcFrameHeader;
 
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -33,6 +34,9 @@ final class IpcWriter implements AutoCloseable {
     private final DataOutputStream output;
     private final ArrayDeque<EncodedFrame> normal = new ArrayDeque<>();
     private final ArrayDeque<EncodedFrame> priority = new ArrayDeque<>();
+    // Bound once, outside the per-frame path. Only the drain thread touches the stream.
+    private final EncodedFrame.SegmentBoundary boundary = this::writeBoundary;
+    private boolean first = true;
     private boolean lastWasPriority;
     private boolean closed;
 
@@ -69,26 +73,43 @@ final class IpcWriter implements AutoCloseable {
 
     void drain(Consumer<Throwable> disconnect) {
         try {
-            boolean first = true;
             EncodedFrame frame;
             while ((frame = next()) != null) {
-                try {
-                    // Only the drain loop knows which admitted frame will reach the wire first.
-                    if (first) {
-                        frame.writeProfileTo(output);
-                        first = false;
-                    }
-                    frame.writeTo(output, this::pollPriority);
-                    output.flush();
-                } finally {
-                    frame.release();
-                }
+                writeFrame(frame, false);
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             disconnect.accept(interrupted);
         } catch (Throwable failure) {
             disconnect.accept(failure);
+        }
+    }
+
+    private void writeBoundary() throws IOException {
+        EncodedFrame frame = pollPriority();
+        if (frame == null) {
+            output.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
+        } else {
+            // A priority frame always fits one segment, so it cannot yield another boundary.
+            writeFrame(frame, true);
+        }
+    }
+
+    private void writeFrame(EncodedFrame frame, boolean interleaved) throws IOException {
+        try {
+            // The writer picks the first frame, regardless of submission order or traffic class.
+            if (first) {
+                frame.writeProfileTo(output);
+                first = false;
+            }
+            if (interleaved) {
+                output.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
+            }
+            frame.writeSegments(output, boundary);
+            output.flush();
+        } finally {
+            // Includes failures while writing a prefix or marker, before the frame header.
+            frame.release();
         }
     }
 

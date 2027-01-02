@@ -25,6 +25,7 @@ import org.apache.seatunnel.engine.ipc.channel.IpcChannelPipeline;
 import org.apache.seatunnel.engine.ipc.channel.IpcDuplexHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcInboundHandler;
 import org.apache.seatunnel.engine.ipc.channel.IpcOutboundHandler;
+import org.apache.seatunnel.engine.ipc.codec.IpcFrameDecoder;
 import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
@@ -385,6 +386,84 @@ class IpcChannelTest {
             channel.write(new OutboundFrame(4, NORMAL, second));
             assertEquals(512, IpcFrameHeader.readFrom(wire, 1024).length);
             assertArrayEquals(new byte[512], wire.readNBytes(512));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void failedInterleavedWriteReturnsBothReservations(boolean failMarker) throws Exception {
+        IpcFrameEncoder encoder = new IpcFrameEncoder(SETTINGS);
+        IOException failure = new IOException("interleaved write failed");
+        CompletableFuture<Throwable> disconnected = new CompletableFuture<>();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        CountDownLatch firstSegment = new CountDownLatch(1);
+        CompletableFuture<Void> resume = new CompletableFuture<>();
+        OutputStream failing =
+                new OutputStream() {
+                    @Override
+                    public void write(byte[] data, int offset, int length) {
+                        bytes.write(data, offset, length);
+                        if (length == SEGMENT) {
+                            firstSegment.countDown();
+                            resume.join();
+                        }
+                    }
+
+                    @Override
+                    public void write(int value) throws IOException {
+                        assertEquals(IpcFrameHeader.INTERLEAVED_FRAME, value);
+                        if (failMarker) {
+                            throw failure;
+                        }
+                        bytes.write(value);
+                    }
+
+                    @Override
+                    public void flush() throws IOException {
+                        // The priority frame flushes before the second normal segment.
+                        throw failure;
+                    }
+                };
+        OutboundFrame normal = new OutboundFrame(1, NORMAL, IpcPayload.takeOwnership(new byte[64]));
+        OutboundFrame priority =
+                new OutboundFrame(2, PRIORITY, out -> out.write(new byte[SEGMENT]));
+        try (PipedInputStream input = new PipedInputStream();
+                PipedOutputStream peer = new PipedOutputStream(input)) {
+            IpcTransport transport = new IpcTransport(input, failing);
+            IpcChannelPipeline pipeline =
+                    IpcChannelPipeline.initialize(
+                            disconnected::complete,
+                            handlers ->
+                                    handlers.addLast(transport)
+                                            .addLast(new IpcFrameDecoder(SETTINGS))
+                                            .addLast(encoder));
+            try {
+                // Hold the writer at the first payload segment. A priority
+                // frame queued before activation would win the very first dequeue instead.
+                pipeline.write(normal);
+                pipeline.fireChannelActive();
+                assertTrue(firstSegment.await(5, TimeUnit.SECONDS));
+                pipeline.write(priority);
+                resume.complete(null);
+                assertSame(failure, disconnected.get(5, TimeUnit.SECONDS));
+                DataInputStream wire =
+                        new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
+                new IpcFramingProfile(SETTINGS).verify(wire);
+                assertEquals(1, IpcFrameHeader.readFrom(wire, 64).id);
+                wire.skipBytes(SEGMENT);
+                if (!failMarker) {
+                    assertEquals(IpcFrameHeader.INTERLEAVED_FRAME, wire.readUnsignedByte());
+                    assertEquals(2, IpcFrameHeader.readFrom(wire, SEGMENT).id);
+                    assertEquals(SEGMENT, wire.readNBytes(SEGMENT).length);
+                }
+                assertEquals(-1, wire.read());
+                // Neither class has spare bytes. Both submissions need the failed writes' permits.
+                pipeline.write(normal);
+                pipeline.write(priority);
+            } finally {
+                resume.complete(null);
+                transport.close(failure);
+            }
         }
     }
 
