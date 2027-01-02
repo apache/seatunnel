@@ -18,18 +18,24 @@
 package org.apache.seatunnel.format.json.debezium;
 
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
+import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.catalog.TablePath;
+import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalTime;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static org.apache.seatunnel.api.table.type.LocalTimeType.LOCAL_TIME_TYPE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -91,6 +97,92 @@ public class DebeziumJsonDeserializationSchemaDispatcherTest {
                         "debezium-oracle.txt");
         assertEquals(actual, actualWithOutDB);
         assertEquals(1, actual.size());
+    }
+
+    @Test
+    void testDispatcherWithSchemaEnabledDebeziumTimeUnits() throws IOException {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"time_millis", "time_micros", "time_nanos"},
+                        new SeaTunnelDataType[] {
+                            LOCAL_TIME_TYPE, LOCAL_TIME_TYPE, LOCAL_TIME_TYPE
+                        });
+        CatalogTable catalogTable = CatalogTableUtil.getCatalogTable("default", rowType);
+        TablePath tablePath = TablePath.of("inventory", null, "products");
+        Map<TablePath, DebeziumJsonDeserializationSchema> tableDeserializationMap = new HashMap<>();
+        tableDeserializationMap.put(
+                tablePath, new DebeziumJsonDeserializationSchema(catalogTable, false, true));
+        DebeziumJsonDeserializationSchemaDispatcher dispatcher =
+                new DebeziumJsonDeserializationSchemaDispatcher(
+                        tableDeserializationMap, false, true);
+        DebeziumJsonSerDeSchemaTest.SimpleCollector collector =
+                new DebeziumJsonSerDeSchemaTest.SimpleCollector();
+
+        String message =
+                "{\"schema\":{\"type\":\"struct\",\"fields\":["
+                        + "{\"type\":\"struct\",\"fields\":["
+                        + "{\"type\":\"int32\",\"name\":\"io.debezium.time.Time\","
+                        + "\"field\":\"time_millis\"},"
+                        + "{\"type\":\"int64\",\"name\":\"io.debezium.time.MicroTime\","
+                        + "\"field\":\"time_micros\"},"
+                        + "{\"type\":\"int64\",\"name\":\"io.debezium.time.NanoTime\","
+                        + "\"field\":\"time_nanos\"}],\"field\":\"before\"},"
+                        + "{\"type\":\"struct\",\"fields\":["
+                        + "{\"type\":\"int32\",\"name\":\"io.debezium.time.Time\","
+                        + "\"field\":\"time_millis\"},"
+                        + "{\"type\":\"int64\",\"name\":\"io.debezium.time.MicroTime\","
+                        + "\"field\":\"time_micros\"},"
+                        + "{\"type\":\"int64\",\"name\":\"io.debezium.time.NanoTime\","
+                        + "\"field\":\"time_nanos\"}],\"field\":\"after\"}]},"
+                        + "\"payload\":{\"before\":null,\"after\":{\"time_millis\":60000,"
+                        + "\"time_micros\":60000000,\"time_nanos\":60000000000},"
+                        + "\"source\":{\"db\":\"inventory\",\"table\":\"products\"},\"op\":\"c\"}}";
+
+        dispatcher.deserialize(message.getBytes(StandardCharsets.UTF_8), collector);
+
+        SeaTunnelRow row = collector.getList().get(0);
+        assertEquals(LocalTime.of(0, 1), row.getField(0));
+        assertEquals(LocalTime.of(0, 1), row.getField(1));
+        assertEquals(LocalTime.of(0, 1), row.getField(2));
+    }
+
+    @Test
+    void testNestedTimeUsesItsOwnLogicalUnit() throws IOException {
+        SeaTunnelRowType nested =
+                new SeaTunnelRowType(new String[] {"t"}, new SeaTunnelDataType[] {LOCAL_TIME_TYPE});
+        SeaTunnelRowType type =
+                new SeaTunnelRowType(
+                        new String[] {"t", "details"},
+                        new SeaTunnelDataType[] {LOCAL_TIME_TYPE, nested});
+        DebeziumJsonDeserializationSchema schema =
+                new DebeziumJsonDeserializationSchema(
+                        CatalogTableUtil.getCatalogTable("default", type), false, true);
+        Map<TablePath, DebeziumJsonDeserializationSchema> tables = new HashMap<>();
+        tables.put(TablePath.of("inventory", null, "products"), schema);
+        DebeziumJsonDeserializationSchemaDispatcher dispatcher =
+                new DebeziumJsonDeserializationSchemaDispatcher(tables, false, true);
+        String message =
+                "{\"schema\":{\"fields\":[{\"fields\":["
+                        + "{\"field\":\"t\",\"name\":\"io.debezium.time.Time\"},"
+                        + "{\"fields\":[{\"name\":\"io.debezium.time.MicroTime\",\"field\":\"t\"}]"
+                        + ",\"field\":\"details\"}],\"field\":\"after\"}]},"
+                        + "\"payload\":{\"after\":{\"t\":3600000,\"details\":{\"t\":3600000}},"
+                        + "\"source\":{\"db\":\"inventory\",\"table\":\"products\"},\"op\":\"c\"}}";
+        byte[] bytes = message.getBytes(StandardCharsets.UTF_8);
+        for (boolean dispatch : new boolean[] {false, true}) {
+            DebeziumJsonSerDeSchemaTest.SimpleCollector rows =
+                    new DebeziumJsonSerDeSchemaTest.SimpleCollector();
+            if (dispatch) {
+                dispatcher.deserialize(bytes, rows);
+            } else {
+                schema.deserialize(bytes, rows);
+            }
+            assertEquals(1, rows.getList().size());
+            SeaTunnelRow row = rows.getList().get(0);
+            assertEquals(LocalTime.of(1, 0), row.getField(0));
+            SeaTunnelRow details = (SeaTunnelRow) row.getField(1);
+            assertEquals(LocalTime.of(0, 0, 3, 600000000), details.getField(0));
+        }
     }
 
     private List<String> getRowsByTablePath(
