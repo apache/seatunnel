@@ -482,6 +482,26 @@ but setting it too high can introduce additional overhead in distribution and me
 The partition count should be configured before starting a job. 
 Changing the partition count after a job has started may result in metric key mismatches, so it is recommended to restart Seatunnel after modifying this option.
 
+### 4.10 Previous-Version Connector Directory
+
+A job records the paths of the connector jars it was submitted with and loads its tasks from those jars for its whole run. When a node is upgraded while the job is running, the jars at those paths are replaced by the jars of the new version, which have other file names, and every task of the job that is deployed to that node fails with `NOT-FOUND-JAR`.
+
+`previous-version-connector-dir` names a directory on the node that holds the connector jars of the previous version. SeaTunnel uses the recorded path first. Only a missing jar recorded directly under `$SEATUNNEL_HOME/connectors` can be loaded by file name from this directory. If the installation path changes, mount the previous connector directory at its recorded path on the upgraded node. A jar from another directory, including a plugin dependency with the same name, must remain at its recorded path.
+
+- Default: not set
+- Use an absolute path. The directory is read directly, without subdirectories: copy the jar files from the `connectors` directory of the previous version into it before the node is upgraded.
+- Set it on master and worker nodes. A master needs the jars to restore a job after a master switch.
+
+Example:
+
+```yaml
+seatunnel:
+  engine:
+    previous-version-connector-dir: /opt/seatunnel/connectors-previous
+```
+
+`GET /connector-jar-check` lists, per node, the jars of running jobs that a node finds in neither place. See the [REST API](rest-api-v2.md).
+
 ## 5. Configuring SeaTunnel Engine Network Services
 
 All network-related configurations of the SeaTunnel Engine are in the `hazelcast-master.yaml` and `hazelcast-worker.yaml` files.

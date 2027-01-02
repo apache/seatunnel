@@ -35,6 +35,13 @@ public class ServerConfigOptions {
                     .withDescription(
                             "Whether to use classloader cache mode. With cache mode, all jobs share the same classloader if the jars are the same");
 
+    public static final Option<String> PREVIOUS_VERSION_CONNECTOR_DIR =
+            Options.key("previous-version-connector-dir")
+                    .stringType()
+                    .noDefaultValue()
+                    .withDescription(
+                            "Directory with the connector jars of the previous SeaTunnel version. Only missing jars recorded directly under the connectors directory are looked up here by file name.");
+
     public static final Option<Boolean> STAIN_TRACE_ENABLED =
             Options.key("stain-trace-enabled")
                     .booleanType()

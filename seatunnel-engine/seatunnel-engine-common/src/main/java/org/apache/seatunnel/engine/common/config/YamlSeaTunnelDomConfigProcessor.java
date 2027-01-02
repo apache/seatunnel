@@ -250,6 +250,8 @@ public class YamlSeaTunnelDomConfigProcessor extends AbstractDomConfigProcessor 
                 engineConfig.setConnectorJarStorageConfig(parseConnectorJarStorageConfig(node));
             } else if (ServerConfigOptions.CLASSLOADER_CACHE_MODE.key().equals(name)) {
                 engineConfig.setClassloaderCacheMode(getBooleanValue(getTextContent(node)));
+            } else if (ServerConfigOptions.PREVIOUS_VERSION_CONNECTOR_DIR.key().equals(name)) {
+                engineConfig.setPreviousVersionConnectorDir(getTextContent(node));
             } else if (ServerConfigOptions.STAIN_TRACE_ENABLED.key().equals(name)) {
                 engineConfig.setStainTraceEnabled(getBooleanValue(getTextContent(node)));
             } else if (ServerConfigOptions.STAIN_TRACE_SAMPLE_RATE.key().equals(name)
