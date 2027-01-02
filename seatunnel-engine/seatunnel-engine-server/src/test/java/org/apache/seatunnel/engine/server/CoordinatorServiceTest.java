@@ -96,6 +96,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -106,6 +107,18 @@ import static org.mockito.Mockito.doThrow;
 
 @Slf4j
 public class CoordinatorServiceTest {
+    @Test
+    void testRedriveDeadlineLeavesOutstandingSavepointAlone() throws Exception {
+        CompletableFuture<Boolean> attempt = new CompletableFuture<>();
+        Assertions.assertThrows(
+                TimeoutException.class,
+                () -> CoordinatorService.awaitRedrivenSavepoint(attempt, System.nanoTime()));
+        Assertions.assertFalse(attempt.isDone());
+        attempt.complete(true);
+        Assertions.assertTrue(
+                CoordinatorService.awaitRedrivenSavepoint(attempt, System.nanoTime()));
+    }
+
     @Test
     void testTerminalZombieJobShouldNotRestartAfterMasterSwitch() {
         String clusterName =
