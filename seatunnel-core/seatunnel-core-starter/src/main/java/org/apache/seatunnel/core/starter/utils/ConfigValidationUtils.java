@@ -317,6 +317,8 @@ public final class ConfigValidationUtils {
             org.apache.seatunnel.api.configuration.util.ConfigValidator.of(context.getOptions())
                     .validate(factory.optionRule());
             SeaTunnelTransform<?> transform = factory.createTransform(context).createTransform();
+            FactoryUtil.checkProducedCatalogTables(
+                    pluginIdentifier.getPluginName(), transform.getProducedCatalogTables());
             transform.setJobContext(jobContext);
 
             String pluginOutputIdentifier =

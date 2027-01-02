@@ -280,6 +280,37 @@ public class MultipleTableJobConfigParserTest {
     }
 
     @Test
+    public void testFieldMapperProducingDuplicateFieldNamesFailsAtTransform() {
+        // FieldMapper may grow an option-level check of its own; any message that names the
+        // duplicate at the transform stage is acceptable here.
+        String message =
+                parseFailure("/batch_fake_to_console_with_duplicate_fieldmapper_output.conf");
+        Assertions.assertTrue(message.toLowerCase().contains("duplicate"), message);
+        Assertions.assertTrue(message.contains("'x'"), message);
+        Assertions.assertFalse(message.contains("Unable to create a sink"), message);
+    }
+
+    @Test
+    public void testSqlProducingDuplicateFieldNamesFailsAtTransform() {
+        String message = parseFailure("/batch_fake_to_console_with_duplicate_sql_output.conf");
+        Assertions.assertTrue(
+                message.contains("Transform 'Sql' produced table fake with duplicate field 'x'"),
+                message);
+    }
+
+    private static String parseFailure(String resource) {
+        Common.setDeployMode(DeployMode.CLIENT);
+        Config config = ConfigBuilder.of(Paths.get(ContentFormatUtilTest.getResource(resource)));
+        JobConfig jobConfig = new JobConfig();
+        jobConfig.setJobContext(new JobContext());
+        MultipleTableJobConfigParser jobConfigParser =
+                new MultipleTableJobConfigParser(config, new IdGenerator(), jobConfig);
+        Exception error =
+                Assertions.assertThrows(Exception.class, () -> jobConfigParser.parse(null));
+        return error.getMessage();
+    }
+
+    @Test
     public void testTransformNameOverride() throws IOException {
         Common.setDeployMode(DeployMode.CLIENT);
         String filePath =
