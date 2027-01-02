@@ -59,6 +59,7 @@ public final class ConfigShadeUtils {
             new String[] {
                 "sasl.jaas.config",
                 "community",
+                "api_key",
                 "client_secret",
                 "security_token",
                 "connection_string",
