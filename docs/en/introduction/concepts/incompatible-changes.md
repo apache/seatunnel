@@ -16,6 +16,12 @@ Finish batch jobs before upgrading. If an older checkpoint omitted active splits
 full read and reconcile the results with the sink. A full read alone cannot recover historical
 changes to rows that have since been updated or deleted. See [Tablestore recovery](../../connectors/source/Tablestore.md#recovery).
 
+### Behavior change: CSV `MINIMAL` quoting follows the configured field delimiter
+
+- **Affected component**: `seatunnel-format-csv`, used by LocalFile, HdfsFile, S3File, OssFile, OssJindoFile, CosFile, FtpFile, and SftpFile CSV sinks.
+- **Description**: Previously, string quoting always used a comma, even when `field_delimiter` was different. With `field_delimiter = "|"`, `a|b` was emitted without quotes and could be read as two fields; it is now emitted as `"a|b"`. A value such as `a,b` can now remain unquoted when it contains no other characters requiring quoting. Embedded quotes and line breaks continue to be escaped or quoted. For multi-character delimiters, the writer checks the first character when deciding whether to quote a field. For example, with `||`, it also quotes `a|b`.
+- **Migration**: SeaTunnel-to-SeaTunnel CSV round trips need no configuration change. Review consumers that depend on the exact quoted representation; set `csv_string_quote_mode = ALL` to quote every string field consistently. (#12672)
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.
