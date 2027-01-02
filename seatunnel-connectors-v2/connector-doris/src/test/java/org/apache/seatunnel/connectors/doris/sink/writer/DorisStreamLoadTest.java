@@ -35,6 +35,8 @@ import org.apache.http.protocol.HttpContext;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import com.sun.net.httpserver.HttpExchange;
@@ -123,32 +125,84 @@ public class DorisStreamLoadTest {
         }
     }
 
-    @Test
-    void testAbortPreCommitUsesTheProvidedLabelPrefix() throws Exception {
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"Status\":\"Fail\",\"Message\":\"Label format error\",\"TwoPhaseCommit\":\"true\",\"TxnId\":-1}",
+                "{\"Status\":\"Fail\",\"Message\":\"Label format error\"}"
+            })
+    void testAbortPreCommitReportsRejectionWithoutAborting(String response) throws Exception {
         CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
-        CloseableHttpResponse preCommitResponse = mock(CloseableHttpResponse.class);
-        CloseableHttpResponse abortResponse = mock(CloseableHttpResponse.class);
-        when(preCommitResponse.getStatusLine())
-                .thenReturn(new BasicStatusLine(new ProtocolVersion("HTTP", 1, 1), 200, "Success"));
-        when(preCommitResponse.getEntity())
-                .thenReturn(
-                        new StringEntity(
-                                "{\"TxnId\":123,\"Status\":\"Success\",\"TwoPhaseCommit\":\"true\"}"));
-        when(abortResponse.getStatusLine())
-                .thenReturn(new BasicStatusLine(new ProtocolVersion("HTTP", 1, 1), 200, "Success"));
-        when(abortResponse.getEntity()).thenReturn(new StringEntity("{\"status\":\"Success\"}"));
+        CloseableHttpResponse rejection = okResponse(response);
+        CloseableHttpResponse invalidAbort =
+                okResponse("{\"status\":\"Fail\",\"msg\":\"transaction not found\"}");
+        when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenReturn(rejection, invalidAbort);
+
+        DorisStreamLoad streamLoad = createStreamLoad(httpClient);
+        DorisConnectorException error =
+                Assertions.assertThrows(
+                        DorisConnectorException.class,
+                        () -> streamLoad.abortPreCommit("restored_prefix", 1L));
+
+        Assertions.assertTrue(error.getMessage().contains("restored_prefix_1"));
+        Assertions.assertTrue(error.getMessage().contains("status=Fail"));
+        Assertions.assertTrue(error.getMessage().contains("Label format error"));
+        verify(httpClient).execute(any(HttpUriRequest.class), any(HttpContext.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"Status\":\"Success\",\"TwoPhaseCommit\":\"true\"}",
+                "{\"Status\":\"Success\",\"TwoPhaseCommit\":\"true\",\"TxnId\":0}",
+                "{\"Status\":\"Publish Timeout\",\"TwoPhaseCommit\":\"true\",\"TxnId\":-1}",
+                "{\"Status\":\"Success\",\"TxnId\":42}",
+                "{\"Status\":\"Success\",\"TwoPhaseCommit\":\"false\",\"TxnId\":42}"
+            })
+    void testIncompleteProbeCannotEndRecovery(String body) throws Exception {
+        CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
+        CloseableHttpResponse existing =
+                okResponse(
+                        "{\"Status\":\"Label Already Exists\",\"TwoPhaseCommit\":\"true\","
+                                + "\"ExistingJobStatus\":\"PRECOMMITTED\","
+                                + "\"Message\":\"errCode = 2, detailMessage = Label [restored_prefix_1] "
+                                + "has already been used, relate to txn [123]\"}");
+        CloseableHttpResponse abortResponse = okResponse("{\"status\":\"Success\"}");
+        CloseableHttpResponse incomplete = okResponse(body);
+        when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
+                .thenReturn(existing, abortResponse, incomplete);
+
+        DorisStreamLoad streamLoad = createStreamLoad(httpClient);
+        DorisConnectorException error =
+                Assertions.assertThrows(
+                        DorisConnectorException.class,
+                        () -> streamLoad.abortPreCommit("restored_prefix", 1L));
+
+        Assertions.assertTrue(error.getMessage().contains("restored_prefix_2"));
+        ArgumentCaptor<HttpUriRequest> requests = ArgumentCaptor.forClass(HttpUriRequest.class);
+        verify(httpClient, times(3)).execute(requests.capture(), any(HttpContext.class));
+        HttpUriRequest abort = requests.getAllValues().get(1);
+        Assertions.assertEquals("abort", abort.getFirstHeader("txn_operation").getValue());
+        Assertions.assertEquals("123", abort.getFirstHeader("txn_id").getValue());
+        Assertions.assertEquals(
+                "restored_prefix_2", requests.getValue().getFirstHeader("label").getValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Success", "Publish Timeout"})
+    void testAbortPreCommitUsesTheProvidedLabelPrefix(String status) throws Exception {
+        CloseableHttpClient httpClient = mock(CloseableHttpClient.class);
+        CloseableHttpResponse preCommitResponse =
+                okResponse(
+                        "{\"TxnId\":123,\"Status\":\""
+                                + status
+                                + "\",\"TwoPhaseCommit\":\"true\"}");
+        CloseableHttpResponse abortResponse = okResponse("{\"status\":\"Success\"}");
         when(httpClient.execute(any(HttpUriRequest.class), any(HttpContext.class)))
                 .thenReturn(preCommitResponse, abortResponse);
 
-        DorisStreamLoad streamLoad =
-                new DorisStreamLoad(
-                        "fe1:8030",
-                        TablePath.of("test_db", "test_table"),
-                        createSinkConfig(false, true),
-                        new LabelGenerator("active_prefix", true),
-                        httpClient);
-
-        streamLoad.abortPreCommit("restored_prefix", 1L);
+        createStreamLoad(httpClient).abortPreCommit("restored_prefix", 1L);
 
         ArgumentCaptor<HttpUriRequest> requestCaptor =
                 ArgumentCaptor.forClass(HttpUriRequest.class);
@@ -156,6 +210,25 @@ public class DorisStreamLoadTest {
         Header labelHeader = requestCaptor.getAllValues().get(0).getFirstHeader("label");
         Assertions.assertNotNull(labelHeader);
         Assertions.assertEquals("restored_prefix_1", labelHeader.getValue());
+        HttpUriRequest abortRequest = requestCaptor.getAllValues().get(1);
+        Assertions.assertEquals("123", abortRequest.getFirstHeader("txn_id").getValue());
+    }
+
+    private CloseableHttpResponse okResponse(String body) throws IOException {
+        CloseableHttpResponse response = mock(CloseableHttpResponse.class);
+        when(response.getStatusLine())
+                .thenReturn(new BasicStatusLine(new ProtocolVersion("HTTP", 1, 1), 200, "Success"));
+        when(response.getEntity()).thenReturn(new StringEntity(body));
+        return response;
+    }
+
+    private DorisStreamLoad createStreamLoad(CloseableHttpClient httpClient) {
+        return new DorisStreamLoad(
+                "fe1:8030",
+                TablePath.of("test_db", "test_table"),
+                createSinkConfig(false, true),
+                new LabelGenerator("active_prefix", true),
+                httpClient);
     }
 
     private DorisSinkConfig createSinkConfig(boolean directToBe, boolean enable2PC) {
