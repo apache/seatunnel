@@ -1902,6 +1902,36 @@ public class KafkaIT extends AbstractKafkaIT {
         producer.flush();
     }
 
+    /** Rows with array fields must arrive with their values, before and after an update. */
+    @TestTemplate
+    public void testKafkaDebeziumJsonArrayToAssert(TestContainer container)
+            throws IOException, InterruptedException, ExecutionException {
+        String topic = startModeTopic(container, "debezium-array");
+        createKafkaTopic(topic);
+        String first = "{\"id\":1,\"tags\":[\"a\",\"b\"],\"nums\":[1,2]}";
+        String second = "{\"id\":2,\"tags\":[\"a\",\"b\"],\"nums\":[1,2]}";
+        for (String message :
+                Arrays.asList(
+                        "{\"before\":null,\"after\":" + first + ",\"op\":\"c\",\"ts_ms\":1}",
+                        "{\"before\":null,\"after\":" + second + ",\"op\":\"c\",\"ts_ms\":2}",
+                        "{\"before\":"
+                                + second
+                                + ",\"after\":"
+                                + second
+                                + ",\"op\":\"u\",\"ts_ms\":3}")) {
+            producer.send(
+                            new ProducerRecord<>(
+                                    topic, null, message.getBytes(StandardCharsets.UTF_8)))
+                    .get();
+        }
+
+        Container.ExecResult execResult =
+                container.executeJob(
+                        "/debeziumFormatIT/kafkasource_debezium_array_to_assert.conf",
+                        Collections.singletonList("topic=" + topic));
+        Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+    }
+
     @TestTemplate
     @DisabledOnContainer(value = {TestContainerId.SPARK_2_4})
     public void testKafkaAvroTombstoneToAssert(TestContainer container)
