@@ -83,6 +83,7 @@ To use this connector you need put hadoop-cos-{hadoop.version}-{version}.jar and
 | compress_codec             | string  | no       | none                        | File compression codec, supports `lzo` and `none`. |
 | archive_compress_codec     | string  | no       | none                        | Archive compression codec, supports `zip` `tar` `tar.gz` `gz` `none`. |
 | encoding                   | string  | no       | UTF-8                       | File encoding, only for json, text, csv, xml. |
+| bytes_encoding             | enum    | no       | UTF8                        | Only used when `file_format_type` is `text` or `csv`. How BYTES values are represented: `UTF8` (plain text, bytes that are not valid UTF-8 are lost) or `BASE64` (every value can be restored). Use the same value for writing and reading, and do not use a Base64 character (letters, digits, `+`, `/`, `=`) as the field delimiter. An empty value is read as null in both modes. |
 | binary_chunk_size          | int     | no       | 1024                        | Chunk size in bytes for reading binary files, default 1024. |
 | binary_complete_file_mode  | boolean | no       | false                       | Whether to read the entire file as a single chunk, only for binary. |
 | common-options             |         | no       | -                           | Source plugin common parameters, see [Source Common Options](../common-options/source-common-options.md). |

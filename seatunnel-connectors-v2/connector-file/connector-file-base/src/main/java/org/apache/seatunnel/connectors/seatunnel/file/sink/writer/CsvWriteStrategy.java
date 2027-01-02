@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.file.sink.writer;
 
+import org.apache.seatunnel.api.serialization.BytesEncoding;
 import org.apache.seatunnel.api.serialization.SerializationSchema;
 import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
@@ -55,6 +56,7 @@ public class CsvWriteStrategy extends AbstractWriteStrategy<FSDataOutputStream> 
     private final Boolean enableHeaderWriter;
     private final Charset charset;
     private final CsvStringQuoteMode csvStringQuoteMode;
+    private final BytesEncoding bytesEncoding;
     private SerializationSchema serializationSchema;
 
     private final String fieldDelimiter;
@@ -71,6 +73,7 @@ public class CsvWriteStrategy extends AbstractWriteStrategy<FSDataOutputStream> 
         this.fileFormat = fileSinkConfig.getFileFormat();
         this.enableHeaderWriter = fileSinkConfig.getEnableHeaderWriter();
         this.charset = EncodingUtils.tryParseCharset(fileSinkConfig.getEncoding());
+        this.bytesEncoding = fileSinkConfig.getBytesEncoding();
         this.fieldDelimiter = fileSinkConfig.getFieldDelimiter();
     }
 
@@ -87,6 +90,7 @@ public class CsvWriteStrategy extends AbstractWriteStrategy<FSDataOutputStream> 
                         .dateTimeFormatter(dateTimeFormat)
                         .timeFormatter(timeFormat)
                         .charset(charset)
+                        .bytesEncoding(bytesEncoding)
                         .quoteMode(csvStringQuoteMode)
                         .build();
     }
@@ -102,6 +106,7 @@ public class CsvWriteStrategy extends AbstractWriteStrategy<FSDataOutputStream> 
                         .dateTimeFormatter(dateTimeFormat)
                         .timeFormatter(timeFormat)
                         .charset(charset)
+                        .bytesEncoding(bytesEncoding)
                         .quoteMode(csvStringQuoteMode)
                         .build();
     }

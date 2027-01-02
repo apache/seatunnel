@@ -56,6 +56,7 @@ import ChangeLog from '../changelog/connector-file-gcs.md';
 | skip_header_row_number | long | 否 | `0` | 跳过 text 或 CSV 文件开头的行数。 |
 | csv_use_header_line | boolean | 否 | `false` | 是否使用标题行来解析文件，仅在 file_format 为 `csv` 且文件包含符合 RFC 4180 的标题行时使用。 |
 | encoding | string | 否 | `UTF-8` | text、JSON、CSV 和 XML 的字符编码。 |
+| bytes_encoding | enum | 否 | UTF8 | 仅在 `file_format_type` 为 `text` 或 `csv` 时使用。BYTES 值的表示方式：`UTF8`（纯文本，非有效 UTF-8 的字节会丢失）或 `BASE64`（所有值都可以还原）。写入和读取必须使用相同的值，并且不要使用 Base64 字符（字母、数字、`+`、`/`、`=`）作为字段分隔符。两种模式下空值都会读取为 null。 |
 | date_format | string | 否 | `yyyy-MM-dd` | 日期类型格式，用于告诉连接器如何将字符串转换为日期。 |
 | datetime_format | string | 否 | `yyyy-MM-dd HH:mm:ss` | 时间戳类型格式，用于告诉连接器如何将字符串转换为时间戳。 |
 | time_format | string | 否 | `HH:mm:ss` | 时间类型格式，用于告诉连接器如何将字符串转换为时间。 |

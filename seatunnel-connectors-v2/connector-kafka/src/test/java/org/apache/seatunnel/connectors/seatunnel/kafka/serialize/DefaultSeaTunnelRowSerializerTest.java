@@ -21,9 +21,11 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.serialize;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.connectors.seatunnel.kafka.config.KafkaSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.MessageFormat;
 import org.apache.seatunnel.connectors.seatunnel.kafka.sink.KafkaSinkFactory;
 import org.apache.seatunnel.format.avro.AvroDeserializationSchema;
@@ -470,6 +472,39 @@ public class DefaultSeaTunnelRowSerializerTest {
                         .getOptionalOptions()
                         .contains(AvroFormatOptions.AVRO_ROW_NULLABLE));
         Assertions.assertFalse(AvroFormatOptions.AVRO_ROW_NULLABLE.defaultValue());
+    }
+
+    @Test
+    public void testTextBytesEncoding() {
+        Assertions.assertTrue(
+                new KafkaSinkFactory()
+                        .optionRule()
+                        .getOptionalOptions()
+                        .contains(KafkaSinkOptions.BYTES_ENCODING));
+        byte[] notUtf8 = {(byte) 0xFF};
+
+        Assertions.assertEquals(
+                "/w==",
+                serializeTextBytes(
+                        notUtf8,
+                        ReadonlyConfig.fromMap(
+                                Collections.singletonMap("bytes_encoding", "base64"))));
+        Assertions.assertEquals(
+                "\uFFFD",
+                serializeTextBytes(notUtf8, ReadonlyConfig.fromMap(Collections.emptyMap())));
+        Assertions.assertEquals("\uFFFD", serializeTextBytes(notUtf8, null));
+    }
+
+    private static String serializeTextBytes(byte[] value, ReadonlyConfig pluginConfig) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"data"},
+                        new SeaTunnelDataType<?>[] {PrimitiveByteArrayType.INSTANCE});
+        ProducerRecord<byte[], byte[]> record =
+                DefaultSeaTunnelRowSerializer.create(
+                                "test_topic", rowType, MessageFormat.TEXT, ",", pluginConfig)
+                        .serializeRow(new SeaTunnelRow(new Object[] {value}));
+        return new String(record.value(), StandardCharsets.UTF_8);
     }
 
     private static byte[] serializeAvroValue(

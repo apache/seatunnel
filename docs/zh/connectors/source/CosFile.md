@@ -83,6 +83,7 @@ import ChangeLog from '../changelog/connector-file-cos.md';
 | compress_codec             | string  | 否  | none                        | 文件压缩编解码器，支持 `lzo` 和 `none`。 |
 | archive_compress_codec     | string  | 否  | none                        | 归档文件压缩编解码器，支持 `zip` `tar` `tar.gz` `gz` `none`。 |
 | encoding                   | string  | 否  | UTF-8                       | 文件编码，仅适用于 json、text、csv、xml。 |
+| bytes_encoding             | enum    | 否  | UTF8                        | 仅在 `file_format_type` 为 `text` 或 `csv` 时使用。BYTES 值的表示方式：`UTF8`（纯文本，非有效 UTF-8 的字节会丢失）或 `BASE64`（所有值都可以还原）。写入和读取必须使用相同的值，并且不要使用 Base64 字符（字母、数字、`+`、`/`、`=`）作为字段分隔符。两种模式下空值都会读取为 null。 |
 | binary_chunk_size          | int     | 否  | 1024                        | 读取二进制文件的块大小（字节），默认 1024。 |
 | binary_complete_file_mode  | boolean | 否  | false                       | 是否将完整文件作为单个块读取，仅适用于 binary。 |
 | common-options             |         | 否  | -                           | 源插件通用参数，详见[源通用选项](../common-options/source-common-options.md)。 |

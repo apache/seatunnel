@@ -371,6 +371,18 @@ public class KafkaIT extends AbstractKafkaIT {
     }
 
     @TestTemplate
+    public void testTextFormatBytesBase64(TestContainer container)
+            throws IOException, InterruptedException {
+        for (String conf :
+                Arrays.asList(
+                        "/textFormatIT/fake_source_to_text_bytes_base64_sink_kafka.conf",
+                        "/textFormatIT/kafka_source_text_bytes_base64_to_assert.conf")) {
+            Container.ExecResult execResult = container.executeJob(conf);
+            Assertions.assertEquals(0, execResult.getExitCode(), execResult.getStderr());
+        }
+    }
+
+    @TestTemplate
     public void testSinkKafkaWithHeaders(TestContainer container)
             throws IOException, InterruptedException {
         Container.ExecResult execResult = container.executeJob("/kafka_sink_with_headers.conf");

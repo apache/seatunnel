@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.file.config;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
+import org.apache.seatunnel.api.serialization.BytesEncoding;
 
 import java.util.List;
 
@@ -46,6 +47,13 @@ public class FileBaseOptions extends ConnectorCommonOptions {
                     .stringType()
                     .defaultValue("UTF-8")
                     .withDescription("The encoding of the file, e.g. UTF-8, ISO-8859-1....");
+
+    public static final Option<BytesEncoding> BYTES_ENCODING =
+            Options.key("bytes_encoding")
+                    .enumType(BytesEncoding.class)
+                    .defaultValue(BytesEncoding.UTF8)
+                    .withDescription(
+                            "How BYTES values are represented in csv and text files: UTF8 (plain text, bytes that are not valid UTF-8 are lost) or BASE64 (every value can be restored). Use the same value for writing and reading.");
 
     public static final Option<Boolean> PARSE_PARTITION_FROM_PATH =
             Options.key("parse_partition_from_path")

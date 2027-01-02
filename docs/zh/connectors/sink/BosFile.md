@@ -84,6 +84,7 @@ import ChangeLog from '../changelog/connector-file-bos.md';
 | parquet_avro_write_timestamp_as_int96 | boolean | 否   | false                                      | parquet 格式使用 |
 | parquet_avro_write_fixed_as_int96     | array   | 否   | -                                          | parquet 格式使用 |
 | encoding                              | string  | 否   | "UTF-8"                                    | json/text/csv/xml 格式使用 |
+| bytes_encoding                        | enum    | 否   | UTF8                                       | 仅在 `file_format_type` 为 `text` 或 `csv` 时使用。BYTES 值的表示方式：`UTF8`（纯文本，非有效 UTF-8 的字节会丢失）或 `BASE64`（所有值都可以还原）。写入和读取必须使用相同的值，并且不要使用 Base64 字符（字母、数字、`+`、`/`、`=`）作为字段分隔符。两种模式下空值都会读取为 null。 |
 | max_rows_in_memory                    | int     | 否   | -                                          | 仅在 file_format_type 为 excel 时使用。 |
 | sheet_max_rows                        | int     | 否   | 1048576                                    | 仅在 file_format_type 为 excel 时使用。 |
 | sheet_name                            | string  | 否   | Sheet0                                     | 仅在 file_format_type 为 excel 时使用。 |

@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.config;
 import org.apache.seatunnel.api.configuration.Option;
 import org.apache.seatunnel.api.configuration.Options;
 import org.apache.seatunnel.api.options.ConnectorCommonOptions;
+import org.apache.seatunnel.api.serialization.BytesEncoding;
 
 import java.util.Map;
 
@@ -64,6 +65,13 @@ public class KafkaBaseOptions extends ConnectorCommonOptions {
                     .stringType()
                     .defaultValue(DEFAULT_FIELD_DELIMITER)
                     .withDescription("Customize the field delimiter for data format.");
+
+    public static final Option<BytesEncoding> BYTES_ENCODING =
+            Options.key("bytes_encoding")
+                    .enumType(BytesEncoding.class)
+                    .defaultValue(BytesEncoding.UTF8)
+                    .withDescription(
+                            "How BYTES values are represented in the text format: UTF8 (plain text, bytes that are not valid UTF-8 are lost) or BASE64 (every value can be restored). Use the same value for writing and reading.");
 
     public static final Option<String> PROTOBUF_SCHEMA =
             Options.key("protobuf_schema")

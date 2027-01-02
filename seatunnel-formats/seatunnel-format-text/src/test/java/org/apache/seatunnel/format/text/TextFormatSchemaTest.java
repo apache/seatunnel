@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.format.text;
 
+import org.apache.seatunnel.api.serialization.BytesEncoding;
 import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
@@ -476,5 +477,77 @@ public class TextFormatSchemaTest {
 
     private String formatDecimalWithToPlainString(BigDecimal bd) {
         return bd.toPlainString();
+    }
+
+    @Test
+    void testBytesBase64RoundTrip() throws IOException {
+        byte[] allBytes = new byte[256];
+        for (int i = 0; i < allBytes.length; i++) {
+            allBytes[i] = (byte) i;
+        }
+        byte[] looksLikeBase64 = "aGVsbG8=".getBytes(StandardCharsets.UTF_8);
+        SeaTunnelRow nested = new SeaTunnelRow(new Object[] {allBytes});
+        SeaTunnelRow row =
+                new SeaTunnelRow(
+                        new Object[] {allBytes, looksLikeBase64, new byte[0], null, nested});
+
+        byte[] line = bytesSerializer(BytesEncoding.BASE64).serialize(row);
+        SeaTunnelRow result = bytesDeserializer(BytesEncoding.BASE64).deserialize(line);
+
+        Assertions.assertArrayEquals(allBytes, (byte[]) result.getField(0));
+        Assertions.assertArrayEquals(looksLikeBase64, (byte[]) result.getField(1));
+        // Null is written as an empty field, so an empty value is read as null like other types.
+        Assertions.assertNull(result.getField(2));
+        Assertions.assertNull(result.getField(3));
+        Assertions.assertArrayEquals(
+                allBytes, (byte[]) ((SeaTunnelRow) result.getField(4)).getField(0));
+    }
+
+    @Test
+    void testBytesStayPlainTextByDefault() throws IOException {
+        byte[] line = "aGVsbG8=,hi,,,x".getBytes(StandardCharsets.UTF_8);
+
+        SeaTunnelRow row = bytesDeserializer(null).deserialize(line);
+
+        Assertions.assertArrayEquals(
+                "aGVsbG8=".getBytes(StandardCharsets.UTF_8), (byte[]) row.getField(0));
+        Assertions.assertArrayEquals(line, bytesSerializer(null).serialize(row));
+    }
+
+    @Test
+    void testInvalidBase64FailsWithFieldNameOnly() {
+        SeaTunnelRuntimeException e =
+                Assertions.assertThrows(
+                        SeaTunnelRuntimeException.class,
+                        () ->
+                                bytesDeserializer(BytesEncoding.BASE64)
+                                        .deserialize("secret!,,,,".getBytes()));
+        Assertions.assertTrue(e.getMessage().contains("'first'"), e.getMessage());
+        Assertions.assertFalse(e.getMessage().contains("secret"), e.getMessage());
+    }
+
+    private static final SeaTunnelRowType BYTES_ROW_TYPE =
+            new SeaTunnelRowType(
+                    new String[] {"first", "second", "empty", "nothing", "nested"},
+                    new SeaTunnelDataType<?>[] {
+                        PrimitiveByteArrayType.INSTANCE,
+                        PrimitiveByteArrayType.INSTANCE,
+                        PrimitiveByteArrayType.INSTANCE,
+                        PrimitiveByteArrayType.INSTANCE,
+                        new SeaTunnelRowType(
+                                new String[] {"data"},
+                                new SeaTunnelDataType<?>[] {PrimitiveByteArrayType.INSTANCE})
+                    });
+
+    private static TextSerializationSchema bytesSerializer(BytesEncoding encoding) {
+        TextSerializationSchema.Builder builder =
+                TextSerializationSchema.builder().seaTunnelRowType(BYTES_ROW_TYPE).delimiter(",");
+        return encoding == null ? builder.build() : builder.bytesEncoding(encoding).build();
+    }
+
+    private static TextDeserializationSchema bytesDeserializer(BytesEncoding encoding) {
+        TextDeserializationSchema.Builder builder =
+                TextDeserializationSchema.builder().seaTunnelRowType(BYTES_ROW_TYPE).delimiter(",");
+        return encoding == null ? builder.build() : builder.bytesEncoding(encoding).build();
     }
 }

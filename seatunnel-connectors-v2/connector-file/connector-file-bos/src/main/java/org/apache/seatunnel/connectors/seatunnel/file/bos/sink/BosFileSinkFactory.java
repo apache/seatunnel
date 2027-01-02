@@ -113,6 +113,7 @@ public class BosFileSinkFactory implements TableSinkFactory {
                         Arrays.asList(
                                 FileFormat.TEXT, FileFormat.JSON, FileFormat.CSV, FileFormat.XML),
                         FileBaseSinkOptions.ENCODING)
+                .optional(FileBaseSinkOptions.BYTES_ENCODING)
                 .optional(FileBaseSinkOptions.SINK_COLUMNS)
                 .optional(FileBaseSinkOptions.IS_ENABLE_TRANSACTION)
                 .optional(FileBaseSinkOptions.DATE_FORMAT_LEGACY)

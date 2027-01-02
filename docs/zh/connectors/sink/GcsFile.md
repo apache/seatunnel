@@ -81,6 +81,7 @@ Apache License 2.0，并以 Java 8 为目标版本。shaded GCS Hadoop 库已打
 | row_delimiter | string | 条件必填 | `\n` | text、CSV 和 JSON 的行分隔符。 |
 | field_delimiter | string | 条件必填 | text 为 `\001`，csv 为 `,` | text 和 csv 的字段分隔符。 |
 | encoding | string | 条件必填 | `UTF-8` | text、CSV、JSON 和 XML 的编码。 |
+| bytes_encoding | enum | 否 | UTF8 | 仅在 `file_format_type` 为 `text` 或 `csv` 时使用。BYTES 值的表示方式：`UTF8`（纯文本，非有效 UTF-8 的字节会丢失）或 `BASE64`（所有值都可以还原）。写入和读取必须使用相同的值，并且不要使用 Base64 字符（字母、数字、`+`、`/`、`=`）作为字段分隔符。两种模式下空值都会读取为 null。 |
 | enable_header_write | boolean | 条件必填 | `false` | 为 text 或 CSV 输出写入表头。 |
 | compress_codec | string | 否 | `none` | 所选格式支持的压缩编码。 |
 | date_format | string | 否 | `yyyy-MM-dd` | 使用 `text`、`csv`、`excel` 或 `xml` 格式写入 date 类型数据时使用的日期格式。 |
