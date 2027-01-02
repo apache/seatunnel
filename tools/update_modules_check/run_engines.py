@@ -27,6 +27,8 @@ affect:
   starters only, so it never needs the Zeta container: the base module is shared by both,
   while ``seatunnel-translation-flink`` / ``-spark`` only need their own engine;
 * ``seatunnel-engine`` is the Zeta engine and is not used by the Flink and Spark starters;
+* ``seatunnel-transforms-v2`` and its E2E suites are loaded by every engine, so the transform
+  route keeps the full matrix while skipping the connector jobs;
 * when no rule matches, every engine runs: coverage is only narrowed on purpose.
 """
 
@@ -50,6 +52,8 @@ GROUP_ENGINES = {
     "translation-spark": ("spark",),
     "engine": ("zeta",),
     "engine-e2e": ("zeta",),
+    "transforms": ALL_ENGINES,
+    "transforms-e2e": ALL_ENGINES,
 }
 
 

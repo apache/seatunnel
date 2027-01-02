@@ -165,7 +165,8 @@ Pull Request 上要求通过的 Backend `Build`，映射自 PR head 仓库（通
 workflow 按下面的规则选择 jobs：
 
 - 推送到 Apache 仓库的 `dev`、`main`、`master` 和数字版本发布分支（例如 `2.3.13-release`）时，强制运行由 API 变更触发的完整后端矩阵
-- 修改 API、core、common、format、transform、translation 和根构建文件等具有广泛 API 影响的范围时，运行完整 API 矩阵
+- 修改 API、core、common、format、translation 和根构建文件等具有广泛 API 影响的范围时，运行完整 API 矩阵
+- 修改 `seatunnel-transforms-v2/**` 时，运行 unit-test job（所有模块）、installer 检查、全部引擎上的 `transform-v2-it` 分片、`engine-v2-it`、Kafka connector 金丝雀任务和依赖许可证检查，而不再运行完整 API 矩阵；其他 connector 集成测试分片都不运行。只修改 `seatunnel-e2e/seatunnel-transforms-v2-e2e/**` 时仅运行 `transform-v2-it` 分片。`dev` 上的定时全量构建仍覆盖所有 connector 测试
 - 仅修改 connector 时，通过 changed-module 判断选择集成测试分片；如果命中 unit-test job，该 job 仍会验证所有模块
 - 修改 engine 时，沿用现有的 engine 和 connector 集成测试路径
 - fork 分支仅修改 `.github/workflows/**`、`tools/update_modules_check/**`、`seatunnel-dist/**` 或 `bin/install-plugin.sh` 时，这些文件本身不会触发所有 connector 集成测试分片；如果变更模块要求运行单元测试，完整 unit-test job 仍可能执行

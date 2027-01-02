@@ -134,6 +134,22 @@ class CiScopeTest(unittest.TestCase):
                     ),
                 )
 
+    def test_transform_only_change_does_not_match_the_api_probe(self) -> None:
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/backend.yml"
+        probe = re.search(
+            r"shared_files=`([^`]*)`", workflow.read_text(encoding="utf-8")
+        ).group(1)
+        patterns = re.findall(r'"([^"]+)"', probe)
+        for path, expected in (
+            ("seatunnel-transforms-v2/src/main/java/org/apache/seatunnel/transform/sql/SQLTransform.java", False),
+            ("seatunnel-transforms-v2/pom.xml", False),
+            ("seatunnel-e2e/seatunnel-transforms-v2-e2e/seatunnel-transforms-v2-e2e-part-1/pom.xml", False),
+            ("seatunnel-e2e/seatunnel-e2e-common/src/test/java/org/apache/seatunnel/e2e/common/util/ContainerUtil.java", True),
+            ("seatunnel-api/src/main/java/org/apache/seatunnel/api/transform/SeaTunnelTransform.java", True),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(expected, any(fnmatch(path, pattern) for pattern in patterns))
+
     def test_run_full_api_check_for_mixed_lightweight_and_source_change(self) -> None:
         self.assertTrue(
             should_run_full_api_check(

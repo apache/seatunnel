@@ -165,7 +165,8 @@ The required Backend `Build` on a pull request mirrors the `push` workflow run i
 The workflow selects jobs as follows:
 
 - pushes in the Apache repository to `dev`, `main`, `master`, and numeric release branches such as `2.3.13-release` force the full API-triggered backend matrix
-- broad API-impacting changes, including API, core, common, format, transform, translation, and root build changes, trigger the full API matrix
+- broad API-impacting changes, including API, core, common, format, translation, and root build changes, trigger the full API matrix
+- changes under `seatunnel-transforms-v2/**` run the unit-test job (all modules), the installer check, the `transform-v2-it` shards on every engine, `engine-v2-it`, the Kafka connector canary and the dependency license check instead of the full API matrix; no other connector integration-test shard runs. Changes under `seatunnel-e2e/seatunnel-transforms-v2-e2e/**` alone run only the `transform-v2-it` shards. The scheduled full run on `dev` still covers every connector suite
 - connector-only changes use changed-module detection to select integration-test shards; when the unit-test job is selected, it still verifies all modules
 - engine changes keep their existing engine and connector integration-test paths
 - fork pushes that only change `.github/workflows/**`, `tools/update_modules_check/**`, `seatunnel-dist/**`, or `bin/install-plugin.sh` do not trigger every connector integration-test shard by themselves; the full unit-test job can still run when a changed module requires it

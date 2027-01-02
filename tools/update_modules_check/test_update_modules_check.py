@@ -29,10 +29,12 @@ from update_modules_check import (
     ALL_CONNECTORS_OPTIONAL_DEDICATED_SHARD_MODULES,
     ALL_CONNECTORS_REQUIRED_DEDICATED_SHARD_MODULES,
     STANDALONE_MODULE_PATHS,
+    TRANSFORMS_MODULE_PATHS,
     build_standalone_modules,
     build_sub_it_modules,
     build_sub_update_it_modules,
     build_sub_update_it_shards,
+    build_transforms_modules,
     get_sub_it_modules,
     get_sub_update_it_modules,
     modules_to_json,
@@ -411,6 +413,122 @@ class ConnectorItShardingTest(unittest.TestCase):
                     if "target" not in pom.parts
                 ]
                 self.assertIn(module, {self.pom_artifact_id(pom) for pom in poms})
+
+    def test_transform_paths_map_to_the_transform_module(self) -> None:
+        self.assertEqual(
+            ["seatunnel-transforms-v2"],
+            build_transforms_modules(
+                json.dumps(
+                    [
+                        "seatunnel-transforms-v2/src/main/java/org/apache/seatunnel/"
+                        "transform/sql/SQLTransform.java",
+                        "seatunnel-transforms-v2/pom.xml",
+                    ]
+                )
+            ),
+        )
+        # The transform E2E suites have their own flag and do not select unit tests.
+        self.assertEqual(
+            [],
+            build_transforms_modules(
+                json.dumps(
+                    [
+                        "seatunnel-e2e/seatunnel-transforms-v2-e2e/"
+                        "seatunnel-transforms-v2-e2e-part-1/src/test/java/org/apache/"
+                        "seatunnel/e2e/transform/TestSQLIT.java"
+                    ]
+                )
+            ),
+        )
+        self.assertEqual([], build_transforms_modules("[]"))
+
+    def test_transform_module_exists_and_matches_workflow_filters(self) -> None:
+        workflow = self.workflow_text()
+        probes = {
+            name: re.findall(r'"([^"]+)"', line)
+            for name in ("transforms_files", "transforms_e2e_files", "shared_files")
+            for line in workflow.splitlines()
+            if line.strip().startswith(name + "=")
+        }
+        self.assertEqual(
+            [prefix + "**" for prefix, _ in TRANSFORMS_MODULE_PATHS],
+            probes["transforms_files"],
+        )
+        self.assertEqual(
+            ["seatunnel-e2e/seatunnel-transforms-v2-e2e/**"], probes["transforms_e2e_files"]
+        )
+        # The transform paths left the API probe; they must not be added back by accident.
+        self.assertFalse(
+            {"seatunnel-transforms-v2/**", "seatunnel-e2e/seatunnel-transforms-v2-e2e/**"}
+            & set(probes["shared_files"])
+        )
+        for path_prefix, module in TRANSFORMS_MODULE_PATHS:
+            with self.subTest(module=module):
+                self.assertEqual(module, self.pom_artifact_id(self.repo_root() / path_prefix / "pom.xml"))
+
+    def test_transform_route_selects_only_its_jobs(self) -> None:
+        workflow = self.workflow_text()
+        jobs = dict(
+            re.findall(r"^  ([a-zA-Z0-9_-]+):\n(.*?)(?=^  \S|\Z)", workflow, re.M | re.S)
+        )
+        routed = {
+            name
+            for name, body in jobs.items()
+            if (match := re.search(r"^    if: (.*)$", body, re.M))
+            and "needs.changes.outputs.transforms" in match.group(1)
+        }
+        # transform-v2-it runs the transform suites, engine-v2-it is the Zeta canary (selected
+        # through engine-it-shards below), kafka-connector-it is the connector canary and
+        # dependency-license covers the transform jar shipped in every distribution. No other
+        # job, in particular no all-connectors-it shard, JDBC part or dedicated connector job,
+        # may start for a transform-only change.
+        self.assertEqual(
+            {"transform-v2-it", "kafka-connector-it", "dependency-license"}, routed
+        )
+        for name in ("transform-v2-it", "kafka-connector-it", "dependency-license"):
+            with self.subTest(job=name):
+                if_line = re.search(r"^    if: (.*)$", jobs[name], re.M).group(1)
+                self.assertIn("needs.changes.outputs.transforms == 'true'", if_line)
+        transform_it = re.search(r"^    if: (.*)$", jobs["transform-v2-it"], re.M).group(1)
+        self.assertIn("needs.changes.outputs.transforms-e2e == 'true'", transform_it)
+        self.assertNotIn("needs.changes.outputs.transforms-e2e", jobs["kafka-connector-it"])
+        self.assertNotIn("needs.changes.outputs.transforms-e2e", jobs["dependency-license"])
+        # The transform suites keep every PR engine container, not only the Zeta one.
+        self.assertIn(
+            "RUN_ALL_CONTAINER: ${{ needs.changes.outputs.api == 'true'"
+            " || needs.changes.outputs.transforms == 'true'"
+            " || needs.changes.outputs.transforms-e2e == 'true' }}",
+            jobs["transform-v2-it"],
+        )
+        # ExampleUdfIT (seatunnel-transforms-v2-e2e-udf) stays in a transform-v2-it shard.
+        self.assertIn(":seatunnel-transforms-v2-e2e-udf", jobs["transform-v2-it"])
+
+    def test_transform_changes_plan_engine_it_shards_and_unit_test_modules(self) -> None:
+        workflow = self.workflow_text()
+        plan = re.search(
+            r"- name: Plan engine integration test shards\n(.*?)\n        run:", workflow, re.S
+        ).group(1)
+        self.assertIn("steps.filter.outputs.transforms == 'true' ||", plan)
+        self.assertNotIn("transforms-e2e", plan)
+        ut_step = re.search(
+            r"- name: Make unit test modules\n(.*?)\n      - name: ", workflow, re.S
+        ).group(1)
+        self.assertIn("steps.transforms-modules.outputs.modules != ''", ut_step)
+        self.assertIn(
+            "transforms_modules='${{ steps.transforms-modules.outputs.modules }}'", ut_step
+        )
+        # The transform module takes the dependency-tree path, so ut-modules lists it together
+        # with its reactor dependents instead of the fixed engine smoke modules.
+        self.assertIn(
+            '"zz${engine_modules}${connector_modules}${transforms_modules}" == "zz"', ut_step
+        )
+        self.assertIn(
+            '"zz${connector_modules}${transforms_modules}" == "zz" && "zz"$engine_modules != "zz"',
+            ut_step,
+        )
+        self.assertIn(
+            'update_modules_check.py transforms "$TRANSFORMS_FILES"', workflow
+        )
 
     def test_engine_changes_run_the_k8s_integration_test(self) -> None:
         job = re.search(

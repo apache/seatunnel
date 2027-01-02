@@ -84,17 +84,38 @@ STANDALONE_MODULE_PATHS = (
 )
 
 
-def build_standalone_modules(files):
+# The transform module has its own route in backend.yml instead of the API matrix. A change
+# under this path selects the unit-test job (ut-modules lists the module and its reactor
+# dependents, resolved by the dependency tree of the unit-test module step), transform-v2-it,
+# engine-v2-it, the Kafka connector canary and the dependency license check. The transform E2E
+# suites (seatunnel-e2e/seatunnel-transforms-v2-e2e) have their own flag and only run
+# transform-v2-it.
+TRANSFORMS_MODULE_PATHS = (("seatunnel-transforms-v2/", "seatunnel-transforms-v2"),)
+
+
+def _modules_for_paths(files, module_paths):
     modules = []
     for file in json.loads(files):
-        for path_prefix, module in STANDALONE_MODULE_PATHS:
+        for path_prefix, module in module_paths:
             if file.startswith(path_prefix) and module not in modules:
                 modules.append(module)
     return modules
 
 
+def build_standalone_modules(files):
+    return _modules_for_paths(files, STANDALONE_MODULE_PATHS)
+
+
 def get_standalone_modules(files):
     print("".join("," + module for module in build_standalone_modules(files)))
+
+
+def build_transforms_modules(files):
+    return _modules_for_paths(files, TRANSFORMS_MODULE_PATHS)
+
+
+def get_transforms_modules(files):
+    print("".join("," + module for module in build_transforms_modules(files)))
 
 
 def get_cv2_modules(files):
@@ -340,6 +361,8 @@ def main(argv):
         get_engine_modules(argv[2])
     elif argv[1] == "standalone":
         get_standalone_modules(argv[2])
+    elif argv[1] == "transforms":
+        get_transforms_modules(argv[2])
     elif argv[1] == "engine-e2e":
         get_engine_e2e_modules(argv[2])
     elif argv[1] == "tree":
