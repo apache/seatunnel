@@ -5,6 +5,15 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Typesense sink fails jobs on rejected documents
+
+Earlier versions treated HTTP 200 as success for the entire bulk import, even when Typesense rejected individual documents.
+The sink now retries only the documents identified as failed. The job fails if retries run out or the response lacks a valid result for each document.
+
+Before upgrading, check that input values match the collection schema. Correct rejected rows before restarting a failed job.
+Typesense keeps the documents it already accepted. Replaying from a checkpoint can duplicate them when Typesense generates IDs.
+Use stable `primary_keys` for idempotent upserts and reconcile existing documents with generated IDs before replay.
+
 ### Tablestore source completion and recovery
 
 `BATCH` now uses `BaseData` and waits for Tablestore to confirm the full read before finishing.

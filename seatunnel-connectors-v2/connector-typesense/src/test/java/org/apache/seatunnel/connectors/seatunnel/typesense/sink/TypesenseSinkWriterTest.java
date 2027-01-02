@@ -57,6 +57,7 @@ class TypesenseSinkWriterTest {
     private HttpServer server;
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     private volatile boolean failImports;
+    private volatile String importResponse;
 
     @BeforeEach
     void startServer() throws IOException {
@@ -121,6 +122,24 @@ class TypesenseSinkWriterTest {
     }
 
     @Test
+    void incompleteImportResponseSkipsDeleteAndPreventsReplayOnClose() {
+        importResponse = "{\"success\":true}\n";
+        TypesenseSinkWriter writer = createWriter(10, 2);
+        writer.write(row("1", "first", RowKind.INSERT));
+        writer.write(row("2", "second", RowKind.UPDATE_AFTER));
+
+        Assertions.assertThrows(
+                TypesenseConnectorException.class,
+                () -> writer.write(row("2", "second", RowKind.DELETE)));
+        writer.close();
+
+        Assertions.assertEquals(
+                Collections.singletonList("POST /collections/docs/documents/import?action=upsert"),
+                requestLines());
+        Assertions.assertEquals(2, requestDocuments(0).size());
+    }
+
+    @Test
     void consecutiveUpsertsRemainBatched() throws Exception {
         TypesenseSinkWriter writer = createWriter(10, 1);
 
@@ -180,8 +199,11 @@ class TypesenseSinkWriterTest {
         if (path.endsWith("/documents/import")) {
             if (failImports) {
                 reply(exchange, 400, "{\"message\":\"import failed\"}");
+            } else if (importResponse != null) {
+                reply(exchange, 200, importResponse);
             } else {
-                reply(exchange, 200, "[{\"success\":true}]");
+                int documentCount = body.split("\n").length;
+                reply(exchange, 200, "{\"success\":true}\n".repeat(documentCount));
             }
         } else if ("DELETE".equals(method)) {
             reply(exchange, 200, "{\"id\":\"deleted\"}");
