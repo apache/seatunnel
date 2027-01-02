@@ -60,6 +60,29 @@ class ConnectionPoolManagerTest {
     }
 
     @Test
+    void explicitReconnectEvictsTheFailedLeaseButNormalCloseReturnsTheReplacement()
+            throws SQLException {
+        Connection failed = mock(Connection.class);
+        Connection replacement = mock(Connection.class);
+        HikariDataSource pool = mock(HikariDataSource.class);
+        when(pool.getConnection()).thenReturn(failed, replacement);
+        ConnectionPoolManager manager = new ConnectionPoolManager(pool);
+        SimpleJdbcConnectionPoolProviderProxy provider =
+                new SimpleJdbcConnectionPoolProviderProxy(
+                        manager, JdbcConnectionConfig.builder().url("jdbc:test").build(), 0);
+
+        Assertions.assertSame(failed, provider.getOrEstablishConnection());
+        Assertions.assertSame(replacement, provider.reestablishConnection());
+        verify(pool).evictConnection(failed);
+        verify(failed).close();
+
+        provider.closeConnection();
+        verify(pool, never()).evictConnection(replacement);
+        verify(replacement).close();
+        Assertions.assertFalse(manager.containsConnection(0));
+    }
+
+    @Test
     void replacesAConnectionThatHasGoneStale() throws SQLException {
         // A streaming sink can sit idle for hours between writes. The server closes the socket in
         // the meantime, and the cached connection is dead by the time the next record arrives.

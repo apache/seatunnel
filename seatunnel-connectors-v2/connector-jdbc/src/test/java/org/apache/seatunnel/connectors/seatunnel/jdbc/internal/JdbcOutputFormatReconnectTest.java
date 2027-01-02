@@ -707,6 +707,219 @@ public class JdbcOutputFormatReconnectTest {
         Assertions.assertEquals(1, executor.executeBatchCalls);
     }
 
+    @Test
+    public void testFlushRefreshesStatementsWithoutReestablishingWhenSharedConnectionReplaced()
+            throws Exception {
+        Connection oldConnection = Mockito.mock(Connection.class);
+        Connection newConnection = Mockito.mock(Connection.class);
+        Mockito.when(oldConnection.getAutoCommit()).thenReturn(true);
+        Mockito.when(newConnection.getAutoCommit()).thenReturn(true);
+
+        JdbcConnectionProvider provider = Mockito.mock(JdbcConnectionProvider.class);
+        Mockito.when(provider.getOrEstablishConnection()).thenReturn(oldConnection);
+        // Open sees oldConnection; after a sibling table replaces the shared connection,
+        // flush sees newConnection and confirms it is valid.
+        Mockito.when(provider.getConnection())
+                .thenReturn(oldConnection, newConnection, newConnection);
+        Mockito.when(provider.isConnectionValid()).thenReturn(true);
+
+        List<Connection> preparedOn = new ArrayList<>();
+        int[] closeCalls = new int[1];
+        int[] executeCalls = new int[1];
+        JdbcBatchStatementExecutor<SeaTunnelRow> executor =
+                new JdbcBatchStatementExecutor<SeaTunnelRow>() {
+                    private Connection boundConnection;
+
+                    @Override
+                    public void prepareStatements(Connection connection) {
+                        boundConnection = connection;
+                        preparedOn.add(connection);
+                    }
+
+                    @Override
+                    public void addToBatch(SeaTunnelRow record) {}
+
+                    @Override
+                    public void executeBatch() throws SQLException {
+                        executeCalls[0]++;
+                        if (boundConnection == oldConnection) {
+                            throw new SQLException("No operations allowed after statement closed.");
+                        }
+                    }
+
+                    @Override
+                    public void closeStatements() throws SQLException {
+                        closeCalls[0]++;
+                        throw new SQLException("Statement already closed");
+                    }
+                };
+
+        JdbcOutputFormat<SeaTunnelRow, JdbcBatchStatementExecutor<SeaTunnelRow>> outputFormat =
+                new NoSleepJdbcOutputFormat<>(
+                        provider, buildConnectionConfig(), () -> executor, false);
+        outputFormat.open();
+        outputFormat.writeRecord(new SeaTunnelRow(new Object[] {"AA"}));
+
+        outputFormat.flush();
+
+        Assertions.assertEquals(Arrays.asList(oldConnection, newConnection), preparedOn);
+        Assertions.assertEquals(1, closeCalls[0]);
+        Assertions.assertEquals(2, executeCalls[0]);
+        Mockito.verify(provider, Mockito.never()).reestablishConnection();
+    }
+
+    @Test
+    public void testFlushFallsBackToReestablishWhenReplacedSharedConnectionIsInvalid()
+            throws Exception {
+        Connection conn1 = Mockito.mock(Connection.class);
+        Connection conn2 = Mockito.mock(Connection.class);
+        Connection conn3 = Mockito.mock(Connection.class);
+        Mockito.when(conn1.getAutoCommit()).thenReturn(true);
+        Mockito.when(conn2.getAutoCommit()).thenReturn(true);
+        Mockito.when(conn3.getAutoCommit()).thenReturn(true);
+
+        JdbcConnectionProvider provider = Mockito.mock(JdbcConnectionProvider.class);
+        Mockito.when(provider.getOrEstablishConnection()).thenReturn(conn1);
+        Mockito.when(provider.getConnection()).thenReturn(conn1, conn2);
+        Mockito.when(provider.isConnectionValid()).thenReturn(false);
+        Mockito.when(provider.reestablishConnection()).thenReturn(conn3);
+
+        List<Connection> preparedOn = new ArrayList<>();
+        JdbcBatchStatementExecutor<SeaTunnelRow> executor =
+                new JdbcBatchStatementExecutor<SeaTunnelRow>() {
+                    private Connection boundConnection;
+
+                    @Override
+                    public void prepareStatements(Connection connection) {
+                        boundConnection = connection;
+                        preparedOn.add(connection);
+                    }
+
+                    @Override
+                    public void addToBatch(SeaTunnelRow record) {}
+
+                    @Override
+                    public void executeBatch() throws SQLException {
+                        if (boundConnection != conn3) {
+                            throw new SQLException("No operations allowed after statement closed.");
+                        }
+                    }
+
+                    @Override
+                    public void closeStatements() {}
+                };
+
+        JdbcOutputFormat<SeaTunnelRow, JdbcBatchStatementExecutor<SeaTunnelRow>> outputFormat =
+                new NoSleepJdbcOutputFormat<>(
+                        provider, buildConnectionConfig(), () -> executor, false);
+        outputFormat.open();
+        outputFormat.writeRecord(new SeaTunnelRow(new Object[] {"AA"}));
+
+        outputFormat.flush();
+
+        Assertions.assertEquals(Arrays.asList(conn1, conn3), preparedOn);
+        Mockito.verify(provider, Mockito.times(1)).reestablishConnection();
+    }
+
+    @Test
+    public void testTwoTablesSharingPooledConnectionReconnectOnlyOnceOnDisconnect()
+            throws Exception {
+        Connection conn1 = Mockito.mock(Connection.class);
+        Connection conn2 = Mockito.mock(Connection.class);
+        Mockito.when(conn1.getAutoCommit()).thenReturn(true);
+        Mockito.when(conn2.getAutoCommit()).thenReturn(true);
+
+        // Minimal shared-pool provider modelling two tables sharing one connection per queue index.
+        Connection[] active = new Connection[] {conn1};
+        boolean[] activeValid = new boolean[] {true};
+        int[] reestablishCount = new int[1];
+        JdbcConnectionProvider sharedProvider =
+                new JdbcConnectionProvider() {
+                    @Override
+                    public Connection getConnection() {
+                        return active[0];
+                    }
+
+                    @Override
+                    public boolean isConnectionValid() {
+                        return activeValid[0];
+                    }
+
+                    @Override
+                    public Connection getOrEstablishConnection() {
+                        return active[0];
+                    }
+
+                    @Override
+                    public void closeConnection() {}
+
+                    @Override
+                    public Connection reestablishConnection() {
+                        reestablishCount[0]++;
+                        active[0] = conn2;
+                        activeValid[0] = true;
+                        return active[0];
+                    }
+                };
+
+        JdbcOutputFormat.StatementExecutorFactory<JdbcBatchStatementExecutor<SeaTunnelRow>>
+                executorFactory =
+                        () ->
+                                new JdbcBatchStatementExecutor<SeaTunnelRow>() {
+                                    private Connection bound;
+
+                                    @Override
+                                    public void prepareStatements(Connection connection) {
+                                        bound = connection;
+                                    }
+
+                                    @Override
+                                    public void addToBatch(SeaTunnelRow record) {}
+
+                                    @Override
+                                    public void executeBatch() throws SQLException {
+                                        if (bound != active[0] || !activeValid[0]) {
+                                            throw new SQLException(
+                                                    "No operations allowed after statement"
+                                                            + " closed.");
+                                        }
+                                    }
+
+                                    @Override
+                                    public void closeStatements() {}
+                                };
+
+        JdbcOutputFormat<SeaTunnelRow, JdbcBatchStatementExecutor<SeaTunnelRow>> tableA =
+                new NoSleepJdbcOutputFormat<>(
+                        sharedProvider, buildConnectionConfig(), executorFactory, false);
+        JdbcOutputFormat<SeaTunnelRow, JdbcBatchStatementExecutor<SeaTunnelRow>> tableB =
+                new NoSleepJdbcOutputFormat<>(
+                        sharedProvider, buildConnectionConfig(), executorFactory, false);
+        tableA.open();
+        tableB.open();
+
+        // Simulate the shared connection dropping.
+        activeValid[0] = false;
+
+        // Table A triggers the single reconnect from conn1 -> conn2.
+        tableA.writeRecord(new SeaTunnelRow(new Object[] {"A1"}));
+        tableA.flush();
+        Assertions.assertEquals(1, reestablishCount[0]);
+        Assertions.assertSame(conn2, active[0]);
+
+        // Table B hits closed statement on conn1, sees active == conn2 is healthy, and only
+        // refreshes its own statements without tearing down conn2.
+        tableB.writeRecord(new SeaTunnelRow(new Object[] {"B1"}));
+        tableB.flush();
+        Assertions.assertEquals(1, reestablishCount[0]);
+        Assertions.assertSame(conn2, active[0]);
+
+        // Table A continues writing on conn2 with zero cascading errors.
+        tableA.writeRecord(new SeaTunnelRow(new Object[] {"A2"}));
+        tableA.flush();
+        Assertions.assertEquals(1, reestablishCount[0]);
+    }
+
     private static JdbcConnectionProvider manualCommitProvider() throws Exception {
         JdbcConnectionProvider provider = Mockito.mock(JdbcConnectionProvider.class);
         Connection connection = Mockito.mock(Connection.class);
