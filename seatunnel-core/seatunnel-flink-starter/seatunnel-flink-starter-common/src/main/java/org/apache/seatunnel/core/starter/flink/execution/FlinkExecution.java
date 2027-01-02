@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.com.typesafe.config.ConfigUtil;
 import org.apache.seatunnel.shade.com.typesafe.config.ConfigValueFactory;
 
 import org.apache.seatunnel.api.common.JobContext;
+import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.options.EnvCommonOptions;
 import org.apache.seatunnel.common.Constants;
 import org.apache.seatunnel.common.config.Common;
@@ -33,10 +34,14 @@ import org.apache.seatunnel.core.starter.execution.PluginExecuteProcessor;
 import org.apache.seatunnel.core.starter.execution.RuntimeEnvironment;
 import org.apache.seatunnel.core.starter.execution.TaskExecution;
 import org.apache.seatunnel.core.starter.flink.FlinkStarter;
+import org.apache.seatunnel.lineage.LineageConfig;
+import org.apache.seatunnel.lineage.LineageDataset;
+import org.apache.seatunnel.lineage.LineageDatasetFactory;
 import org.apache.seatunnel.translation.flink.metric.FlinkJobMetricsSummary;
 
 import org.apache.flink.api.common.JobExecutionResult;
 import org.apache.flink.api.common.RuntimeExecutionMode;
+import org.apache.flink.streaming.api.graph.StreamGraph;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,6 +57,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -82,6 +88,11 @@ public class FlinkExecution implements TaskExecution {
     private final PluginExecuteProcessor<DataStreamTableInfo, FlinkRuntimeEnvironment>
             sinkPluginExecuteProcessor;
     private final List<URL> jarPaths;
+    private final JobContext jobContext;
+    private final LineageConfig lineageConfig;
+    private final List<LineageDataset> lineageInputs;
+    private final List<LineageDataset> lineageOutputs;
+    private final boolean lineageStatisticsAttributable;
 
     public FlinkExecution(Config config) {
         try {
@@ -98,10 +109,39 @@ public class FlinkExecution implements TaskExecution {
             throw new SeaTunnelException("load flink starter error.", e);
         }
         Config envConfig = config.getConfig("env");
+        Map<String, Object> envOptions = ReadonlyConfig.fromConfig(envConfig).getSourceMap();
+        LineageConfig.rejectJobAuthToken(envOptions);
+        LineageConfig resolvedLineageConfig = LineageConfig.defaults();
+        List<LineageDataset> resolvedLineageInputs = Collections.emptyList();
+        List<LineageDataset> resolvedLineageOutputs = Collections.emptyList();
+        boolean resolvedStatisticsAttributable = false;
+        if (!FlinkLineageSupport.isSupported()) {
+            // 1.13 and 1.15 never report lineage. Read only the enabled flag for the warning, and
+            // do not resolve timeout, retry, URL or transport: an illegal value must not fail a
+            // job those starters cannot annotate.
+            FlinkLineageSupport.warnIfEnabledButUnsupported(envOptions);
+        } else {
+            LineageConfig candidateLineageConfig = FlinkLineageSupport.resolveConfig(envOptions);
+            if (candidateLineageConfig.enabled()) {
+                resolvedLineageConfig = candidateLineageConfig;
+                resolvedLineageInputs =
+                        collectLineageDatasets(
+                                config.getConfigList(Constants.SOURCE), Constants.SOURCE);
+                SinkLineage collectedSinks =
+                        collectSinkLineage(config.getConfigList(Constants.SINK));
+                resolvedLineageOutputs = collectedSinks.datasets;
+                resolvedStatisticsAttributable = collectedSinks.statisticsAttributable;
+            }
+        }
+        this.lineageConfig = resolvedLineageConfig;
+        this.lineageInputs = resolvedLineageInputs;
+        this.lineageOutputs = resolvedLineageOutputs;
+        this.lineageStatisticsAttributable = resolvedStatisticsAttributable;
         registerPlugin(envConfig);
         JobContext jobContext = new JobContext();
         jobContext.setJobMode(RuntimeEnvironment.getJobMode(config));
         jobContext.setEnableCheckpoint(RuntimeEnvironment.getEnableCheckpoint(config));
+        this.jobContext = jobContext;
 
         this.sourcePluginExecuteProcessor =
                 new SourceExecuteProcessor(
@@ -148,12 +188,28 @@ public class FlinkExecution implements TaskExecution {
                 LOGGER.info("Flink job Mode: {}", JobMode.BATCH);
             }
         }
+        StreamGraph lineageStreamGraph = null;
         try {
             final long jobStartTime = System.currentTimeMillis();
+            lineageStreamGraph =
+                    lineageConfig.enabled()
+                            ? FlinkLineageSupport.register(
+                                    flinkRuntimeEnvironment.getStreamExecutionEnvironment(),
+                                    lineageConfig,
+                                    jobContext,
+                                    lineageInputs,
+                                    lineageOutputs,
+                                    flinkRuntimeEnvironment.getJobName(),
+                                    lineageStatisticsAttributable)
+                            : null;
             JobExecutionResult jobResult =
-                    flinkRuntimeEnvironment
-                            .getStreamExecutionEnvironment()
-                            .execute(flinkRuntimeEnvironment.getJobName());
+                    lineageStreamGraph == null
+                            ? flinkRuntimeEnvironment
+                                    .getStreamExecutionEnvironment()
+                                    .execute(flinkRuntimeEnvironment.getJobName())
+                            : flinkRuntimeEnvironment
+                                    .getStreamExecutionEnvironment()
+                                    .execute(lineageStreamGraph);
             final long jobEndTime = System.currentTimeMillis();
 
             final FlinkJobMetricsSummary jobMetricsSummary =
@@ -165,7 +221,93 @@ public class FlinkExecution implements TaskExecution {
 
             LOGGER.info("Job finished, execution result: \n{}", jobMetricsSummary);
         } catch (Exception e) {
+            if (lineageStreamGraph != null) {
+                // A synchronous executor rejection never reaches onJobSubmitted, so the listener
+                // cannot close the START events register() already sent. After acceptance the
+                // JobManager hook owns the terminal event, and a failed future has already been
+                // closed by the listener; the handle emits FAIL only when neither happened.
+                FlinkLineageSupport.closeUnsubmittedRuns();
+            }
+            String lineageDeploymentHint = FlinkLineageSupport.describeMissingHookClass(e);
+            if (lineageDeploymentHint != null) {
+                throw new TaskExecuteException(lineageDeploymentHint, e);
+            }
             throw new TaskExecuteException("Execute Flink job error", e);
+        } finally {
+            // After the catch path has closed an unsubmitted run. The listener keeps the
+            // SubmissionState itself, so this only drops the thread-local copy.
+            FlinkLineageSupport.clearCurrentSubmission();
+        }
+    }
+
+    /** Extracts each connector independently so metadata failures do not prevent execution. */
+    static List<LineageDataset> collectLineageDatasets(
+            List<? extends Config> connectorConfigs, String connectorType) {
+        List<LineageDataset> datasets = new ArrayList<>();
+        int index = 0;
+        for (Config config : connectorConfigs) {
+            index++;
+            try {
+                datasets.addAll(
+                        LineageDatasetFactory.fromConnectorOptions(
+                                ReadonlyConfig.fromConfig(config).getSourceMap()));
+            } catch (Exception | LinkageError error) {
+                LOGGER.warn(
+                        "Failed to extract lineage for {} connector #{}: {}",
+                        connectorType,
+                        index,
+                        error.getClass().getName());
+            }
+        }
+        return datasets.stream().distinct().collect(Collectors.toList());
+    }
+
+    /**
+     * Collects sink datasets and decides whether job-wide write counters belong to one output.
+     *
+     * <p>{@code SinkWriteCount} and {@code SinkWriteBytes} are job totals. They can be copied onto
+     * a lineage output only when every sink resolved to a dataset and those datasets collapse to a
+     * single identity. A Console sink, a failed extractor, or a second table all contribute writes
+     * that the extracted dataset list does not describe, so the totals stay unattributed.
+     */
+    static SinkLineage collectSinkLineage(List<? extends Config> sinkConfigs) {
+        List<LineageDataset> datasets = new ArrayList<>();
+        boolean everySinkResolved = sinkConfigs != null && !sinkConfigs.isEmpty();
+        int index = 0;
+        if (sinkConfigs != null) {
+            for (Config config : sinkConfigs) {
+                index++;
+                try {
+                    List<LineageDataset> extracted =
+                            LineageDatasetFactory.fromConnectorOptions(
+                                    ReadonlyConfig.fromConfig(config).getSourceMap());
+                    if (extracted == null || extracted.isEmpty()) {
+                        everySinkResolved = false;
+                    } else {
+                        datasets.addAll(extracted);
+                    }
+                } catch (Exception | LinkageError error) {
+                    everySinkResolved = false;
+                    LOGGER.warn(
+                            "Failed to extract lineage for {} connector #{}: {}",
+                            Constants.SINK,
+                            index,
+                            error.getClass().getName());
+                }
+            }
+        }
+        List<LineageDataset> distinct = datasets.stream().distinct().collect(Collectors.toList());
+        return new SinkLineage(distinct, everySinkResolved && distinct.size() == 1);
+    }
+
+    /** Sink datasets plus whether job-wide counters can be attributed to one output. */
+    static final class SinkLineage {
+        final List<LineageDataset> datasets;
+        final boolean statisticsAttributable;
+
+        SinkLineage(List<LineageDataset> datasets, boolean statisticsAttributable) {
+            this.datasets = datasets;
+            this.statisticsAttributable = statisticsAttributable;
         }
     }
 
