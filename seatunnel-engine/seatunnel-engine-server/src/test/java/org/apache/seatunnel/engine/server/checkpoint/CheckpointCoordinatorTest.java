@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.checkpoint;
 
+import org.apache.seatunnel.shade.com.google.common.util.concurrent.MoreExecutors;
+
 import org.apache.seatunnel.common.utils.ReflectionUtils;
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointStorage;
@@ -41,6 +43,8 @@ import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -1008,7 +1012,11 @@ public class CheckpointCoordinatorTest
     private CheckpointCoordinator buildMinimalCoordinator(ExecutorService executorService) {
         CheckpointConfig checkpointConfig = new CheckpointConfig();
         checkpointConfig.setStorage(new CheckpointStorageConfig());
+        return buildMinimalCoordinator(executorService, checkpointConfig);
+    }
 
+    private CheckpointCoordinator buildMinimalCoordinator(
+            ExecutorService executorService, CheckpointConfig checkpointConfig) {
         TaskLocation taskLocation = new TaskLocation(new TaskGroupLocation(1L, 1, 1), 1, 1);
         CheckpointPlan plan =
                 CheckpointPlan.builder()
@@ -1035,6 +1043,39 @@ public class CheckpointCoordinatorTest
                 mockIMap,
                 false,
                 null);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "CHECKPOINT_TYPE, 45000",
+        "SCHEMA_CHANGE_BEFORE_POINT_TYPE, 45000",
+        "SCHEMA_CHANGE_AFTER_POINT_TYPE, 90000"
+    })
+    void testCheckpointAcknowledgementTimeout(CheckpointType type, long expectedTimeout) {
+        CheckpointConfig config = new CheckpointConfig();
+        config.setCheckpointTimeout(45000L);
+        config.setSchemaChangeCheckpointTimeout(90000L);
+        ExecutorService executor = MoreExecutors.newDirectExecutorService();
+        CheckpointCoordinator coordinator = buildMinimalCoordinator(executor, config);
+        try {
+            ScheduledExecutorService scheduler = Mockito.mock(ScheduledExecutorService.class);
+            ReflectionUtils.setField(coordinator, "scheduler", scheduler);
+            ReflectionUtils.getField(coordinator, "isAllTaskReady")
+                    .map(AtomicBoolean.class::cast)
+                    .orElseThrow()
+                    .set(true);
+
+            coordinator.tryTriggerPendingCheckpoint(type);
+
+            Mockito.verify(scheduler)
+                    .schedule(
+                            Mockito.any(Runnable.class),
+                            Mockito.eq(expectedTimeout),
+                            Mockito.eq(TimeUnit.MILLISECONDS));
+        } finally {
+            coordinator.cancelCheckpoint();
+            executor.shutdownNow();
+        }
     }
 
     @Test
