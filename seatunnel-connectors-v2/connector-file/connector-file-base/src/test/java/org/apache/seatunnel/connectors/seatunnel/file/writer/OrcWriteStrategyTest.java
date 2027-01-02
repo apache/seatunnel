@@ -35,9 +35,6 @@ import org.apache.seatunnel.connectors.seatunnel.file.source.reader.OrcReadStrat
 import org.apache.seatunnel.connectors.seatunnel.file.util.LocalFileSystemConf;
 
 import org.apache.hadoop.conf.Configuration;
-import org.apache.hadoop.fs.FSDataInputStream;
-import org.apache.hadoop.fs.RawLocalFileSystem;
-import org.apache.hadoop.fs.permission.FsPermission;
 import org.apache.orc.OrcFile;
 import org.apache.orc.Reader;
 
@@ -51,12 +48,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import lombok.extern.slf4j.Slf4j;
 
-import java.io.IOException;
-import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -97,13 +91,7 @@ public class OrcWriteStrategyTest {
                             LocalTimeType.LOCAL_DATE_TIME_TYPE
                         });
         LocalDateTime timestamp = LocalDateTime.of(2026, 10, 21, 12, 34, 56, 123456789);
-        LocalFileSystemConf.LocalConf hadoopConf =
-                new LocalFileSystemConf.LocalConf(FS_DEFAULT_NAME_DEFAULT) {
-                    @Override
-                    public String getFsHdfsImpl() {
-                        return JavaLocalFileSystem.class.getName();
-                    }
-                };
+        LocalFileSystemConf.LocalConf hadoopConf = LocalFileSystemConf.javaLocalConf();
         OrcWriteStrategy writer =
                 new OrcWriteStrategy(new FileSinkConfig(ReadonlyConfig.fromMap(config), rowType));
         try {
@@ -364,56 +352,6 @@ public class OrcWriteStrategyTest {
                 return null;
             }
         };
-    }
-
-    /** Uses real local files without requiring Hadoop's native Windows permission utilities. */
-    public static class JavaLocalFileSystem extends RawLocalFileSystem {
-        private final List<FSDataInputStream> inputs = new ArrayList<>();
-
-        @Override
-        public FSDataInputStream open(org.apache.hadoop.fs.Path path, int bufferSize)
-                throws IOException {
-            FSDataInputStream input = super.open(path, bufferSize);
-            inputs.add(input);
-            return input;
-        }
-
-        @Override
-        public void close() throws IOException {
-            try {
-                for (FSDataInputStream input : inputs) {
-                    input.close();
-                }
-            } finally {
-                super.close();
-            }
-        }
-
-        @Override
-        public boolean mkdirs(org.apache.hadoop.fs.Path path) throws IOException {
-            Files.createDirectories(pathToFile(path).toPath());
-            return true;
-        }
-
-        @Override
-        public boolean mkdirs(org.apache.hadoop.fs.Path path, FsPermission permission)
-                throws IOException {
-            Files.createDirectories(pathToFile(path).toPath());
-            return true;
-        }
-
-        @Override
-        protected OutputStream createOutputStreamWithMode(
-                org.apache.hadoop.fs.Path path, boolean overwrite, FsPermission permission)
-                throws IOException {
-            if (overwrite) {
-                return Files.newOutputStream(pathToFile(path).toPath());
-            }
-            return Files.newOutputStream(
-                    pathToFile(path).toPath(),
-                    StandardOpenOption.CREATE_NEW,
-                    StandardOpenOption.WRITE);
-        }
     }
 
     @DisabledOnOs(OS.WINDOWS)
