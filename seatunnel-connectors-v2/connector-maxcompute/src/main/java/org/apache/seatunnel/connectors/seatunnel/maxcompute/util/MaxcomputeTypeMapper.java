@@ -54,6 +54,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Slf4j
 public class MaxcomputeTypeMapper implements Serializable {
@@ -149,7 +150,7 @@ public class MaxcomputeTypeMapper implements Serializable {
                 HashMap<Object, Object> dataMap = new HashMap<>();
                 SeaTunnelDataType<?> keyType = ((MapType<?, ?>) fieldType).getKeyType();
                 SeaTunnelDataType<?> valueType = ((MapType<?, ?>) fieldType).getValueType();
-                HashMap<Object, Object> origDataMap = (HashMap<Object, Object>) field;
+                Map<?, ?> origDataMap = (Map<?, ?>) field;
                 origDataMap.forEach(
                         (key, value) ->
                                 dataMap.put(
@@ -243,7 +244,7 @@ public class MaxcomputeTypeMapper implements Serializable {
                 HashMap<Object, Object> dataMap = new HashMap<>();
                 TypeInfo keyTypeInfo = ((MapTypeInfo) typeInfo).getKeyTypeInfo();
                 TypeInfo valueTypeInfo = ((MapTypeInfo) typeInfo).getValueTypeInfo();
-                HashMap<Object, Object> origDataMap = (HashMap<Object, Object>) field;
+                Map<?, ?> origDataMap = (Map<?, ?>) field;
                 origDataMap.forEach(
                         (key, value) ->
                                 dataMap.put(
@@ -251,7 +252,7 @@ public class MaxcomputeTypeMapper implements Serializable {
                                                 key, keyTypeInfo, formatterContext),
                                         resolveObject2Maxcompute(
                                                 value, valueTypeInfo, formatterContext)));
-                return origDataMap;
+                return dataMap;
             case STRUCT:
                 Object[] fields = ((SeaTunnelRow) field).getFields();
                 List<TypeInfo> typeInfos = ((StructTypeInfo) typeInfo).getFieldTypeInfos();
