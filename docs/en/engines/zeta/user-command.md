@@ -152,7 +152,7 @@ This command will output the list of all jobs in the current cluster (including 
 sh bin/seatunnel.sh -j <jobId>
 ```
 
-This command will output the status information of the specified job.
+This command returns the job status observed during the query. For example, if a worker joins while the job is waiting for resources, one query may still show `PENDING` and a later query may show `RUNNING`.
 
 ## Getting The Monitoring Information Of Running Jobs
 

@@ -22,6 +22,7 @@ import org.apache.seatunnel.engine.common.job.JobStatusData;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.dag.physical.PhysicalPlan;
 import org.apache.seatunnel.engine.server.dag.physical.PipelineLocation;
 import org.apache.seatunnel.engine.server.execution.ExecutionState;
 import org.apache.seatunnel.engine.server.execution.PendingJobInfo;
@@ -157,6 +158,42 @@ class JobHistoryServiceJobCountTest {
     }
 
     @Test
+    void jobDetailSurvivesPendingQueueRemovalDuringLookup() {
+        try (JobHistoryService service =
+                history(finishedStates, removeOnRead(1L, pending(1L)), runningMasters)) {
+            assertEquals(JobStatus.PENDING, service.getJobDetailState(1L).getJobStatus());
+        }
+    }
+
+    @Test
+    void jobDetailSurvivesRunningMasterRemovalDuringLookup() {
+        JobMaster running = master(1L, JobStatus.RUNNING);
+        when(running.getPhysicalPlan()).thenReturn(Mockito.mock(PhysicalPlan.class));
+        try (JobHistoryService service =
+                history(finishedStates, pendingJobs, removeOnRead(1L, running))) {
+            assertEquals(JobStatus.RUNNING, service.getJobDetailState(1L).getJobStatus());
+        }
+    }
+
+    // Model the coordinator removing the entry immediately after the query's first read.
+    private static <V> Map<Long, V> removeOnRead(long id, V value) {
+        Map<Long, V> map =
+                new HashMap<Long, V>() {
+                    @Override
+                    public boolean containsKey(Object key) {
+                        return get(key) != null;
+                    }
+
+                    @Override
+                    public V get(Object key) {
+                        return remove(key);
+                    }
+                };
+        map.put(id, value);
+        return map;
+    }
+
+    @Test
     void countsEmptyHistoryAndUninitializedCoordinator() throws Exception {
         assertMatchesListing();
         assertEquals(new JobCounter(0, 0, 0, 0, 0, 0, 0, 0, 0), coordinator.getJobCountMetrics());
@@ -270,6 +307,13 @@ class JobHistoryServiceJobCountTest {
     }
 
     private JobHistoryService history(IMap<Long, JobState> finished) {
+        return history(finished, pendingJobs, runningMasters);
+    }
+
+    private JobHistoryService history(
+            IMap<Long, JobState> finished,
+            Map<Long, PendingJobInfo> pendingJobs,
+            Map<Long, JobMaster> runningMasters) {
         HazelcastInstanceProxy proxy = (HazelcastInstanceProxy) members.get(0);
         return new JobHistoryService(
                 proxy.getOriginal().node.nodeEngine,
