@@ -58,6 +58,33 @@ public class BsonToRowDataConvertersTest {
     }
 
     @Test
+    public void testDoubleToIntegerBounds() {
+        BsonToRowDataConverters.BsonToRowDataConverter intConverter =
+                converterFactory.createConverter(BasicType.INT_TYPE);
+        BsonToRowDataConverters.BsonToRowDataConverter longConverter =
+                converterFactory.createConverter(BasicType.LONG_TYPE);
+
+        Assertions.assertEquals(-12, intConverter.convert(new BsonDouble(-12.75)));
+        Assertions.assertEquals(12L, longConverter.convert(new BsonDouble(12.75)));
+        Assertions.assertEquals(Long.MIN_VALUE, longConverter.convert(new BsonDouble(-0x1p63)));
+        Assertions.assertEquals(
+                Long.MAX_VALUE - 1023,
+                longConverter.convert(new BsonDouble(Math.nextDown(0x1p63))));
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () -> intConverter.convert(new BsonDouble(Double.NaN)));
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () -> longConverter.convert(new BsonDouble(Double.NaN)));
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () -> longConverter.convert(new BsonDouble(0x1p63)));
+        Assertions.assertThrows(
+                MongodbConnectorException.class,
+                () -> longConverter.convert(new BsonDouble(Math.nextDown(-0x1p63))));
+    }
+
+    @Test
     public void testConvertBsonNumberToLong() {
         // It covered #7567
         BsonToRowDataConverters.BsonToRowDataConverter converter =

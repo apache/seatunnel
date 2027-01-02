@@ -683,6 +683,7 @@ public class SeaTunnelContainer extends AbstractTestContainer implements Reusabl
                 || s.startsWith("seatunnel-coordinator-service")
                 || s.startsWith("seatunnel-metrics-fetch-")
                 || s.startsWith("pending-job-schedule-runner")
+                || s.equals("seatunnel-resource-manager-retry-scheduler")
                 || s.startsWith("GC task thread")
                 || s.contains("CompilerThread")
                 || s.startsWith("SeaTunnel-CompletableFuture-Thread-")

@@ -37,6 +37,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -110,8 +111,10 @@ public class AssertExecutor {
             SeaTunnelDataType<?> type,
             List<AssertFieldRule.AssertRule> fieldValueRules,
             String fieldName) {
+        List<AssertFieldRule.AssertRule> safeFieldValueRules =
+                fieldValueRules == null ? Collections.emptyList() : fieldValueRules;
         Optional<AssertFieldRule.AssertRule> failValueRule =
-                fieldValueRules.stream()
+                safeFieldValueRules.stream()
                         .filter(valueRule -> !pass(value, type, valueRule, fieldName))
                         .findFirst();
         if (failValueRule.isPresent()) {
@@ -199,6 +202,9 @@ public class AssertExecutor {
     }
 
     private boolean compareValue(Object value, SeaTunnelDataType<?> type, Object confValue) {
+        if (value == null || confValue == null) {
+            return value == confValue;
+        }
         switch (type.getSqlType()) {
             case ROW:
                 {
@@ -218,7 +224,7 @@ public class AssertExecutor {
                             (Map<?, ?>) value, (MapType<?, ?>) type, (Map<?, ?>) confValue);
                 }
             case NULL:
-                return value == null && confValue == null;
+                return false;
             case BYTES:
                 {
                     return Arrays.equals((byte[]) value, (byte[]) confValue);

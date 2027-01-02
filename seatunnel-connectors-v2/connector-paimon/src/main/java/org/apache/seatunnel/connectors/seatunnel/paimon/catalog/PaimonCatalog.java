@@ -35,6 +35,7 @@ import org.apache.seatunnel.common.constants.PluginType;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonBaseOptions;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonConfig;
 import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonSinkConfig;
+import org.apache.seatunnel.connectors.seatunnel.paimon.config.PaimonSinkOptions;
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorErrorCode;
 import org.apache.seatunnel.connectors.seatunnel.paimon.exception.PaimonConnectorException;
 import org.apache.seatunnel.connectors.seatunnel.paimon.security.PaimonSecurityContext;
@@ -69,12 +70,16 @@ public class PaimonCatalog implements Catalog, PaimonTable {
     private final String catalogName;
     private final ReadonlyConfig readonlyConfig;
     private final PaimonCatalogLoader paimonCatalogLoader;
+    private final Map<String, String> databaseProps;
     private org.apache.paimon.catalog.Catalog catalog;
 
     public PaimonCatalog(String catalogName, ReadonlyConfig readonlyConfig) {
         this.readonlyConfig = readonlyConfig;
         this.catalogName = catalogName;
         this.paimonCatalogLoader = new PaimonCatalogLoader(new PaimonConfig(readonlyConfig));
+        this.databaseProps =
+                PaimonSinkConfig.validateDatabaseProps(
+                        readonlyConfig.get(PaimonSinkOptions.DATABASE_PROPS));
     }
 
     @Override
@@ -206,7 +211,11 @@ public class PaimonCatalog implements Catalog, PaimonTable {
     public void createDatabase(TablePath tablePath, boolean ignoreIfExists)
             throws DatabaseAlreadyExistException, CatalogException {
         try {
-            catalog.createDatabase(tablePath.getDatabaseName(), ignoreIfExists);
+            if (!databaseProps.isEmpty()) {
+                catalog.createDatabase(tablePath.getDatabaseName(), ignoreIfExists, databaseProps);
+            } else {
+                catalog.createDatabase(tablePath.getDatabaseName(), ignoreIfExists);
+            }
         } catch (org.apache.paimon.catalog.Catalog.DatabaseAlreadyExistException e) {
             throw new DatabaseAlreadyExistException(this.catalogName, tablePath.getDatabaseName());
         }
