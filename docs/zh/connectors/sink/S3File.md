@@ -675,6 +675,25 @@ hadoop_s3_properties {
 
 连接器将这些键直接传递给 Hadoop S3A 配置。注意：连接器始终会用选项值覆盖 `fs.s3a.aws.credentials.provider` 键，因此无法通过 `hadoop_s3_properties` 覆盖它。
 
+### MinIO 及自建 S3 兼容存储
+
+对接 MinIO、RustFS 等 path-style 的 S3 兼容存储时，`fs.s3a.path.style.access` 和 `fs.s3a.connection.ssl.enabled` 必须通过 `hadoop_s3_properties` 传递——除 `fs.s3a.endpoint` 和 `fs.s3a.aws.credentials.provider` 外，写在顶层的 `fs.s3a.*` 键会被忽略。endpoint 的值不要带 `http://` 前缀：
+
+```hocon
+S3File {
+    bucket = "s3a://seatunnel-test"
+    path = "/seatunnel/text"
+    fs.s3a.endpoint = "localhost:9000"
+    fs.s3a.aws.credentials.provider = "org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider"
+    access_key = "minioadmin"
+    secret_key = "minioadmin"
+    hadoop_s3_properties = {
+      "fs.s3a.path.style.access" = "true"
+      "fs.s3a.connection.ssl.enabled" = "false"
+    }
+}
+```
+
 ### 故障排查
 
 **您可能会看到 `Factory initialize failed`（或类似的类加载）错误**：这通常意味着凭据提供程序类不在 classpath 上。请确保 provider JAR 存在于 **每个** 集群节点（不仅仅是提交节点）的 `${SEATUNNEL_HOME}/lib` 中。
