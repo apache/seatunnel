@@ -27,6 +27,7 @@ import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.exception.JobNotFoundException;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
+import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineRetryableException;
 import org.apache.seatunnel.engine.common.job.JobResult;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.common.utils.PassiveCompletableFuture;
@@ -119,6 +120,7 @@ public class CoordinatorServiceTest {
                 instance1.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
 
         await().atMost(60, TimeUnit.SECONDS)
+                .ignoreExceptionsInstanceOf(SeaTunnelEngineRetryableException.class)
                 .untilAsserted(
                         () -> {
                             Assertions.assertTrue(server1.isMasterNode());
@@ -230,6 +232,7 @@ public class CoordinatorServiceTest {
         instance1.shutdown();
 
         await().atMost(30, TimeUnit.SECONDS)
+                .ignoreExceptionsInstanceOf(SeaTunnelEngineRetryableException.class)
                 .untilAsserted(
                         () -> {
                             Assertions.assertTrue(server2.isMasterNode());
@@ -936,6 +939,7 @@ public class CoordinatorServiceTest {
             SeaTunnelServer server =
                     instance.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
             await().atMost(20000, TimeUnit.MILLISECONDS)
+                    .ignoreExceptionsInstanceOf(SeaTunnelEngineRetryableException.class)
                     .untilAsserted(
                             () ->
                                     Assertions.assertTrue(
