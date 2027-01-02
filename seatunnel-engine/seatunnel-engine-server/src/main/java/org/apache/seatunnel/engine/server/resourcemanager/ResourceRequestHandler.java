@@ -491,17 +491,10 @@ public class ResourceRequestHandler {
             ResourceProfile r,
             WorkerProfile workerProfile,
             FixedSlotReservations.FixedSlotReservation reservation) {
-        AtomicBoolean reservationReleased = new AtomicBoolean(false);
-        Runnable releaseReservation =
-                () -> {
-                    if (reservationReleased.compareAndSet(false, true)) {
-                        resourceManager.releaseFixedSlotReservation(reservation);
-                    }
-                };
         try {
             checkRunning();
         } catch (Throwable error) {
-            releaseReservation.run();
+            resourceManager.releaseFixedSlotReservation(reservation);
             CompletableFuture<SlotAndWorkerProfile> failed = new CompletableFuture<>();
             failed.completeExceptionally(error);
             return failed;
@@ -522,6 +515,7 @@ public class ResourceRequestHandler {
             return future.whenComplete(
                     (slotAndWorkerProfile, error) -> {
                         long elapsedMillis = elapsedMillisSince(invocationStartNanos);
+                        SlotProfile slot = null;
                         try {
                             if (error != null) {
                                 resourceManager.recordRequestSlotOperationFailure(elapsedMillis);
@@ -535,7 +529,7 @@ public class ResourceRequestHandler {
                                                 + " from "
                                                 + workerProfile.getAddress());
                             }
-                            SlotProfile slot = slotAndWorkerProfile.getSlotProfile();
+                            slot = slotAndWorkerProfile.getSlotProfile();
                             if (slot != null) {
                                 // Record ownership before metrics or heartbeat so rollback never
                                 // loses an acknowledged allocation.
@@ -548,11 +542,11 @@ public class ResourceRequestHandler {
                             // concurrent handler observes the assignment first.
                             resourceManager.heartbeat(slotAndWorkerProfile.getWorkerProfile());
                         } finally {
-                            releaseReservation.run();
+                            resourceManager.releaseFixedSlotReservation(reservation, slot);
                         }
                     });
         } catch (Throwable callbackError) {
-            releaseReservation.run();
+            resourceManager.releaseFixedSlotReservation(reservation);
             CompletableFuture<SlotAndWorkerProfile> failed = new CompletableFuture<>();
             failed.completeExceptionally(callbackError);
             return failed;

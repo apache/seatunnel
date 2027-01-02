@@ -242,6 +242,8 @@ TagFilter 可以视为一个简单的键值匹配条件:
 
 ### 6.1 正常分配
 
+使用固定槽位时，Master 在发送请求前预留槽位，由 Worker 决定实际分配的槽位。如果两个请求乱序到达，后发的请求拿到了为第一个请求预留的槽位，Master 会将剩余的槽位留给第一个请求。
+
 ```mermaid
 sequenceDiagram
     participant JM as JobMaster

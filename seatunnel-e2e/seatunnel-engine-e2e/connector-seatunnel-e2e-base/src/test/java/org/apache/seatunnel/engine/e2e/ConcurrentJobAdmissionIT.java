@@ -26,9 +26,14 @@ import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.resourcemanager.NoEnoughResourceException;
+import org.apache.seatunnel.engine.server.resourcemanager.StandaloneResourceManager;
+import org.apache.seatunnel.engine.server.resourcemanager.opeartion.RequestSlotOperation;
+import org.apache.seatunnel.engine.server.resourcemanager.resource.ResourceProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.service.slot.DefaultSlotService;
@@ -38,19 +43,23 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.hazelcast.client.config.ClientConfig;
+import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.spi.impl.operationservice.Operation;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -93,6 +102,67 @@ public class ConcurrentJobAdmissionIT {
     private static final long CANCEL_TIMEOUT_SECONDS = 90L;
     /** Deadline of one client control RPC, so a stuck coordinator cannot hang the fixture. */
     private static final long CANCEL_CALL_TIMEOUT_SECONDS = 60L;
+
+    @Test
+    public void testReorderedGrantsKeepTheLastSlotReserved() throws Exception {
+        String clusterName = "ReorderedGrants_" + System.nanoTime();
+        SeaTunnelConfig config = getSeaTunnelConfig(clusterName);
+        HazelcastInstanceImpl master = SeaTunnelServerStarter.createMasterHazelcastInstance(config);
+        HazelcastInstanceImpl worker = null;
+        // Delay only the first send. The worker chooses the physical slot for each request.
+        CompletableFuture<Void> sendFirst = new CompletableFuture<>();
+        AtomicInteger requests = new AtomicInteger();
+        StandaloneResourceManager manager =
+                new StandaloneResourceManager(
+                        master.node.getNodeEngine(), config.getEngineConfig()) {
+                    @Override
+                    protected <E> CompletableFuture<E> sendToMember(
+                            Operation operation, Address address) {
+                        if (operation instanceof RequestSlotOperation
+                                && requests.incrementAndGet() == 1) {
+                            return new CompletableFuture<>(
+                                    sendFirst.thenCompose(
+                                            ignored -> super.<E>sendToMember(operation, address)));
+                        }
+                        return super.sendToMember(operation, address);
+                    }
+                };
+        try {
+            worker =
+                    SeaTunnelServerStarter.createWorkerHazelcastInstance(
+                            getSeaTunnelConfig(clusterName));
+            awaitClusterSize(master, 2);
+            awaitWorkersRegistered(master, 1);
+            manager.init();
+            ResourceProfile resource = new ResourceProfile();
+            CompletableFuture<SlotProfile> first = manager.applyResource(1L, resource, null);
+            SlotProfile second =
+                    manager.applyResource(2L, resource, null).get(10, TimeUnit.SECONDS);
+            Assertions.assertFalse(first.isDone());
+            Assertions.assertEquals(0, second.getSlotID());
+            Assertions.assertEquals(1, liveWorkerProfile(worker).getUnassignedSlots().length);
+
+            CompletableFuture<SlotProfile> third = manager.applyResource(3L, resource, null);
+            ExecutionException failure =
+                    Assertions.assertThrows(
+                            ExecutionException.class, () -> third.get(10, TimeUnit.SECONDS));
+            Assertions.assertTrue(failure.getCause() instanceof NoEnoughResourceException);
+            Assertions.assertEquals(POOL_SIZE, requests.get());
+
+            sendFirst.complete(null);
+            SlotProfile remaining = first.get(10, TimeUnit.SECONDS);
+            Assertions.assertNotEquals(second.getSlotID(), remaining.getSlotID());
+            manager.releaseResource(1L, remaining).get(10, TimeUnit.SECONDS);
+            manager.releaseResource(2L, second).get(10, TimeUnit.SECONDS);
+            awaitEmptyPool(worker);
+        } finally {
+            cleanupQuietly("close resource manager", manager::close);
+            if (worker != null) {
+                cleanupQuietly("shut down worker", worker::shutdown);
+            }
+            cleanupQuietly("shut down master", master::shutdown);
+        }
+    }
 
     @Test
     public void testExactlyOneOfTwoConcurrentSubmissionsIsAdmitted() throws Exception {

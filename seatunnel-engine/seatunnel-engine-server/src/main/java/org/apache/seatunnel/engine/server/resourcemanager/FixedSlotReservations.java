@@ -27,7 +27,6 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Master-side leases for fixed slots that have been selected but not yet confirmed by the worker.
@@ -36,23 +35,16 @@ import java.util.concurrent.atomic.AtomicLong;
  * the request completes, fails, or the lease expires stops a second handler from treating that slot
  * as free and failing the job with {@link NoEnoughResourceException}.
  *
- * <p><b>Ownership.</b> {@link #tryReserve} returns an immutable lease token plus the member
- * generation observed at reserve time. Only a release that presents that same token and generation
- * may remove the map entry ({@code remove(key, expectedLease)}). A late callback from an expired
- * owner therefore cannot clear a replacement lease at the same worker/slot key.
+ * <p><b>Ownership.</b> Each request holds a unique reservation object. When the worker grants a
+ * different slot, a displaced reservation follows the remaining slot. Only the current owner can
+ * remove an entry, even after expiry or worker replacement.
  *
- * <p><b>Synchronization.</b> Callers must hold {@link #lock()} across worker selection and {@link
- * #tryReserve}. {@link #isReserved}, token-fenced {@link #release}, and {@link #releaseWorker} use
- * the concurrent map (and {@link #releaseWorker} also takes {@link #lock()} so it cannot race a
- * reserve for a departing member).
+ * <p><b>Synchronization.</b> Callers hold {@link #lock()} across selection and {@link #tryReserve}.
+ * Grant reconciliation and worker removal take the same lock. Worker RPCs run outside the lock.
  *
  * <p><b>Expiry.</b> {@link #isReserved} compares the stored deadline to {@code nowNanos}. When the
  * deadline has passed it removes that exact lease value and reports the key as free so another
  * handler may reserve it.
- *
- * <p><b>Member removal.</b> {@link #releaseWorker} bumps the per-address member generation and
- * drops every lease for that address. A callback that still holds a pre-removal token cannot match
- * a later lease created after the worker rejoins.
  *
  * <p><b>Who may release.</b> The in-flight request callback releases after a success or null-slot
  * response (once the worker snapshot has been applied), on send failure, and on callback setup
@@ -63,7 +55,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p><b>Timeout assumption.</b> {@link #RESERVATION_TTL_NANOS} matches Hazelcast's <em>default</em>
  * operation call timeout so a lost callback cannot pin a slot forever on an unmodified cluster. It
  * is not an invariant for customized deployments: invocation timeouts are configurable and callback
- * processing can lag. Token fencing, not the TTL alone, protects a live replacement lease.
+ * processing can lag. Reservation identity protects a live replacement lease.
  */
 final class FixedSlotReservations {
 
@@ -73,9 +65,7 @@ final class FixedSlotReservations {
      */
     static final long RESERVATION_TTL_NANOS = TimeUnit.MINUTES.toNanos(2);
 
-    private final ConcurrentMap<Key, Lease> reserved = new ConcurrentHashMap<>();
-    private final ConcurrentMap<Address, Long> memberGenerations = new ConcurrentHashMap<>();
-    private final AtomicLong nextToken = new AtomicLong(1);
+    private final ConcurrentMap<Key, FixedSlotReservation> reserved = new ConcurrentHashMap<>();
     private final Object lock = new Object();
 
     Object lock() {
@@ -102,8 +92,7 @@ final class FixedSlotReservations {
     /**
      * Reserves the lowest matching slot id on {@code worker}. Caller must hold {@link #lock()}.
      *
-     * @return the reservation (slot + ownership token), or {@code null} when every matching slot is
-     *     already reserved
+     * @return the reservation, or {@code null} when every matching slot is already reserved
      */
     FixedSlotReservation tryReserve(WorkerProfile worker, ResourceProfile required, long nowNanos) {
         if (worker.getAddress() == null) {
@@ -125,12 +114,8 @@ final class FixedSlotReservations {
         if (selected == null) {
             return null;
         }
-        long generation = memberGenerations.getOrDefault(worker.getAddress(), 0L);
-        long token = nextToken.getAndIncrement();
-        reserved.put(
-                new Key(worker.getAddress(), selected.getSlotID()),
-                new Lease(token, nowNanos + RESERVATION_TTL_NANOS, generation));
-        return new FixedSlotReservation(selected, token, generation);
+        return reserveUntil(
+                worker.getAddress(), selected.getSlotID(), nowNanos + RESERVATION_TTL_NANOS);
     }
 
     boolean isReserved(Address worker, int slotId, long nowNanos) {
@@ -138,7 +123,7 @@ final class FixedSlotReservations {
             return false;
         }
         Key key = new Key(worker, slotId);
-        Lease lease = reserved.get(key);
+        FixedSlotReservation lease = reserved.get(key);
         if (lease == null) {
             return false;
         }
@@ -153,42 +138,42 @@ final class FixedSlotReservations {
         if (worker == null) {
             return null;
         }
-        long generation = memberGenerations.getOrDefault(worker, 0L);
-        long token = nextToken.getAndIncrement();
-        reserved.put(new Key(worker, slotId), new Lease(token, untilNanos, generation));
-        return new FixedSlotReservation(null, token, generation, worker, slotId);
+        Key key = new Key(worker, slotId);
+        FixedSlotReservation reservation = new FixedSlotReservation(key, untilNanos);
+        reserved.put(key, reservation);
+        return reservation;
     }
 
     void overrideDeadline(FixedSlotReservation reservation, long untilNanos) {
-        if (reservation == null || reservation.getWorker() == null) {
-            return;
+        if (reservation != null) {
+            reservation.untilNanos = untilNanos;
         }
-        Key key = new Key(reservation.getWorker(), reservation.getSlotID());
-        reserved.computeIfPresent(
-                key,
-                (ignored, lease) -> {
-                    if (lease.token != reservation.getToken()
-                            || lease.memberGeneration != reservation.getMemberGeneration()) {
-                        return lease;
-                    }
-                    return new Lease(lease.token, untilNanos, lease.memberGeneration);
-                });
     }
 
-    void release(FixedSlotReservation reservation) {
-        if (reservation == null || reservation.getWorker() == null) {
+    /**
+     * The worker picks its own slot. If B gets A's slot, keep B's former slot reserved for A.
+     * Moving A's reservation preserves its deadline and lets A's callback release the new key.
+     */
+    void release(FixedSlotReservation reservation, SlotProfile granted) {
+        if (reservation == null) {
             return;
         }
-        Key key = new Key(reservation.getWorker(), reservation.getSlotID());
-        reserved.computeIfPresent(
-                key,
-                (ignored, lease) -> {
-                    if (lease.token == reservation.getToken()
-                            && lease.memberGeneration == reservation.getMemberGeneration()) {
-                        return null;
-                    }
-                    return lease;
-                });
+        synchronized (lock) {
+            Key previous = reservation.key;
+            if (!reserved.remove(previous, reservation)
+                    || granted == null
+                    || previous.slotId == granted.getSlotID()
+                    || !previous.worker.equals(granted.getWorker())
+                    || reservation.untilNanos <= System.nanoTime()) {
+                return;
+            }
+            Key actual = new Key(previous.worker, granted.getSlotID());
+            FixedSlotReservation displaced = reserved.remove(actual);
+            if (displaced != null) {
+                displaced.key = previous;
+                reserved.put(previous, displaced);
+            }
+        }
     }
 
     void releaseWorker(Address worker) {
@@ -196,14 +181,13 @@ final class FixedSlotReservations {
             return;
         }
         synchronized (lock) {
-            memberGenerations.merge(worker, 1L, Long::sum);
             reserved.keySet().removeIf(key -> worker.equals(key.worker));
         }
     }
 
     int activeCount(long nowNanos) {
         int count = 0;
-        for (Lease lease : reserved.values()) {
+        for (FixedSlotReservation lease : reserved.values()) {
             if (lease.untilNanos > nowNanos) {
                 count++;
             }
@@ -224,60 +208,13 @@ final class FixedSlotReservations {
     }
 
     static final class FixedSlotReservation {
-        private final SlotProfile slot;
-        private final Address worker;
-        private final int slotId;
-        private final long token;
-        private final long memberGeneration;
+        // The callback retains this object even if another grant moves its slot under lock.
+        private Key key;
+        private volatile long untilNanos;
 
-        FixedSlotReservation(SlotProfile slot, long token, long memberGeneration) {
-            this(
-                    slot,
-                    token,
-                    memberGeneration,
-                    slot == null ? null : slot.getWorker(),
-                    slot == null ? -1 : slot.getSlotID());
-        }
-
-        private FixedSlotReservation(
-                SlotProfile slot, long token, long memberGeneration, Address worker, int slotId) {
-            this.slot = slot;
-            this.token = token;
-            this.memberGeneration = memberGeneration;
-            this.worker = worker;
-            this.slotId = slotId;
-        }
-
-        SlotProfile getSlot() {
-            return slot;
-        }
-
-        Address getWorker() {
-            return worker;
-        }
-
-        int getSlotID() {
-            return slotId;
-        }
-
-        long getToken() {
-            return token;
-        }
-
-        long getMemberGeneration() {
-            return memberGeneration;
-        }
-    }
-
-    private static final class Lease {
-        private final long token;
-        private final long untilNanos;
-        private final long memberGeneration;
-
-        private Lease(long token, long untilNanos, long memberGeneration) {
-            this.token = token;
+        private FixedSlotReservation(Key key, long untilNanos) {
+            this.key = key;
             this.untilNanos = untilNanos;
-            this.memberGeneration = memberGeneration;
         }
     }
 
