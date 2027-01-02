@@ -169,6 +169,12 @@ public class CheckpointMonitorService {
                                                     ? CheckpointStatus.CANCELED
                                                     : CheckpointStatus.FAILED)
                                     .triggerTimestamp(triggerTimestamp)
+                                    // Record the failure on the monitor's own clock at the
+                                    // moment the event is processed: an observer that polls the
+                                    // overview later must not inflate or defer the expiry
+                                    // endpoint when it reasons about how long the checkpoint
+                                    // was allowed to run (PR #14369 review issue 1).
+                                    .completedTimestamp(System.currentTimeMillis())
                                     .failureReason(
                                             cause == null
                                                     ? reason.message()
