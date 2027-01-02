@@ -170,7 +170,8 @@ public class ArrayFunction {
     }
 
     static ArrayType createArrayType(SeaTunnelDataType<?> elementType) {
-        if (elementType == BasicType.VOID_TYPE) return ArrayType.STRING_ARRAY_TYPE;
+        // A VOID element carries no concrete type. Keep the STRING fallback after deserialization.
+        if (BasicType.VOID_TYPE.equals(elementType)) return ArrayType.STRING_ARRAY_TYPE;
         return ArrayType.of(elementType);
     }
 

@@ -120,13 +120,18 @@ public class CommonFunction {
         return BasicType.STRING_TYPE;
     }
 
+    /**
+     * Zeta deserializes schema change events separately for each downstream branch. Compare types
+     * by value during numeric checks and promotion because each branch can receive distinct {@link
+     * BasicType} instances.
+     */
     public static boolean isNumeric(SeaTunnelDataType<?> type) {
-        return type == BasicType.BYTE_TYPE
-                || type == BasicType.SHORT_TYPE
-                || type == BasicType.INT_TYPE
-                || type == BasicType.LONG_TYPE
-                || type == BasicType.FLOAT_TYPE
-                || type == BasicType.DOUBLE_TYPE;
+        return BasicType.BYTE_TYPE.equals(type)
+                || BasicType.SHORT_TYPE.equals(type)
+                || BasicType.INT_TYPE.equals(type)
+                || BasicType.LONG_TYPE.equals(type)
+                || BasicType.FLOAT_TYPE.equals(type)
+                || BasicType.DOUBLE_TYPE.equals(type);
     }
 
     public static SeaTunnelDataType widenNumeric(SeaTunnelDataType type1, SeaTunnelDataType type2) {
@@ -150,11 +155,11 @@ public class CommonFunction {
     }
 
     private static int numericRank(SeaTunnelDataType<?> type) {
-        if (type == BasicType.DOUBLE_TYPE) return 5;
-        if (type == BasicType.FLOAT_TYPE) return 4;
-        if (type == BasicType.LONG_TYPE) return 3;
-        if (type == BasicType.INT_TYPE) return 2;
-        if (type == BasicType.SHORT_TYPE) return 1;
+        if (BasicType.DOUBLE_TYPE.equals(type)) return 5;
+        if (BasicType.FLOAT_TYPE.equals(type)) return 4;
+        if (BasicType.LONG_TYPE.equals(type)) return 3;
+        if (BasicType.INT_TYPE.equals(type)) return 2;
+        if (BasicType.SHORT_TYPE.equals(type)) return 1;
         return 0; // BYTE
     }
 
