@@ -26,28 +26,49 @@ import java.util.Objects;
  * limit as bytes are produced, before a serializer allocates an entire temporary byte array. Pass
  * {@link IpcPayload#takeOwnership(byte[])} as the payload to queue existing immutable bytes
  * directly. Other writers keep their original synchronous copy semantics.
+ *
+ * @param <K> local scheduling key type. Keys are never encoded in the frame header or payload.
  */
-public final class OutboundFrame {
+public final class OutboundFrame<K> {
     /** Identifier chosen by the caller, preserved unchanged on the receiving side. */
     public final long id;
     /** Application-defined type used to look up the configured traffic class. */
     public final int type;
+    /**
+     * Optional local key. Use a small, immutable value that can be retained until the write ends.
+     */
+    public final K orderingKey;
     /** Writes only the payload. The channel owns framing and stream lifetime. */
     public final PayloadWriter payload;
 
     /**
-     * Describes a single frame without touching the transport.
+     * Describes an unkeyed frame.
      *
      * @param id positive identifier
      * @param type application-defined unsigned byte
      * @param payload encoder invoked on the submitting thread
      */
     public OutboundFrame(long id, int type, PayloadWriter payload) {
+        this(id, type, null, payload);
+    }
+
+    /**
+     * Associates a frame with a local scheduling key. Only a scheduler that understands the key can
+     * impose ordering, and only after concurrent producers have finished encoding. The default
+     * scheduler ignores it. Keep the key independent of payload storage and application lifetimes.
+     *
+     * @param id positive identifier for the peer
+     * @param type application-defined unsigned byte
+     * @param orderingKey local scheduling hint, or null for independent work
+     * @param payload encoder invoked on the submitting thread
+     */
+    public OutboundFrame(long id, int type, K orderingKey, PayloadWriter payload) {
         if (id <= 0 || type < 0 || type > 255) {
             throw new IllegalArgumentException("Expected a positive ID and an unsigned type byte");
         }
         this.id = id;
         this.type = type;
+        this.orderingKey = orderingKey;
         this.payload = Objects.requireNonNull(payload, "payload");
     }
 

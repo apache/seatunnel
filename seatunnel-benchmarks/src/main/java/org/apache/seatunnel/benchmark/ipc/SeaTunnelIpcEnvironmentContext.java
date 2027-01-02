@@ -120,7 +120,7 @@ public class SeaTunnelIpcEnvironmentContext {
     /** Return the frame ID after local admission. The matching receipt proves delivery. */
     long send(OutboundFrame.PayloadWriter payload) throws Exception {
         long id = ++sequence;
-        channel.write(new OutboundFrame(id, IpcBenchmarkPeer.DATA, payload));
+        channel.write(new OutboundFrame<>(id, IpcBenchmarkPeer.DATA, payload));
         return id;
     }
 
@@ -147,7 +147,7 @@ public class SeaTunnelIpcEnvironmentContext {
     long probe() throws Exception {
         long id = ++sequence;
         try {
-            channel.write(new OutboundFrame(id, IpcBenchmarkPeer.PROBE, out -> {}));
+            channel.write(new OutboundFrame<>(id, IpcBenchmarkPeer.PROBE, out -> {}));
         } finally {
             gate.release();
         }

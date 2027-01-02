@@ -100,7 +100,7 @@ class IpcProtocolTest {
                             pipeline.addLast(
                                     (ctx, frame) -> delivered.add(frame.payload.readAllBytes())));
             sender.start(pipeline -> {});
-            sender.write(new OutboundFrame(1, NORMAL, IpcPayload.takeOwnership(payload)));
+            sender.write(new OutboundFrame<>(1, NORMAL, IpcPayload.takeOwnership(payload)));
             if (sendKiB != receiveKiB || extraPriority >= 0) {
                 Throwable failure = closed.get(5, TimeUnit.SECONDS);
                 assertInstanceOf(IOException.class, failure);
@@ -114,7 +114,7 @@ class IpcProtocolTest {
             } else {
                 // Local limits may differ. The next header follows directly without a second
                 // profile.
-                sender.write(new OutboundFrame(2, NORMAL, out -> out.write(42)));
+                sender.write(new OutboundFrame<>(2, NORMAL, out -> out.write(42)));
                 assertArrayEquals(payload, delivered.poll(5, TimeUnit.SECONDS));
                 assertArrayEquals(new byte[] {42}, delivered.poll(5, TimeUnit.SECONDS));
             }
@@ -134,9 +134,9 @@ class IpcProtocolTest {
                     writerPipeline(transport, profile, disconnected::complete);
             try {
                 // Queue both before activation so scheduling, not a race, determines wire order.
-                pipeline.write(new OutboundFrame(1, NORMAL, out -> out.write(42)));
+                pipeline.write(new OutboundFrame<>(1, NORMAL, out -> out.write(42)));
                 pipeline.write(
-                        new OutboundFrame(2, PRIORITY, IpcPayload.takeOwnership(new byte[] {7})));
+                        new OutboundFrame<>(2, PRIORITY, IpcPayload.takeOwnership(new byte[] {7})));
                 assertEquals(0, wire.available());
                 pipeline.fireChannelActive();
                 profile.verify(wire);
@@ -173,8 +173,8 @@ class IpcProtocolTest {
                 byte[] page = new byte[SEGMENT];
                 pipeline.write(
                         priority
-                                ? new OutboundFrame(1, PRIORITY, IpcPayload.takeOwnership(page))
-                                : new OutboundFrame(1, NORMAL, out -> out.write(page)));
+                                ? new OutboundFrame<>(1, PRIORITY, IpcPayload.takeOwnership(page))
+                                : new OutboundFrame<>(1, NORMAL, out -> out.write(page)));
                 pipeline.fireChannelActive();
                 assertInstanceOf(
                         IllegalArgumentException.class, disconnected.get(5, TimeUnit.SECONDS));

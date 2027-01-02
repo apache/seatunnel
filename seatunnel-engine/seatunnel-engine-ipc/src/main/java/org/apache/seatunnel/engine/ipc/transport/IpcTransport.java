@@ -31,12 +31,12 @@ import java.util.Objects;
 
 /**
  * Connects an already open stream pair to a pipeline. One reader decodes incoming frames and one
- * writer drains the two outbound queues. The owner creates the underlying connection.
+ * writer drains the scheduled frames. The owner creates the underlying connection.
  */
-public final class IpcTransport implements IpcOutboundHandler<EncodedFrame> {
+public final class IpcTransport implements IpcOutboundHandler<EncodedFrame<?>> {
     private final DataInputStream input;
     private final OutputStream output;
-    private final IpcWriter writer;
+    private final IpcWriter<?> writer;
     private Thread readerThread;
     private Thread writerThread;
     private volatile boolean closed;
@@ -49,14 +49,37 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame> {
      * @param profile framing rules that the writer sends once before the first frame
      */
     public IpcTransport(InputStream input, OutputStream output, IpcFramingProfile profile) {
+        this(input, output, profile, new DefaultIpcWriteScheduler());
+    }
+
+    /**
+     * Connect the reader and writer to an established pair of streams.
+     *
+     * @param input stream owned by the reader
+     * @param output stream owned by the writer
+     * @param profile wire rules, independent of the local scheduling policy
+     * @param scheduler empty, exclusively owned queue for this connection
+     * @param <K> local key type accepted by the scheduler
+     */
+    public <K> IpcTransport(
+            InputStream input,
+            OutputStream output,
+            IpcFramingProfile profile,
+            IpcWriteScheduler<K> scheduler) {
         this.input = new DataInputStream(Objects.requireNonNull(input, "input"));
         this.output = Objects.requireNonNull(output, "output");
-        writer = new IpcWriter(output, Objects.requireNonNull(profile, "profile"));
+        writer = new IpcWriter<>(output, Objects.requireNonNull(profile, "profile"), scheduler);
+    }
+
+    /** @return the local key type to validate before allocating encoder buffers */
+    public Class<?> orderingKeyType() {
+        return writer.orderingKeyType();
     }
 
     @Override
-    public Class<EncodedFrame> outboundType() {
-        return EncodedFrame.class;
+    @SuppressWarnings("unchecked") // Every encoded frame satisfies the unbounded wildcard.
+    public Class<EncodedFrame<?>> outboundType() {
+        return (Class<EncodedFrame<?>>) (Class<?>) EncodedFrame.class;
     }
 
     @Override
@@ -86,7 +109,7 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame> {
     }
 
     @Override
-    public void write(IpcChannelHandlerContext ctx, EncodedFrame frame) throws IOException {
+    public void write(IpcChannelHandlerContext ctx, EncodedFrame<?> frame) throws IOException {
         writer.enqueue(frame);
     }
 
@@ -99,9 +122,12 @@ public final class IpcTransport implements IpcOutboundHandler<EncodedFrame> {
             reader = readerThread;
             sender = writerThread;
         }
-        writer.close();
-        interrupt(reader);
-        interrupt(sender);
+        try {
+            writer.close();
+        } finally {
+            interrupt(reader);
+            interrupt(sender);
+        }
     }
 
     /**

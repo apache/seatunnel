@@ -24,7 +24,9 @@ import org.apache.seatunnel.engine.ipc.codec.IpcFrameEncoder;
 import org.apache.seatunnel.engine.ipc.flow.IpcBudgetException;
 import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
+import org.apache.seatunnel.engine.ipc.transport.DefaultIpcWriteScheduler;
 import org.apache.seatunnel.engine.ipc.transport.IpcTransport;
+import org.apache.seatunnel.engine.ipc.transport.IpcWriteScheduler;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -38,14 +40,15 @@ import java.util.function.Consumer;
  *
  * <p>Reads run on one reader thread. Handlers can write back through their contexts but must hand
  * off blocking work, especially anything waiting for another inbound frame. Concurrent callers
- * encode on their own threads. A single writer preserves enqueue order within each traffic class.
+ * encode on their own threads. A single writer uses the selected scheduler. The default preserves
+ * enqueue order within each traffic class.
  *
  * <p>Closing aborts queued writes. A successful write only means local admission. The endpoint
  * decides how to acknowledge delivery and what to do if a connection fails after admission.
  */
 public final class IpcChannel implements AutoCloseable {
-    private final IpcSettings settings;
-    private final IpcFramingProfile profile;
+    private final IpcFrameEncoder encoder;
+    private final IpcFrameDecoder decoder;
     private final IpcTransport transport;
     private final Consumer<Throwable> disconnected;
     private volatile IpcChannelPipeline pipeline;
@@ -68,11 +71,32 @@ public final class IpcChannel implements AutoCloseable {
             OutputStream output,
             IpcSettings settings,
             Consumer<Throwable> disconnected) {
-        this.settings = Objects.requireNonNull(settings, "settings");
+        this(input, output, settings, new DefaultIpcWriteScheduler(), disconnected);
+    }
+
+    /**
+     * Create a channel with a connection-local scheduling policy. Both directions use the same wire
+     * profile. A scheduling key is never sent to the peer.
+     *
+     * @param input bytes from the peer
+     * @param output bytes to the peer
+     * @param settings immutable framing and buffer limits
+     * @param scheduler fresh scheduler owned exclusively by this channel
+     * @param disconnected called once before stream closure to unblock pending I/O
+     * @param <K> type of the optional outbound ordering key
+     */
+    public <K> IpcChannel(
+            InputStream input,
+            OutputStream output,
+            IpcSettings settings,
+            IpcWriteScheduler<K> scheduler,
+            Consumer<Throwable> disconnected) {
         this.disconnected = Objects.requireNonNull(disconnected, "disconnected");
-        // Both directions share the wire rules. The writer and decoder track their own prefix.
-        profile = new IpcFramingProfile(settings);
-        transport = new IpcTransport(input, output, profile);
+        IpcFramingProfile profile =
+                new IpcFramingProfile(Objects.requireNonNull(settings, "settings"));
+        transport = new IpcTransport(input, output, profile, scheduler);
+        encoder = new IpcFrameEncoder(settings, transport.orderingKeyType());
+        decoder = new IpcFrameDecoder(profile, settings.maxMessageBytes);
     }
 
     /**
@@ -94,11 +118,7 @@ public final class IpcChannel implements AutoCloseable {
                     IpcChannelPipeline.initialize(
                             this::disconnect,
                             handlers ->
-                                    handlers.addLast(transport)
-                                            .addLast(
-                                                    new IpcFrameDecoder(
-                                                            profile, settings.maxMessageBytes))
-                                            .addLast(new IpcFrameEncoder(settings)),
+                                    handlers.addLast(transport).addLast(decoder).addLast(encoder),
                             endpoint);
             activate(installed);
         } catch (RuntimeException | Error failure) {
@@ -151,7 +171,14 @@ public final class IpcChannel implements AutoCloseable {
                 current.stopAdmission();
             }
         }
-        transport.stop();
+        try {
+            transport.stop();
+        } catch (RuntimeException failure) {
+            // A faulty scheduler must not suppress owner notification or physical cleanup.
+            if (failure != cause) {
+                cause.addSuppressed(failure);
+            }
+        }
         // Closing a process pipe can wait for a writer that only the owner can unblock.
         try {
             disconnected.accept(cause);

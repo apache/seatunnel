@@ -137,7 +137,7 @@ class IpcChannelTest {
                             pipeline.addLast(
                                     (ctx, frame) -> received.add(frame.payload.readAllBytes())));
             channel.write(
-                    new OutboundFrame(
+                    new OutboundFrame<>(
                             1,
                             NORMAL,
                             out -> {
@@ -145,7 +145,7 @@ class IpcChannelTest {
                                     out.write(value);
                                 }
                             }));
-            channel.write(new OutboundFrame(2, NORMAL, out -> {}));
+            channel.write(new OutboundFrame<>(2, NORMAL, out -> {}));
             assertArrayEquals(payload, received.poll(5, TimeUnit.SECONDS));
             assertArrayEquals(new byte[0], received.poll(5, TimeUnit.SECONDS));
         }
@@ -196,23 +196,25 @@ class IpcChannelTest {
                                         }));
                 OutboundFrame.PayloadWriter body =
                         transfer ? IpcPayload.takeOwnership(large) : out -> out.write(large);
-                channel.write(new OutboundFrame(1, NORMAL, body));
+                channel.write(new OutboundFrame<>(1, NORMAL, body));
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
                 try {
                     // The active frame holds every byte. An empty frame still fits one remaining
                     // slot.
                     assertBudgetRejected(
                             Reason.BYTES_EXHAUSTED,
-                            () -> channel.write(new OutboundFrame(2, NORMAL, out -> out.write(1))));
-                    channel.write(new OutboundFrame(3, NORMAL, out -> {}));
+                            () ->
+                                    channel.write(
+                                            new OutboundFrame<>(2, NORMAL, out -> out.write(1))));
+                    channel.write(new OutboundFrame<>(3, NORMAL, out -> {}));
                     assertBudgetRejected(
                             Reason.SLOTS_EXHAUSTED,
-                            () -> channel.write(new OutboundFrame(4, NORMAL, out -> {})));
+                            () -> channel.write(new OutboundFrame<>(4, NORMAL, out -> {})));
                     OutboundFrame.PayloadWriter control =
                             transfer
                                     ? IpcPayload.takeOwnership(new byte[] {7})
                                     : out -> out.write(7);
-                    channel.write(new OutboundFrame(5, PRIORITY, control));
+                    channel.write(new OutboundFrame<>(5, PRIORITY, control));
                 } finally {
                     resume.countDown();
                 }
@@ -301,7 +303,7 @@ class IpcChannelTest {
                                     public void write(IpcChannelHandlerContext ctx, Integer number)
                                             throws Exception {
                                         ctx.write(
-                                                new OutboundFrame(
+                                                new OutboundFrame<>(
                                                         1, NORMAL, out -> out.write(number + 1)));
                                     }
                                 });

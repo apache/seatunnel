@@ -24,59 +24,67 @@ import org.apache.seatunnel.engine.ipc.protocol.IpcFramingProfile;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.util.ArrayDeque;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * Serializes writes from concurrent producers. Queue access is synchronized, but stream I/O and
- * callbacks always run outside the monitor. Each queued frame already owns a slot and its bytes.
+ * Serializes writes from concurrent producers. Only queue operations run under the monitor. Stream
+ * I/O and disconnect callbacks run outside it. Each queued frame already owns a slot and its bytes.
  */
-final class IpcWriter implements AutoCloseable {
+final class IpcWriter<K> implements AutoCloseable {
     private final DataOutputStream output;
     private final IpcFramingProfile profile;
-    private final ArrayDeque<EncodedFrame> normal = new ArrayDeque<>();
-    private final ArrayDeque<EncodedFrame> priority = new ArrayDeque<>();
+    private final IpcWriteScheduler<K> scheduler;
+    private final Class<K> keyType;
     // Bound once, outside the per-frame path. Only the drain thread touches the stream.
-    private final EncodedFrame.SegmentBoundary boundary = this::writeBoundary;
+    private final EncodedFrame.SegmentBoundary<K> boundary = this::writeBoundary;
     private boolean profileWritten;
-    private boolean lastWasPriority;
     private boolean closed;
 
-    IpcWriter(OutputStream output, IpcFramingProfile profile) {
+    IpcWriter(OutputStream output, IpcFramingProfile profile, IpcWriteScheduler<K> scheduler) {
         this.output = new DataOutputStream(output);
         this.profile = profile;
+        this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
+        keyType = Objects.requireNonNull(scheduler.orderingKeyType(), "orderingKeyType");
     }
 
-    synchronized void enqueue(EncodedFrame frame) throws IOException {
+    Class<K> orderingKeyType() {
+        return keyType;
+    }
+
+    // The pipeline dispatches on the erased frame class. Check the only K field before narrowing
+    // this immutable frame, even when a manually assembled pipeline bypassed the encoder.
+    @SuppressWarnings("unchecked")
+    synchronized void enqueue(EncodedFrame<?> frame) throws IOException {
         if (closed) {
             throw new IOException("IPC writer closed");
         }
-        (frame.isPriority() ? priority : normal).addLast(frame);
+        keyType.cast(frame.orderingKey());
+        scheduler.offer((EncodedFrame<K>) frame);
         notifyAll();
     }
 
-    private synchronized EncodedFrame next() throws InterruptedException {
-        while (!closed && normal.isEmpty() && priority.isEmpty()) {
+    private synchronized EncodedFrame<K> next() throws InterruptedException {
+        while (!closed) {
+            EncodedFrame<K> frame = scheduler.poll();
+            if (frame != null) {
+                return frame;
+            }
             wait();
         }
-        if (closed) {
-            return null;
-        }
-        // Alternate at frame boundaries so a stream of priority messages cannot starve data.
-        lastWasPriority = !priority.isEmpty() && (!lastWasPriority || normal.isEmpty());
-        return lastWasPriority ? priority.removeFirst() : normal.removeFirst();
+        return null;
     }
 
-    private synchronized EncodedFrame pollPriority() {
+    private synchronized EncodedFrame<K> pollInterleaved(EncodedFrame<K> current) {
         if (closed) {
             throw new IllegalStateException("IPC writer closed during a segmented write");
         }
-        return priority.pollFirst();
+        return scheduler.pollInterleaved(current);
     }
 
     void drain(Consumer<Throwable> disconnect) {
         try {
-            EncodedFrame frame;
+            EncodedFrame<K> frame;
             while ((frame = next()) != null) {
                 writeFrame(frame, false);
             }
@@ -88,8 +96,8 @@ final class IpcWriter implements AutoCloseable {
         }
     }
 
-    private void writeBoundary() throws IOException {
-        EncodedFrame frame = pollPriority();
+    private void writeBoundary(EncodedFrame<K> current) throws IOException {
+        EncodedFrame<K> frame = pollInterleaved(current);
         if (frame == null) {
             output.writeByte(IpcFrameHeader.CONTINUE_PAYLOAD);
         } else {
@@ -98,7 +106,7 @@ final class IpcWriter implements AutoCloseable {
         }
     }
 
-    private void writeFrame(EncodedFrame frame, boolean interleaved) throws IOException {
+    private void writeFrame(EncodedFrame<K> frame, boolean interleaved) throws IOException {
         try {
             // A silent connection writes nothing. Either traffic class can win the first dequeue.
             if (!profileWritten) {
@@ -106,6 +114,12 @@ final class IpcWriter implements AutoCloseable {
                 profileWritten = true;
             }
             if (interleaved) {
+                // Only the writer decides whether the selected frame is legal on this wire.
+                if (!frame.isPriority()
+                        || !profile.isPriority(frame.header().type)
+                        || frame.header().length > profile.segmentBytes) {
+                    throw new IOException("Invalid interleaved IPC frame");
+                }
                 output.writeByte(IpcFrameHeader.INTERLEAVED_FRAME);
             }
             frame.writeSegments(output, profile.segmentBytes, boundary);
@@ -120,10 +134,7 @@ final class IpcWriter implements AutoCloseable {
     public synchronized void close() {
         closed = true;
         // The drain loop owns any frame it has removed, including an interleaved frame.
-        normal.forEach(EncodedFrame::release);
-        priority.forEach(EncodedFrame::release);
-        normal.clear();
-        priority.clear();
         notifyAll();
+        scheduler.drain(EncodedFrame::release);
     }
 }

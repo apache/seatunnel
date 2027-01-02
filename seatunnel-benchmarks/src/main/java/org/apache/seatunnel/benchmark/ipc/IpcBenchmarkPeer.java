@@ -92,7 +92,7 @@ public final class IpcBenchmarkPeer {
                                             crc.update(scratch, 0, count);
                                         }
                                         ctx.write(
-                                                new OutboundFrame(
+                                                new OutboundFrame<>(
                                                         frame.header.id,
                                                         RECEIPT,
                                                         out ->

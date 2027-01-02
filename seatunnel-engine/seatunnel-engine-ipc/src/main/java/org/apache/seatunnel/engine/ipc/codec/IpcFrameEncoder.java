@@ -26,30 +26,43 @@ import org.apache.seatunnel.engine.ipc.protocol.IpcPayload;
 import org.apache.seatunnel.engine.ipc.protocol.OutboundFrame;
 
 import java.io.IOException;
+import java.util.Objects;
 
 /**
  * Encodes on the submitting thread. A full normal queue cannot prevent a small priority frame from
  * being admitted, and a rejected message never writes a partial header to the stream.
  */
-public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame> {
+public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame<?>> {
     private final IpcSettings settings;
+    private final Class<?> keyType;
     private final IpcBudget normal;
     private final IpcBudget priority;
 
     /** @param settings per-connection limits shared with the decoder */
     public IpcFrameEncoder(IpcSettings settings) {
-        this.settings = settings;
+        this(settings, Object.class);
+    }
+
+    /**
+     * @param settings local message limits and wire classification
+     * @param keyType expected local key class, checked before reserving space or invoking user code
+     */
+    public IpcFrameEncoder(IpcSettings settings, Class<?> keyType) {
+        this.settings = Objects.requireNonNull(settings, "settings");
+        this.keyType = Objects.requireNonNull(keyType, "keyType");
         normal = new IpcBudget(settings.maxPending, settings.maxQueuedBytes);
         priority = new IpcBudget(settings.maxPending, settings.segmentBytes);
     }
 
     @Override
-    public Class<OutboundFrame> outboundType() {
-        return OutboundFrame.class;
+    @SuppressWarnings("unchecked") // The pipeline matches the frame class independently of K.
+    public Class<OutboundFrame<?>> outboundType() {
+        return (Class<OutboundFrame<?>>) (Class<?>) OutboundFrame.class;
     }
 
     @Override
-    public void write(IpcChannelHandlerContext ctx, OutboundFrame message) throws Exception {
+    public void write(IpcChannelHandlerContext ctx, OutboundFrame<?> message) throws Exception {
+        keyType.cast(message.orderingKey);
         TrafficClass trafficClass = settings.trafficClass(message.type);
         boolean urgent = trafficClass == TrafficClass.PRIORITY;
         int limit = urgent ? settings.segmentBytes : settings.maxMessageBytes;
@@ -66,7 +79,7 @@ public final class IpcFrameEncoder implements IpcOutboundHandler<OutboundFrame> 
                         : budget.acquire(transferred.retainedBytes());
         boolean submitted = false;
         try {
-            EncodedFrame frame =
+            EncodedFrame<?> frame =
                     transferred == null
                             ? EncodedFrame.encode(
                                     message,

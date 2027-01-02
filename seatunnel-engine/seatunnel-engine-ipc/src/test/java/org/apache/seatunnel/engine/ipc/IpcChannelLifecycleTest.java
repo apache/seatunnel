@@ -369,7 +369,7 @@ class IpcChannelLifecycleTest {
             channel.start(
                     pipeline ->
                             pipeline.addLast(handler).addLast((ctx, frame) -> events.add("late")));
-            channel.write(new OutboundFrame(1, NORMAL, out -> {}));
+            channel.write(new OutboundFrame<>(1, NORMAL, out -> {}));
             if (point != ClosePoint.FROM_READ) {
                 assertTrue(paused.await(5, TimeUnit.SECONDS));
                 channel.close();
@@ -494,7 +494,7 @@ class IpcChannelLifecycleTest {
                 PipedOutputStream peer = new PipedOutputStream(input);
                 IpcChannel channel = new IpcChannel(input, output, SETTINGS, causes::add)) {
             channel.start(handlers -> {});
-            channel.write(new OutboundFrame(1, NORMAL, out -> {}));
+            channel.write(new OutboundFrame<>(1, NORMAL, out -> {}));
             assertSame(failure, causes.poll(5, TimeUnit.SECONDS));
             channel.close();
             assertThrows(IOException.class, () -> channel.write(1));
@@ -546,7 +546,7 @@ class IpcChannelLifecycleTest {
                                     assertEquals(0, closes.get());
                                 })) {
             channel.start(pipeline -> {});
-            channel.write(new OutboundFrame(1, NORMAL, out -> {}));
+            channel.write(new OutboundFrame<>(1, NORMAL, out -> {}));
             assertTrue(writing.await(5, TimeUnit.SECONDS));
             channel.close();
             assertEquals(1, closes.get());

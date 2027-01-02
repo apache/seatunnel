@@ -34,8 +34,12 @@ import java.util.Objects;
 /**
  * One admitted frame. The encoder fixes its traffic class and reserves its storage. Only the writer
  * decides when to emit the connection prefix, interleave another frame or flush the stream.
+ * Schedulers may inspect the metadata but never write the frame or release its reservation.
+ *
+ * @param <K> type of the local scheduling key
  */
-public final class EncodedFrame {
+public final class EncodedFrame<K> {
+    private final K orderingKey;
     private final IpcFrameHeader header;
     private final Buffer buffer;
     private final IpcPayload transferred;
@@ -43,11 +47,13 @@ public final class EncodedFrame {
     private final IpcBudget.Reservation reservation;
 
     private EncodedFrame(
+            K orderingKey,
             IpcFrameHeader header,
             TrafficClass trafficClass,
             IpcBudget.Reservation reservation,
             Buffer buffer,
             IpcPayload transferred) {
+        this.orderingKey = orderingKey;
         this.header = header;
         this.trafficClass = trafficClass;
         this.reservation = reservation;
@@ -58,18 +64,19 @@ public final class EncodedFrame {
     /**
      * Retain the validated bytes without calling the application serializer or allocating pages.
      */
-    static EncodedFrame transfer(
-            OutboundFrame message,
+    static <K> EncodedFrame<K> transfer(
+            OutboundFrame<K> message,
             TrafficClass trafficClass,
             IpcPayload payload,
             IpcBudget.Reservation reservation) {
         IpcFrameHeader header = new IpcFrameHeader(message.id, message.type, payload.length());
-        return new EncodedFrame(header, trafficClass, reservation, null, payload);
+        return new EncodedFrame<>(
+                message.orderingKey, header, trafficClass, reservation, null, payload);
     }
 
     /** Build pages on the submitting thread, then prevent writes through a retained stream. */
-    static EncodedFrame encode(
-            OutboundFrame message,
+    static <K> EncodedFrame<K> encode(
+            OutboundFrame<K> message,
             TrafficClass trafficClass,
             int limit,
             int segmentBytes,
@@ -82,7 +89,18 @@ public final class EncodedFrame {
             buffer.sealed = true;
         }
         IpcFrameHeader header = new IpcFrameHeader(message.id, message.type, buffer.length);
-        return new EncodedFrame(header, trafficClass, reservation, buffer, null);
+        return new EncodedFrame<>(
+                message.orderingKey, header, trafficClass, reservation, buffer, null);
+    }
+
+    /** @return the immutable wire metadata, including the encoded payload length */
+    public IpcFrameHeader header() {
+        return header;
+    }
+
+    /** @return the sender's local key, or null if no key was supplied */
+    public K orderingKey() {
+        return orderingKey;
     }
 
     /** @return whether this frame fits in one segment and may pass an ordinary transfer */
@@ -92,8 +110,8 @@ public final class EncodedFrame {
 
     /** The stream writer chooses what to send between two consecutive payload segments. */
     @FunctionalInterface
-    public interface SegmentBoundary {
-        void write() throws IOException;
+    public interface SegmentBoundary<K> {
+        void write(EncodedFrame<K> current) throws IOException;
     }
 
     /**
@@ -103,7 +121,8 @@ public final class EncodedFrame {
      * @param segmentBytes wire segment size shared with the encoder
      * @param boundary writes a continuation marker or one interleaved priority frame
      */
-    public void writeSegments(DataOutputStream output, int segmentBytes, SegmentBoundary boundary)
+    public void writeSegments(
+            DataOutputStream output, int segmentBytes, SegmentBoundary<K> boundary)
             throws IOException {
         // Buffered pages must match the wire width. A transferred payload can be split on
         // demand, but an interleaved frame may never introduce a nested segment boundary.
@@ -117,7 +136,7 @@ public final class EncodedFrame {
         while (header.length - offset > segmentBytes) {
             writeSegment(output, offset, segmentBytes);
             offset += segmentBytes;
-            boundary.write();
+            boundary.write(this);
         }
         writeSegment(output, offset, header.length - offset);
     }

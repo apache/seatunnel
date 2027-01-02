@@ -78,8 +78,8 @@ class IpcPayloadTest {
                     };
             try (IpcChannel channel = new IpcChannel(input, output, SETTINGS, cause -> {})) {
                 channel.start(pipeline -> pipeline.addLast((ctx, frame) -> received.add(frame)));
-                channel.write(new OutboundFrame(1, NORMAL, payload));
-                channel.write(new OutboundFrame(2, NORMAL, out -> {}));
+                channel.write(new OutboundFrame<>(1, NORMAL, payload));
+                channel.write(new OutboundFrame<>(2, NORMAL, out -> {}));
                 InboundFrame first = received.poll(5, TimeUnit.SECONDS);
                 assertEquals(size, directBytes.get());
                 assertArrayEquals(bytes, first.payload.readAllBytes());
@@ -113,7 +113,7 @@ class IpcPayloadTest {
                 IpcChannel channel =
                         new IpcChannel(input, new PipedOutputStream(input), source, cause -> {})) {
             channel.start(pipeline -> pipeline.addLast((ctx, frame) -> received.add(frame)));
-            channel.write(new OutboundFrame(1, NORMAL, out -> out.write(expected)));
+            channel.write(new OutboundFrame<>(1, NORMAL, out -> out.write(expected)));
             InboundFrame frame = received.poll(5, TimeUnit.SECONDS);
             assertEquals(0, frame.payload.read());
             frame.payload.close();
@@ -136,7 +136,7 @@ class IpcPayloadTest {
                         new IpcChannel(
                                 input, new PipedOutputStream(input), SETTINGS, cause -> {})) {
             channel.start(pipeline -> pipeline.addLast((ctx, frame) -> received.add(frame)));
-            channel.write(new OutboundFrame(2, NORMAL, forwarded));
+            channel.write(new OutboundFrame<>(2, NORMAL, forwarded));
             assertArrayEquals(expected, received.poll(5, TimeUnit.SECONDS).payload.readAllBytes());
         }
     }

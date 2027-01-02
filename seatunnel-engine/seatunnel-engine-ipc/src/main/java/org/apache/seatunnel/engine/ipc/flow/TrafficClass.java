@@ -20,8 +20,9 @@ package org.apache.seatunnel.engine.ipc.flow;
 /** Scheduling choices for a stream. Both peers must classify a given wire type the same way. */
 public enum TrafficClass {
     /**
-     * Written in enqueue order. Concurrent callers may finish encoding in a different order than
-     * they started. A priority frame may follow each non-final segment.
+     * The default scheduler writes these frames in enqueue order. Concurrent callers may finish
+     * encoding in a different order than they started. A priority frame may follow each non-final
+     * segment.
      */
     NORMAL,
     /** Fits in a single segment and can pass a normal frame at an insertion point. */
