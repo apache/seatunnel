@@ -16,11 +16,10 @@
  */
 
 import { defineComponent, h, onUnmounted, ref } from 'vue'
-import { NDataTable, NTag } from 'naive-ui'
+import { NAlert, NButton, NDataTable, NTag } from 'naive-ui'
 import { useI18n } from 'vue-i18n'
 import { JobsService } from '@/service/job'
 import type { DataTableColumns } from 'naive-ui'
-import { NButton } from 'naive-ui'
 import type { Job } from '@/service/job/types'
 import { useRouter } from 'vue-router'
 import { getColorFromStatus } from '@/utils/getTypeFromStatus'
@@ -33,15 +32,47 @@ export default defineComponent({
     const page = ref(1)
     const pageSize = ref(10)
     const total = ref(0)
+    const refreshFailed = ref(false)
 
-    let timer: NodeJS.Timeout
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let fetchVersion = 0
+    let disposed = false
     const fetch = async () => {
-      const res = await JobsService.getFinishedJobs(page.value, pageSize.value)
-      jobs.value = res.data
-      total.value = res.total
-      timer = setTimeout(fetch, 5000)
+      if (disposed) {
+        return
+      }
+      if (timer) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      const currentVersion = ++fetchVersion
+      const isCurrent = () => !disposed && currentVersion === fetchVersion
+      try {
+        const res = await JobsService.getFinishedJobs(page.value, pageSize.value)
+        if (!isCurrent()) {
+          return
+        }
+        jobs.value = res.data || []
+        total.value = res.total || 0
+        refreshFailed.value = false
+      } catch {
+        if (isCurrent()) {
+          refreshFailed.value = true
+        }
+      } finally {
+        if (isCurrent()) {
+          timer = setTimeout(fetch, 5000)
+        }
+      }
     }
-    onUnmounted(() => clearTimeout(timer))
+    onUnmounted(() => {
+      disposed = true
+      fetchVersion++
+      if (timer) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+    })
 
     fetch()
 
@@ -110,6 +141,11 @@ export default defineComponent({
     return () => (
         <div class="w-full bg-white p-6 border border-gray-100 rounded-xl">
           <h2 class="font-bold text-2xl pb-6">{t('jobs.finishedJobs')}</h2>
+          {refreshFailed.value && (
+            <NAlert class="mb-4" type="warning">
+              {t('jobs.finishedJobsRefreshFailed')}
+            </NAlert>
+          )}
           <NDataTable columns={columns} data={jobs.value} remote={true} pagination={{
             page: page.value,
             pageSize: pageSize.value,
