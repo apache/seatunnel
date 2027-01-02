@@ -1,5 +1,7 @@
 # FAQ
 
+> Hit an error? Check the [Troubleshooting Guide](./troubleshooting.md) for common errors and fixes first.
+
 ## Where can I get help and join the community?
 Use these entry points first:
 
