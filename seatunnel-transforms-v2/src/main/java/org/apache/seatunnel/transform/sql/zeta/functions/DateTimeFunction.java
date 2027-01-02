@@ -37,6 +37,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.time.temporal.Temporal;
 import java.time.temporal.TemporalAccessor;
 import java.time.temporal.WeekFields;
@@ -173,14 +174,11 @@ public class DateTimeFunction {
                 }
                 break;
             case "MILLISECOND":
-                if (datetime instanceof LocalTime) {
-                    return ((LocalTime) datetime).plusNanos(count * 1000_000L);
-                }
-                if (datetime instanceof LocalDateTime) {
-                    return ((LocalDateTime) datetime).plusNanos(count * 1000_000L);
-                }
-                if (datetime instanceof OffsetDateTime) {
-                    return ((OffsetDateTime) datetime).plusNanos(count * 1000_000L);
+                if (datetime instanceof LocalTime
+                        || datetime instanceof LocalDateTime
+                        || datetime instanceof OffsetDateTime) {
+                    // Converting the full interval to nanoseconds can overflow a long.
+                    return datetime.plus(count, ChronoUnit.MILLIS);
                 }
                 break;
             default:

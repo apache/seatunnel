@@ -787,6 +787,8 @@ Example:
 
 DATEADD(CREATED, 1, 'MONTH')
 
+For a `TIMESTAMP` column `ts` containing `1970-01-01 00:00:00`, `TIMESTAMPADD(ts, 253402300799000, 'MILLISECOND')` returns `9999-12-31 23:59:59`.
+
 ### DATEDIFF
 
 ```DATEDIFF(aDateAndTime, bDateAndTime, datetimeFieldString) -> LONG```
