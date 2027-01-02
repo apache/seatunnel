@@ -23,6 +23,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotAssignedP
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SystemLoadInfo;
 import org.apache.seatunnel.engine.server.resourcemanager.worker.WorkerProfile;
 import org.apache.seatunnel.engine.server.utils.SystemLoadCalculate;
+import org.apache.seatunnel.engine.server.utils.SystemLoadCalculate.WorkerScore;
 
 import com.hazelcast.cluster.Address;
 
@@ -43,6 +44,9 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
     private static final long UNSCOPED_JOB_ID = -1L;
 
     private final Map<Address, EvictingQueue<SystemLoadInfo>> workerLoadMap;
+
+    // Coordinate a worker's first report with selections made before that report.
+    private final Object firstLoadLock = new Object();
 
     /**
      * Slots handed out by this strategy, scoped by job.
@@ -69,7 +73,27 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
     }
 
     public void updateWorkerLoad(Address address, SystemLoadInfo systemLoadInfo) {
-        workerLoadMap.computeIfAbsent(address, k -> EvictingQueue.create(5)).add(systemLoadInfo);
+        EvictingQueue<SystemLoadInfo> loads =
+                workerLoadMap.computeIfAbsent(address, k -> EvictingQueue.create(5));
+        if (!loads.isEmpty()) {
+            loads.add(systemLoadInfo);
+            return;
+        }
+        synchronized (firstLoadLock) {
+            if (loads.isEmpty()) {
+                for (Map<Address, SlotAssignedProfile> assignments :
+                        workerAssignedSlotsByJob.values()) {
+                    SlotAssignedProfile assigned = assignments.get(address);
+                    if (assigned instanceof PendingAssignment) {
+                        assignments.replace(
+                                address,
+                                assigned,
+                                ((PendingAssignment) assigned).resolve(systemLoadInfo));
+                    }
+                }
+            }
+            loads.add(systemLoadInfo);
+        }
     }
 
     /**
@@ -90,24 +114,68 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
     @Override
     public Optional<WorkerProfile> selectWorker(List<WorkerProfile> availableWorkers, long jobId) {
         Map<Address, SlotAssignedProfile> workerAssignedSlots = assignedSlotsForJob(jobId);
-        Optional<WorkerProfile> workerProfile =
-                availableWorkers.stream()
-                        .max(
-                                Comparator.comparingDouble(
-                                        w -> calculateWeight(w, workerAssignedSlots)));
+        // Score even a single candidate: max alone would never invoke its comparator.
+        return availableWorkers.stream()
+                .map(worker -> scoreWorker(worker, workerAssignedSlots))
+                // A sampled worker can have a negative weight after consecutive allocations.
+                .max(
+                        Comparator.comparing(WorkerScore::isLoadAvailable)
+                                .thenComparingDouble(WorkerScore::getWeight))
+                .map(score -> recordAssignment(score, workerAssignedSlots));
+    }
 
-        workerProfile.ifPresent(
-                profile -> {
-                    workerAssignedSlots.merge(
-                            profile.getAddress(),
-                            new SlotAssignedProfile(0.0, 1, profile.getAssignedSlots().length),
-                            (oldVal, newVal) ->
-                                    new SlotAssignedProfile(
-                                            oldVal.getSingleSlotUseResource(),
-                                            oldVal.getCurrentTaskAssignedSlotsNum() + 1,
-                                            oldVal.getAssignedSlotsNum()));
-                });
-        return workerProfile;
+    // A measured estimate can round to zero. Keep that distinct from a missing estimate.
+    private static final class PendingAssignment extends SlotAssignedProfile {
+        private PendingAssignment(int count, int initialSlots) {
+            super(0.0, count, initialSlots);
+        }
+
+        private SlotAssignedProfile resolve(SystemLoadInfo firstLoad) {
+            return new SlotAssignedProfile(
+                    SystemLoadCalculate.estimateSlotUsage(firstLoad, getAssignedSlotsNum()),
+                    getCurrentTaskAssignedSlotsNum(),
+                    getAssignedSlotsNum());
+        }
+    }
+
+    private WorkerProfile recordAssignment(
+            WorkerScore score, Map<Address, SlotAssignedProfile> workerAssignedSlots) {
+        WorkerProfile worker = score.getWorker();
+        Address address = worker.getAddress();
+        if (!score.isLoadAvailable()) {
+            // A first report can arrive between scoring and recording the winner.
+            synchronized (firstLoadLock) {
+                EvictingQueue<SystemLoadInfo> loads = workerLoadMap.get(address);
+                workerAssignedSlots.compute(
+                        address,
+                        (key, assigned) ->
+                                nextAssignment(
+                                        score, assigned, loads == null ? null : loads.peek()));
+            }
+        } else {
+            workerAssignedSlots.compute(
+                    address, (key, assigned) -> nextAssignment(score, assigned, null));
+        }
+        return worker;
+    }
+
+    private static SlotAssignedProfile nextAssignment(
+            WorkerScore score, SlotAssignedProfile assigned, SystemLoadInfo firstLoad) {
+        int count = assigned == null ? 1 : assigned.getCurrentTaskAssignedSlotsNum() + 1;
+        int initialSlots =
+                assigned == null
+                        ? score.getWorker().getAssignedSlots().length
+                        : assigned.getAssignedSlotsNum();
+        if (assigned instanceof PendingAssignment
+                || (assigned == null && !score.isLoadAvailable() && initialSlots > 0)) {
+            PendingAssignment pending = new PendingAssignment(count, initialSlots);
+            return firstLoad == null ? pending : pending.resolve(firstLoad);
+        }
+        double usage =
+                assigned == null
+                        ? score.getSingleSlotUseResource()
+                        : assigned.getSingleSlotUseResource();
+        return new SlotAssignedProfile(usage, count, initialSlots);
     }
 
     @Override
@@ -172,8 +240,15 @@ public class SystemLoadStrategy implements SlotAllocationStrategy {
 
     public Double calculateWeight(
             WorkerProfile workerProfile, Map<Address, SlotAssignedProfile> workerAssignedSlots) {
-        SystemLoadCalculate systemLoadCalculate = new SystemLoadCalculate();
-        return systemLoadCalculate.calculate(
-                workerLoadMap.get(workerProfile.getAddress()), workerProfile, workerAssignedSlots);
+        return scoreWorker(workerProfile, workerAssignedSlots).getWeight();
+    }
+
+    private WorkerScore scoreWorker(
+            WorkerProfile workerProfile, Map<Address, SlotAssignedProfile> workerAssignedSlots) {
+        return new SystemLoadCalculate()
+                .scoreWorker(
+                        workerLoadMap.get(workerProfile.getAddress()),
+                        workerProfile,
+                        workerAssignedSlots);
     }
 }

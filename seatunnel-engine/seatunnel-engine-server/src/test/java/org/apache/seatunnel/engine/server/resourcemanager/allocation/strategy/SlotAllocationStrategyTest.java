@@ -32,6 +32,7 @@ import com.hazelcast.cluster.Address;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -243,21 +244,119 @@ class SlotAllocationStrategyTest {
     }
 
     @Test
+    void systemLoadDeductsDefaultSlotUsageWhenWorkersHaveNoAssignments() {
+        setSlots(workerOne, 0, 10);
+        setSlots(workerTwo, 0, 10);
+        SystemLoadStrategy strategy = new SystemLoadStrategy(loadMap(0.20, 0.25));
+
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+        // Worker one's weight drops from 0.86 to 0.76, below worker two's 0.825.
+        assertSame(workerTwo, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+    }
+
+    @Test
+    void systemLoadDeductsDefaultSlotUsageWhenFirstReportsArriveBetweenSelections() {
+        // The first slot still costs 0.1, so worker one scores 0.760 instead of 0.830.
+        assertSame(workerTwo, selectAfterFirstLoadReports(0));
+    }
+
+    @Test
+    void systemLoadEstimatesOccupiedSlotsWhenFirstReportsArriveBetweenSelections() {
+        // A costs 0.20 / 5 per slot. Its weight drops to 0.652, below B's 0.675.
+        assertSame(workerTwo, selectAfterFirstLoadReports(5));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void systemLoadChargesAllEarlierSelectionsAgainstTheOriginalSlotCount() {
+        setSlots(workerOne, 5, 5);
+        SystemLoadStrategy strategy = new SystemLoadStrategy();
+        Map<Address, SlotAssignedProfile> assignments = new HashMap<>();
+        strategy.setWorkerAssignedSlots(assignments);
+        assertSame(workerOne, strategy.selectWorker(workers).orElseThrow());
+        assertSame(workerOne, strategy.selectWorker(workers).orElseThrow());
+
+        setSlots(workerOne, 7, 3);
+        strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.20, 0.20));
+        // Both slots cost 0.04, even if the worker now reports seven occupied slots.
+        assertEquals(0.594, strategy.calculateWeight(workerOne, assignments), 1e-9);
+        assertEquals(2, legacyAssignedSlots(strategy));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void systemLoadRetainsTheFirstEstimateAfterTheSampleLeavesTheWindow() {
+        setSlots(workerOne, 5, 5);
+        SystemLoadStrategy strategy = new SystemLoadStrategy();
+        Map<Address, SlotAssignedProfile> assignments = new HashMap<>();
+        strategy.setWorkerAssignedSlots(assignments);
+        assertSame(workerOne, strategy.selectWorker(workers).orElseThrow());
+        strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.20, 0.20));
+        for (int i = 0; i < 5; i++) {
+            strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.50, 0.50));
+        }
+        assertSame(workerOne, strategy.selectWorker(workers).orElseThrow());
+        assertEquals(0.04, assignments.get(workerOneAddress).getSingleSlotUseResource());
+    }
+
+    @Test
+    void systemLoadEstimatesSlotUsageEvenWhenOnlyOneWorkerIsEligible() {
+        setSlots(workerOne, 5, 5);
+        setSlots(workerTwo, 5, 5);
+        SystemLoadStrategy strategy = new SystemLoadStrategy(loadMap(0.20, 0.30));
+
+        assertSame(
+                workerOne,
+                strategy.selectWorker(Collections.singletonList(workerOne), JOB_ONE).orElseThrow());
+        // With 0.20 / 5 = 0.04 per slot, worker one wins twice. A fixed 0.1 or 0.0 would
+        // switch to worker two too early or too late, respectively.
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+        assertSame(workerTwo, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+    }
+
+    @Test
     void systemLoadResettingOneJobKeepsAnotherJobsCounters() {
-        // Worker one is less loaded, so it stays the preferred worker for the first three slots.
-        // The fourth selection only moves to worker two while worker one's three recorded slots
-        // are still visible, which makes the job isolation observable.
         SystemLoadStrategy strategy = new SystemLoadStrategy(loadMap(0.2, 0.45));
 
         assertSame(workerOne, strategy.selectWorker(workers, JOB_TWO).orElseThrow());
         assertSame(workerOne, strategy.selectWorker(workers, JOB_TWO).orElseThrow());
-        assertSame(workerOne, strategy.selectWorker(workers, JOB_TWO).orElseThrow());
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
 
-        // Job one starts its own allocation round; that must not clear job two's counters.
         strategy.resetJobState(JOB_ONE);
-
-        // A wiped job-two counter would make worker one the preferred worker again.
         assertSame(workerTwo, strategy.selectWorker(workers, JOB_TWO).orElseThrow());
+
+        strategy.resetJobState(JOB_TWO);
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_TWO).orElseThrow());
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void systemLoadRecordsOnlyTheSelectedWorker() {
+        SystemLoadStrategy strategy = new SystemLoadStrategy(loadMap(0.20, 0.25));
+        Map<Address, SlotAssignedProfile> assignments = new HashMap<>();
+        strategy.setWorkerAssignedSlots(assignments);
+
+        assertSame(workerOne, strategy.selectWorker(workers).orElseThrow());
+        assertEquals(1, assignments.size());
+        assertEquals(0.1, assignments.get(workerOneAddress).getSingleSlotUseResource());
+    }
+
+    @Test
+    void systemLoadKeepsZeroWeightWithoutSamples() {
+        SystemLoadStrategy strategy = new SystemLoadStrategy();
+        assertEquals(0.0, strategy.calculateWeight(workerOne, Collections.emptyMap()));
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+    }
+
+    @Test
+    void systemLoadPrefersSampledWorkerEvenWhenItsAdjustedWeightIsNegative() {
+        setSlots(workerTwo, 1, 9);
+        SystemLoadStrategy strategy = new SystemLoadStrategy();
+        strategy.updateWorkerLoad(workerTwoAddress, new SystemLoadInfo(0.9, 0.9));
+
+        assertSame(workerTwo, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+        // Worker two now scores -0.32. Worker one still has no load samples.
+        assertSame(workerTwo, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
     }
 
     @SuppressWarnings("deprecation")
@@ -267,12 +366,27 @@ class SlotAllocationStrategyTest {
                 .sum();
     }
 
+    private WorkerProfile selectAfterFirstLoadReports(int assignedSlots) {
+        setSlots(workerOne, assignedSlots, 10 - assignedSlots);
+        setSlots(workerTwo, assignedSlots, 10 - assignedSlots);
+        SystemLoadStrategy strategy = new SystemLoadStrategy();
+
+        assertSame(workerOne, strategy.selectWorker(workers, JOB_ONE).orElseThrow());
+        strategy.updateWorkerLoad(workerOneAddress, new SystemLoadInfo(0.20, 0.20));
+        strategy.updateWorkerLoad(workerTwoAddress, new SystemLoadInfo(0.25, 0.25));
+        return strategy.selectWorker(workers, JOB_ONE).orElseThrow();
+    }
+
     private WorkerProfile worker(Address address) {
         WorkerProfile worker = mock(WorkerProfile.class);
         when(worker.getAddress()).thenReturn(address);
-        when(worker.getAssignedSlots()).thenReturn(new SlotProfile[0]);
-        when(worker.getUnassignedSlots()).thenReturn(new SlotProfile[SLOTS_PER_WORKER]);
+        setSlots(worker, 0, SLOTS_PER_WORKER);
         return worker;
+    }
+
+    private void setSlots(WorkerProfile worker, int assigned, int unassigned) {
+        when(worker.getAssignedSlots()).thenReturn(new SlotProfile[assigned]);
+        when(worker.getUnassignedSlots()).thenReturn(new SlotProfile[unassigned]);
     }
 
     private int recordedSlots(SlotRatioStrategy strategy, long jobId) {

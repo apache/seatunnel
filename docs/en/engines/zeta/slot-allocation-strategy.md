@@ -59,17 +59,21 @@ $$
 
 ### 4. **Dynamic adjustment of resource idle rate for slot allocation**
 
-When allocating multiple slots, considering the real-time update and dynamic simulation of resource status (because the resource load of the same task will not change quickly):
+A job can request several slots between load reports. `SYSTEM_LOAD` uses one resource estimate per slot for each worker during an allocation round.
 
-- **Resource ratio used by each slot** = (1 - Comprehensive resource idle rate) ÷ Number of allocated slots
+Workers without load samples have the lowest priority. The following rules apply when a job first selects a worker.
 
-- Update the idle rate of the corresponding node after allocating the slot:
+- With no assigned slots, the estimate is 0.1 (10%), even if the first load sample arrives between slot requests.
+- With assigned slots but no load samples, the scheduler waits for the first sample to estimate usage. It uses the slot count at the first selection and applies the estimate to all slots already allocated in this round.
+- With both assigned slots and load samples, the estimate is `(1 - idle rate) / number of assigned slots`, rounded to two decimal places.
 
-  $$ \text{Idle rate after slot allocation} = \text{Comprehensive resource idle rate} - \text{Resource ratio used by each slot} $$
+For subsequent selections in the same round, the scheduler adjusts the worker's current idle rate using the number of slots already assigned to this job on this worker.
 
-- By default, a single slot uses 10% of resources (it is not known how much resources a slot occupies when it is first started, so it is set to 10% by default. The reason for not setting it too low is to prevent allocating too many resources and causing the node to be overloaded. The next time monitoring information is captured, it will be relatively accurate).
+$$
+\text{Adjusted idle rate} = \text{Current idle rate} - \text{Slots assigned to this job} \times \text{Estimated usage per slot}
+$$
 
-This method makes scheduling more in line with the actual resource usage.
+For example, if the idle rate stays at 0.80 and the estimate is 0.10, the adjusted idle rate is 0.70 after one slot and 0.60 after two. Each job tracks its own assignments.
 
 ### 5. **Introduction of balance factor**
 
