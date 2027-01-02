@@ -66,6 +66,14 @@ Before upgrading, set `num_partitions` to a positive integer and ensure `lower_b
 
 After upgrading, the `IoTDB` and `IoTDBv2` sources use the corrected time bounds when planning new splits. Resuming from an existing checkpoint or savepoint reuses the queries stored for previously planned splits, including their original bounds. To recover rows skipped by an old plan, start a fresh read of the affected time interval and reconcile the results with the data already in the sink.
 
+### Text sources apply `null_format` to nested values
+
+Text readers now convert exact matches for `null_format` to `null` in array elements,
+map values and nested row fields. For example, with `null_format = "NA"`, a nested
+string previously read as `"NA"` now becomes `null`. Map keys retain their literal values.
+If your data contains the marker as ordinary text, choose a distinct marker and update
+both the input's null markers and the reader configuration before upgrading.
+
 ### File connectors: ORC ZSTD output requires compatible readers
 
 - **Affected component**: `connector-file-base` and file connectors using its ORC reader/writer.
