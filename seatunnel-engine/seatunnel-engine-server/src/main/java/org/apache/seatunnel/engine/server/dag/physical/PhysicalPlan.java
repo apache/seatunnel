@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.dag.physical;
 
+import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
+
 import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
@@ -41,10 +43,12 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
 
 @Slf4j
 public class PhysicalPlan {
@@ -211,22 +215,71 @@ public class PhysicalPlan {
                 jobMaster.getExecutorService());
     }
 
-    public void cancelJob() {
-        JobStatus jobStatus = getJobStatus();
-        if (jobStatus.isEndState()) {
-            log.warn(
-                    String.format(
-                            "%s is in end state %s, can not be cancel", jobFullName, jobStatus));
-            return;
-        }
+    // No-op by default: the seam below is only ever replaced by an integration test that needs to
+    // park a cancellation at the pending/dispatch boundary instead of guessing the interleaving
+    // from a fixed sleep. It must never be set from production code, and a test must reset it to
+    // the no-op.
+    private static final LongConsumer NOOP_CANCEL_JOB_ENTRY_TEST_HOOK = jobId -> {};
 
-        if (((JobStatus) runningJobStateIMap.get(jobId)).ordinal() <= JobStatus.PENDING.ordinal()) {
-            // Tasks with the status 'INITIALIZING', 'CREATED', 'PENDING' need to be set directly to
-            // the 'CANCELLED' state because it has not yet started running
-            updateJobState(JobStatus.CANCELED);
+    private static volatile LongConsumer cancelJobEntryTestHook = NOOP_CANCEL_JOB_ENTRY_TEST_HOOK;
+
+    /**
+     * Installs a test-only seam that runs on the cancellation thread at the entry of {@link
+     * #cancelJob()}, before the plan monitor is acquired and before the pending/active decision is
+     * taken.
+     *
+     * <p>This exists because the interleaving cannot be observed from outside: a cancellation that
+     * arrives while the job is still {@code PENDING} may race the dispatch's terminal-state check
+     * under the plan monitor, and an external test that only sleeps cannot hold the cancellation at
+     * that boundary. A test installs a hook here to signal that the boundary is reached and to hold
+     * the cancellation until the dispatch has won the monitor. Production never installs a hook, so
+     * the call is a no-op and the cancellation behavior is unchanged.
+     */
+    @VisibleForTesting
+    public static void setCancelJobEntryTestHook(LongConsumer hook) {
+        cancelJobEntryTestHook = Objects.isNull(hook) ? NOOP_CANCEL_JOB_ENTRY_TEST_HOOK : hook;
+    }
+
+    public void cancelJob() {
+        // No-op unless a test installed a seam: see setCancelJobEntryTestHook.
+        cancelJobEntryTestHook.accept(jobId);
+        boolean directCanceled = false;
+        // The pending/active decision must be taken under the plan monitor, the same monitor the
+        // dispatch's terminal-state check in JobMaster#run holds. A decision taken from an
+        // unlocked read races the dispatch: the cancellation reads PENDING, the dispatch acquires
+        // this monitor, starts the pipelines, and only then does the cancellation publish the
+        // direct-CANCELED transition - which stops job processing without ever requesting the
+        // pipeline tasks' cancellation, so the started pipelines and their slots survive under a
+        // terminal job. Under the monitor the decision reads the authoritative state: either the
+        // cancellation wins the boundary (the job is still PENDING, the direct transition is
+        // correct and the dispatch's terminal check releases the pre-applied resources), or the
+        // dispatch wins (the pipelines are started and the CANCELING flow cancels them).
+        synchronized (this) {
+            JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
+            if (jobStatus == null) {
+                log.warn("{} current state is null, skip cancel", jobFullName);
+                return;
+            }
+            if (jobStatus.isEndState()) {
+                log.warn(
+                        String.format(
+                                "%s is in end state %s, can not be cancel",
+                                jobFullName, jobStatus));
+                return;
+            }
+            if (jobStatus.ordinal() <= JobStatus.PENDING.ordinal()) {
+                // Tasks with the status 'INITIALIZING', 'CREATED', 'PENDING' need to be set
+                // directly to the 'CANCELLED' state because it has not yet started running
+                updateJobState(JobStatus.CANCELED);
+                directCanceled = true;
+            } else {
+                updateJobState(JobStatus.CANCELING);
+            }
+        }
+        if (directCanceled) {
+            // Completed outside the monitor: the end future's callbacks run pipeline completion
+            // handling that must not execute while the plan monitor is held.
             jobEndFuture.complete(new JobResult(JobStatus.CANCELED));
-        } else {
-            updateJobState(JobStatus.CANCELING);
         }
     }
 
@@ -261,21 +314,37 @@ public class PhysicalPlan {
     }
 
     public void stopJob() {
-        JobStatus jobStatus = getJobStatus();
-        if (jobStatus.isEndState()) {
-            log.warn("{} is in end state {}, can not be stop", jobFullName, jobStatus);
-            return;
+        boolean directCanceled = false;
+        boolean savepointFallback = false;
+        // The same monitor discipline as cancelJob: the pending/active/savepoint decision is taken
+        // under the plan monitor so it cannot be based on a state the dispatch has already replaced
+        // with started pipelines. The pipeline actions themselves stay outside the monitor.
+        synchronized (this) {
+            JobStatus jobStatus = (JobStatus) runningJobStateIMap.get(jobId);
+            if (jobStatus == null) {
+                log.warn("{} current state is null, skip stop", jobFullName);
+                return;
+            }
+            if (jobStatus.isEndState()) {
+                log.warn("{} is in end state {}, can not be stop", jobFullName, jobStatus);
+                return;
+            }
+            if (jobStatus.ordinal() <= JobStatus.PENDING.ordinal()) {
+                // Tasks with the status 'INITIALIZING', 'CREATED', 'PENDING' need to be set
+                // directly to the 'CANCELLED' state because it has not yet started running
+                updateJobState(JobStatus.CANCELED);
+                directCanceled = true;
+            } else if (jobStatus == JobStatus.DOING_SAVEPOINT) {
+                savepointFallback = true;
+            } else {
+                updateJobState(JobStatus.CANCELING);
+            }
         }
-
-        if (jobStatus.ordinal() <= JobStatus.PENDING.ordinal()) {
-            // Tasks with the status 'INITIALIZING', 'CREATED', 'PENDING' need to be set directly to
-            // the 'CANCELLED' state because it has not yet started running
-            updateJobState(JobStatus.CANCELED);
+        if (directCanceled) {
             completeJobEndFuture(new JobResult(JobStatus.CANCELED, null));
-        } else if (jobStatus == JobStatus.DOING_SAVEPOINT) {
+        } else if (savepointFallback) {
             this.pipelineList.forEach(SubPlan::stopPipelineWithCheckpointFallback);
         } else {
-            updateJobState(JobStatus.CANCELING);
             this.pipelineList.forEach(SubPlan::forceStopPipeline);
         }
     }

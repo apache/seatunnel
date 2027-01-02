@@ -59,6 +59,8 @@ public class Constant {
 
     public static final String IMAP_PENDING_JOB_CLEANUP = "engine_pendingJobCleanup";
 
+    public static final String IMAP_PENDING_SLOT_RELEASE = "engine_pendingSlotRelease";
+
     public static final String IMAP_CONNECTOR_JAR_REF_COUNTERS = "engine_connectorJarRefCounters";
 
     /**

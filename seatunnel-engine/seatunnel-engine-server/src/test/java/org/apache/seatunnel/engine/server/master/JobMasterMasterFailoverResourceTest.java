@@ -18,9 +18,11 @@
 package org.apache.seatunnel.engine.server.master;
 
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.common.utils.concurrent.CompletableFuture;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
@@ -38,6 +40,7 @@ import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import com.hazelcast.internal.serialization.Data;
 import com.hazelcast.map.IMap;
@@ -208,6 +211,111 @@ public class JobMasterMasterFailoverResourceTest
         }
     }
 
+    @Test
+    void testLatePreAppliedGrantTransfersToRetryableCleanupWhenInlineReleaseFails()
+            throws Exception {
+        ResourceManager realManager =
+                server.awaitCoordinatorService(TimeUnit.SECONDS.toMillis(30)).getResourceManager();
+        long jobId = instance.getFlakeIdGenerator("late-preapplied-slot-cleanup").newId();
+        Data jobData = createJobImmutableInformationData(jobId);
+        ResourceManager unavailableManager = Mockito.mock(ResourceManager.class);
+        Mockito.when(unavailableManager.releaseResources(Mockito.eq(jobId), Mockito.anyList()))
+                .thenAnswer(
+                        invocation -> {
+                            CompletableFuture<Void> failure = new CompletableFuture<>();
+                            failure.completeExceptionally(
+                                    new IllegalStateException("worker unreachable"));
+                            return failure;
+                        });
+        JobMaster jobMaster = newJobMaster(jobId, jobData, unavailableManager);
+        jobMaster.init(System.currentTimeMillis(), false);
+        SlotProfile lateGrant = realManager.applyResource(jobId, new ResourceProfile(), null).get();
+        TaskGroupLocation location = new TaskGroupLocation(jobId, 1, 1L);
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyFutures = new HashMap<>();
+        preApplyFutures.put(location, CompletableFuture.completedFuture(lateGrant));
+        jobMaster.getPhysicalPlan().setPreApplyResourceFutures(preApplyFutures);
+
+        try {
+            ReflectionUtils.invoke(jobMaster, "releasePreAppliedResources");
+            IMap<Long, List<SlotProfile>> pending =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_PENDING_SLOT_RELEASE);
+            Assertions.assertEquals(Collections.singletonList(lateGrant), pending.get(jobId));
+        } finally {
+            nodeEngine
+                    .getHazelcastInstance()
+                    .getMap(Constant.IMAP_PENDING_SLOT_RELEASE)
+                    .remove(jobId);
+            realManager.releaseResource(jobId, lateGrant).join();
+        }
+    }
+
+    /**
+     * Verifies that the dispatch releases a late pre-applied grant when the cancelled job's state
+     * has already been removed by the delayed terminal cleanup.
+     *
+     * <p>The plan constructor is the only writer that creates the job state entry and only the
+     * terminal cleanup removes it, so a missing entry at dispatch time means the job is terminal
+     * and will never run. Dispatching it anyway used to throw out of {@code startJob()} (every
+     * state transition is refused and the state process fails on the null status) and skip the
+     * release, which strands the fixed slots of a job that no longer owns them.
+     */
+    @Test
+    void testRunReleasesLatePreAppliedGrantWhenCancelledJobStateAlreadyCleaned() throws Exception {
+        ResourceManager resourceManager =
+                server.awaitCoordinatorService(TimeUnit.SECONDS.toMillis(30)).getResourceManager();
+        long jobId = instance.getFlakeIdGenerator("cleaned-state-late-grant").newId();
+        Data jobData = createJobImmutableInformationData(jobId);
+        JobMaster jobMaster = newJobMaster(jobId, jobData);
+        jobMaster.init(System.currentTimeMillis(), false);
+        IMap<Object, Object> states = nodeEngine.getHazelcastInstance().getMap("runningJobState");
+        Assertions.assertEquals(JobStatus.CREATED, states.get(jobId));
+
+        // A client cancel of a job that was never dispatched publishes CANCELED directly,
+        // completes the job end future and runs the JobMaster cleanup, which schedules the
+        // removal of the state maps of the terminal job.
+        jobMaster.cancelJob();
+        Assertions.assertEquals(JobStatus.CANCELED, states.get(jobId));
+        CompletableFuture<?> jobMasterCompleteFuture =
+                ReflectionUtils.getField(jobMaster, "jobMasterCompleteFuture")
+                        .map(CompletableFuture.class::cast)
+                        .orElseThrow(IllegalStateException::new);
+        Assertions.assertTrue(
+                jobMasterCompleteFuture.isDone(),
+                "The cleanup of the cancelled job must have run before its state can be removed");
+
+        // The delayed cleanup removes the state maps of the terminal job while its
+        // pre-application is still in flight.
+        states.delete(jobId);
+        Assertions.assertNull(jobMaster.getPhysicalPlan().getJobStatus());
+
+        // The in-flight pre-application then succeeds against capacity freed meanwhile.
+        SlotProfile lateGrant =
+                resourceManager.applyResource(jobId, new ResourceProfile(), null).get();
+        Map<TaskGroupLocation, CompletableFuture<SlotProfile>> preApplyFutures = new HashMap<>();
+        preApplyFutures.put(
+                new TaskGroupLocation(jobId, 1, 1L), CompletableFuture.completedFuture(lateGrant));
+        jobMaster.getPhysicalPlan().setPreApplyResourceFutures(preApplyFutures);
+        Assertions.assertTrue(resourceManager.slotActiveCheck(lateGrant));
+
+        try {
+            jobMaster.run();
+
+            Assertions.assertFalse(
+                    resourceManager.slotActiveCheck(lateGrant),
+                    "The late grant of a job whose state was already cleaned up must be released instead of stranded");
+            Assertions.assertNull(
+                    states.get(jobId), "A job whose state was cleaned up must never be dispatched");
+        } finally {
+            if (resourceManager.slotActiveCheck(lateGrant)) {
+                resourceManager.releaseResource(jobId, lateGrant).join();
+            }
+            nodeEngine
+                    .getHazelcastInstance()
+                    .getMap(Constant.IMAP_PENDING_JOB_CLEANUP)
+                    .remove(jobId);
+        }
+    }
+
     private Data createJobImmutableInformationData(long jobId) {
         LogicalDag logicalDag =
                 TestUtils.createTestLogicalPlan(
@@ -226,6 +334,14 @@ public class JobMasterMasterFailoverResourceTest
     }
 
     private JobMaster newJobMaster(long jobId, Data jobImmutableInformationData) {
+        return newJobMaster(
+                jobId,
+                jobImmutableInformationData,
+                server.getCoordinatorService().getResourceManager());
+    }
+
+    private JobMaster newJobMaster(
+            long jobId, Data jobImmutableInformationData, ResourceManager resourceManager) {
         IMap<Object, Object> runningJobStateIMap =
                 nodeEngine.getHazelcastInstance().getMap("runningJobState");
         IMap<Object, Long[]> runningJobStateTimestampsIMap =
@@ -238,7 +354,7 @@ public class JobMasterMasterFailoverResourceTest
                 jobImmutableInformationData,
                 nodeEngine,
                 ForkJoinPool.commonPool(),
-                server.getCoordinatorService().getResourceManager(),
+                resourceManager,
                 server.getCoordinatorService().getJobHistoryService(),
                 runningJobStateIMap,
                 runningJobStateTimestampsIMap,

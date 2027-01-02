@@ -68,6 +68,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -75,6 +76,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.stream.Collectors;
 
@@ -98,6 +100,9 @@ import java.util.stream.Collectors;
  *   <li>{@code testHolderFailureOnWorkerLossReleasesFixedSlotsSoQueuedJobRuns} - a pending job is
  *       dispatched after the running job that occupied its slots loses one member, cannot restore,
  *       and therefore has to release the slot it still owns on the surviving member.
+ *   <li>{@code testCancelPendingJobKeepsItTerminalAndDoesNotStrandCapacity} - cancelling the
+ *       pending job itself leaves it terminal, never deploys it when the blocking job releases its
+ *       slots, and does not strand the freed capacity.
  *   <li>{@code testSavepointOnPendingJobIsRejectedWithoutTouchingLifecycle} - a savepoint request
  *       for a queued job is rejected at the coordinator boundary without moving the job out of
  *       PENDING or recording a DOING_SAVEPOINT transition.
@@ -173,6 +178,14 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
      * poll to observe still-settling cluster state.
      */
     private static final int MASTER_ELECTION_CHURN_ROUNDS = 6;
+
+    /**
+     * Upper bound for a client cancel of a pending job. {@code ClientJobProxy#cancelJob()} joins
+     * the coordinator's cancel future without a timeout, so a cancel that hangs because the
+     * scheduler already started deploying must fail the test at this bound instead of blocking it
+     * before its assertions run.
+     */
+    private static final long CANCEL_TIMEOUT_SECONDS = 30;
 
     @Test
     public void testPendingJobLifecycleInMasterFailover() {
@@ -558,6 +571,450 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
             }
             FileUtils.deleteFile(holderResources.getLeft());
             FileUtils.deleteFile(queuedResources.getLeft());
+        }
+    }
+
+    /**
+     * Cancels a job while it is still {@code PENDING} because the only worker's fixed slots are
+     * occupied, and verifies the three engine contracts that make that cancellation safe.
+     *
+     * <p><b>Why this is a boundary with real regression risk.</b> A pending job is not an inert
+     * queue entry: {@code CoordinatorService#pendingJobSchedule} concurrently pre-applies its
+     * resources every retry interval, and the {@code JobMaster} behind it already owns the
+     * checkpoint manager and the job-end future. The dangerous failure mode is not a crash but a
+     * zombie: the cancel removes the job from {@code pendingJobQueue} while a scheduler attempt
+     * that already started continues, the freed slots are later acquired for a job the client
+     * believes is CANCELED, and the replacement work is starved. Fixed-slot capacity is not
+     * elastic, so that leak is permanent until the worker restarts. This is the job-scoped terminal
+     * cleanup tracked in <a href="https://github.com/apache/seatunnel/issues/13344">#13344</a>; the
+     * {@code preApplyResources}-after-cancel window makes any missing release path immediately
+     * visible.
+     *
+     * <p><b>Why the existing coverage does not reach it.</b> {@code
+     * CoordinatorServiceWithCancelPendingJobTest} builds a {@code JobMaster} directly, calls {@code
+     * CoordinatorService#cancelJob} in-process, and asserts queue/IMap cleanup; it never goes
+     * through the client protocol, never competes for real worker slots, and never observes what
+     * happens when capacity is freed afterwards. {@code
+     * testPendingJobScheduledAfterRunningJobCanceled} above covers the opposite direction: the
+     * pending job is the survivor and the runner is cancelled. Neither proves that cancelling the
+     * pending job itself keeps it terminal under a scheduler that is actively retrying it, nor that
+     * a later job gets the released slots.
+     *
+     * <p><b>How the overlap is made deterministic.</b> Sleeping cannot show that the cancel lands
+     * while the scheduler is pre-applying the job's resources: the scheduler pre-applies and then
+     * sleeps for its retry interval, so a sleeping test can cancel entirely inside that retry
+     * sleep. This test instead parks the scheduler with {@link PreApplyBoundary}, a test hook that
+     * signals the pre-apply boundary and holds the scheduler there, issues the cancel under that
+     * hold, and only then releases the scheduler so the pre-application of an already cancelled job
+     * runs. The holder that occupies every slot is cancelled under the same hold, and its slots are
+     * confirmed returned before the seam opens, so the victim's in-flight pre-application evaluates
+     * free capacity instead of exhausted capacity: a pre-application that succeeds for a cancelled
+     * job is the zombie half of the race, and the engine's terminal-state fence is what has to stop
+     * it. Every cancel runs on a helper thread and is bounded by {@link #CANCEL_TIMEOUT_SECONDS},
+     * so a hung cancel fails the test instead of blocking it; the seam and that executor are always
+     * released in {@code finally}.
+     *
+     * <p><b>What this test asserts.</b> After the client cancel returns, the job is CANCELED (not
+     * left CANCELING/PENDING), it is gone from the master's pending queue, and the cancel is
+     * idempotent. Then, for a full {@code during} window with every slot free, the cancelled job
+     * must stay CANCELED, must not appear in the pending queue again, and must own no slot in
+     * {@code engine_ownedSlotProfilesIMap}. Finally a replacement job that needs the same four
+     * slots must reach RUNNING: if the cancellation stranded even one slot, it stays PENDING and
+     * this test fails at the capacity assertion rather than silently leaking.
+     */
+    @Test
+    public void testCancelPendingJobKeepsItTerminalAndDoesNotStrandCapacity() throws Exception {
+        String testClusterName =
+                "SplitClusterPendingJobLifecycleFailoverIT_"
+                        + "testCancelPendingJobKeepsItTerminalAndDoesNotStrandCapacity";
+        HazelcastInstanceImpl masterNode = null;
+        HazelcastInstanceImpl workerNode = null;
+        SeaTunnelClient engineClient = null;
+        ClientJobProxy holderJob = null;
+        ClientJobProxy pendingJob = null;
+        ClientJobProxy replacementJob = null;
+        PreApplyBoundary seam = null;
+        ExecutorService cancelExecutor = null;
+
+        SeaTunnelConfig masterNodeConfig = getSeaTunnelConfig(testClusterName);
+        SeaTunnelConfig workerNodeConfig = getSeaTunnelConfig(testClusterName);
+        configurePendingLifecycleTest(masterNodeConfig);
+        configurePendingLifecycleTest(workerNodeConfig);
+
+        try {
+            masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNodeConfig);
+            workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerNodeConfig);
+
+            HazelcastInstanceImpl finalMasterNode = masterNode;
+            Awaitility.await()
+                    .atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            2, finalMasterNode.getCluster().getMembers().size()));
+
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+
+            holderJob =
+                    submitJob(
+                            engineClient,
+                            masterNodeConfig,
+                            "cancel_pending_holder",
+                            TestUtils.getResource(JOB_CONFIG_FILE));
+            assertJobStatusWithTimeout(holderJob, JobStatus.RUNNING, 120);
+
+            HazelcastInstanceImpl activeMaster = waitAndFindActiveMaster(masterNode, null);
+            assertPendingQueueState(activeMaster, null, 0);
+
+            // Park the coordinator's pending-job scheduler at the pre-apply boundary before the
+            // victim is submitted. The queue is empty here, so the first job this scheduler
+            // pre-applies is the victim: waiting for the seam's explicit signal is what proves the
+            // cancellation overlaps resource pre-application, whereas a fixed sleep would leave the
+            // scheduler free to sit in its three-second retry branch instead.
+            seam = PreApplyBoundary.install();
+            cancelExecutor =
+                    Executors.newSingleThreadExecutor(
+                            runnable -> {
+                                Thread thread = new Thread(runnable, "pending-job-cancel-client");
+                                thread.setDaemon(true);
+                                return thread;
+                            });
+
+            pendingJob =
+                    submitJob(
+                            engineClient,
+                            masterNodeConfig,
+                            "cancel_pending_victim",
+                            TestUtils.getResource(JOB_CONFIG_FILE));
+            long pendingJobId = pendingJob.getJobId();
+            Assertions.assertTrue(
+                    seam.awaitPreApplyBoundary(60, TimeUnit.SECONDS),
+                    "The pending-job scheduler must reach the pre-apply boundary for a job it "
+                            + "cannot schedule");
+            Assertions.assertEquals(
+                    pendingJobId,
+                    seam.parkedJobId(),
+                    "The parked pre-apply attempt must belong to the victim job");
+            assertJobStatusWithTimeout(pendingJob, JobStatus.PENDING, 120);
+            assertPendingQueueState(activeMaster, pendingJobId, 1);
+
+            // The scheduler is now held between reserving the job and pre-applying its resources.
+            // Cancel under that hold, then free the holder's capacity while the hold is still in
+            // place, and only then let the pre-application run: the victim's in-flight
+            // pre-application therefore evaluates against free capacity, so the dangerous half of
+            // the race a queue-only cancel leaves behind is the one being exercised.
+            try {
+                long cancelStartNanos = System.nanoTime();
+                cancelPendingJobWithin(cancelExecutor, pendingJob, CANCEL_TIMEOUT_SECONDS);
+                long cancelMillis =
+                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelStartNanos);
+                Assertions.assertTrue(
+                        cancelMillis < TimeUnit.SECONDS.toMillis(CANCEL_TIMEOUT_SECONDS),
+                        "Cancelling a pending job must not block on deployment: took "
+                                + cancelMillis
+                                + " ms");
+                Assertions.assertTrue(
+                        seam.isParkedAtPreApplyBoundary(),
+                        "The cancellation must complete while the scheduler is still parked at the "
+                                + "pre-apply boundary, otherwise the cancel/pre-apply overlap is "
+                                + "not exercised");
+
+                // Free the four fixed slots the victim's pre-application will evaluate against
+                // while the scheduler is still parked. Cancelling the holder only after the seam
+                // opened would leave the victim's post-cancel pre-application observing exhausted
+                // capacity, so the pre-apply would deterministically fail and the advertised
+                // zombie window - a cancelled job whose in-flight pre-application succeeds
+                // against freed capacity - would stay unexercised.
+                cancelPendingJobWithin(cancelExecutor, holderJob, CANCEL_TIMEOUT_SECONDS);
+                assertJobStatusWithTimeout(holderJob, JobStatus.CANCELED, CANCEL_TIMEOUT_SECONDS);
+                // The holder's ownership entries are gone only after its release RPCs finished,
+                // so waiting here also guarantees the worker has really returned the slots
+                // before the victim's pre-application starts.
+                assertNoOwnedSlots(activeMaster, holderJob.getJobId());
+                Assertions.assertTrue(
+                        seam.isParkedAtPreApplyBoundary(),
+                        "The holder cancellation must complete while the scheduler is still "
+                                + "parked at the pre-apply boundary, otherwise the victim's "
+                                + "pre-application does not evaluate free capacity");
+            } finally {
+                // Always let the parked scheduler continue, including when a step above fails.
+                seam.release();
+            }
+
+            assertJobStatusWithTimeout(pendingJob, JobStatus.CANCELED, 60);
+            assertPendingQueueNotContainsJob(activeMaster, pendingJobId);
+            Assertions.assertEquals(
+                    JobStatus.CANCELED.name(),
+                    engineClient.getJobClient().getJobStatus(pendingJobId),
+                    "The master must report the cancelled pending job as terminal");
+
+            // A second cancel of an already terminal job must be a no-op, not an error or a status
+            // regression: clients and cleanup paths retry cancels.
+            cancelPendingJobWithin(cancelExecutor, pendingJob, CANCEL_TIMEOUT_SECONDS);
+            Assertions.assertEquals(JobStatus.CANCELED, pendingJob.getJobStatus());
+
+            // The holder was already cancelled under the park above; this only waits for its
+            // terminal client-side result instead of issuing another unbounded cancel join.
+            assertEventuallyCanceled(holderJob);
+
+            // Every slot on the worker is now free. A cancelled pending job that was left in the
+            // pending queue or kept a scheduler reservation would be deployed here.
+            SeaTunnelServer masterServer =
+                    activeMaster.node.getNodeEngine().getService(SeaTunnelServer.SERVICE_NAME);
+            ClientJobProxy cancelledPendingJob = pendingJob;
+            Awaitility.await()
+                    .during(15, TimeUnit.SECONDS)
+                    .atMost(30, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () -> {
+                                Assertions.assertEquals(
+                                        JobStatus.CANCELED,
+                                        cancelledPendingJob.getJobStatus(),
+                                        "Cancelled pending job must never be deployed late");
+                                Assertions.assertFalse(
+                                        masterServer
+                                                .getCoordinatorService()
+                                                .getPendingJobQueue()
+                                                .contains(pendingJobId),
+                                        "Cancelled pending job must stay out of the pending queue");
+                            });
+
+            assertNoOwnedSlots(activeMaster, pendingJobId);
+
+            // Fixed-slot capacity is inelastic: if cancellation stranded any of the four slots,
+            // this replacement job stays PENDING forever under the WAIT strategy.
+            replacementJob =
+                    submitJob(
+                            engineClient,
+                            masterNodeConfig,
+                            "cancel_pending_replacement",
+                            TestUtils.getResource(JOB_CONFIG_FILE));
+            assertJobStatusWithTimeout(replacementJob, JobStatus.RUNNING, 120);
+            // The cleanup cancel uses the tolerant terminal wait: cancelling right after RUNNING
+            // can race the replacement's own reader registration on the worker (a late register
+            // retries for up to the operation retry budget before giving up), which delays the
+            // client-observed terminal state. The capacity contract itself is already asserted
+            // by the RUNNING status above.
+            cancelPendingJobWithin(cancelExecutor, replacementJob, CANCEL_TIMEOUT_SECONDS);
+            assertEventuallyCanceled(replacementJob);
+        } finally {
+            // Release the scheduler seam and the test hook before shutting the cluster down: a
+            // parked scheduler thread would otherwise delay or block node shutdown.
+            if (seam != null) {
+                seam.release();
+            }
+            CoordinatorService.setPendingJobPreApplyTestHook(null);
+            if (cancelExecutor != null) {
+                cancelExecutor.shutdownNow();
+            }
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            if (masterNode != null) {
+                masterNode.shutdown();
+            }
+            if (workerNode != null) {
+                workerNode.shutdown();
+            }
+        }
+    }
+
+    /**
+     * Cancels a job whose cancellation observes the pending/dispatch boundary while the dispatch
+     * wins the plan monitor, and verifies the started pipelines are still cancelled and their slots
+     * returned.
+     *
+     * <p><b>Why this is a boundary with real regression risk.</b> The pre-dispatch terminal-state
+     * guard in {@code JobMaster#run} is atomic with the dispatch, but the cancellation side used to
+     * choose its transition from an unlocked read: the cancellation thread read {@code PENDING} and
+     * selected the direct-CANCELED shortcut before it entered the synchronized {@code
+     * updateJobState}. The dispatch could then acquire the plan monitor, observe PENDING and start
+     * the pipelines, and only afterwards would the cancellation publish the direct-CANCELED
+     * transition. That branch stops job processing and completes the job future without ever
+     * requesting the pipeline tasks' cancellation, so the just-started pipelines kept running and
+     * their slots stayed allocated under a job the client already sees as terminal - subsequent
+     * jobs lose capacity on an inelastic fixed-slot worker. The fix takes the pending/active
+     * decision under the same monitor the dispatch uses, so this ordering now observes the
+     * dispatched state and goes through the CANCELING flow.
+     *
+     * <p><b>How the ordering is made deterministic.</b> The scheduler is parked at the pre-apply
+     * boundary exactly as in {@link #testCancelPendingJobKeepsItTerminalAndDoesNotStrandCapacity},
+     * and the cancellation is parked at the entry of {@code PhysicalPlan#cancelJob} - before the
+     * plan monitor is acquired and before the pending/active decision is taken - through {@link
+     * CancelEntryBoundary}. The holder's four fixed slots are freed while both are parked;
+     * releasing the scheduler lets the victim's in-flight pre-application succeed and the dispatch
+     * acquire the monitor the parked cancellation does not hold, so the pipelines start. Only then
+     * is the cancellation released: it must observe the dispatched job and cancel the running
+     * pipelines instead of publishing a direct terminal state over them.
+     *
+     * <p><b>What this test asserts.</b> The victim is deployed and reaches RUNNING (the dispatch
+     * won the boundary); after the parked cancellation is released the job reaches CANCELED, owns
+     * no slot in {@code engine_ownedSlotProfilesIMap} (the started pipelines were really cancelled,
+     * not skipped by a direct-CANCELED shortcut), and a replacement job that needs the same four
+     * slots reaches RUNNING, proving none of them was stranded.
+     */
+    @Test
+    public void testCancelObservingPendingBoundaryCancelsPipelinesWhenDispatchWins()
+            throws Exception {
+        String testClusterName =
+                "SplitClusterPendingJobLifecycleFailoverIT_"
+                        + "testCancelObservingPendingBoundaryCancelsPipelinesWhenDispatchWins";
+        HazelcastInstanceImpl masterNode = null;
+        HazelcastInstanceImpl workerNode = null;
+        SeaTunnelClient engineClient = null;
+        ClientJobProxy holderJob = null;
+        ClientJobProxy pendingJob = null;
+        ClientJobProxy replacementJob = null;
+        PreApplyBoundary seam = null;
+        CancelEntryBoundary cancelBoundary = null;
+        ExecutorService cancelExecutor = null;
+        Future<?> victimCancelFuture = null;
+
+        SeaTunnelConfig masterNodeConfig = getSeaTunnelConfig(testClusterName);
+        SeaTunnelConfig workerNodeConfig = getSeaTunnelConfig(testClusterName);
+        configurePendingLifecycleTest(masterNodeConfig);
+        configurePendingLifecycleTest(workerNodeConfig);
+
+        try {
+            masterNode = SeaTunnelServerStarter.createMasterHazelcastInstance(masterNodeConfig);
+            workerNode = SeaTunnelServerStarter.createWorkerHazelcastInstance(workerNodeConfig);
+
+            HazelcastInstanceImpl finalMasterNode = masterNode;
+            Awaitility.await()
+                    .atMost(10, TimeUnit.SECONDS)
+                    .untilAsserted(
+                            () ->
+                                    Assertions.assertEquals(
+                                            2, finalMasterNode.getCluster().getMembers().size()));
+
+            Common.setDeployMode(DeployMode.CLUSTER);
+            ClientConfig clientConfig = ConfigProvider.locateAndGetClientConfig();
+            clientConfig.setClusterName(TestUtils.getClusterName(testClusterName));
+            engineClient = new SeaTunnelClient(clientConfig);
+
+            holderJob =
+                    submitJob(
+                            engineClient,
+                            masterNodeConfig,
+                            "cancel_boundary_holder",
+                            TestUtils.getResource(JOB_CONFIG_FILE));
+            assertJobStatusWithTimeout(holderJob, JobStatus.RUNNING, 120);
+
+            HazelcastInstanceImpl activeMaster = waitAndFindActiveMaster(masterNode, null);
+            assertPendingQueueState(activeMaster, null, 0);
+
+            // Park the scheduler at the pre-apply boundary before the victim is submitted, then
+            // park the victim's server-side cancellation at the entry of cancelJob. Two cancel
+            // threads are needed because the victim's cancellation occupies one thread while
+            // parked, and the holder's cancellation must still be able to run.
+            seam = PreApplyBoundary.install();
+            cancelExecutor =
+                    Executors.newFixedThreadPool(
+                            2,
+                            runnable -> {
+                                Thread thread = new Thread(runnable, "cancel-boundary-client");
+                                thread.setDaemon(true);
+                                return thread;
+                            });
+
+            pendingJob =
+                    submitJob(
+                            engineClient,
+                            masterNodeConfig,
+                            "cancel_boundary_victim",
+                            TestUtils.getResource(JOB_CONFIG_FILE));
+            long pendingJobId = pendingJob.getJobId();
+            Assertions.assertTrue(
+                    seam.awaitPreApplyBoundary(60, TimeUnit.SECONDS),
+                    "The pending-job scheduler must reach the pre-apply boundary for the victim");
+            Assertions.assertEquals(
+                    pendingJobId, seam.parkedJobId(), "The parked pre-apply attempt is the victim");
+            assertJobStatusWithTimeout(pendingJob, JobStatus.PENDING, 120);
+            assertPendingQueueState(activeMaster, pendingJobId, 1);
+
+            // Issue the victim's cancel but do not join it: the client call removes the victim
+            // from the pending queue and the server-side cancellation thread parks at the
+            // cancelJob entry, before the plan monitor.
+            cancelBoundary = CancelEntryBoundary.install(pendingJobId);
+            victimCancelFuture = cancelExecutor.submit(pendingJob::cancelJob);
+            Assertions.assertTrue(
+                    cancelBoundary.awaitCancelEntry(60, TimeUnit.SECONDS),
+                    "The victim's cancellation must reach the cancelJob entry boundary while the "
+                            + "job is still PENDING");
+
+            // Free the four fixed slots while both the scheduler and the cancellation are parked.
+            cancelPendingJobWithin(cancelExecutor, holderJob, CANCEL_TIMEOUT_SECONDS);
+            assertJobStatusWithTimeout(holderJob, JobStatus.CANCELED, CANCEL_TIMEOUT_SECONDS);
+            assertNoOwnedSlots(activeMaster, holderJob.getJobId());
+            Assertions.assertTrue(
+                    seam.isParkedAtPreApplyBoundary(),
+                    "The scheduler must still be parked while the holder's capacity is freed");
+
+            // Release the scheduler: the victim's pre-application succeeds against free capacity
+            // and the dispatch acquires the plan monitor the parked cancellation does not hold,
+            // so the pipelines start and the job reaches RUNNING - the dispatch won the
+            // pending/dispatch boundary.
+            seam.release();
+            assertJobStatusWithTimeout(pendingJob, JobStatus.RUNNING, 120);
+
+            // Release the parked cancellation: it now observes the dispatched state under the
+            // plan monitor and must cancel the running pipelines instead of publishing the
+            // direct-CANCELED shortcut over them.
+            cancelBoundary.release();
+            victimCancelFuture.get(CANCEL_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            // The terminal wait tolerates a slow server-side pipeline cancellation (a task whose
+            // reader registers late retries on a worker operation thread before giving up, which
+            // delays the pipeline's terminal report); the slot-release and capacity assertions
+            // below are what pin the cancellation really reaching the started pipelines.
+            assertEventuallyCanceled(pendingJob);
+            assertNoOwnedSlots(activeMaster, pendingJobId);
+
+            // Fixed-slot capacity is inelastic: if the cancellation skipped the pipeline
+            // cancellation, any of the four slots would stay allocated and this replacement job
+            // would never leave PENDING under the WAIT strategy.
+            replacementJob =
+                    submitJob(
+                            engineClient,
+                            masterNodeConfig,
+                            "cancel_boundary_replacement",
+                            TestUtils.getResource(JOB_CONFIG_FILE));
+            assertJobStatusWithTimeout(replacementJob, JobStatus.RUNNING, 120);
+            // The cleanup cancel uses the tolerant terminal wait: cancelling right after RUNNING
+            // can race the replacement's own reader registration on the worker (a late register
+            // retries for up to the operation retry budget before giving up), which delays the
+            // client-observed terminal state. The capacity contract itself is already asserted
+            // by the RUNNING status above.
+            cancelPendingJobWithin(cancelExecutor, replacementJob, CANCEL_TIMEOUT_SECONDS);
+            assertEventuallyCanceled(replacementJob);
+        } finally {
+            // Release both seams and reset the hooks before shutting the cluster down: a parked
+            // scheduler or cancellation thread would otherwise delay or block node shutdown.
+            if (seam != null) {
+                seam.release();
+            }
+            if (cancelBoundary != null) {
+                cancelBoundary.release();
+            }
+            PhysicalPlan.setCancelJobEntryTestHook(null);
+            CoordinatorService.setPendingJobPreApplyTestHook(null);
+            if (victimCancelFuture != null) {
+                victimCancelFuture.cancel(true);
+            }
+            if (cancelExecutor != null) {
+                cancelExecutor.shutdownNow();
+            }
+            if (engineClient != null) {
+                engineClient.close();
+            }
+            if (masterNode != null) {
+                masterNode.shutdown();
+            }
+            if (workerNode != null) {
+                workerNode.shutdown();
+            }
         }
     }
 
@@ -2031,6 +2488,32 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
     }
 
     /**
+     * Asserts that the master's persisted slot-ownership map holds no pipeline entry for the given
+     * job. A cancelled job that is deployed behind the client's back still writes its pipeline to
+     * {@code engine_ownedSlotProfilesIMap} from {@code ResourceUtils#applyResourceForPipeline}, so
+     * this catches a late deployment even when the job-level status was already CANCELED.
+     */
+    private static void assertNoOwnedSlots(HazelcastInstanceImpl masterNode, long jobId) {
+        IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
+                masterNode
+                        .node
+                        .getNodeEngine()
+                        .getHazelcastInstance()
+                        .getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
+        Awaitility.await()
+                .atMost(20, TimeUnit.SECONDS)
+                .untilAsserted(
+                        () ->
+                                Assertions.assertFalse(
+                                        ownedSlotProfilesIMap.keySet().stream()
+                                                .anyMatch(location -> location.getJobId() == jobId),
+                                        "Cancelled job "
+                                                + jobId
+                                                + " must not own any slot after the coordinator "
+                                                + "reports it CANCELED"));
+    }
+
+    /**
      * Renders a small, quickly-completing batch job from {@code
      * cluster_batch_fake_to_localfile_template.conf} so it reaches FINISHED almost immediately,
      * leaving a realistic terminal-job IMap tombstone behind for {@link
@@ -2161,5 +2644,130 @@ public class SplitClusterPendingJobLifecycleFailoverIT {
                                             + " before a failure is injected, but owns slots on "
                                             + owningWorkers);
                         });
+    }
+
+    /**
+     * Runs a client cancel on a helper thread and fails the test instead of blocking it when the
+     * cancel does not complete in time.
+     *
+     * <p>{@link ClientJobProxy#cancelJob()} joins the coordinator's cancel future without a
+     * timeout. A cancel that hangs while a scheduler attempt is in flight would otherwise block the
+     * test thread before any elapsed-time or terminal-status assertion could run, turning a real
+     * regression into an indefinite build.
+     */
+    private static void cancelPendingJobWithin(
+            ExecutorService cancelExecutor, ClientJobProxy clientJobProxy, long timeoutSeconds)
+            throws Exception {
+        Future<?> cancelFuture = cancelExecutor.submit(clientJobProxy::cancelJob);
+        try {
+            cancelFuture.get(timeoutSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            cancelFuture.cancel(true);
+            Assertions.fail(
+                    "Cancelling job "
+                            + clientJobProxy.getJobId()
+                            + " did not complete within "
+                            + timeoutSeconds
+                            + "s, so the cancellation is bounded rather than observed hanging");
+        }
+    }
+
+    /**
+     * Deterministic park point on the coordinator's pending-job scheduler.
+     *
+     * <p>{@code CoordinatorService#pendingJobSchedule} pre-applies the reserved job's resources and
+     * then sleeps for its retry interval when the resources are insufficient. A test that only
+     * sleeps therefore cannot tell an in-flight pre-application apart from that retry sleep, and a
+     * cancellation is free to land entirely inside the sleep. This seam installs a test hook that
+     * signals the pre-apply boundary and holds the scheduler there, so the test can cancel a job
+     * whose resource pre-application has not started yet and then release the scheduler under that
+     * cancellation. The hook runs with the reservation still held, and {@link #release()} is
+     * idempotent and harmless before the hook runs, so teardown can always call it.
+     */
+    /**
+     * Deterministic park point at the entry of {@code PhysicalPlan#cancelJob()}.
+     *
+     * <p>The pending/active cancellation decision runs under the plan monitor, and the dispatch's
+     * terminal-state check holds the same monitor, so a cancellation that must lose that race can
+     * only be held before the monitor is acquired. This seam installs a hook that signals the
+     * cancelJob entry and holds the cancellation thread there, which lets the dispatch win the
+     * monitor; the test releases the boundary afterwards so the cancellation observes the
+     * dispatched state. The hook filters by job id, so unrelated cancellations (for example the
+     * holder job's) are not parked.
+     */
+    private static final class CancelEntryBoundary {
+        private static final long HOOK_AWAIT_SECONDS = 120;
+
+        private final CountDownLatch atCancelEntry = new CountDownLatch(1);
+        private final CountDownLatch released = new CountDownLatch(1);
+
+        static CancelEntryBoundary install(long jobId) {
+            CancelEntryBoundary boundary = new CancelEntryBoundary();
+            PhysicalPlan.setCancelJobEntryTestHook(
+                    candidateJobId -> {
+                        if (candidateJobId != jobId) {
+                            return;
+                        }
+                        boundary.atCancelEntry.countDown();
+                        try {
+                            // Bounded so a test that dies before releasing cannot wedge the
+                            // cancellation; the test's own teardown releases it as well.
+                            boundary.released.await(HOOK_AWAIT_SECONDS, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    });
+            return boundary;
+        }
+
+        boolean awaitCancelEntry(long timeout, TimeUnit unit) throws InterruptedException {
+            return atCancelEntry.await(timeout, unit);
+        }
+
+        void release() {
+            released.countDown();
+        }
+    }
+
+    private static final class PreApplyBoundary {
+        private static final long HOOK_AWAIT_SECONDS = 120;
+
+        private final CountDownLatch atPreApplyBoundary = new CountDownLatch(1);
+        private final CountDownLatch released = new CountDownLatch(1);
+        private final AtomicLong parkedJobId = new AtomicLong(-1);
+
+        static PreApplyBoundary install() {
+            PreApplyBoundary boundary = new PreApplyBoundary();
+            CoordinatorService.setPendingJobPreApplyTestHook(
+                    jobId -> {
+                        boundary.parkedJobId.set(jobId);
+                        boundary.atPreApplyBoundary.countDown();
+                        try {
+                            // Bounded so a test that dies before releasing cannot wedge the
+                            // scheduler; the test's own teardown releases it as well.
+                            boundary.released.await(HOOK_AWAIT_SECONDS, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    });
+            return boundary;
+        }
+
+        boolean awaitPreApplyBoundary(long timeout, TimeUnit unit) throws InterruptedException {
+            return atPreApplyBoundary.await(timeout, unit);
+        }
+
+        long parkedJobId() {
+            return parkedJobId.get();
+        }
+
+        /** True when the scheduler has signalled this boundary and has not been released yet. */
+        boolean isParkedAtPreApplyBoundary() {
+            return atPreApplyBoundary.getCount() == 0 && released.getCount() != 0;
+        }
+
+        void release() {
+            released.countDown();
+        }
     }
 }
