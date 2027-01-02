@@ -103,6 +103,31 @@ public class TestSQLIT extends TestSuiteBase {
     @TestTemplate
     @DisabledOnContainer(
             value = {},
+            type = {EngineType.SPARK, EngineType.FLINK},
+            disabledReason = "Verify rejected array error message on SeaTunnel Zeta engine")
+    public void testStringFunctionsRejectByteArrays(TestContainer container)
+            throws IOException, InterruptedException {
+        assertRejectedArray(
+                container.executeJob("/sql_transform/func_to_base64_array_invalid.conf"),
+                "TO_BASE64");
+        assertRejectedArray(
+                container.executeJob("/sql_transform/func_rawtohex_array_invalid.conf"),
+                "RAWTOHEX");
+    }
+
+    private static void assertRejectedArray(Container.ExecResult result, String functionName) {
+        Assertions.assertNotEquals(0, result.getExitCode());
+        String output = result.getStdout() + result.getStderr();
+        String expectedError =
+                functionName
+                        + " expects a scalar string or binary argument, unsupported array type: [Ljava.lang.Byte;";
+        Assertions.assertTrue(
+                output.contains(expectedError), () -> "Unexpected job output: " + output);
+    }
+
+    @TestTemplate
+    @DisabledOnContainer(
+            value = {},
             type = {EngineType.SPARK},
             disabledReason = "Vector functions are not supported in Spark engine")
     public void testVectorFunctions(TestContainer container)

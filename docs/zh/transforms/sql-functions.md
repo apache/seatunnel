@@ -88,7 +88,9 @@ HEXTORAW(DATA)
 
 ```RAWTOHEX(string | bytes) -> STRING```
 
-将字符串或字节转换为十六进制表示。每个字符串字符使用4个十六进制字符。
+将字符串或 `BYTES`（二进制字节）转换为十六进制表示。每个字符串字符使用 4 个十六进制字符，每个 `BYTES` 字节使用 2 个十六进制字符。
+
+不支持 `ARRAY<BYTE>` 等数组类型，请传入 `BYTES` 类型的二进制数据。
 
 示例:
 
@@ -98,11 +100,11 @@ RAWTOHEX(DATA)
 
 ```TO_BASE64(value[, charset]) -> STRING```
 
-将字符串或字节编码为 Base64。
+将字符串或 `BYTES`（二进制字节）编码为 Base64。
 
 默认字符集为 `UTF-8`。可以指定其他字符集。
 
-对于字节输入，不支持 charset 参数，因为该值已经是原始字节。
+对于 `BYTES` 输入，不支持 charset 参数，因为该值已经是原始字节。不支持 `ARRAY<BYTE>` 等数组类型，请传入 `BYTES` 类型的二进制数据。
 
 如果 value 为 **NULL**，返回 **NULL**。
 

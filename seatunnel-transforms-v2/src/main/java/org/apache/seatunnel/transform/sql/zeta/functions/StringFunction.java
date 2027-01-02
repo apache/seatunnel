@@ -186,6 +186,11 @@ public class StringFunction {
             }
             return new String(bytes, StandardCharsets.ISO_8859_1);
         }
+        if (arg.getClass().isArray()) {
+            throw new IllegalArgumentException(
+                    "RAWTOHEX expects a scalar string or binary argument, unsupported array type: "
+                            + arg.getClass().getName());
+        }
         String s = arg.toString();
 
         int length = s.length();
@@ -214,6 +219,11 @@ public class StringFunction {
                         "TO_BASE64 does not support charset for bytes input");
             }
             return Base64.getEncoder().encodeToString((byte[]) arg);
+        }
+        if (arg.getClass().isArray()) {
+            throw new IllegalArgumentException(
+                    "TO_BASE64 expects a scalar string or binary argument, unsupported array type: "
+                            + arg.getClass().getName());
         }
         Charset charset = getBase64Charset(args);
         return Base64.getEncoder().encodeToString(arg.toString().getBytes(charset));

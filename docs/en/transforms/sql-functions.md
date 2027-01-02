@@ -88,7 +88,9 @@ HEXTORAW(DATA)
 
 ```RAWTOHEX(string | bytes) -> STRING```
 
-Converts a string or bytes to the hex representation. 4 hex characters per string character are used.
+Converts a string or `BYTES` (binary) value to the hex representation. 4 hex characters per string character are used, and 2 hex characters per byte are used for `BYTES` input.
+
+Array types such as `ARRAY<BYTE>` are not supported; pass binary data as `BYTES` instead.
 
 Example:
 
@@ -98,11 +100,11 @@ RAWTOHEX(DATA)
 
 ```TO_BASE64(value[, charset]) -> STRING```
 
-Encodes a string or bytes to Base64.
+Encodes a string or `BYTES` (binary) value to Base64.
 
 The default charset is `UTF-8`. You can specify another charset.
 
-For bytes input, the charset argument is not supported because the value is already raw bytes.
+For `BYTES` input, the charset argument is not supported because the value is already raw bytes. Array types such as `ARRAY<BYTE>` are not supported; pass binary data as `BYTES` instead.
 
 Returns **NULL** if value is **NULL**.
 
