@@ -87,6 +87,48 @@ public class DateTimeFunctionsTest {
     }
 
     @Test
+    public void testDateDiffWeeksBetweenDates() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"dt1", "dt2"},
+                        new SeaTunnelDataType[] {
+                            LocalTimeType.LOCAL_DATE_TYPE, LocalTimeType.LOCAL_DATE_TYPE
+                        });
+
+        SeaTunnelRow outRow =
+                runSql(
+                        "select DATEDIFF(dt1, dt2, 'WEEK') as forward_diff,"
+                                + " DATEDIFF(dt2, dt1, 'week') as reverse_diff,"
+                                + " DATEDIFF(dt1, DATE '2024-01-07', 'WEEK') as partial_diff from dual",
+                        rowType,
+                        LocalDate.of(2024, 1, 1),
+                        LocalDate.of(2024, 1, 9));
+
+        Assertions.assertEquals(1L, outRow.getField(0));
+        Assertions.assertEquals(-1L, outRow.getField(1));
+        Assertions.assertEquals(0L, outRow.getField(2));
+    }
+
+    @Test
+    public void testDateDiffWeeksIncludesTimeOfDayForTimestamps() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"dt1", "dt2"},
+                        new SeaTunnelDataType[] {
+                            LocalTimeType.LOCAL_DATE_TIME_TYPE, LocalTimeType.LOCAL_DATE_TIME_TYPE
+                        });
+
+        SeaTunnelRow outRow =
+                runSql(
+                        "select DATEDIFF(dt1, dt2, 'WEEK') as diff from dual",
+                        rowType,
+                        LocalDateTime.of(2024, 1, 1, 12, 0),
+                        LocalDateTime.of(2024, 1, 8, 11, 59));
+
+        Assertions.assertEquals(0L, outRow.getField(0));
+    }
+
+    @Test
     public void testDateDiffMonthsCrossYear() {
         SeaTunnelRowType rowType =
                 new SeaTunnelRowType(

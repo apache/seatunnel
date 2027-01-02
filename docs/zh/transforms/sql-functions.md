@@ -787,7 +787,9 @@ DATEADD(CREATED, 1, 'MONTH')
 
 ```DATEDIFF(aDateAndTime, bDateAndTime, datetimeFieldString) -> LONG```
 
-返回两个日期时间值之间跨越的单位边界数。datetimeField 表示单位。
+按指定单位返回从 `aDateAndTime` 到 `bDateAndTime` 的时间差。
+
+当两个参数都是 `DATE` 类型时，`'WEEK'` 每满七天计一周，不足一周的部分向零截断。例如，`DATEDIFF(DATE '2024-01-01', DATE '2024-01-09', 'WEEK')` 返回 `1`，交换两个日期后返回 `-1`。
 
 示例:
 
