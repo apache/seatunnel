@@ -595,6 +595,24 @@ public class FakeDataGeneratorTest {
     }
 
     @Test
+    public void testAutoIncrementIntRejectsGeneratedValueAboveUpperBound() {
+        String jobId = UUID.randomUUID().toString();
+        FakeDataGenerator first =
+                autoIncrementGenerator(
+                        jobId, "bounds.int_max", "id", Integer.MAX_VALUE, "int", 1, 1);
+        FakeDataGenerator second =
+                autoIncrementGenerator(
+                        jobId, "bounds.int_max", "id", Integer.MAX_VALUE, "int", 1, 1);
+
+        assertIds(first, Integer.MAX_VALUE);
+        IllegalArgumentException exception =
+                Assertions.assertThrows(
+                        IllegalArgumentException.class, () -> second.generateFakedRows(1));
+        Assertions.assertTrue(exception.getMessage().contains("'id'"));
+        Assertions.assertTrue(exception.getMessage().contains("2147483648"));
+    }
+
+    @Test
     public void testInterleavedAutoIncrementAcrossTablesAndJobs() {
         String jobId = UUID.randomUUID().toString();
         FakeDataGenerator sales = autoIncrementGenerator(jobId, "sales.orders", "id", 100);

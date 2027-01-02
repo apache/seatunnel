@@ -18,9 +18,13 @@
 package org.apache.seatunnel.connectors.seatunnel.fake.source;
 
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
+import org.apache.seatunnel.api.table.catalog.Column;
+import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.connectors.seatunnel.fake.config.FakeConfig;
 import org.apache.seatunnel.connectors.seatunnel.fake.config.MultipleTableFakeSourceConfig;
 import org.apache.seatunnel.connectors.seatunnel.fake.state.FakeSourceState;
+import org.apache.seatunnel.connectors.seatunnel.fake.utils.FakeDataRandomUtils;
+import org.apache.seatunnel.connectors.seatunnel.fake.utils.IdGeneratorUtils;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -110,9 +114,10 @@ public class FakeSourceSplitEnumerator
     public void notifyCheckpointComplete(long checkpointId) {}
 
     private void discoverySplits() {
-        Set<FakeSourceSplit> allSplit = new HashSet<>();
         log.info("Starting to calculate splits.");
         int numReaders = enumeratorContext.currentParallelism();
+        validateAutoIncrementIntRanges(numReaders);
+        Set<FakeSourceSplit> allSplit = new HashSet<>();
         for (FakeConfig fakeConfig : multipleTableFakeSourceConfig.getFakeConfigs()) {
             String tableId = fakeConfig.getCatalogTable().getTableId().toTablePath().toString();
             int readerRowNum = fakeConfig.getRowNum();
@@ -138,6 +143,24 @@ public class FakeSourceSplitEnumerator
         addSplitChangeToPendingAssignments(allSplit);
         log.info("Assigned {} to {} readers.", allSplit, numReaders);
         log.info("Calculated splits successfully, the size of splits is {}.", allSplit.size());
+    }
+
+    private void validateAutoIncrementIntRanges(int numReaders) {
+        for (FakeConfig fakeConfig : multipleTableFakeSourceConfig.getFakeConfigs()) {
+            if (!Boolean.TRUE.equals(fakeConfig.getAutoIncrementEnabled())
+                    || fakeConfig.getFakeRows() != null
+                    || fakeConfig.getCatalogTable() == null
+                    || fakeConfig.getCatalogTable().getTableSchema() == null) {
+                continue;
+            }
+            for (Column column : fakeConfig.getCatalogTable().getTableSchema().getColumns()) {
+                if (column.getDataType().getSqlType() == SqlType.INT
+                        && IdGeneratorUtils.isPrimaryColumn(fakeConfig, column.getName())) {
+                    FakeDataRandomUtils.validateAutoIncrementIntRange(
+                            fakeConfig, column.getName(), numReaders);
+                }
+            }
+        }
     }
 
     private void addSplitChangeToPendingAssignments(Collection<FakeSourceSplit> newSplits) {

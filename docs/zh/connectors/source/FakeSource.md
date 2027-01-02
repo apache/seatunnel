@@ -32,7 +32,7 @@ FakeSource 是一个虚拟数据源，它根据用户定义的 schema 数据结�
 | tables_configs            | list     | 否       | -                      | 定义多个 FakeSource 表，每个项都可以包含单个 FakeSource 支持的完整配置，例如独立的 schema 和 rows。`tables_configs` 与顶层 `schema` 二选一配置。 |
 | schema                    | config   | 条件必填 | -                    | 定义 Schema 信息。未配置 `tables_configs` 时必填。更多详情请参考 [Schema 特性](../../introduction/concepts/schema-feature.md)。 |
 | auto.increment.enabled    | boolean  | 否       | false                  | 启用自动递增ID                                                                                                                                                                            |
-| auto.increment.start      | long     | 否       | 1                      | 自动递增 ID 的起始值，仅在 `auto.increment.enabled` 为 `true` 时生效。 |
+| auto.increment.start      | long     | 否       | 1                      | 自动递增 ID 的起始值，仅在 `auto.increment.enabled` 为 `true` 时生效。对于 `INT` 主键，`start` 和包含两端的生成范围 `[start, start + effectiveParallelism * row.num - 1]` 必须在 `[Integer.MIN_VALUE, Integer.MAX_VALUE]` 内。有效并行度是源读取器的实际数量，未设置连接器级 `parallelism` 时继承 `env.parallelism`。 |
 | rows                      | config   | 否       | -                      | 自定义输出行列表，每个并行度都会输出这组数据。详情见下文 `rows` 示例。 |
 | row.num                   | int      | 否       | 5                      | 每个并行度生成的数据总行数                                                                                                                                                                        |
 | split.num                 | int      | 否       | 1                      | 枚举器为每个并行度生成的分片数量                                                                                                                                                                    |
