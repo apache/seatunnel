@@ -16,6 +16,10 @@ Finish batch jobs before upgrading. If an older checkpoint omitted active splits
 full read and reconcile the results with the sink. A full read alone cannot recover historical
 changes to rows that have since been updated or deleted. See [Tablestore recovery](../../connectors/source/Tablestore.md#recovery).
 
+### Zeta SQL TRANSLATE with a shorter replacement string
+
+When the replacement string is nonempty, `TRANSLATE` now removes matches beyond its length. Previously, it kept them. To preserve the previous output for `TRANSLATE(code, 'P-/', 'Q')`, use `TRANSLATE(code, 'P-/', 'Q-/')`.
+
 ### Dirty-data collector configuration and extension SPI
 
 These changes apply to the development dirty-data API introduced by #10502.

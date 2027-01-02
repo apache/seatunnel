@@ -410,6 +410,8 @@ CALL TO_CHAR(SYS_TIME, 'yyyy-MM-dd HH:mm:ss')
 
 Oracle 兼容的 TRANSLATE 函数用于将字符串中的一系列字符替换为另一组字符。
 
+当 `replacementString` 非空且短于 `searchString` 时，函数会从输入中删除没有对应替换项的匹配字符。例如，`TRANSLATE('BP-9/42', 'P-/', 'Q')` 将 `P` 替换为 `Q`，删除 `-` 和 `/`，返回 `BQ942`。
+
 示例:
 
 CALL TRANSLATE('Hello world', 'eo', 'EO')
