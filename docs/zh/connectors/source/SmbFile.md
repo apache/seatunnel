@@ -83,7 +83,7 @@ import ChangeLog from '../changelog/connector-file-smb.md';
 | password                   | String  | 否   | -                             | SMB 认证密码                                                                             |
 | domain                     | String  | 否   | (空)                          | SMB 认证域名（如 WORKGROUP）                                                              |
 | share                      | String  | 是   | -                             | 要连接的 SMB 共享名称                                                                     |
-| path                       | String  | 是   | -                             | 共享内的源文件路径                                                                        |
+| path                       | String  | 条件必填 | -                             | 共享内的源文件路径。读取单表时必填；在顶层配置中与 `tables_configs` 互斥。                                                                        |
 | tables_configs             | List    | 否   | -                             | 用于定义多表任务，与 `path` 互斥。其他源端选项也可以在每一项内部按表设置。                                                                                    |
 | file_format_type           | String  | 是   | -                             | 支持的文件类型：`text` `csv` `parquet` `orc` `json` `excel` `xml` `binary` `markdown` `pdf` |
 | file_filter_pattern        | String  | 否   | -                             | 文件过滤模式，用于过滤文件                                                                 |
@@ -93,7 +93,7 @@ import ChangeLog from '../changelog/connector-file-smb.md';
 | date_format                | String  | 否   | yyyy-MM-dd                    | 日期类型格式                                                                             |
 | datetime_format            | String  | 否   | yyyy-MM-dd HH:mm:ss          | 日期时间类型格式                                                                          |
 | time_format                | String  | 否   | HH:mm:ss                      | 时间类型格式                                                                             |
-| skip_header_row_number     | Long    | 否   | 0                             | 跳过前几行，仅适用于 txt 和 csv                                                           |
+| skip_header_row_number     | Long    | 否   | 0                             | 跳过前几行，适用于 text、csv 和 excel 文件                                                           |
 | schema                     | Config  | 否   | -                             | 上游数据的 schema                                                                       |
 | read_columns               | List    | 否   | -                             | 数据源的读取列列表，用户可以用它实现字段投影                                                  |
 | read_partitions | list | 否 | - | 用户希望读取的分区列表，例如 `["year=2024"]`。设置后仅读取这些分区。 |

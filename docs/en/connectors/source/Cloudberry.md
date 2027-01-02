@@ -48,11 +48,11 @@ Read external data source data through JDBC. Cloudberry currently does not have 
 
 ## Data Type Mapping
 
-Cloudberry uses PostgreSQL's data type implementation. Please refer to PostgreSQL documentation for data type compatibility and mappings.
+Cloudberry uses PostgreSQL's data type implementation. Please refer to the [PostgreSQL connector documentation](./PostgreSQL.md) for data type compatibility and mappings.
 
 ## Options
 
-Cloudberry connector uses the same options as PostgreSQL. For detailed configuration options, please refer to the PostgreSQL documentation.
+Cloudberry connector uses the same options as the SeaTunnel [PostgreSQL connector](./PostgreSQL.md). For detailed configuration options, please refer to the [PostgreSQL connector documentation](./PostgreSQL.md).
 
 Key options include:
 
@@ -64,7 +64,7 @@ Key options include:
 
 ## Parallel Reader
 
-Cloudberry supports parallel reading following the same rules as PostgreSQL connector. For detailed information on split strategies and parallel reading options, please refer to the PostgreSQL connector documentation.
+Cloudberry supports parallel reading following the same rules as the PostgreSQL connector. For detailed information on split strategies and parallel reading options, please refer to the [PostgreSQL connector documentation](./PostgreSQL.md).
 
 ## Notes
 
@@ -153,7 +153,7 @@ sink {
 }
 ```
 
-For more detailed examples and configurations, please refer to the PostgreSQL connector documentation.
+For more detailed examples and configurations, please refer to the [PostgreSQL connector documentation](./PostgreSQL.md).
 
 ## Changelog
 

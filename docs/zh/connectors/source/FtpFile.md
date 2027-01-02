@@ -53,15 +53,15 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 | host                        | string  | 是    | -                   |
 | port                        | int     | 是    | -                   |
 | user                        | string  | 是    | -                   |
-| password                    | string  | 是    | -                   |
-| path                        | string  | 是    | -                   |
+| password                    | string  | 否    | -                   |
+| path                        | string  | 条件必填    | -                   |
 | tables_configs              | list    | 否    | -                   |
 | file_format_type            | string  | 是    | -                   |
 | connection_mode             | string  | 否    | active_local        |
 | remote_verification_enabled | boolean | 否    | true                |
 | control_encoding            | string  | 否    | UTF-8               |
 | control_timeout             | int     | 否    | 60000               |
-| delimiter/field_delimiter   | string  | 否    | \001                |
+| delimiter/field_delimiter   | string  | 否    | \001 for text; `,` for csv                |
 | row_delimiter               | string  | 否    | \n                  |
 | read_columns                | list    | 否    | -                   |
 | read_partitions | list | 否 | - |
@@ -123,7 +123,7 @@ import ChangeLog from '../changelog/connector-file-ftp.md';
 
 ### password [string]
 
-目标 FTP 密码，必填项。
+目标 FTP 密码（可选；仅当 FTP 服务器要求认证时必填，这是常见情况）。
 
 ### path [string]
 
@@ -390,7 +390,7 @@ FTP 控制连接的字符编码。默认为 `UTF-8`。
 
 ### skip_header_row_number [long]
 
-跳过前几行，仅适用于 txt 和 csv 文件。
+跳过前几行，适用于 text、csv 和 excel 文件。
 
 例如，设置如下：
 
