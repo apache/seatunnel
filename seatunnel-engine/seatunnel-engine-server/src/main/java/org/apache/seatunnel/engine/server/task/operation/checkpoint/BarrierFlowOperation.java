@@ -17,12 +17,11 @@
 
 package org.apache.seatunnel.engine.server.task.operation.checkpoint;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.Task;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.operation.TaskOperation;
@@ -68,41 +67,47 @@ public class BarrierFlowOperation extends TaskOperation {
         barrier = in.readObject();
     }
 
+    /**
+     * Hands the barrier to the target task on this worker.
+     *
+     * <p>The sender only has a barrier after every task of the pipeline has reported that it is
+     * ready, so the target task group of the same deployment is already registered on this worker.
+     * If it cannot be found, that deployment has ended. The barrier is not retried: a pipeline
+     * restore deploys a new task group at the same location, and a retried barrier would reach that
+     * deployment. For the same reason an error is not reported once the deployment that got the
+     * barrier has ended: the report only names the location, so the restored coordinator would take
+     * it as its own.
+     */
     @Override
     public void runInternal() throws Exception {
         SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    Task task =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(taskLocation.getTaskGroupLocation())
-                                    .getTaskGroup()
-                                    .getTask(taskLocation.getTaskID());
-                    task.getExecutionContext()
-                            .getTaskExecutionService()
-                            .asyncExecuteFunction(
-                                    taskLocation.getTaskGroupLocation(),
-                                    () -> {
-                                        try {
-                                            log.debug(
-                                                    "CheckpointBarrierTriggerOperation [{}]",
-                                                    taskLocation);
-                                            task.triggerBarrier(barrier);
-                                        } catch (Exception e) {
-                                            task.getExecutionContext()
-                                                    .sendToMaster(
-                                                            new CheckpointErrorReportOperation(
-                                                                    taskLocation, e));
-                                        }
-                                    });
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        TaskGroupContext context =
+                taskExecutionService.getExecutionContext(taskLocation.getTaskGroupLocation());
+        Task task = context.getTaskGroup().getTask(taskLocation.getTaskID());
+        task.getExecutionContext()
+                .getTaskExecutionService()
+                .asyncExecuteFunction(
+                        taskLocation.getTaskGroupLocation(),
+                        () -> {
+                            try {
+                                log.debug("BarrierFlowOperation [{}]", taskLocation);
+                                task.triggerBarrier(barrier);
+                            } catch (Exception e) {
+                                if (!taskExecutionService.isActiveExecution(context)) {
+                                    log.warn(
+                                            "Barrier {} failed in {} after its deployment {} ended, the error is not reported",
+                                            barrier.getId(),
+                                            taskLocation,
+                                            context.getExecutionId(),
+                                            e);
+                                    return;
+                                }
+                                task.getExecutionContext()
+                                        .sendToMaster(
+                                                new CheckpointErrorReportOperation(
+                                                        taskLocation, e));
+                            }
+                        });
     }
 }
