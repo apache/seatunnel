@@ -34,6 +34,18 @@ dialect = "GoldenDB"
 
 Install a GoldenDB JDBC driver compatible with your database version. Driver class names and supported URL formats depend on that version. GoldenDB deployments that expose the MySQL protocol may instead use a compatible MySQL JDBC driver and `jdbc:mysql://` URL; this selects the existing MySQL dialect. Existing `jdbc:goldendb:` configurations without an explicit dialect continue to use the generic dialect. The MySQL catalog requires `username` and `password` and does not forward the JDBC `properties` map to catalog connections. Verify SQL, data types, and transaction behavior against your GoldenDB version before production use. A MySQL test does not verify a GoldenDB server or its driver.
 
+## AnalyticDB for MySQL
+
+To use the AnalyticDB for MySQL dialect and catalog with a standard MySQL JDBC driver, explicitly set `dialect = "AnalyticDBMySQL"`, for example:
+
+```hocon
+url = "jdbc:mysql://adb-host:3306/example"
+driver = "com.mysql.cj.jdbc.Driver"
+dialect = "AnalyticDBMySQL"
+```
+
+Because AnalyticDB for MySQL uses `jdbc:mysql://` URLs, existing configurations without `dialect = "AnalyticDBMySQL"` continue to select the standard MySQL dialect and catalog. The AnalyticDB for MySQL catalog normalizes conflicting `INFORMATION_SCHEMA.COLUMNS` precision/length metadata and deduplicates duplicate-column secondary indexes when generating `CREATE TABLE` DDL.
+
 ## Using Dependency
 
 Install the `connector-jdbc` plugin first:

@@ -18,6 +18,7 @@
 
 package org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect;
 
+import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.analyticdb.AnalyticDBMySqlDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.cockroachdb.CockroachDBDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.mysql.MysqlDialect;
 import org.apache.seatunnel.connectors.seatunnel.jdbc.internal.dialect.psql.PostgresDialect;
@@ -65,6 +66,22 @@ public class JdbcDialectLoaderTest {
         Assertions.assertEquals(
                 MysqlDialect.class,
                 JdbcDialectLoader.load("jdbc:mysql://localhost:3306/test", null, "").getClass());
+    }
+
+    @Test
+    void shouldSelectAnalyticDBMySqlOnlyExplicitly() {
+        String mysqlUrl = "jdbc:mysql://localhost:3306/test";
+        Assertions.assertEquals(
+                MysqlDialect.class, JdbcDialectLoader.load(mysqlUrl, null, "").getClass());
+
+        JdbcDialect dialect = JdbcDialectLoader.load(mysqlUrl, "AnalyticDBMySQL", "");
+        Assertions.assertEquals(AnalyticDBMySqlDialect.class, dialect.getClass());
+        Assertions.assertEquals(DatabaseIdentifier.ANALYTICDB_MYSQL, dialect.dialectName());
+
+        JdbcDialect lowerCaseDialect =
+                JdbcDialectLoader.load(mysqlUrl, "", "AnalyticDBMySQL", "LOWERCASE");
+        Assertions.assertEquals(AnalyticDBMySqlDialect.class, lowerCaseDialect.getClass());
+        Assertions.assertEquals("`col_a`", lowerCaseDialect.quoteIdentifier("COL_A"));
     }
 
     /** Test for {@link JdbcDialectLoader} for appointDialect */
