@@ -28,10 +28,12 @@ import org.apache.seatunnel.engine.imap.storage.file.wal.writer.IFileWriter;
 import org.apache.seatunnel.engine.imap.storage.file.wal.writer.OssWriter;
 import org.apache.seatunnel.engine.imap.storage.file.wal.writer.S3Writer;
 
+import java.util.Locale;
+
 public class DiscoveryWalFileFactory {
 
     public static IFileReader getReader(String type) {
-        FileConfiguration configuration = FileConfiguration.valueOf(type.toUpperCase());
+        FileConfiguration configuration = FileConfiguration.valueOf(type.toUpperCase(Locale.ROOT));
         switch (configuration) {
             case HDFS:
             case S3:
@@ -43,7 +45,7 @@ public class DiscoveryWalFileFactory {
     }
 
     public static IFileWriter getWriter(String type) {
-        FileConfiguration configuration = FileConfiguration.valueOf(type.toUpperCase());
+        FileConfiguration configuration = FileConfiguration.valueOf(type.toUpperCase(Locale.ROOT));
         switch (configuration) {
             case HDFS:
                 return new HdfsWriter();

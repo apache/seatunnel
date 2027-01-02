@@ -5,6 +5,12 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### SeaTunnel Engine (Zeta): locale-independent config, REST status filtering, and storage type parsing
+
+- **Behavior change**: SeaTunnel Engine (Zeta) now converts engine configuration values (`slot-allocate-strategy`, `connector-jar-storage-mode`, task error handler mode, queue overflow policy, log response format), REST status filters (finished-job `state` queries such as `finished` and `failed`, and checkpoint history `status` queries such as `in_progress` and `failed`), checkpoint/IMap storage type resolution, and `os.name` checks using `Locale.ROOT` instead of the JVM default locale.
+- **Impact**: On JVMs using locales with non-ASCII case mappings such as Turkish (`tr-TR`) or Azerbaijani (`az-AZ`), REST status filtering (which previously returned empty job lists or threw errors on values containing `i`) as well as affected engine config options and storage type lookups now work as documented. Other JVM locales are unaffected.
+- **Migration Guide**: No configuration or API migration is required; existing option names and values remain valid.
+
 ### Tablestore source completion and recovery
 
 `BATCH` now uses `BaseData` and waits for Tablestore to confirm the full read before finishing.

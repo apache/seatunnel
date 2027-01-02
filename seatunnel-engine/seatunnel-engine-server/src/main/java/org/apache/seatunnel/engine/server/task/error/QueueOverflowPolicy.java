@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.task.error;
 
+import java.util.Locale;
+
 public enum QueueOverflowPolicy {
     FAIL,
     DROP,
@@ -26,7 +28,7 @@ public enum QueueOverflowPolicy {
         if (value == null) {
             return FAIL;
         }
-        switch (value.trim().toUpperCase()) {
+        switch (value.trim().toUpperCase(Locale.ROOT)) {
             case "DROP":
                 return DROP;
             case "BLOCK":

@@ -176,13 +176,18 @@ public class JobInfoService extends BaseService {
                             if (state.isEmpty()) {
                                 return true;
                             }
-                            return jobState.getJobStatus().name().equals(state.toUpperCase());
+                            return matchesJobStatus(jobState.getJobStatus(), state);
                         })
                 .sorted(
                         Comparator.comparing(
                                 JobState::getFinishTime,
                                 Comparator.nullsLast(Comparator.reverseOrder())))
                 .collect(Collectors.toList());
+    }
+
+    /** Whether {@code status} is the job status named by the {@code state} request parameter. */
+    static boolean matchesJobStatus(JobStatus status, String state) {
+        return status.name().equals(state.toUpperCase(Locale.ROOT));
     }
 
     private JsonObject toJobInfoJson(JobState jobState, IMap<Long, JobDAGInfo> finishedJobDAGInfo) {

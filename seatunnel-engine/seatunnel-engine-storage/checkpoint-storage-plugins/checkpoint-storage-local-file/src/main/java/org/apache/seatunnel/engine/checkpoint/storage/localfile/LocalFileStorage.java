@@ -38,6 +38,7 @@ import java.nio.file.NoSuchFileException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
@@ -73,7 +74,7 @@ public class LocalFileStorage extends AbstractCheckpointStorage {
 
     /** set default storage root directory */
     private void setDefaultStorageSpaceByOSName() {
-        if (System.getProperty("os.name").toLowerCase().contains("windows")) {
+        if (System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("windows")) {
             setStorageNameSpace(DEFAULT_WINDOWS_OS_NAME_SPACE);
         } else {
             setStorageNameSpace(DEFAULT_LINUX_OS_NAME_SPACE);

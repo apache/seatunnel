@@ -27,6 +27,7 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import java.io.IOException;
+import java.util.Locale;
 
 public class CheckpointHistoryServlet extends BaseServlet {
 
@@ -55,8 +56,13 @@ public class CheckpointHistoryServlet extends BaseServlet {
                         : Integer.parseInt(req.getParameter("limit"));
         CheckpointStatus status = null;
         if (req.getParameter("status") != null) {
-            status = CheckpointStatus.valueOf(req.getParameter("status").toUpperCase());
+            status = parseCheckpointStatus(req.getParameter("status"));
         }
         writeJson(resp, restService.getHistory(jobId, pipelineId, limit, status));
+    }
+
+    /** Parses the {@code status} request parameter, ignoring the default locale. */
+    static CheckpointStatus parseCheckpointStatus(String status) {
+        return CheckpointStatus.valueOf(status.toUpperCase(Locale.ROOT));
     }
 }

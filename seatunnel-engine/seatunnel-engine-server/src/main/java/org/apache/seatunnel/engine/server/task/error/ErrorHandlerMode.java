@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.task.error;
 
+import java.util.Locale;
+
 public enum ErrorHandlerMode {
     DISABLE,
     LOG,
@@ -26,7 +28,7 @@ public enum ErrorHandlerMode {
         if (value == null) {
             return DISABLE;
         }
-        switch (value.trim().toUpperCase()) {
+        switch (value.trim().toUpperCase(Locale.ROOT)) {
             case "LOG":
                 return LOG;
             case "ROUTE":

@@ -4,6 +4,12 @@
 
 ## dev
 
+### SeaTunnel Engine (Zeta)：与 JVM 默认区域设置无关的配置、REST 状态过滤与存储类型解析
+
+- **行为变更**：SeaTunnel Engine (Zeta) 现在统一使用 `Locale.ROOT`（而非 JVM 默认 locale）转换引擎配置值（`slot-allocate-strategy`、`connector-jar-storage-mode`、任务错误处理模式、队列溢出策略、日志返回格式）、REST 状态过滤参数（已完成作业的 `state` 查询如 `finished`/`failed`，以及 checkpoint 历史的 `status` 查询如 `in_progress`/`failed`）、checkpoint/IMap 存储类型解析和 `os.name` 检查。
+- **影响**：在使用非 ASCII 大小写映射区域设置（例如土耳其语 `tr-TR` 或阿塞拜疆语 `az-AZ`）的 JVM 上，REST 状态过滤（此前对包含 `i` 的状态值可能返回空列表或报错）以及受影响的引擎配置项和存储类型解析现已恢复正常行为。其他 JVM 区域设置不受影响。
+- **迁移指南**：无需迁移配置或接口，所有现有配置项名称与取值仍然有效。
+
 ### Tablestore 源的作业结束条件与故障恢复
 
 `BATCH` 现在使用 `BaseData`，并等待 Tablestore 确认全量读取完成后再结束作业。恢复时会重新扫描未读完的表。

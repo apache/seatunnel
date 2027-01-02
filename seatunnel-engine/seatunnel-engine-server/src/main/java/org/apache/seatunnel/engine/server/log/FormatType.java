@@ -17,6 +17,8 @@
 
 package org.apache.seatunnel.engine.server.log;
 
+import java.util.Locale;
+
 /** Log interface return format */
 public enum FormatType {
     JSON,
@@ -25,7 +27,7 @@ public enum FormatType {
 
     public static FormatType fromString(String formatType) {
         try {
-            return Enum.valueOf(FormatType.class, formatType.toUpperCase());
+            return Enum.valueOf(FormatType.class, formatType.toUpperCase(Locale.ROOT));
         } catch (Exception e) {
             // if formatType is not valid, return default format
             return HTML;
