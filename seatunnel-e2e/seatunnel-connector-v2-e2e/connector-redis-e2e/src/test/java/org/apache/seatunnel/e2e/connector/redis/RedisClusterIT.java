@@ -337,6 +337,23 @@ public class RedisClusterIT extends TestSuiteBase implements TestResource {
     }
 
     @TestTemplate
+    public void testRedisClusterScanListHasNoDuplicates(TestContainer container)
+            throws IOException, InterruptedException {
+        try {
+            Container.ExecResult execResult =
+                    container.executeJob("/cluster-redis-to-redis-scan-list.conf");
+            Assertions.assertEquals(0, execResult.getExitCode());
+
+            // Use a list instead of a set: sets silently deduplicate keys that SCAN emits twice,
+            // while a list records every emitted row and exposes duplicate scans.
+            Assertions.assertEquals(100, jedisCluster.llen("key_list"));
+        } finally {
+            jedisCluster.del("key_list");
+            Assertions.assertFalse(jedisCluster.exists("key_list"));
+        }
+    }
+
+    @TestTemplate
     public void testRedisClusterCustomValueWithKeyType(TestContainer container)
             throws IOException, InterruptedException {
         try {
