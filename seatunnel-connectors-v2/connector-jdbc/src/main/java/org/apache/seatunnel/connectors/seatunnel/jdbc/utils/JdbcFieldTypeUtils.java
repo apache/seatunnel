@@ -200,11 +200,9 @@ public final class JdbcFieldTypeUtils {
      *   <li>Try {@code getObject(index, LocalDateTime.class)} first — supported by modern JDBC
      *       drivers (PostgreSQL ≥ 42.2, MySQL Connector/J ≥ 8.0, MariaDB Connector/J ≥ 3.x). This
      *       returns the wall-clock value exactly as stored, with no timezone conversion.
-     *   <li>Try {@code getTimestamp(index, utcCalendar)}: passing a UTC {@link Calendar} forces the
-     *       driver to treat the raw bytes as UTC epoch millis, then {@link
-     *       Timestamp#toLocalDateTime()} reconstructs the wall-clock via UTC — again
-     *       timezone-neutral. A new {@link Calendar} is created per call to avoid thread-safety
-     *       issues with a shared mutable instance. Not supported by all drivers (e.g. Hive JDBC).
+     *   <li>Try {@code getTimestamp(index, utcCalendar)} and convert the returned instant in UTC to
+     *       preserve the wall-clock value regardless of the JVM default time zone. Not supported by
+     *       all drivers (e.g. Hive JDBC).
      *   <li>Last resort: plain {@code getTimestamp(index)} — may be affected by JVM timezone for
      *       drivers that apply session/JVM timezone conversion internally (e.g. Hive JDBC).
      * </ol>
@@ -227,7 +225,7 @@ public final class JdbcFieldTypeUtils {
             Timestamp ts =
                     resultSet.getTimestamp(
                             columnIndex, Calendar.getInstance(TimeZone.getTimeZone("UTC")));
-            return ts == null ? null : ts.toLocalDateTime();
+            return ts == null ? null : LocalDateTime.ofInstant(ts.toInstant(), ZoneOffset.UTC);
         } catch (SQLException | UnsupportedOperationException ignored) {
             // Driver does not support getTimestamp(index, Calendar) — fall back (e.g. Hive JDBC)
         }
