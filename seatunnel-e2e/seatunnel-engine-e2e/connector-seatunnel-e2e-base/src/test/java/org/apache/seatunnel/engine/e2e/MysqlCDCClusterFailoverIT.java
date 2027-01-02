@@ -352,10 +352,10 @@ public class MysqlCDCClusterFailoverIT {
             awaitJobStatus(clientJobProxy, JobStatus.CANCELED);
         } finally {
             closeClient(engineClient);
-            shutdownNode(masterNode1);
-            shutdownNode(masterNode2);
             shutdownNode(workerNode1);
             shutdownNode(workerNode2);
+            shutdownNode(masterNode1);
+            shutdownNode(masterNode2);
         }
     }
 
@@ -535,10 +535,10 @@ public class MysqlCDCClusterFailoverIT {
             awaitJobStatus(restoredJobProxy, JobStatus.CANCELED);
         } finally {
             closeClient(engineClient);
-            shutdownNode(masterNode1);
-            shutdownNode(masterNode2);
             shutdownNode(workerNode1);
             shutdownNode(workerNode2);
+            shutdownNode(masterNode1);
+            shutdownNode(masterNode2);
         }
     }
 
@@ -755,10 +755,10 @@ public class MysqlCDCClusterFailoverIT {
             awaitJobStatus(clientJobProxy, JobStatus.CANCELED);
         } finally {
             closeClient(engineClient);
-            shutdownNode(masterNode1);
-            shutdownNode(masterNode2);
             shutdownNode(workerNode1);
             shutdownNode(workerNode2);
+            shutdownNode(masterNode1);
+            shutdownNode(masterNode2);
         }
     }
 
@@ -867,10 +867,10 @@ public class MysqlCDCClusterFailoverIT {
             awaitJobStatus(restoredJobProxy, JobStatus.CANCELED);
         } finally {
             closeClient(engineClient);
-            shutdownNode(masterNode1);
-            shutdownNode(masterNode2);
             shutdownNode(workerNode1);
             shutdownNode(workerNode2);
+            shutdownNode(masterNode1);
+            shutdownNode(masterNode2);
         }
     }
 

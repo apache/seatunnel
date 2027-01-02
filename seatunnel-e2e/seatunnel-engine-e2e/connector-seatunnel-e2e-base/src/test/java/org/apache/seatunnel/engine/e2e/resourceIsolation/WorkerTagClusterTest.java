@@ -57,11 +57,11 @@ public class WorkerTagClusterTest {
 
     @AfterEach
     void afterClass() {
-        if (masterNode1 != null) {
-            masterNode1.shutdown();
-        }
         if (workerNode1 != null) {
             workerNode1.shutdown();
+        }
+        if (masterNode1 != null) {
+            masterNode1.shutdown();
         }
     }
 

@@ -213,11 +213,11 @@ public class SavepointBusySourceBarrierIT {
             if (engineClient != null) {
                 engineClient.close();
             }
-            if (masterNode != null) {
-                masterNode.shutdown();
-            }
             if (workerNode != null) {
                 workerNode.shutdown();
+            }
+            if (masterNode != null) {
+                masterNode.shutdown();
             }
         }
     }

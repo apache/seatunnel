@@ -443,8 +443,8 @@ public class IdleCloseQueueAdmissionIT {
                 cancelJobQuietly(engineClient, holderJobId);
             }
             closeClientQuietly(engineClient);
-            shutdownQuietly(masterNode);
             shutdownQuietly(workerNode);
+            shutdownQuietly(masterNode);
         }
     }
 

@@ -390,9 +390,9 @@ public class FailedJobStuckCloseIT {
             // The client and every member are released independently: a hanging or failing client
             // close must not skip the member shutdowns.
             closeClientQuietly(engineClient);
+            shutdownQuietly(workerNode);
             shutdownQuietly(masterNode1);
             shutdownQuietly(masterNode2);
-            shutdownQuietly(workerNode);
         }
     }
 
