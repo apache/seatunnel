@@ -33,8 +33,8 @@ import java.sql.SQLException;
 import java.util.Optional;
 
 /**
- * JDBC dialect for Sybase ASE (jTDS driver). Source-only in V1: {@link #getUpsertStatement} returns
- * empty because sink support is out of scope.
+ * JDBC dialect for Sybase ASE (jTDS driver). {@link #getUpsertStatement} returns empty, so upserts
+ * use the query-based insert-or-update path.
  */
 public class SybaseDialect implements JdbcDialect {
 
@@ -66,7 +66,6 @@ public class SybaseDialect implements JdbcDialect {
     @Override
     public Optional<String> getUpsertStatement(
             String database, String tableName, String[] fieldNames, String[] pkNames) {
-        // Graceful fallback for unsupported sink in V1
         return Optional.empty();
     }
 
