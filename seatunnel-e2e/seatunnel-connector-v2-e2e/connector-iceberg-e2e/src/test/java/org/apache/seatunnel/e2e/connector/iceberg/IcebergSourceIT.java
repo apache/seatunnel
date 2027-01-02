@@ -359,9 +359,14 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
                 continue;
             }
             String row = line.substring(marker + ROW_MARKER.length());
-            String[] fields = row.split(", ");
-            Assertions.assertTrue(fields.length > 1, "unexpected Console row layout: " + row);
-            ids.add(Long.parseLong(fields[1]));
+            // Both snapshot projections skip f8. Keep commas inside the f12 and f13 byte
+            // arrays and stop splitting after f13, before the remaining complex fields.
+            String[] fields = row.split(", (?![^\\[\\]]*\\])", 13);
+            Assertions.assertEquals(13, fields.length, "unexpected Console row layout: " + row);
+            long id = Long.parseLong(fields[1]);
+            String expectedBinary = id % 2 == 0 ? "[1, 2, 3, 4]" : "[1, 2]";
+            Assertions.assertEquals(expectedBinary, fields[11], "Unexpected f13 bytes in " + row);
+            ids.add(id);
         }
         Collections.sort(ids);
         return ids;
@@ -401,7 +406,6 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
         record.setField("f10", LocalDateTime.now());
         record.setField("f11", "test");
         record.setField("f12", "abcdefghij".getBytes());
-        record.setField("f13", ByteBuffer.wrap("test".getBytes()));
         record.setField("f14", new BigDecimal("1000000000.000000001"));
         record.setField("f15", Arrays.asList(Integer.MAX_VALUE));
         record.setField("f16", Collections.singletonMap("key", Integer.MAX_VALUE));
@@ -414,6 +418,10 @@ public class IcebergSourceIT extends TestSuiteBase implements TestResource {
         List<Record> records = new ArrayList<>();
         APPEND_SNAPSHOT_IDS.clear();
         for (int i = 0; i < ROWS_PER_SNAPSHOT * SNAPSHOT_COUNT; i++) {
+            // A shorter value must not retain trailing bytes from a reused Avro buffer.
+            record.setField(
+                    "f13",
+                    ByteBuffer.wrap(i % 2 == 0 ? new byte[] {1, 2, 3, 4} : new byte[] {1, 2}));
             records.add(record.copy("f1", Long.valueOf(i)));
             if (records.size() == ROWS_PER_SNAPSHOT) {
                 appendSnapshot(table, appenderFactory, records, i + 1 - ROWS_PER_SNAPSHOT);

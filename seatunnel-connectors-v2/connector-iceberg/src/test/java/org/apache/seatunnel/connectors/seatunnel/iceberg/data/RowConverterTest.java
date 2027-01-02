@@ -30,6 +30,7 @@ import org.apache.seatunnel.connectors.seatunnel.iceberg.config.IcebergSinkConfi
 
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.data.GenericRecord;
 import org.apache.iceberg.types.Types;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -38,6 +39,7 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import java.math.BigDecimal;
+import java.nio.ByteBuffer;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -46,8 +48,10 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
@@ -163,6 +167,45 @@ public class RowConverterTest {
         assertEquals(today, result.getField("date_field"));
         assertEquals(time, result.getField("time_field"));
         assertEquals(now, result.getField("timestamp_field"));
+    }
+
+    @Test
+    public void testDeserializeBinaryBuffers() {
+        ByteBuffer buffer = ByteBuffer.wrap(new byte[] {99, 1, 2, 88}, 1, 2);
+        assertBinaryValue(buffer.slice(), new byte[] {1, 2});
+        assertBinaryValue(buffer, new byte[] {1, 2});
+        assertBinaryValue(buffer.asReadOnlyBuffer(), new byte[] {1, 2});
+
+        ByteBuffer direct = ByteBuffer.allocateDirect(4);
+        direct.put(new byte[] {99, 1, 2, 88});
+        direct.position(1);
+        direct.limit(3);
+        assertBinaryValue(direct, new byte[] {1, 2});
+
+        buffer.position(buffer.limit());
+        assertBinaryValue(buffer, new byte[0]);
+        assertBinaryValue(ByteBuffer.wrap(new byte[] {1, 2}), new byte[] {1, 2});
+    }
+
+    private void assertBinaryValue(ByteBuffer buffer, byte[] expected) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"binary_field"},
+                        new SeaTunnelDataType[] {PrimitiveByteArrayType.INSTANCE});
+        GenericRecord record = GenericRecord.create(schema);
+        record.setField("binary_field", buffer);
+        int position = buffer.position();
+        int limit = buffer.limit();
+
+        SeaTunnelRow row = new DefaultDeserializer(rowType, schema).deserialize(record);
+
+        assertEquals(position, buffer.position());
+        assertEquals(limit, buffer.limit());
+        assertArrayEquals(expected, (byte[]) row.getField(0));
+        if (buffer.hasArray()) {
+            // Iceberg may reuse the buffer for the next record.
+            assertNotSame(buffer.array(), row.getField(0));
+        }
     }
 
     @Test
