@@ -19,10 +19,15 @@ package org.apache.seatunnel.transform.calcite.type;
 
 import org.apache.seatunnel.shade.org.apache.calcite.avatica.util.ByteString;
 
+import org.apache.seatunnel.api.table.type.ArrayType;
+import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 
 import lombok.experimental.UtilityClass;
 
+import java.lang.reflect.Array;
 import java.nio.ByteBuffer;
 import java.sql.Date;
 import java.sql.Time;
@@ -33,6 +38,13 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.AbstractList;
+import java.util.AbstractMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.RandomAccess;
+import java.util.Set;
 
 /** Bidirectional value converter between SeaTunnel runtime values and Calcite runtime values. */
 @UtilityClass
@@ -41,8 +53,10 @@ public final class CalciteValueConverter {
     /**
      * Converts a SeaTunnel runtime value into the representation Calcite expects when scanning a
      * row. {@code null} is returned as-is.
+     *
+     * @param column name of the input column, used in error messages
      */
-    public static Object toCalcite(Object value) {
+    public static Object toCalcite(Object value, String column) {
         if (value == null) {
             return null;
         }
@@ -70,7 +84,33 @@ public final class CalciteValueConverter {
             buf.duplicate().get(bytes);
             return new ByteString(bytes);
         }
+        if (value instanceof Object[]) {
+            return new ArrayView((Object[]) value, column);
+        }
+        if (value instanceof Map) {
+            return new MapView((Map<?, ?>) value, column);
+        }
+        if (value instanceof SeaTunnelRow) {
+            Object[] fields = ((SeaTunnelRow) value).getFields();
+            Object[] converted = new Object[fields.length];
+            for (int i = 0; i < fields.length; i++) {
+                converted[i] = toCalciteNested(fields[i], column);
+            }
+            return converted;
+        }
         return value;
+    }
+
+    /**
+     * Converts a value inside an ARRAY, MAP or ROW. Timestamps stay as they are: Calcite cannot
+     * compute with a {@link Timestamp} either, and a value that is only passed through keeps its
+     * full precision.
+     */
+    private static Object toCalciteNested(Object value, String column) {
+        if (value instanceof LocalDateTime || value instanceof OffsetDateTime) {
+            return value;
+        }
+        return toCalcite(value, column);
     }
 
     /**
@@ -80,6 +120,12 @@ public final class CalciteValueConverter {
     public static Object fromCalcite(Object value, SeaTunnelDataType<?> targetType) {
         if (value == null) {
             return null;
+        }
+        if (value instanceof ArrayView) {
+            return ((ArrayView) value).source;
+        }
+        if (value instanceof MapView) {
+            return ((MapView) value).source;
         }
         if (value instanceof ByteString) {
             return convertBinary(((ByteString) value).getBytes(), targetType);
@@ -152,9 +198,60 @@ public final class CalciteValueConverter {
                     return ((Number) value).doubleValue();
                 }
                 return value;
+            case ARRAY:
+                if (value instanceof List) {
+                    return fromCalciteArray((List<?>) value, (ArrayType<?, ?>) targetType);
+                }
+                return value;
+            case MAP:
+                if (value instanceof Map) {
+                    return fromCalciteMap((Map<?, ?>) value, (MapType<?, ?>) targetType);
+                }
+                return value;
+            case ROW:
+                if (value instanceof Object[]) {
+                    return fromCalciteRow((Object[]) value, (SeaTunnelRowType) targetType);
+                }
+                return value;
             default:
                 return value;
         }
+    }
+
+    private static Object[] fromCalciteArray(List<?> values, ArrayType<?, ?> arrayType) {
+        SeaTunnelDataType<?> elementType = arrayType.getElementType();
+        Object[] result = newArray(elementType, values.size());
+        int i = 0;
+        for (Object value : values) {
+            result[i++] = fromCalcite(value, elementType);
+        }
+        return result;
+    }
+
+    private static Object[] newArray(SeaTunnelDataType<?> elementType, int length) {
+        Class<?> elementClass =
+                elementType instanceof ArrayType
+                        ? newArray(((ArrayType<?, ?>) elementType).getElementType(), 0).getClass()
+                        : elementType.getTypeClass();
+        return (Object[]) Array.newInstance(elementClass, length);
+    }
+
+    private static Map<Object, Object> fromCalciteMap(Map<?, ?> values, MapType<?, ?> mapType) {
+        Map<Object, Object> result = new LinkedHashMap<>();
+        values.forEach(
+                (key, value) ->
+                        result.put(
+                                fromCalcite(key, mapType.getKeyType()),
+                                fromCalcite(value, mapType.getValueType())));
+        return result;
+    }
+
+    private static SeaTunnelRow fromCalciteRow(Object[] values, SeaTunnelRowType rowType) {
+        Object[] fields = new Object[values.length];
+        for (int i = 0; i < values.length; i++) {
+            fields[i] = fromCalcite(values[i], rowType.getFieldType(i));
+        }
+        return new SeaTunnelRow(fields);
     }
 
     private static Object convertBinary(byte[] value, SeaTunnelDataType<?> targetType) {
@@ -169,6 +266,82 @@ public final class CalciteValueConverter {
                 return ByteBuffer.wrap(value);
             default:
                 return value;
+        }
+    }
+
+    /**
+     * Shows a SeaTunnel array as the {@link List} Calcite works with. Elements are converted when
+     * they are read, and an array that is only passed through is returned unchanged.
+     */
+    private static final class ArrayView extends AbstractList<Object> implements RandomAccess {
+
+        private final Object[] source;
+        private final String column;
+
+        private ArrayView(Object[] source, String column) {
+            this.source = source;
+            this.column = column;
+        }
+
+        @Override
+        public Object get(int index) {
+            return toCalciteNested(source[index], column);
+        }
+
+        @Override
+        public int size() {
+            return source.length;
+        }
+    }
+
+    /**
+     * The same as {@link ArrayView} for a map. Its entries are converted on first use. Calcite
+     * keeps only the milliseconds of a TIME, so different keys can become equal. That fails instead
+     * of dropping an entry.
+     */
+    private static final class MapView extends AbstractMap<Object, Object> {
+
+        private final Map<?, ?> source;
+        private final String column;
+        private Map<Object, Object> converted;
+
+        private MapView(Map<?, ?> source, String column) {
+            this.source = source;
+            this.column = column;
+        }
+
+        private Map<Object, Object> converted() {
+            if (converted == null) {
+                Map<Object, Object> entries = new LinkedHashMap<>();
+                source.forEach(
+                        (key, value) -> {
+                            Object calciteKey = toCalciteNested(key, column);
+                            if (entries.containsKey(calciteKey)) {
+                                throw new IllegalArgumentException(
+                                        String.format(
+                                                "Column '%s' has a MAP with keys that Calcite cannot tell apart, one of them is '%s'. TIME keys are compared in milliseconds",
+                                                column, key));
+                            }
+                            entries.put(calciteKey, toCalciteNested(value, column));
+                        });
+                converted = entries;
+            }
+            return converted;
+        }
+
+        @Override
+        public Object get(Object key) {
+            return converted().get(key);
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return converted().containsKey(key);
+        }
+
+        @Override
+        public Set<Entry<Object, Object>> entrySet() {
+            return converted().entrySet();
         }
     }
 }

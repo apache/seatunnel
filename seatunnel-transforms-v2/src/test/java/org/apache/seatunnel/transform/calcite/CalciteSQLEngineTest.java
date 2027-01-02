@@ -17,15 +17,19 @@
 
 package org.apache.seatunnel.transform.calcite;
 
+import org.apache.seatunnel.api.table.type.ArrayType;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.LocalTimeType;
+import org.apache.seatunnel.api.table.type.MapType;
+import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.RowKind;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
 import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.api.table.type.VectorType;
+import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.common.utils.VectorUtils;
 import org.apache.seatunnel.transform.calcite.engine.CalciteSQLEngine;
 import org.apache.seatunnel.transform.exception.TransformException;
@@ -38,6 +42,7 @@ import java.nio.ByteBuffer;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -3445,6 +3450,207 @@ class CalciteSQLEngineTest {
                         jsonRowType());
         Assertions.assertEquals("10.0.0.1", singleField(engine, new Object[] {FRAUD_JSON}));
         engine.close();
+    }
+
+    @Test
+    void testArrayColumn() {
+        String[] tags = {"x", null};
+        Assertions.assertSame(tags, evalNested("tags", tags, null, null));
+        Assertions.assertEquals("x", evalNested("tags[1]", tags, null, null));
+        Assertions.assertNull(evalNested("tags[2]", tags, null, null));
+        Assertions.assertNull(evalNested("tags[3]", tags, null, null));
+        Assertions.assertEquals(2, evalNested("CARDINALITY(tags)", tags, null, null));
+        Assertions.assertSame(tags, evalNested("CASE WHEN id = 1 THEN tags END", tags, null, null));
+        Assertions.assertNull(evalNested("tags", null, null, null));
+        Assertions.assertNull(evalNested("tags[1]", null, null, null));
+
+        CalciteSQLEngine filter =
+                createAndInit("SELECT id FROM t WHERE tags[1] = 'x'", "t", nestedRowType());
+        Assertions.assertEquals(1, exec(filter, new Object[] {1, tags, null, null}).size());
+        Assertions.assertEquals(
+                0, exec(filter, new Object[] {1, new String[] {"y"}, null, null}).size());
+        filter.close();
+
+        CalciteSQLEngine unnest =
+                createAndInit(
+                        "SELECT id, x.tag FROM t CROSS JOIN UNNEST(t.tags) AS x(tag)",
+                        "t",
+                        nestedRowType());
+        List<SeaTunnelRow> rows = exec(unnest, new Object[] {1, tags, null, null});
+        Assertions.assertEquals(2, rows.size());
+        Assertions.assertEquals("x", rows.get(0).getField(1));
+        Assertions.assertNull(rows.get(1).getField(1));
+        unnest.close();
+    }
+
+    @Test
+    void testRowColumn() {
+        SeaTunnelRow addr = new SeaTunnelRow(new Object[] {"A", 5});
+        Assertions.assertEquals(addr, evalNested("addr", null, addr, null));
+        Assertions.assertEquals("A", evalNested("t.addr.city", null, addr, null));
+        Assertions.assertEquals(6, evalNested("t.addr.zip + 1", null, addr, null));
+        Assertions.assertNull(evalNested("addr", null, null, null));
+        Assertions.assertNull(evalNested("t.addr.city", null, null, null));
+
+        SeaTunnelRow partlyNull = new SeaTunnelRow(new Object[] {null, 5});
+        Assertions.assertEquals(partlyNull, evalNested("addr", null, partlyNull, null));
+        Assertions.assertNull(evalNested("t.addr.city", null, partlyNull, null));
+
+        CalciteSQLEngine star = createAndInit("SELECT * FROM t", "t", nestedRowType());
+        Assertions.assertEquals(nestedRowType(), star.getOutputRowType());
+        String[] tags = {"x"};
+        Map<String, Integer[]> scores = Collections.singletonMap("k", new Integer[] {1, 2});
+        SeaTunnelRow result = exec(star, new Object[] {1, tags, addr, scores}).get(0);
+        Assertions.assertEquals(1, result.getField(0));
+        Assertions.assertSame(tags, result.getField(1));
+        Assertions.assertEquals(addr, result.getField(2));
+        Assertions.assertSame(scores, result.getField(3));
+        star.close();
+    }
+
+    @Test
+    void testMapColumnWithArrayValues() {
+        Integer[] values = {1, 2};
+        Map<String, Integer[]> scores = Collections.singletonMap("k", values);
+        Assertions.assertSame(scores, evalNested("scores", null, null, scores));
+        Assertions.assertSame(values, evalNested("scores['k']", null, null, scores));
+        Assertions.assertEquals(2, evalNested("scores['k'][2]", null, null, scores));
+        Assertions.assertNull(evalNested("scores['other']", null, null, scores));
+    }
+
+    @Test
+    void testMapColumnWithTimeKeys() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "times"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE,
+                            new MapType<>(LocalTimeType.LOCAL_TIME_TYPE, BasicType.STRING_TYPE)
+                        });
+        Map<LocalTime, String> millis = new HashMap<>();
+        millis.put(LocalTime.parse("12:00:00.123"), "a");
+        millis.put(LocalTime.parse("12:00:00.124"), "b");
+        // Both keys are 12:00:00.123 in Calcite.
+        Map<LocalTime, String> micros = new HashMap<>();
+        micros.put(LocalTime.parse("12:00:00.123001"), "a");
+        micros.put(LocalTime.parse("12:00:00.123999"), "b");
+
+        try (CalciteSQLEngine engine = createAndInit("SELECT id, times FROM t", "t", rowType)) {
+            Assertions.assertSame(
+                    micros, exec(engine, new Object[] {1, micros}).get(0).getField(1));
+        }
+        try (CalciteSQLEngine engine =
+                createAndInit("SELECT id FROM t WHERE CARDINALITY(times) = 2", "t", rowType)) {
+            Assertions.assertEquals(1, exec(engine, new Object[] {1, millis}).size());
+            // A value without a column is ignored.
+            Assertions.assertEquals(1, exec(engine, new Object[] {1, millis, "extra"}).size());
+            TransformException e =
+                    Assertions.assertThrows(
+                            TransformException.class, () -> exec(engine, new Object[] {1, micros}));
+            Assertions.assertTrue(
+                    ExceptionUtils.getMessage(e).contains("Column 'times' has a MAP with keys"),
+                    ExceptionUtils.getMessage(e));
+        }
+    }
+
+    @Test
+    void testNestedConstructors() {
+        Assertions.assertArrayEquals(
+                new Integer[] {1, 2}, (Integer[]) evalNested("ARRAY[id, 2]", null, null, null));
+        Assertions.assertArrayEquals(
+                new LocalDate[][] {{LocalDate.of(2024, 1, 1)}},
+                (LocalDate[][]) evalNested("ARRAY[ARRAY[DATE '2024-01-01']]", null, null, null));
+        Assertions.assertEquals(
+                new SeaTunnelRow(new Object[] {1, "a"}),
+                evalNested("ROW(id, 'a')", null, null, null));
+        Assertions.assertArrayEquals(
+                new SeaTunnelRow[] {new SeaTunnelRow(new Object[] {1})},
+                (SeaTunnelRow[]) evalNested("ARRAY[ROW(id)]", null, null, null));
+
+        Map<?, ?> map = (Map<?, ?>) evalNested("MAP['k', ARRAY[id]]", null, null, null);
+        Assertions.assertEquals(Collections.singleton("k"), map.keySet());
+        Assertions.assertArrayEquals(new Integer[] {1}, (Integer[]) map.get("k"));
+    }
+
+    @Test
+    void testRowColumnKeepsFieldTypes() {
+        SeaTunnelRowType valueType =
+                new SeaTunnelRowType(
+                        new String[] {"ti", "si", "f", "dec", "by", "tm", "arr", "m"},
+                        new SeaTunnelDataType[] {
+                            BasicType.BYTE_TYPE,
+                            BasicType.SHORT_TYPE,
+                            BasicType.FLOAT_TYPE,
+                            new DecimalType(10, 2),
+                            PrimitiveByteArrayType.INSTANCE,
+                            LocalTimeType.LOCAL_TIME_TYPE,
+                            ArrayType.INT_ARRAY_TYPE,
+                            new MapType<>(BasicType.STRING_TYPE, BasicType.LONG_TYPE)
+                        });
+        Object[] fields = {
+            (byte) 1,
+            (short) 2,
+            1.5f,
+            new BigDecimal("12.30"),
+            new byte[] {1, 2},
+            LocalTime.of(1, 2, 3),
+            new Integer[] {1, null},
+            Collections.singletonMap("k", 9L)
+        };
+        CalciteSQLEngine engine =
+                createAndInit(
+                        "SELECT id, v FROM t",
+                        "t",
+                        new SeaTunnelRowType(
+                                new String[] {"id", "v"},
+                                new SeaTunnelDataType[] {BasicType.INT_TYPE, valueType}));
+        SeaTunnelRow result =
+                (SeaTunnelRow)
+                        exec(engine, new Object[] {1, new SeaTunnelRow(fields)}).get(0).getField(1);
+        Assertions.assertArrayEquals(fields, result.getFields());
+        engine.close();
+    }
+
+    @Test
+    void testRowFieldNamedLikeColumn() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "v"},
+                        new SeaTunnelDataType[] {
+                            BasicType.INT_TYPE,
+                            new SeaTunnelRowType(
+                                    new String[] {"id"},
+                                    new SeaTunnelDataType[] {BasicType.STRING_TYPE})
+                        });
+        CalciteSQLEngine engine = createAndInit("SELECT t.v.id FROM t", "t", rowType);
+        Assertions.assertEquals(BasicType.STRING_TYPE, engine.getOutputRowType().getFieldType(0));
+        Assertions.assertEquals(
+                "a", singleField(engine, new Object[] {1, new SeaTunnelRow(new Object[] {"a"})}));
+        engine.close();
+    }
+
+    private Object evalNested(
+            String expression, String[] tags, SeaTunnelRow addr, Map<String, Integer[]> scores) {
+        CalciteSQLEngine engine =
+                createAndInit("SELECT " + expression + " AS v FROM t", "t", nestedRowType());
+        try {
+            return singleField(engine, new Object[] {1, tags, addr, scores});
+        } finally {
+            engine.close();
+        }
+    }
+
+    private SeaTunnelRowType nestedRowType() {
+        return new SeaTunnelRowType(
+                new String[] {"id", "tags", "addr", "scores"},
+                new SeaTunnelDataType[] {
+                    BasicType.INT_TYPE,
+                    ArrayType.STRING_ARRAY_TYPE,
+                    new SeaTunnelRowType(
+                            new String[] {"city", "zip"},
+                            new SeaTunnelDataType[] {BasicType.STRING_TYPE, BasicType.INT_TYPE}),
+                    new MapType<>(BasicType.STRING_TYPE, ArrayType.INT_ARRAY_TYPE)
+                });
     }
 
     @Test

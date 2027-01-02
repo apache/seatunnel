@@ -50,6 +50,28 @@ public class TestCalciteIT extends TestSuiteBase {
     }
 
     @TestTemplate
+    public void testCalciteNested(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result =
+                container.executeJob("/calcite_transform/calcite_nested.conf");
+        Assertions.assertEquals(0, result.getExitCode());
+    }
+
+    /** Calcite cannot tell these MAP keys apart, so the job must fail and not drop an entry. */
+    @TestTemplate
+    public void testCalciteMapEqualTimeKeys(TestContainer container)
+            throws IOException, InterruptedException {
+        Container.ExecResult result =
+                container.executeJob("/calcite_transform/calcite_map_equal_time_keys.conf");
+        String output = result.getStdout() + result.getStderr();
+        Assertions.assertNotEquals(0, result.getExitCode(), output);
+        Assertions.assertTrue(
+                output.contains(
+                        "Column 'times' has a MAP with keys that Calcite cannot tell apart"),
+                output);
+    }
+
+    @TestTemplate
     public void testCalciteMaskUdf(TestContainer container)
             throws IOException, InterruptedException {
         Container.ExecResult result =
