@@ -365,6 +365,65 @@ LocalFile {
 ```
 
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：用 FakeSource 生成 5 行数据，并把它们以文本文件写入腾讯云 COS。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-file-cos
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/fake-to-cosfile.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        name = string
+        age = int
+      }
+    }
+  }
+}
+
+sink {
+  CosFile {
+    bucket = "cosn://your-bucket-1250000000"
+    path = "/seatunnel/output"
+    secret_id = "your-secret-id"
+    secret_key = "your-secret-key"
+    region = "ap-chengdu"
+    file_format_type = "text"
+    field_delimiter = "\t"
+    row_delimiter = "\n"
+  }
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-cosfile.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，配置路径下会生成输出文件，每行数据一条记录。
+
 ## 变更日志
 
 <ChangeLog />

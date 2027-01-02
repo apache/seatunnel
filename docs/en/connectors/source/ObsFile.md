@@ -441,6 +441,64 @@ schema {
 
 This connector cannot currently use OBS STS temporary credentials. It only maps `access_key`, `access_secret`, and `endpoint` into the Hadoop OBS configuration, and there is no pass-through for the session token that OBS STS credentials always carry (`ObsConf.buildWithReadonlyConfig` installs only those three keys), so token-bound temporary credentials fail at connection time. Carrying a security token or a credential provider would require a separate, tested connector change. Configure a long-lived AK/SK with a least-privilege policy scoped to the target bucket prefix through the standard options instead, and avoid committing long-lived AK/SK to job files in shared environments.
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it reads text files from Huawei Cloud OBS and prints every row to the SeaTunnel log.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-file-obs
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/obsfile-to-console.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+
+
+source {
+  ObsFile {
+    bucket = "obs://your-bucket"
+    path = "/seatunnel/input"
+    access_key = "your-access-key"
+    access_secret = "your-access-secret"
+    endpoint = "obs.cn-north-4.myhuaweicloud.com"
+    file_format_type = "text"
+    field_delimiter = "\t"
+    schema {
+      fields {
+        name = string
+        age = int
+      }
+    }
+  }
+}
+
+sink {
+  Console {}
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/obsfile-to-console.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and every row is printed above it.
+
 ## Changelog
 
 <ChangeLog />

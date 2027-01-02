@@ -379,6 +379,65 @@ SftpFile {
 }
 ```
 
+## 开箱即用作业示例
+
+下面的作业完整可跑：用 FakeSource 生成 5 行数据，并把它们以文本文件上传到 SFTP 服务器的 `/upload/seatunnel` 目录。
+
+1. 将连接器加入 `${SEATUNNEL_HOME}/config/plugin_config` 并安装：
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-file-sftp
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. 把下面的作业保存为 `${SEATUNNEL_HOME}/config/fake-to-sftpfile.conf`：
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        name = string
+        age = int
+      }
+    }
+  }
+}
+
+sink {
+  SftpFile {
+    host = "sftp.example.com"
+    port = 22
+    user = "sftp-user"
+    password = "sftp-password"
+    path = "/upload/seatunnel"
+    file_format_type = "text"
+    field_delimiter = "\t"
+    row_delimiter = "\n"
+  }
+}
+```
+
+3. 运行作业：
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-sftpfile.conf -m local
+```
+
+4. 查看结果：作业结束后日志中会出现 `Job Statistic Information`，配置路径下会生成输出文件，每行数据一条记录。
+
 ## 变更日志
 
 <ChangeLog />

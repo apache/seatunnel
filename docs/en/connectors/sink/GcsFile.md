@@ -182,6 +182,63 @@ sink {
 }
 ```
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates five rows with FakeSource and writes them as a CSV file (with header) to Google Cloud Storage, using Application Default Credentials for authentication.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-file-gcs
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-gcsfile.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        name = string
+        age = int
+      }
+    }
+  }
+}
+
+sink {
+  GcsFile {
+    bucket = "gs://your-bucket"
+    path = "/seatunnel/output"
+    tmp_path = "/tmp/seatunnel/output-tmp"
+    file_format_type = "csv"
+    enable_header_write = true
+    data_save_mode = "APPEND_DATA"
+  }
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-gcsfile.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and the output file under the configured path contains one line per row.
+
 ## Changelog
 
 <ChangeLog />

@@ -380,6 +380,65 @@ SftpFile {
 }
 ```
 
+## Ready-To-Use Job Example
+
+The following job is complete and runs as-is: it generates five rows with FakeSource and uploads them as a text file to `/upload/seatunnel` on the SFTP server.
+
+1. Add the connector to `${SEATUNNEL_HOME}/config/plugin_config` and install it:
+
+```plugin_config
+--seatunnel-connectors--
+connector-fake
+connector-file-sftp
+--end--
+```
+
+```bash
+sh bin/install-plugin.sh
+```
+
+2. Save the job below as `${SEATUNNEL_HOME}/config/fake-to-sftpfile.conf`:
+
+```hocon
+env {
+  parallelism = 1
+  job.mode = "BATCH"
+}
+
+source {
+  FakeSource {
+    row.num = 5
+    schema = {
+      fields {
+        name = string
+        age = int
+      }
+    }
+  }
+}
+
+sink {
+  SftpFile {
+    host = "sftp.example.com"
+    port = 22
+    user = "sftp-user"
+    password = "sftp-password"
+    path = "/upload/seatunnel"
+    file_format_type = "text"
+    field_delimiter = "\t"
+    row_delimiter = "\n"
+  }
+}
+```
+
+3. Run the job:
+
+```bash
+sh bin/seatunnel.sh --config config/fake-to-sftpfile.conf -m local
+```
+
+4. Check the result: when the job finishes, `Job Statistic Information` appears in the log, and the output file under the configured path contains one line per row.
+
 ## Changelog
 
 <ChangeLog />
