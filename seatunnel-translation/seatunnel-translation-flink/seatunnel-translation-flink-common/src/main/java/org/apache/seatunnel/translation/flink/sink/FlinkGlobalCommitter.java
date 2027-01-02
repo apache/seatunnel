@@ -121,7 +121,7 @@ public class FlinkGlobalCommitter<CommT, GlobalCommT>
         if (pending != null) {
             pending.forEach(this::markRecovered);
         }
-        failIfPending(pending);
+        failIfPending(pending, "restoreCommit");
         return Collections.emptyList();
     }
 
@@ -176,34 +176,40 @@ public class FlinkGlobalCommitter<CommT, GlobalCommT>
                 live.add(aggregatedCommitter.combine(liveWriters));
             }
         }
-        List<GlobalCommT> pending = new ArrayList<>();
-        List<GlobalCommT> replayRetry = Collections.emptyList();
         if (!replay.isEmpty()) {
             List<GlobalCommT> retry = aggregatedCommitter.restoreCommit(replay);
-            if (retry != null) {
-                replayRetry = retry;
+            if (retry != null && !retry.isEmpty()) {
                 retry.forEach(this::markRecovered);
+                failIfPending(
+                        retry,
+                        live.isEmpty()
+                                ? "restoreCommit"
+                                : "restoreCommit=" + retry.size() + ", commit=deferred");
             }
         }
-        failIfPending(replayRetry);
         if (!live.isEmpty()) {
-            List<GlobalCommT> retry = aggregatedCommitter.commit(live);
-            if (retry != null) {
-                pending.addAll(retry);
+            List<GlobalCommT> pending = aggregatedCommitter.commit(live);
+            if (pending != null && !pending.isEmpty()) {
+                failIfPending(pending, "restoreCommit=0, commit=" + pending.size());
             }
         }
-        failIfPending(pending);
         globalCommittables.forEach(value -> recovered.remove(new IdentityReference<>(value, null)));
         return Collections.emptyList();
     }
 
-    private void failIfPending(List<GlobalCommT> pending) throws IOException {
+    private void failIfPending(List<GlobalCommT> pending, String operation) throws IOException {
         if (pending != null && !pending.isEmpty()) {
             // Flink 1.15 retries pending global committables in a tight loop at end of input.
             // Fail instead: recovery replays checkpointed work through restoreCommit, without
             // acknowledging unresolved transactions or spinning indefinitely on permanent errors.
             throw new IOException(
-                    "Aggregated commit has unresolved transactions; recovery is required");
+                    "Aggregated commit has "
+                            + pending.size()
+                            + (pending.size() == 1
+                                    ? " unresolved committable ("
+                                    : " unresolved committables (")
+                            + operation
+                            + "); recovery is required");
         }
     }
 
