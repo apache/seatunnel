@@ -218,6 +218,8 @@ When an initial consistent snapshot is made for large databases, your establishe
 | inverse-sampling.rate                     | Integer  | No       | 1000    | The inverse of the sampling rate used in the sample sharding strategy. For example, if this value is set to 1000, it means a 1/1000 sampling rate is applied during the sampling process. This option provides flexibility in controlling the granularity of the sampling, thus affecting the final number of shards. It's especially useful when dealing with very large datasets where a lower sampling rate is preferred. The default value is 1000.                                                                                                                                                              |
 | split.allow-sampling                      | Boolean  | No       | true    | Whether to allow sampling-based sharding strategy. When set to false, the system will fall back to unevenly-sized chunk splitting (iterative query approach) regardless of the shard count. The default value is true. |
 | enable_concurrent_read                    | Boolean  | No       | true    | Whether to enable concurrent read with split during the snapshot phase. When set to false, the source skips split analysis and reads the table as a single split, which is useful for tables without indexes. The default value is true. |
+| snapshot.replay-from-start                | Boolean  | No       | false   | Keep one binlog start position for the initial snapshot and automatic retries of the same source plan. |
+| snapshot.replay-start-offset              | String   | No       | -       | Binlog file and position to reuse across submissions, for example `mysql-bin.000005:157`. Requires `snapshot.replay-from-start = true`. |
 | exactly_once                              | Boolean  | No       | false   | Enable exactly once semantics. When `startup.mode` is `initial` or `snapshot-only`, it additionally enables bounded low-to-high-watermark binlog backfill during the snapshot phase.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | format                                    | Enum     | No       | DEFAULT | Optional output format for MySQL CDC, valid enumerations are `DEFAULT`、`COMPATIBLE_DEBEZIUM_JSON`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | schema-changes.enabled                    | Boolean  | No       | false   | Schema evolution is disabled by default. Currently supported change types: `add column`, `drop column`, `rename column`, `modify column` (type change), plus table comment and column comment changes. Only the column-level types are selectable in `schema-changes.include`/`exclude`.                                                                                                                                                                                                                                                                                                                                 |
@@ -245,6 +247,27 @@ int_type_narrowing = false
 | MySQL      | SeaTunnel |
 |------------|-----------|
 | TINYINT(1) | TINYINT   |
+
+### Replay changes during snapshot retries
+
+Use `snapshot.replay-from-start = true` with an idempotent sink that applies primary-key upserts and deletes. This option requires `startup.mode = "initial"`, `stop.mode = "never"`, `exactly_once = false` and `schema-changes.enabled = false`.
+
+A non-transactional sink can commit a row before the first checkpoint. If that row is deleted at the source before a retry reads the table again, the new snapshot omits the key. By default each snapshot split takes a fresh low watermark, so the new binlog reader can miss that delete.
+
+By default, enabling replay captures the current binlog position once per source plan. A new submission or a restore that rebuilds the source during the snapshot can capture a later position and miss earlier deletes.
+
+To cover these restarts, record the current file and position **before the first snapshot** using `SHOW MASTER STATUS` (MySQL 8.0) or `SHOW BINARY LOG STATUS` (8.4). Set both options on the initial submission and keep the same values on every retry, resubmission and Savepoint restore. Replace the example with your own position.
+
+```hocon
+snapshot.replay-from-start = true
+snapshot.replay-start-offset = "mysql-bin.000005:157"
+```
+
+The connector still takes a full snapshot. It replays changes from the specified position after the snapshot. Once the job has entered the incremental phase, recovery uses the saved incremental offset. A submission without state cannot infer an earlier job's position. The source logs its selected replay boundary at initialization.
+
+Use a valid event boundary on the same binlog history. Keep all required files until replay completes, including across retries. Avoid DDL, log resets and failover to a different binlog history. File positions do not support GTID-based failover. A missing log or an invalid position can cause the job to fail. A position chosen too late can leave stale rows.
+
+Changes can be applied more than once, even on the first attempt. This option does not provide exactly-once delivery. Do not use it for append-only or non-idempotent sinks. Reconcile discrepancies that predate the replay position separately.
 
 ## Task Example
 
