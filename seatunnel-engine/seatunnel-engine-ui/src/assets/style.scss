@@ -73,4 +73,21 @@ html[data-theme='dark'] {
   .n-data-table .n-data-table-tr.focused-row td.n-data-table-td {
     background-color: #1e3a5f;
   }
+
+  .source-lag-strip {
+    .source-lag-sources,
+    .source-lag-diagnosis {
+      background-color: #26262b;
+      border-color: #2e2e34;
+    }
+
+    .source-lag-card {
+      background-color: #1f1f23;
+      border-color: #34343c;
+
+      &:hover {
+        border-color: #4678b9;
+      }
+    }
+  }
 }

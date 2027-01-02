@@ -29,6 +29,16 @@ interface NodeStatus {
   label?: string
   vertexType?: string
   busyRatio?: number
+  dimmed?: boolean
+  bottleneck?: boolean
+  shared?: boolean
+  lagText?: string
+  lagTone?: 'error' | 'warning' | 'success' | 'muted'
+}
+
+export interface DagSourceLagBadge {
+  text: string
+  tone: 'error' | 'warning' | 'success' | 'muted'
 }
 
 export interface DagEdgeInfo {
@@ -51,11 +61,28 @@ const busyColorFromRatio = (ratio?: number) => {
 const AlgoNode = (props: any) => {
   const { node } = props
   const data = node?.getData() as NodeStatus
-  const { label, status, busyRatio } = data
+  const { label, status, busyRatio, dimmed, bottleneck, shared, lagText, lagTone } = data
   const style = `--busy-color:${busyColorFromRatio(busyRatio)};`
+  const classes = [
+    'node',
+    status,
+    dimmed ? 'dag-node-dimmed' : '',
+    bottleneck ? 'dag-node-bottleneck' : ''
+  ]
+    .filter(Boolean)
+    .join(' ')
   return (
-    <div class={`node ${status}`} style={style}>
-      <span class="label">{label}</span>
+    <div class={classes} style={style}>
+      <span class="label" title={label}>
+        {label}
+      </span>
+      <span class="node-badges">
+        {lagText ? (
+          <span class={`node-badge node-badge-lag-${lagTone || 'muted'}`}>{lagText}</span>
+        ) : null}
+        {shared ? <span class="node-badge node-badge-shared">Shared</span> : null}
+        {bottleneck ? <span class="node-badge node-badge-bottleneck">Bottleneck</span> : null}
+      </span>
     </div>
   )
 }
@@ -161,6 +188,22 @@ export default defineComponent({
     realtimeTick: {
       type: Number,
       required: false
+    },
+    focusedPathVertexIds: {
+      type: Array as PropType<number[]>,
+      required: false
+    },
+    bottleneckVertexId: {
+      type: Number as PropType<number | null>,
+      required: false
+    },
+    sharedVertexIds: {
+      type: Array as PropType<number[]>,
+      required: false
+    },
+    sourceLagBadges: {
+      type: Object as PropType<Record<number, DagSourceLagBadge>>,
+      required: false
     }
   },
   setup(props) {
@@ -205,10 +248,17 @@ export default defineComponent({
 
     const updateEdgeStyles = () => {
       if (!graph) return
+      const focusedSet =
+        props.focusedPathVertexIds && props.focusedPathVertexIds.length > 0
+          ? new Set(props.focusedPathVertexIds)
+          : null
       const edges = graph.getEdges()
       edges.forEach((edge) => {
         const data = (edge.getData() || {}) as DagEdgeInfo
         const latest = props.realtimeEdgeStats?.[data.targetVertexId]
+        const onFocusedPath =
+          !focusedSet || (focusedSet.has(data.inputVertexId) && focusedSet.has(data.targetVertexId))
+        edge.attr('line/opacity', onFocusedPath ? 1 : 0.2)
         if (!latest) {
           edge.attr('line/stroke', edgeColor(0))
           edge.attr('line/strokeWidth', 1)
@@ -223,18 +273,44 @@ export default defineComponent({
 
     const updateNodeStyles = () => {
       if (!graph) return
+      const focusedSet =
+        props.focusedPathVertexIds && props.focusedPathVertexIds.length > 0
+          ? new Set(props.focusedPathVertexIds)
+          : null
+      const sharedSet = new Set(props.sharedVertexIds || [])
       const nodes = graph.getNodes()
       nodes.forEach((node) => {
         const data = (node.getData() || {}) as NodeStatus
         const latest = props.realtimeVertexStats?.[data.id]
-        const next = Math.max(0, Math.min(1, busyRatioOf(data.vertexType, latest)))
-        const prev = data.busyRatio ?? 0
-        if (Math.abs(prev - next) < 1e-6) {
-          // Ensure DOM styles are in sync even if data didn't change.
+        const nextBusy = Math.max(0, Math.min(1, busyRatioOf(data.vertexType, latest)))
+        const nextDimmed = focusedSet ? !focusedSet.has(data.id) : false
+        const nextBottleneck = !nextDimmed && props.bottleneckVertexId === data.id
+        const nextShared = sharedSet.has(data.id)
+        const lagBadge = props.sourceLagBadges?.[data.id]
+        const nextLagText = lagBadge?.text
+        const nextLagTone = lagBadge?.tone
+
+        const changed =
+          Math.abs((data.busyRatio ?? 0) - nextBusy) >= 1e-6 ||
+          Boolean(data.dimmed) !== nextDimmed ||
+          Boolean(data.bottleneck) !== nextBottleneck ||
+          Boolean(data.shared) !== nextShared ||
+          data.lagText !== nextLagText ||
+          data.lagTone !== nextLagTone
+
+        if (!changed) {
           setNodeBusyColorVar(node)
           return
         }
-        node.setData({ ...data, busyRatio: next })
+        node.setData({
+          ...data,
+          busyRatio: nextBusy,
+          dimmed: nextDimmed,
+          bottleneck: nextBottleneck,
+          shared: nextShared,
+          lagText: nextLagText,
+          lagTone: nextLagTone
+        })
         setNodeBusyColorVar(node)
       })
     }
@@ -303,6 +379,19 @@ export default defineComponent({
         updateEdgeStyles()
         updateNodeStyles()
       }
+    )
+    watch(
+      () => [
+        props.focusedPathVertexIds,
+        props.bottleneckVertexId,
+        props.sharedVertexIds,
+        props.sourceLagBadges
+      ],
+      () => {
+        updateEdgeStyles()
+        updateNodeStyles()
+      },
+      { deep: true }
     )
     onMounted(() => {
       graph = new Graph({

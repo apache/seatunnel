@@ -97,6 +97,48 @@ export default {
     chartEmpty: '当前窗口暂无时序数据',
     unitRatio: '占比',
     unitDuration: '耗时（毫秒/条）',
-    unitCount: '条数'
+    unitCount: '条数',
+    unitDelay: 'Source 延迟（秒 · 会话采样）',
+    unitOffsets: 'Source 位点积压（offsets · 会话采样）'
+  },
+  sourceLag: {
+    sectionTitle: 'Source 延迟（最新快照）',
+    sectionHint: '点击 Source 聚焦其下游链路 · 不同单位独立展示',
+    showAllPaths: '显示全部链路',
+    liveSnapshot: '实时 · 2s',
+    metricEventToEmit: '事件发出延迟 (Event-to-emit)',
+    metricEventToFetch: '事件抓取延迟 (Event-to-fetch)',
+    metricOffsetLag: '分区位点积压 (Offset lag)',
+    fresh: '新鲜',
+    stale: '过期',
+    unavailable: '不可用',
+    measuredZero: '实测为 0',
+    unsupported: '不支持',
+    sampledAt: '采样 {time}',
+    sessionTrend: '会话变化',
+    waitingTrend: '累计会话趋势中…',
+    pinPathMetrics: '固定链路指标',
+    inspectDetails: '查看详情',
+    sharedPressure: '共享节点',
+    drawerSectionTitle: 'Source 延迟快照',
+    diagnosis: {
+      downstreamBottleneck: '疑似下游瓶颈',
+      sharedBottleneck: '共享下游瓶颈',
+      sourceFetchLag: '疑似源端抓取滞后',
+      undetermined: '原因待定',
+      healthy: '延迟正常',
+      staleOrMissing: '采样过期或缺失',
+      downstreamSummary: '{vertex} 下游压力偏高（等待 {wait}，队列填充 {fill}，忙碌 {busy}）。',
+      sharedSummary:
+        '共享节点 {vertex} 存在聚合压力（等待 {wait}，队列填充 {fill}，忙碌 {busy}），压力由多路输入共享，不归因给单一源。',
+      sourceFetchSummary:
+        '事件抓取时已落后 {fetchLag}，且下游压力很低（等待 {wait}，队列填充 {fill}），不将下游 Sink 标为瓶颈。',
+      undeterminedPressureMissing:
+        '当前延迟 {lag}，但下游压力采样缺失或已过期，暂无法判定瓶颈原因。',
+      undeterminedNoFetch:
+        '当前延迟 {lag} 且下游压力较低（等待 {wait}，队列填充 {fill}），但缺少新鲜的抓取延迟测量，暂不归因。',
+      healthySummary: '当前实测延迟 {lag}，所选下游链路无反压拥堵。',
+      staleSummary: '最新延迟采样已过期或不可用（显示为 — 而非 0），待采样恢复后再判定瓶颈。'
+    }
   }
 }

@@ -36,6 +36,52 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .node-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .node-badge {
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.2;
+    padding: 1px 5px;
+    border-radius: 3px;
+    white-space: nowrap;
+  }
+  .node-badge-lag-error {
+    background: rgba(208, 48, 80, 0.12);
+    color: #d03050;
+  }
+  .node-badge-lag-warning {
+    background: rgba(240, 160, 32, 0.14);
+    color: #b77007;
+  }
+  .node-badge-lag-success {
+    background: rgba(24, 160, 88, 0.12);
+    color: #18a058;
+  }
+  .node-badge-lag-muted {
+    background: rgba(156, 163, 175, 0.16);
+    color: #6b7280;
+  }
+  .node-badge-shared {
+    background: rgba(70, 120, 185, 0.12);
+    color: #4678b9;
+  }
+  .node-badge-bottleneck {
+    background: #d03050;
+    color: #fff;
+  }
+  &.dag-node-dimmed {
+    opacity: 0.28;
+  }
+  &.dag-node-bottleneck {
+    box-shadow:
+      0 0 0 3px rgba(208, 48, 80, 0.18),
+      0 2px 6px rgba(208, 48, 80, 0.14);
+  }
 }
 
 .dag-wrapper {

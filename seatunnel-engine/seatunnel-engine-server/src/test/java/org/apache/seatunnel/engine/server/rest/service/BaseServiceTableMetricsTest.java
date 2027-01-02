@@ -593,4 +593,158 @@ public class BaseServiceTableMetricsTest {
         dagInfo.setVertexInfoMap(vertexInfoMap);
         return dagInfo;
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testSourceLagMetricsPerVertexAggregation() throws Exception {
+        JobDAGInfo dagInfo = createDAGInfoWithTwoSources();
+        String jobMetrics =
+                "{"
+                        + "\"CDCRecordEmitDelay\": ["
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": 1735281110000, \"value\": 45000},"
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": 1735281120000, \"value\": 128000},"
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[1]-MySQL-CDC]\"}, \"timestamp\": 1735281120000, \"value\": 0}"
+                        + "],"
+                        + "\"CDCRecordFetchDelay\": ["
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": 1735281120000, \"value\": 4000}"
+                        + "]"
+                        + "}";
+
+        Map<String, Object> result =
+                (Map<String, Object>)
+                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+
+        Map<String, Object> emitDelay =
+                (Map<String, Object>) result.get("CDCRecordEmitDelayPerVertex");
+        Map<String, Object> emitTs =
+                (Map<String, Object>) result.get("CDCRecordEmitDelayTimestampPerVertex");
+        Map<String, Object> fetchDelay =
+                (Map<String, Object>) result.get("CDCRecordFetchDelayPerVertex");
+        Map<String, Object> fetchTs =
+                (Map<String, Object>) result.get("CDCRecordFetchDelayTimestampPerVertex");
+
+        Assertions.assertNotNull(emitDelay);
+        Assertions.assertEquals(128000L, emitDelay.get("Source[0]"));
+        // Measured zero must be preserved distinctly from missing telemetry.
+        Assertions.assertEquals(0L, emitDelay.get("Source[1]"));
+        Assertions.assertEquals(1735281120000L, emitTs.get("Source[0]"));
+        Assertions.assertEquals(1735281120000L, emitTs.get("Source[1]"));
+
+        Assertions.assertNotNull(fetchDelay);
+        Assertions.assertEquals(4000L, fetchDelay.get("Source[0]"));
+        Assertions.assertFalse(fetchDelay.containsKey("Source[1]"));
+        Assertions.assertEquals(1735281120000L, fetchTs.get("Source[0]"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testSourceLagMetricsDoesNotGuessAttributionAcrossMultipleSources()
+            throws Exception {
+        JobDAGInfo dagInfo = createDAGInfoWithTwoSources();
+        String jobMetrics =
+                "{"
+                        + "\"CDCRecordEmitDelay\": ["
+                        + "  {\"timestamp\": 1735281120000, \"value\": 128000},"
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": 1735281120000, \"value\": null}"
+                        + "]"
+                        + "}";
+
+        Map<String, Object> result =
+                (Map<String, Object>)
+                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+
+        Assertions.assertNull(result.get("CDCRecordEmitDelayPerVertex"));
+        Assertions.assertNull(result.get("CDCRecordEmitDelayTimestampPerVertex"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testSourceLagKeepsTimestampPairedWithSelectedSubtaskReading() throws Exception {
+        JobDAGInfo dagInfo = createDAGInfoWithTwoSources();
+        long nowTs = 1735281120000L;
+        long oneMinuteAgoTs = nowTs - 60_000L;
+
+        // Subtask A reported 125 s fetch delay a minute ago; Subtask B reported 4 s just now.
+        // The aggregated max delay (125 s) must keep Subtask A's stale timestamp rather than
+        // borrowing Subtask B's newer timestamp. Also verify measured zero stays 0 with its ts.
+        String jobMetrics =
+                "{"
+                        + "\"CDCRecordEmitDelay\": ["
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": "
+                        + nowTs
+                        + ", \"value\": 128000},"
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[1]-MySQL-CDC]\"}, \"timestamp\": "
+                        + nowTs
+                        + ", \"value\": 0}"
+                        + "],"
+                        + "\"CDCRecordFetchDelay\": ["
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": "
+                        + oneMinuteAgoTs
+                        + ", \"value\": 125000},"
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": "
+                        + nowTs
+                        + ", \"value\": 4000}"
+                        + "]"
+                        + "}";
+
+        Map<String, Object> result =
+                (Map<String, Object>)
+                        getJobMetricsMethod.invoke(jobInfoService, jobMetrics, dagInfo);
+
+        Map<String, Object> fetchDelay =
+                (Map<String, Object>) result.get("CDCRecordFetchDelayPerVertex");
+        Map<String, Object> fetchTs =
+                (Map<String, Object>) result.get("CDCRecordFetchDelayTimestampPerVertex");
+        Map<String, Object> emitDelay =
+                (Map<String, Object>) result.get("CDCRecordEmitDelayPerVertex");
+        Map<String, Object> emitTs =
+                (Map<String, Object>) result.get("CDCRecordEmitDelayTimestampPerVertex");
+
+        Assertions.assertEquals(125000L, fetchDelay.get("Source[0]"));
+        Assertions.assertEquals(oneMinuteAgoTs, fetchTs.get("Source[0]"));
+        Assertions.assertEquals(128000L, emitDelay.get("Source[0]"));
+        Assertions.assertEquals(nowTs, emitTs.get("Source[0]"));
+        Assertions.assertEquals(0L, emitDelay.get("Source[1]"));
+        Assertions.assertEquals(nowTs, emitTs.get("Source[1]"));
+
+        // If the max-delay subtask has no timestamp, do not borrow another subtask's timestamp.
+        String missingMaxTsMetrics =
+                "{"
+                        + "\"CDCRecordFetchDelay\": ["
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"value\": 125000},"
+                        + "  {\"tags\": {\"taskName\": \"pipeline-1 [Source[0]-MySQL-CDC]\"}, \"timestamp\": "
+                        + nowTs
+                        + ", \"value\": 4000}"
+                        + "]"
+                        + "}";
+        Map<String, Object> missingMaxTsResult =
+                (Map<String, Object>)
+                        getJobMetricsMethod.invoke(jobInfoService, missingMaxTsMetrics, dagInfo);
+        Map<String, Object> fetchDelayMissingTs =
+                (Map<String, Object>) missingMaxTsResult.get("CDCRecordFetchDelayPerVertex");
+        Assertions.assertEquals(125000L, fetchDelayMissingTs.get("Source[0]"));
+        Assertions.assertNull(missingMaxTsResult.get("CDCRecordFetchDelayTimestampPerVertex"));
+    }
+
+    private JobDAGInfo createDAGInfoWithTwoSources() {
+        Map<Long, VertexInfo> vertexInfoMap = new LinkedHashMap<>();
+
+        VertexInfo source0 = new VertexInfo();
+        source0.setVertexId(1L);
+        source0.setType(PluginType.SOURCE);
+        source0.setConnectorType("pipeline-1 [Source[0]-MySQL-CDC]");
+        source0.setTablePaths(Arrays.asList(TablePath.of("shop.orders")));
+        vertexInfoMap.put(1L, source0);
+
+        VertexInfo source1 = new VertexInfo();
+        source1.setVertexId(2L);
+        source1.setType(PluginType.SOURCE);
+        source1.setConnectorType("pipeline-1 [Source[1]-MySQL-CDC]");
+        source1.setTablePaths(Arrays.asList(TablePath.of("shop.audit_log")));
+        vertexInfoMap.put(2L, source1);
+
+        JobDAGInfo dagInfo = new JobDAGInfo();
+        dagInfo.setVertexInfoMap(vertexInfoMap);
+        return dagInfo;
+    }
 }

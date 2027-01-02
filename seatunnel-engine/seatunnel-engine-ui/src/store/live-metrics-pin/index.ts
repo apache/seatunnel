@@ -22,8 +22,8 @@ export const LIVE_METRICS_PIN_LIMIT = 6
 export interface PinnedMetricRef {
   id: string
   name: string
-  /** vertex | edge */
-  kind: 'vertex' | 'edge'
+  /** vertex | edge | source_lag */
+  kind: 'vertex' | 'edge' | 'source_lag'
   /** vertexId or targetVertexId for edge */
   targetId: number
   /** field key on the realtime point */

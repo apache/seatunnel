@@ -17,9 +17,15 @@
 
 import type { LiveMetricSeries, MetricUnit } from './types'
 
-export const METRIC_UNIT_ORDER: MetricUnit[] = ['ratio', 'duration', 'count']
+export const METRIC_UNIT_ORDER: MetricUnit[] = ['delay', 'offsets', 'ratio', 'duration', 'count']
 
 export const inferMetricUnit = (field: string): MetricUnit => {
+  if (field === 'eventToEmitDelay' || field === 'eventToFetchDelay') {
+    return 'delay'
+  }
+  if (field === 'offsetLag') {
+    return 'offsets'
+  }
   if (field.endsWith('NsPerRecord') || field.toLowerCase().includes('msperrecord')) {
     return 'duration'
   }
@@ -33,6 +39,8 @@ export const groupSeriesByUnit = (
   series: LiveMetricSeries[]
 ): Array<{ unit: MetricUnit; series: LiveMetricSeries[] }> => {
   const buckets: Record<MetricUnit, LiveMetricSeries[]> = {
+    delay: [],
+    offsets: [],
     ratio: [],
     duration: [],
     count: []
@@ -53,6 +61,12 @@ export const formatMetricValue = (unit: MetricUnit | undefined, value: number): 
   }
   if (unit === 'duration') {
     return `${value.toFixed(2)} ms`
+  }
+  if (unit === 'delay') {
+    return Number.isInteger(value) ? `${value} s` : `${value.toFixed(1)} s`
+  }
+  if (unit === 'offsets') {
+    return `${Math.round(value).toLocaleString('en-US')} offsets`
   }
   return Number.isInteger(value) ? String(value) : value.toFixed(1)
 }

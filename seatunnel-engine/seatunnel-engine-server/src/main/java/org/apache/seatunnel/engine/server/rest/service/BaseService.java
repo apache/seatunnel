@@ -801,6 +801,8 @@ public abstract class BaseService {
                 sinkVertexRateMetrics,
                 allSinkIdentifiers);
 
+        aggregateSourceLagMetricsByVertex(jobMetricsJson, metricsMap, allSourceIdentifiers);
+
         return metricsMap;
     }
 
@@ -1176,6 +1178,131 @@ public abstract class BaseService {
             result.putAll(countAccumulator);
         }
         return result;
+    }
+
+    /**
+     * Aggregates per-source lag readings (max across subtasks) while keeping each selected reading
+     * paired with its own sample timestamp. Missing telemetry is never turned into zero, timestamps
+     * are never borrowed from another subtask's reading, and multi-source attribution is never
+     * guessed when vertex tags are absent.
+     */
+    private void aggregateSourceLagMetricsByVertex(
+            JsonNode jobMetricsJson,
+            Map<String, Object> metricsMap,
+            List<String> sourceIdentifiers) {
+        String[] lagMetricNames = {
+            RestConstant.CDC_RECORD_EMIT_DELAY, RestConstant.CDC_RECORD_FETCH_DELAY
+        };
+        for (String metricName : lagMetricNames) {
+            JsonNode metricNode = jobMetricsJson.get(metricName);
+            if (metricNode == null || !metricNode.isArray() || metricNode.isEmpty()) {
+                continue;
+            }
+            Map<String, SourceLagSample> maxSampleByVertex = new LinkedHashMap<>();
+            String singleSourceFallback =
+                    sourceIdentifiers != null && sourceIdentifiers.size() == 1
+                            ? sourceIdentifiers.get(0)
+                            : "";
+
+            for (JsonNode node : metricNode) {
+                if (node == null || !node.has("value") || node.get("value").isNull()) {
+                    continue;
+                }
+                Long value = parseNonNegativeLong(node.get("value"));
+                if (value == null) {
+                    continue;
+                }
+                String vertexId = extractVertexIdentifierFromMetricNode(node);
+                if (StringUtils.isBlank(vertexId)) {
+                    vertexId = singleSourceFallback;
+                }
+                if (StringUtils.isBlank(vertexId)) {
+                    continue;
+                }
+
+                Long timestamp = null;
+                JsonNode tsNode = node.get("timestamp");
+                if (tsNode != null && !tsNode.isNull()) {
+                    Long parsedTs = parseNonNegativeLong(tsNode);
+                    if (parsedTs != null && parsedTs > 0L) {
+                        timestamp = parsedTs;
+                    }
+                }
+
+                SourceLagSample candidate = new SourceLagSample(value, timestamp);
+                maxSampleByVertex.merge(vertexId, candidate, BaseService::selectMaxLagSample);
+            }
+
+            if (!maxSampleByVertex.isEmpty()) {
+                Map<String, Long> maxLagByVertex = new LinkedHashMap<>();
+                Map<String, Long> sampleTsByVertex = new LinkedHashMap<>();
+                maxSampleByVertex.forEach(
+                        (vertexId, sample) -> {
+                            maxLagByVertex.put(vertexId, sample.value);
+                            if (sample.timestamp != null) {
+                                sampleTsByVertex.put(vertexId, sample.timestamp);
+                            }
+                        });
+                metricsMap.put(metricName + "PerVertex", maxLagByVertex);
+                if (!sampleTsByVertex.isEmpty()) {
+                    metricsMap.put(metricName + "TimestampPerVertex", sampleTsByVertex);
+                }
+            }
+        }
+    }
+
+    private static SourceLagSample selectMaxLagSample(
+            SourceLagSample current, SourceLagSample candidate) {
+        if (candidate.value > current.value) {
+            return candidate;
+        }
+        if (candidate.value < current.value) {
+            return current;
+        }
+        if (candidate.timestamp == null) {
+            return current;
+        }
+        if (current.timestamp == null || candidate.timestamp > current.timestamp) {
+            return candidate;
+        }
+        return current;
+    }
+
+    private static final class SourceLagSample {
+        private final long value;
+        private final Long timestamp;
+
+        private SourceLagSample(long value, Long timestamp) {
+            this.value = value;
+            this.timestamp = timestamp;
+        }
+    }
+
+    private Long parseNonNegativeLong(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (node.isIntegralNumber()) {
+            long val = node.asLong();
+            return val >= 0L ? val : null;
+        }
+        if (node.isFloatingPointNumber()) {
+            double val = node.asDouble();
+            return Double.isFinite(val) && val >= 0D ? Math.round(val) : null;
+        }
+        if (node.isTextual()) {
+            String text = node.asText().trim();
+            if (text.isEmpty()) {
+                return null;
+            }
+            try {
+                double parsed = Double.parseDouble(text);
+                return Double.isFinite(parsed) && parsed >= 0D ? Math.round(parsed) : null;
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private void populateMetricsMap(

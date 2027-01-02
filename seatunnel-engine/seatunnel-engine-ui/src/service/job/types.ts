@@ -58,6 +58,37 @@ export interface Metrics {
   TableSinkWriteCount: Record<Path, string>
   TableSinkWriteQPS: Record<Path, string>
   TableSinkWriteBytesPerSeconds: Record<Path, string>
+  CDCRecordEmitDelayPerVertex?: Record<string, string>
+  CDCRecordEmitDelayTimestampPerVertex?: Record<string, string>
+  CDCRecordFetchDelayPerVertex?: Record<string, string>
+  CDCRecordFetchDelayTimestampPerVertex?: Record<string, string>
+  SourceOffsetLagPerVertex?: Record<string, string>
+  SourceOffsetLagTimestampPerVertex?: Record<string, string>
+}
+
+export interface SourceProgressLagSnapshot {
+  sourceVertexId?: number
+  vertexId?: number
+  vertexIdentifier?: string
+  sourceName?: string
+  metric?: string
+  unit?: 's' | 'ms' | 'offsets'
+  value?: number | null
+  eventToEmitDelayMs?: number | null
+  eventToFetchDelayMs?: number | null
+  eventToFetchSupported?: boolean
+  eventToFetchFresh?: boolean
+  offsetLag?: number | null
+  sampleTimeMs?: number | null
+  observationTimeMs?: number | null
+  stale?: boolean
+  freshness?: 'fresh' | 'stale' | 'unavailable'
+  syncPhase?: string
+  nativePosition?: string
+}
+
+export interface CdcProgressSnapshot {
+  sources?: SourceProgressLagSnapshot[]
 }
 export interface EnvOptions {
   'checkpoint.interval': string
@@ -94,6 +125,7 @@ export interface Job {
     envOptions?: EnvOptions
   }
   metrics: Metrics
+  cdcProgress?: CdcProgressSnapshot
   pluginJarsUrls: []
 }
 

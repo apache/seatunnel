@@ -25,6 +25,11 @@ import type {
   RealtimeVerticesResponse
 } from '@/service/realtime-metrics'
 import { extractVertexIdentifier } from './detail-metrics'
+import {
+  buildSessionLagSeries,
+  type SessionLagPoint,
+  type SourceLagReading
+} from './detail-source-lag'
 
 export type Translate = (key: string) => string
 
@@ -185,10 +190,42 @@ export const resolvePinnedSeries = (
   vertices: RealtimeVerticesResponse | undefined,
   edges: RealtimeEdgesResponse | undefined,
   vertexNameById: Record<number, string>,
-  limit: number
+  limit: number,
+  sourceLagReadings?: SourceLagReading[],
+  sessionLagHistory?: Record<number, SessionLagPoint[]>
 ): LiveMetricSeries[] => {
   return pins
     .map((pin) => {
+      if (pin.kind === 'source_lag') {
+        const reading = sourceLagReadings?.find((r) => r.vertexId === pin.targetId)
+        const lagField =
+          pin.field === 'eventToFetchDelay' || pin.field === 'offsetLag'
+            ? pin.field
+            : 'eventToEmitDelay'
+        const fallbackReading: SourceLagReading = reading || {
+          vertexId: pin.targetId,
+          vertexIdentifier: String(pin.targetId),
+          vertexName: vertexNameById[pin.targetId] || String(pin.targetId),
+          shortName: shortOperatorLabel(vertexNameById[pin.targetId] || String(pin.targetId)),
+          tablePaths: [],
+          metricKey: lagField === 'offsetLag' ? 'partition_offset_lag' : 'event_to_emit_delay',
+          unit: lagField === 'offsetLag' ? 'offsets' : 's',
+          value: null,
+          sampleTimeMs: null,
+          freshness: 'unavailable',
+          staleAgeMs: null,
+          fetchDelaySupported: false,
+          fetchDelayValue: null,
+          fetchDelaySampleTimeMs: null,
+          fetchDelayFreshness: 'unavailable'
+        }
+        return buildSessionLagSeries(
+          fallbackReading,
+          lagField,
+          pin.name.split(' · ').slice(1).join(' · ') || pin.field,
+          sessionLagHistory?.[pin.targetId]
+        )
+      }
       if (pin.kind === 'vertex') {
         const points = vertices?.vertices?.find((v) => v.vertexId === pin.targetId)?.points || []
         const field: PinableField = {
