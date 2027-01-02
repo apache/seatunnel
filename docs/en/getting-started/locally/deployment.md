@@ -11,7 +11,7 @@ import TabItem from '@theme/TabItem';
 
 Before starting to download SeaTunnel, you need to ensure that you have installed the following software required by SeaTunnel:
 
-* Install [Java](https://www.java.com/en/download/) (Java 11 or Java 17) and set `JAVA_HOME`.
+* Install Java (Java 11 or Java 17; download a pinned JDK from [Adoptium Temurin](https://adoptium.net/temurin/releases/), since java.com installs the latest version which may be unsupported) and set `JAVA_HOME`.
 
 ## Download SeaTunnel Release Package
 

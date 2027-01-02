@@ -11,7 +11,7 @@ import TabItem from '@theme/TabItem';
 
 在开始本地运行前，您需要确保您已经安装了SeaTunnel所需要的以下软件：
 
-* 安装[Java](https://www.java.com/en/download/) (Java 11 或 Java 17) 以及设置 `JAVA_HOME`。
+* 安装 Java（Java 11 或 Java 17；建议从 [Adoptium Temurin](https://adoptium.net/temurin/releases/) 下载 Java 17 的 JDK，java.com 下载的会是最新版本，可能不受支持），并设置 `JAVA_HOME`。
 
 ## 下载 SeaTunnel 发行包
 
