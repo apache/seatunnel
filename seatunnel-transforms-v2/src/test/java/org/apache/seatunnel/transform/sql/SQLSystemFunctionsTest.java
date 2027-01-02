@@ -22,6 +22,7 @@ import org.apache.seatunnel.api.table.catalog.CatalogTable;
 import org.apache.seatunnel.api.table.catalog.CatalogTableUtil;
 import org.apache.seatunnel.api.table.type.BasicType;
 import org.apache.seatunnel.api.table.type.DecimalType;
+import org.apache.seatunnel.api.table.type.LocalTimeType;
 import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.PrimitiveByteArrayType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
@@ -33,6 +34,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -89,6 +92,53 @@ public class SQLSystemFunctionsTest {
 
         SeaTunnelRow outRow3 = runSql("select NULLIF(a, b) as r from dual", rowType, null, 1);
         Assertions.assertNull(outRow3.getField(0));
+    }
+
+    @Test
+    public void testNullIfComparesNumbersByValue() {
+        assertNullIf(null, BasicType.BYTE_TYPE, (byte) 0, "0");
+        assertNullIf(null, BasicType.SHORT_TYPE, (short) 0, "0");
+        assertNullIf(null, BasicType.INT_TYPE, 0, "0");
+        assertNullIf(null, BasicType.LONG_TYPE, 0L, "0");
+        assertNullIf(null, BasicType.FLOAT_TYPE, 0F, "0");
+        assertNullIf(null, BasicType.DOUBLE_TYPE, 0D, "0");
+        assertNullIf(null, BasicType.DOUBLE_TYPE, -0D, "0");
+        assertNullIf(null, new DecimalType(10, 2), new BigDecimal("0.00"), "0");
+        assertNullIf(null, new DecimalType(10, 2), new BigDecimal("1.50"), "1.5");
+
+        assertNullIf(1L, BasicType.LONG_TYPE, 1L, "0");
+        assertNullIf(0.5D, BasicType.DOUBLE_TYPE, 0.5D, "0");
+        assertNullIf(new BigDecimal("0.01"), new DecimalType(10, 2), new BigDecimal("0.01"), "0");
+        // These two values differ, but would be equal when compared as DOUBLE.
+        assertNullIf(9007199254740993L, BasicType.LONG_TYPE, 9007199254740993L, "9007199254740992");
+    }
+
+    @Test
+    public void testNullIfKeepsOtherResults() {
+        LocalDate date = LocalDate.of(2024, 1, 2);
+        LocalDateTime dateTime = LocalDateTime.of(2024, 1, 2, 3, 4, 5);
+        assertNullIf(null, BasicType.DOUBLE_TYPE, Double.NaN, "v");
+        assertNullIf(null, BasicType.FLOAT_TYPE, Float.NaN, "v");
+        assertNullIf(Double.NaN, BasicType.DOUBLE_TYPE, Double.NaN, "0");
+        assertNullIf(null, BasicType.STRING_TYPE, "a", "'a'");
+        assertNullIf("0", BasicType.STRING_TYPE, "0", "0");
+        assertNullIf(null, BasicType.BOOLEAN_TYPE, false, "false");
+        assertNullIf(true, BasicType.BOOLEAN_TYPE, true, "false");
+        assertNullIf(null, LocalTimeType.LOCAL_DATE_TYPE, date, "DATE '2024-01-02'");
+        assertNullIf(date, LocalTimeType.LOCAL_DATE_TYPE, date, "DATE '2024-01-03'");
+        assertNullIf(null, LocalTimeType.LOCAL_DATE_TIME_TYPE, dateTime, "v");
+        assertNullIf(null, BasicType.LONG_TYPE, null, "0");
+        assertNullIf(null, BasicType.LONG_TYPE, null, "NULL");
+        assertNullIf(0L, BasicType.LONG_TYPE, 0L, "NULL");
+    }
+
+    private void assertNullIf(
+            Object expected, SeaTunnelDataType<?> type, Object value, String other) {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(new String[] {"v"}, new SeaTunnelDataType[] {type});
+        String sql = "select NULLIF(v, " + other + ") as r from dual";
+        Assertions.assertEquals(
+                expected, runSql(sql, rowType, value).getField(0), sql + " for " + type);
     }
 
     @Test

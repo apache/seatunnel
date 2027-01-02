@@ -17,10 +17,13 @@
 
 package org.apache.seatunnel.transform.sql.zeta.functions;
 
+import org.apache.seatunnel.shade.org.apache.commons.lang3.tuple.Pair;
+
 import org.apache.seatunnel.api.table.type.DecimalType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.transform.exception.TransformException;
+import org.apache.seatunnel.transform.sql.zeta.ZetaSQLFilter;
 
 import org.apache.commons.collections4.CollectionUtils;
 
@@ -80,7 +83,8 @@ public class SystemFunction {
         if (v1 == null) {
             return null;
         }
-        if (v1.equals(v2)) {
+        // equals() alone is false for numbers of different types, such as a BIGINT 0 and an INT 0.
+        if (v1.equals(v2) || ZetaSQLFilter.equalsToExpr(Pair.of(v1, v2))) {
             return null;
         }
         return v1;
