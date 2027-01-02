@@ -23,13 +23,16 @@ UPDATE messages must contain a complete row image; partial updates containing on
 |--------------------------------|---------|----------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | format                         | json    | yes      | Specify what format to use, here should be 'canal_json'.                                                                                                                                                   |
 
-> **Note:** The prefixed keys `canal_json.ignore-parse-errors`, `canal_json.database.include`, and `canal_json.table.include` are not valid configuration keys and have no effect. Whether unparseable records are skipped is decided by each connector (for example, the Kafka source always skips them for Canal JSON), and the `database.include`/`table.include` filters of the format module are currently not wired to any connector.
+> **Note:** The prefixed keys `canal_json.ignore-parse-errors`, `canal_json.database.include`, and `canal_json.table.include` are not valid configuration keys and have no effect. Whether unparseable records are skipped is decided by each connector (for example, the Kafka source follows its `format_error_handle_way` option, which defaults to `fail`), and the `database.include`/`table.include` filters of the format module are currently not wired to any connector.
 
 :::warning
 
 In the current SeaTunnel implementation, the options above (except `format`) are not read from the job
-configuration. Connectors decide the parse-error behavior themselves: the Kafka and Pulsar sources
-always skip rows with parse errors in `canal_json` format, while the Amazon SQS source never skips.
+configuration. Connectors decide the parse-error behavior themselves: the Kafka source follows its
+`format_error_handle_way` option (`fail` by default; `skip` drops the record), the Pulsar source
+always skips rows with parse errors in `canal_json` format, and the Amazon SQS source never skips.
+Canal DDL events (`"isDdl": true`, such as `CREATE`, `ALTER`, `TRUNCATE` or `ERASE`) carry no row
+data and produce no rows; they are not parse errors.
 The `canal_json.database.include` / `canal_json.table.include` filtering is not applied by any
 connector.
 

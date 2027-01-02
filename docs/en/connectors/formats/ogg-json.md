@@ -21,12 +21,14 @@ UPDATE messages must contain a complete row image; partial updates containing on
 |------------------------------|---------|----------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | format                       | json    | yes      | Specify what format to use, here should be 'ogg_json'.                                                                                                                                                     |
 
-> **Note:** The prefixed keys `ogg_json.ignore-parse-errors`, `ogg_json.database.include`, and `ogg_json.table.include` are not valid configuration keys and have no effect. Whether unparseable records are skipped is decided by each connector (for example, the Kafka source always skips them for Ogg JSON), and the `database.include`/`table.include` filters of the format module are currently not wired to any connector.
+> **Note:** The prefixed keys `ogg_json.ignore-parse-errors`, `ogg_json.database.include`, and `ogg_json.table.include` are not valid configuration keys and have no effect. Whether unparseable records are skipped is decided by each connector (for example, the Kafka source follows its `format_error_handle_way` option, which defaults to `fail`), and the `database.include`/`table.include` filters of the format module are currently not wired to any connector.
 
 :::warning
 
 In the current SeaTunnel implementation, the options above (except `format`) are not read from the job
-configuration. Only the Kafka source supports `ogg_json`, and it always skips rows with parse errors.
+configuration. Only the Kafka source supports `ogg_json`; rows with parse errors follow its
+`format_error_handle_way` option (`fail` by default; `skip` drops the record). `T` (truncate) events
+produce no rows.
 The `ogg_json.database.include` / `ogg_json.table.include` filtering is not applied.
 
 :::

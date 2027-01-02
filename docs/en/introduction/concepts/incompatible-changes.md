@@ -5,6 +5,13 @@ You need to check this document before you upgrade to related version.
 
 ## dev
 
+### Kafka source: `format_error_handle_way` now applies to Canal, Ogg, Maxwell and Debezium JSON
+
+- **Affected component**: `connector-kafka` source with `format` set to `canal_json`, `ogg_json`, `maxwell_json` or `debezium_json`.
+- **Description**: The deserializers of these four formats were created with parse errors always ignored, so `format_error_handle_way` had no effect on them and its default `fail` behaved as `skip`: a message that could not be parsed, or carried an unknown operation type, was dropped without a log line. The deserializers no longer swallow such messages; the Kafka source applies the option itself, as it already did for `json` and `text`. Messages that carry no row image are not parse errors and produce no rows: Canal DDL events (`"isDdl": true`), Maxwell `bootstrap-start`, `bootstrap-complete` and DDL types, Ogg `T` and Debezium `t` and `m`. Maxwell `bootstrap-insert` rows, which were dropped before, are now read as inserts.
+- **Impact**: The default `fail` policy stops the job on a malformed message and reports the Kafka topic, partition and offset. With `skip`, the source logs the same location at WARN and skips the message. A failed Canal conversion emits no rows from that message, including when a later row is invalid. Previously, a conversion failure could leave a null field. If the source collector throws while delivering a row, both policies propagate the failure without advancing the SeaTunnel split offset. Retrying can deliver earlier rows again.
+- **Migration Guide**: To keep dropping unparseable messages, set `format_error_handle_way = skip` on the Kafka source. (#13722)
+
 ### Tablestore source completion and recovery
 
 `BATCH` now uses `BaseData` and waits for Tablestore to confirm the full read before finishing.

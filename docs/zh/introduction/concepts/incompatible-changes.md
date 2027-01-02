@@ -4,6 +4,13 @@
 
 ## dev
 
+### Kafka source：`format_error_handle_way` 现在同样作用于 Canal、Ogg、Maxwell 和 Debezium JSON
+
+- **影响组件**：`format` 为 `canal_json`、`ogg_json`、`maxwell_json` 或 `debezium_json` 的 `connector-kafka` source。
+- **变更说明**：这四种格式的反序列化器此前在创建时固定忽略解析错误，`format_error_handle_way` 对它们不起作用，默认值 `fail` 实际表现为 `skip`：无法解析或操作类型未知的消息会被直接丢弃，且没有任何日志。现在反序列化器不再吞掉这类消息，由 Kafka source 像 `json`、`text` 格式一样统一应用该选项。不携带行数据的消息不属于解析错误，也不产生任何行：Canal 的 DDL 事件（`"isDdl": true`）、Maxwell 的 `bootstrap-start`、`bootstrap-complete` 和 DDL 类型、Ogg 的 `T` 以及 Debezium 的 `t` 和 `m`。此前被丢弃的 Maxwell `bootstrap-insert` 行现在会作为 insert 读取。
+- **兼容性影响**：默认的 `fail` 策略会在遇到无法解析的消息时终止作业，并报告 Kafka 的 topic、partition 和 offset。设置为 `skip` 时，源端会以 WARN 级别记录上述位置并跳过该消息。即使错误出现在后面的行，Canal 转换失败时也不会输出这条消息中的任何行。此前，字段转换失败可能导致该字段被置为 `null`。如果源端收集器在发送数据时抛出异常，两种策略都会传递该异常并保持 SeaTunnel 分片的位点不变，重试时可能再次发送已成功发送的行。
+- **迁移指南**：若希望继续丢弃无法解析的消息，请在 Kafka source 上设置 `format_error_handle_way = skip`。 (#13722)
+
 ### Tablestore 源的作业结束条件与故障恢复
 
 `BATCH` 现在使用 `BaseData`，并等待 Tablestore 确认全量读取完成后再结束作业。恢复时会重新扫描未读完的表。

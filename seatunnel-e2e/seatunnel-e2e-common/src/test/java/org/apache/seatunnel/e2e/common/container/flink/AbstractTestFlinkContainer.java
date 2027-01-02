@@ -434,10 +434,14 @@ public abstract class AbstractTestFlinkContainer extends AbstractTestContainer {
             throw new IllegalStateException(
                     "Failed to submit detached Flink job: " + result.getStderr());
         }
-        Matcher matcher = FLINK_JOB_ID_PATTERN.matcher(result.getStdout());
+        return submittedJobId(result.getStdout());
+    }
+
+    private static String submittedJobId(String output) {
+        Matcher matcher = FLINK_JOB_ID_PATTERN.matcher(output);
         if (!matcher.find()) {
             throw new IllegalStateException(
-                    "Cannot find Flink job ID in submission output: " + result.getStdout());
+                    "Cannot find Flink job ID in submission output: " + output);
         }
         return matcher.group(1);
     }
@@ -518,6 +522,14 @@ public abstract class AbstractTestFlinkContainer extends AbstractTestContainer {
         return executeFlinkRestRequest("GET", flinkRestEndpoint() + "/taskmanagers", null)
                 .path("taskmanagers")
                 .size();
+    }
+
+    /** Reads the archived errors for the Flink job identified by this CLI invocation. */
+    public String getJobExceptions(Container.ExecResult result) throws IOException {
+        String jobId = submittedJobId(result.getStdout() + "\n" + result.getStderr());
+        return executeFlinkRestRequest(
+                        "GET", flinkRestEndpoint() + "/jobs/" + jobId + "/exceptions", null)
+                .toString();
     }
 
     private String flinkRestEndpoint() {

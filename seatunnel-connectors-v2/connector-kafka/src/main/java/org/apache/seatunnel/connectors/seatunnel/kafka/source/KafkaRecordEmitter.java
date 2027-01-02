@@ -22,6 +22,9 @@ import org.apache.seatunnel.api.source.Collector;
 import org.apache.seatunnel.api.table.catalog.TablePath;
 import org.apache.seatunnel.api.table.schema.event.SchemaChangeEvent;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
+import org.apache.seatunnel.common.exception.CommonError;
+import org.apache.seatunnel.common.exception.CommonErrorCode;
+import org.apache.seatunnel.common.exception.SeaTunnelRuntimeException;
 import org.apache.seatunnel.connectors.seatunnel.common.source.reader.RecordEmitter;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.MessageFormatErrorHandleWay;
 import org.apache.seatunnel.format.compatible.kafka.connect.json.CompatibleKafkaConnectDeserializationSchema;
@@ -44,7 +47,6 @@ public class KafkaRecordEmitter
 
     private static final Logger logger = LoggerFactory.getLogger(KafkaRecordEmitter.class);
     private final Map<TablePath, ConsumerMetadata> mapMetadata;
-    private final OutputCollector<SeaTunnelRow> outputCollector;
     private final MessageFormatErrorHandleWay messageFormatErrorHandleWay;
 
     public KafkaRecordEmitter(
@@ -52,7 +54,6 @@ public class KafkaRecordEmitter
             MessageFormatErrorHandleWay messageFormatErrorHandleWay) {
         this.mapMetadata = mapMetadata;
         this.messageFormatErrorHandleWay = messageFormatErrorHandleWay;
-        this.outputCollector = new OutputCollector<>();
     }
 
     @Override
@@ -61,7 +62,7 @@ public class KafkaRecordEmitter
             Collector<SeaTunnelRow> collector,
             KafkaSourceSplitState splitState)
             throws Exception {
-        outputCollector.output = collector;
+        OutputCollector<SeaTunnelRow> outputCollector = new OutputCollector<>(collector);
         // todo there is an additional loss in this place for non-multi-table scenarios
         ConsumerMetadata consumerMetadata = mapMetadata.get(splitState.getTablePath());
         DeserializationSchema<SeaTunnelRow> deserializationSchema =
@@ -94,26 +95,46 @@ public class KafkaRecordEmitter
                 deserializationSchema.deserialize(consumerRecord.value(), outputCollector);
             }
         } catch (Exception e) {
+            outputCollector.checkDelivery();
             if (this.messageFormatErrorHandleWay == MessageFormatErrorHandleWay.SKIP) {
-                // The value is null for a tombstone, so it must not be stringified
-                // unguarded: that would raise a NullPointerException from inside this
-                // handler and defeat the skip the user asked for. Identify the record by
-                // its coordinates so the skipped offset can be found in the log.
                 logger.warn(
-                        "Deserialize message failed, skip this message, topic: {}, partition: {}, offset: {}, message: {}",
+                        "Skipping Kafka record after deserialization failure, topic: {}, partition: {}, offset: {}, error: {}",
                         consumerRecord.topic(),
                         consumerRecord.partition(),
                         consumerRecord.offset(),
-                        consumerRecord.value() == null
-                                ? "<null>"
-                                : new String(consumerRecord.value()));
+                        e.getClass().getSimpleName());
             } else {
-                throw e;
+                throw failureWithRecordContext(e, consumerRecord);
             }
         }
+        outputCollector.checkDelivery();
         // consumerRecord.offset + 1 is the offset commit to Kafka and also the start offset
         // for the next run
         splitState.setCurrentOffset(consumerRecord.offset() + 1);
+    }
+
+    private static Exception failureWithRecordContext(
+            Exception failure, ConsumerRecord<byte[], byte[]> record) {
+        if (!(failure instanceof SeaTunnelRuntimeException)) {
+            return failure;
+        }
+        SeaTunnelRuntimeException error = (SeaTunnelRuntimeException) failure;
+        if (error.getSeaTunnelErrorCode() != CommonErrorCode.JSON_OPERATION_FAILED) {
+            return failure;
+        }
+        String format = error.getParams().get("identifier");
+        if (!"Canal".equals(format)
+                && !"Ogg".equals(format)
+                && !"Maxwell".equals(format)
+                && !"Debezium".equals(format)) {
+            return failure;
+        }
+        // Both the JSON error and its parser cause can contain values from the CDC record.
+        return CommonError.jsonOperationError(
+                format,
+                String.format(
+                        "topic: %s, partition: %d, offset: %d",
+                        record.topic(), record.partition(), record.offset()));
     }
 
     private static Collector<SeaTunnelRow> headerInjectingCollector(
@@ -165,31 +186,60 @@ public class KafkaRecordEmitter
     }
 
     private static class OutputCollector<T> implements Collector<T> {
-        private Collector<T> output;
+        private final Collector<T> output;
+        private RuntimeException deliveryFailure;
+
+        private OutputCollector(Collector<T> output) {
+            this.output = output;
+        }
+
+        // A format can wrap a collector exception as a parse error or suppress it entirely.
+        // Keep the original failure for this record so neither path commits its offset.
+        private void checkDelivery() {
+            if (deliveryFailure != null) {
+                throw deliveryFailure;
+            }
+        }
+
+        private void deliver(Runnable action) {
+            checkDelivery();
+            try {
+                action.run();
+            } catch (RuntimeException failure) {
+                deliveryFailure = failure;
+                throw failure;
+            }
+        }
 
         @Override
         public void collect(T record) {
-            output.collect(record);
+            deliver(() -> output.collect(record));
         }
 
         @Override
         public void collect(SchemaChangeEvent event) {
-            output.collect(event);
+            deliver(() -> output.collect(event));
         }
 
         @Override
         public void markSchemaChangeBeforeCheckpoint() {
-            output.markSchemaChangeBeforeCheckpoint();
+            deliver(output::markSchemaChangeBeforeCheckpoint);
         }
 
         @Override
         public void markSchemaChangeAfterCheckpoint() {
-            output.markSchemaChangeAfterCheckpoint();
+            deliver(output::markSchemaChangeAfterCheckpoint);
         }
 
         @Override
         public Object getCheckpointLock() {
-            return output.getCheckpointLock();
+            checkDelivery();
+            try {
+                return output.getCheckpointLock();
+            } catch (RuntimeException failure) {
+                deliveryFailure = failure;
+                throw failure;
+            }
         }
     }
 }
