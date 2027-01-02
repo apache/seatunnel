@@ -23,12 +23,15 @@ import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.job.JobDAGInfo;
 import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.serializable.JobDataSerializerHook;
+import org.apache.seatunnel.engine.server.CoordinatorService;
+import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.master.JobHistoryService;
 import org.apache.seatunnel.engine.server.rest.RestConstant;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.internal.json.JsonArray;
@@ -42,6 +45,7 @@ import com.hazelcast.spi.impl.NodeEngineImpl;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -51,6 +55,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class JobInfoServiceNullSafetyTest {
@@ -91,6 +96,60 @@ class JobInfoServiceNullSafetyTest {
                 .thenReturn(finishedJobVertexInfoMap);
 
         jobInfoService = new JobInfoService(nodeEngine);
+    }
+
+    @Test
+    void shouldCancelEachJobOnceAndReturnNumericIdsInRequestOrder() {
+        CoordinatorService coordinator = mock(CoordinatorService.class);
+        JobInfoService service = masterJobInfoService(coordinator);
+        String body =
+                "[{\"jobId\":2147483648},{\"jobId\":101},{\"jobId\":2147483649},"
+                        + "{\"jobId\":2147483647},{\"jobId\":\"102\"}]";
+        List<Long> expected = Arrays.asList(2147483648L, 101L, 2147483649L, 2147483647L, 102L);
+
+        JsonArray response = service.stopJobs(body.getBytes(StandardCharsets.UTF_8));
+
+        ArgumentCaptor<Long> ids = ArgumentCaptor.forClass(Long.class);
+        verify(coordinator, times(expected.size())).cancelJob(ids.capture());
+        Assertions.assertEquals(expected, ids.getAllValues());
+        Assertions.assertEquals(expected.size(), response.size());
+        for (int i = 0; i < expected.size(); i++) {
+            Assertions.assertEquals(
+                    expected.get(i), response.get(i).asObject().get(RestConstant.JOB_ID).asLong());
+        }
+    }
+
+    @Test
+    void shouldRespectStopOptionsAndKeepSingleJobIdAsString() {
+        CoordinatorService coordinator = mock(CoordinatorService.class);
+        JobInfoService service = masterJobInfoService(coordinator);
+        String body =
+                "[{\"jobId\":\"101\",\"isStopWithSavePoint\":true},"
+                        + "{\"jobId\":102,\"force\":true,\"isStopWithSavePoint\":true}]";
+
+        JsonArray response = service.stopJobs(body.getBytes(StandardCharsets.UTF_8));
+        JsonObject single =
+                service.stopJob("{\"jobId\":\"00103\"}".getBytes(StandardCharsets.UTF_8));
+
+        verify(coordinator).savePoint(101L);
+        verify(coordinator).stopJob(102L);
+        verify(coordinator).cancelJob(103L);
+        verifyNoMoreInteractions(coordinator);
+        Assertions.assertEquals(101L, response.get(0).asObject().get(RestConstant.JOB_ID).asLong());
+        Assertions.assertEquals(102L, response.get(1).asObject().get(RestConstant.JOB_ID).asLong());
+        Assertions.assertEquals("00103", single.getString(RestConstant.JOB_ID, null));
+    }
+
+    private JobInfoService masterJobInfoService(CoordinatorService coordinator) {
+        SeaTunnelServer server = mock(SeaTunnelServer.class);
+        when(server.isMasterNode()).thenReturn(true);
+        when(server.getCoordinatorService()).thenReturn(coordinator);
+        return new JobInfoService(nodeEngine) {
+            @Override
+            protected SeaTunnelServer getSeaTunnelServer(boolean shouldBeMaster) {
+                return server;
+            }
+        };
     }
 
     @Test

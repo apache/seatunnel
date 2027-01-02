@@ -1266,6 +1266,11 @@ public abstract class BaseService {
 
     protected void handleStopJob(
             Map<String, Object> map, SeaTunnelServer seaTunnelServer, Node node) {
+        stopJobAndGetId(map, seaTunnelServer, node);
+    }
+
+    /** Returns the parsed ID used for dispatch so batch responses can reuse it. */
+    long stopJobAndGetId(Map<String, Object> map, SeaTunnelServer seaTunnelServer, Node node) {
         boolean isStopWithSavePoint = false;
         if (map.get(RestConstant.JOB_ID) == null) {
             throw new IllegalArgumentException("jobId cannot be empty.");
@@ -1285,9 +1290,7 @@ public abstract class BaseService {
                 NodeEngineUtil.sendOperationToMasterNode(
                                 node.nodeEngine, new CancelJobOperation(jobId, true))
                         .join();
-                return;
-            }
-            if (isStopWithSavePoint) {
+            } else if (isStopWithSavePoint) {
                 NodeEngineUtil.sendOperationToMasterNode(
                                 node.nodeEngine, new SavePointJobOperation(jobId))
                         .join();
@@ -1301,14 +1304,13 @@ public abstract class BaseService {
             CoordinatorService coordinatorService = seaTunnelServer.getCoordinatorService();
             if (forceStop) {
                 coordinatorService.stopJob(jobId);
-                return;
-            }
-            if (isStopWithSavePoint) {
+            } else if (isStopWithSavePoint) {
                 coordinatorService.savePoint(jobId);
             } else {
                 coordinatorService.cancelJob(jobId);
             }
         }
+        return jobId;
     }
 
     protected String mapToUrlParams(Map<String, String> params) {
