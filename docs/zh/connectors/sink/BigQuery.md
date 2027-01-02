@@ -48,7 +48,7 @@ import ChangeLog from '../changelog/connector-bigquery.md';
 | schema_save_mode            | enum    | 否      | CREATE_SCHEMA_WHEN_NOT_EXIST | Schema 保存模式。详见下文。                                                                           |
 | data_save_mode              | enum    | 否      | APPEND_DATA | Data 保存模式。详见下文。                                                                                 |
 | custom_sql                  | string  | 否      | -       | 当 `data_save_mode` 选择 `CUSTOM_PROCESSING` 时，需要填写的自定义 SQL 语句。                                    |
-| multi_table_sink_replica    | int     | 否      | 1       | Sink 通用参数，用于控制多表运行时每张表的 sink 副本数。                                                          |
+| multi_table_sink_replica    | int     | 否      | 1       | Sink 通用参数，用于控制多表运行时每张表的 sink 副本数。`streaming` 模式下，按上游 schema 主键的第一列将数据路由到副本，因此同一主键的变更由同一个 writer 按顺序写入；没有主键的表以及 `batch` 模式会将数据随机分配到各副本。主键列的位置在作业启动时读取：开启 `schema_evolution_enabled` 时，如果可能在主键列之前新增列，请将该值保持为 1。 |
 | common-options              |         | 否      | -       | Sink 通用参数，详见 [Sink Common Options](../common-options/sink-common-options.md)。                            |
 
 ### 认证参数

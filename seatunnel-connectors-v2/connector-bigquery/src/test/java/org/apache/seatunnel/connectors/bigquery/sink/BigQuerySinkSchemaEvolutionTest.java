@@ -20,6 +20,7 @@ package org.apache.seatunnel.connectors.bigquery.sink;
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.table.catalog.Column;
 import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
 import org.apache.seatunnel.api.table.catalog.TableIdentifier;
 import org.apache.seatunnel.api.table.catalog.TableSchema;
 import org.apache.seatunnel.api.table.schema.event.AlterTableAddColumnEvent;
@@ -52,8 +53,10 @@ import com.google.cloud.bigquery.storage.v1.BigQueryWriteClient;
 import com.google.cloud.bigquery.storage.v1.Exceptions.SchemaMismatchedException;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.apache.seatunnel.connectors.bigquery.sink.writer.BigQueryStreamWriter.SEQUENCE_NUM;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -124,6 +127,51 @@ class BigQuerySinkSchemaEvolutionTest {
         JSONObject writtenRow = rows.getValue().getJSONObject(0);
         assertEquals("alice@example.com", writtenRow.getString("email"));
         assertEquals("F", writtenRow.getString(SEQUENCE_NUM));
+    }
+
+    @Test
+    void testRoutingKeyFollowsColumnAddedBeforeIt() throws Exception {
+        Map<String, Object> options = new HashMap<>();
+        options.put(BigQuerySinkOptions.PROJECT_ID.key(), "test-project");
+        options.put(BigQuerySinkOptions.DATASET_ID.key(), "test_dataset");
+        options.put(BigQuerySinkOptions.TABLE_ID.key(), "test_table");
+        options.put(BigQuerySinkOptions.WRITE_MODE.key(), BigQuerySinkStreamWriter.STREAMING);
+        options.put(BigQuerySinkOptions.SCHEMA_EVOLUTION_ENABLED.key(), true);
+        ReadonlyConfig config = ReadonlyConfig.fromMap(options);
+
+        TableSchema originalSchema =
+                TableSchema.builder()
+                        .column(column("id", BasicType.LONG_TYPE))
+                        .column(column("version", BasicType.LONG_TYPE))
+                        .primaryKey(PrimaryKey.of("pk", Collections.singletonList("version")))
+                        .build();
+
+        BigQueryWriter oldWriter = mock(BigQueryWriter.class);
+        BigQueryWriteClient writeClient = mock(BigQueryWriteClient.class);
+        when(oldWriter.refreshSchema(writeClient, config)).thenReturn(mock(BigQueryWriter.class));
+
+        BigQuery bigQuery = mockBigQueryWithSchema();
+        BigQuerySinkStreamWriter sinkWriter =
+                new BigQuerySinkStreamWriter(
+                        config,
+                        oldWriter,
+                        new BigQuerySerializer(originalSchema.toPhysicalRowDataType(), config),
+                        originalSchema,
+                        writeClient);
+        assertEquals(Optional.of(1), sinkWriter.primaryKey());
+
+        try (MockedStatic<BigQueryClientFactory> clientFactory =
+                mockStatic(BigQueryClientFactory.class)) {
+            clientFactory
+                    .when(() -> BigQueryClientFactory.getBigQuery(any(ReadonlyConfig.class)))
+                    .thenReturn(bigQuery);
+
+            sinkWriter.applySchemaChange(
+                    AlterTableAddColumnEvent.addAfter(
+                            SOURCE_TABLE, column("email", BasicType.STRING_TYPE), "id"));
+        }
+
+        assertEquals(Optional.of(2), sinkWriter.primaryKey());
     }
 
     @Test

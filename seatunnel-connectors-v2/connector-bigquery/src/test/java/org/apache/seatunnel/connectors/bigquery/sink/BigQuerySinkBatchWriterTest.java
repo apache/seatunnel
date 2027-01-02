@@ -19,7 +19,16 @@ package org.apache.seatunnel.connectors.bigquery.sink;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.sink.MultiTableResourceManager;
+import org.apache.seatunnel.api.sink.SinkWriter;
+import org.apache.seatunnel.api.sink.multitablesink.MultiTableSinkWriter;
+import org.apache.seatunnel.api.sink.multitablesink.SinkIdentifier;
+import org.apache.seatunnel.api.table.catalog.PhysicalColumn;
+import org.apache.seatunnel.api.table.catalog.PrimaryKey;
+import org.apache.seatunnel.api.table.type.BasicType;
+import org.apache.seatunnel.api.table.type.RowKind;
+import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.connectors.bigquery.client.BigQueryClientFactory;
+import org.apache.seatunnel.connectors.bigquery.convert.BigQuerySerializer;
 import org.apache.seatunnel.connectors.bigquery.exception.BigQueryConnectorException;
 import org.apache.seatunnel.connectors.bigquery.option.BigQuerySinkOptions;
 import org.apache.seatunnel.connectors.bigquery.sink.committer.BigQueryCommitInfo;
@@ -29,6 +38,7 @@ import org.apache.seatunnel.connectors.bigquery.sink.writer.BigQueryWriter;
 import org.apache.seatunnel.connectors.bigquery.sink.writer.TableSchemaUtil;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -57,12 +67,17 @@ import com.google.rpc.Status;
 import io.grpc.protobuf.StatusProto;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static org.apache.seatunnel.connectors.bigquery.sink.writer.BigQueryStreamWriter.CHANGE_TYPE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -339,6 +354,99 @@ class BigQuerySinkBatchWriterTest {
     }
 
     @Test
+    void testStreamingReplicasWriteTheChangesOfOneKeyThroughOneWriter() throws Exception {
+        int replicas = 2;
+        int keys = 200;
+        String tableId = "shop.orders";
+        ReadonlyConfig config = testConfig();
+        org.apache.seatunnel.api.table.catalog.TableSchema schema = keyedSchema();
+
+        List<TestingBigQueryWriter> streams = new ArrayList<>();
+        Map<SinkIdentifier, SinkWriter<SeaTunnelRow, ?, ?>> writers = new HashMap<>();
+        Map<SinkIdentifier, SinkWriter.Context> contexts = new HashMap<>();
+        for (int i = 0; i < replicas; i++) {
+            TestingBigQueryWriter stream =
+                    new TestingBigQueryWriter(
+                            ApiFutures.immediateFuture(AppendRowsResponse.getDefaultInstance()));
+            streams.add(stream);
+            SinkIdentifier sinkIdentifier = SinkIdentifier.of(tableId, i);
+            writers.put(
+                    sinkIdentifier,
+                    new BigQuerySinkStreamWriter(
+                            config,
+                            stream,
+                            new BigQuerySerializer(schema.toPhysicalRowDataType(), config),
+                            schema,
+                            null));
+            contexts.put(sinkIdentifier, mock(SinkWriter.Context.class));
+        }
+
+        MultiTableSinkWriter multiTableWriter;
+        try (MockedStatic<BigQueryClientFactory> ignored =
+                mockClientFactory(mock(BigQueryWriteClient.class))) {
+            multiTableWriter = new MultiTableSinkWriter(writers, replicas, contexts);
+        }
+        try {
+            for (long key = 0; key < keys; key++) {
+                for (RowKind rowKind :
+                        Arrays.asList(
+                                RowKind.INSERT,
+                                RowKind.UPDATE_BEFORE,
+                                RowKind.UPDATE_AFTER,
+                                RowKind.DELETE)) {
+                    SeaTunnelRow row = new SeaTunnelRow(new Object[] {"order", key});
+                    row.setRowKind(rowKind);
+                    row.setTableId(tableId);
+                    multiTableWriter.write(row);
+                }
+            }
+            multiTableWriter.prepareCommit(1L);
+        } finally {
+            multiTableWriter.close();
+        }
+
+        Map<Long, Integer> streamOfKey = new HashMap<>();
+        Map<Long, List<String>> changesOfKey = new HashMap<>();
+        for (int i = 0; i < replicas; i++) {
+            assertFalse(streams.get(i).rows.isEmpty(), "replica " + i + " received no rows");
+            for (Object appended : streams.get(i).rows) {
+                JSONObject row = (JSONObject) appended;
+                long key = row.getLong("id");
+                Integer firstStream = streamOfKey.putIfAbsent(key, i);
+                assertEquals(
+                        i,
+                        firstStream == null ? i : firstStream,
+                        "the changes of key " + key + " were split across replicas");
+                changesOfKey
+                        .computeIfAbsent(key, ignored -> new ArrayList<>())
+                        .add(row.getString(CHANGE_TYPE));
+            }
+        }
+        assertEquals(keys, streamOfKey.size());
+        for (List<String> changes : changesOfKey.values()) {
+            assertEquals(Arrays.asList("UPSERT", "DELETE", "UPSERT", "DELETE"), changes);
+        }
+    }
+
+    @Test
+    void testOnlyStreamingWriterOfKeyedTableDeclaresRoutingKey() {
+        ReadonlyConfig config = testConfig();
+        org.apache.seatunnel.api.table.catalog.TableSchema keyed = keyedSchema();
+        org.apache.seatunnel.api.table.catalog.TableSchema keyless =
+                org.apache.seatunnel.api.table.catalog.TableSchema.builder()
+                        .columns(keyed.getColumns())
+                        .build();
+
+        assertEquals(
+                Optional.of(1), new BigQuerySinkStreamWriter(config, null, keyed).primaryKey());
+        assertEquals(
+                Optional.empty(), new BigQuerySinkStreamWriter(config, null, keyless).primaryKey());
+        // Batch mode only appends rows, so its replicas need no routing key.
+        assertEquals(
+                Optional.empty(), new BigQuerySinkBatchWriter(config, null, keyed).primaryKey());
+    }
+
+    @Test
     void testCommitterAcceptsStreamFinalizedByRestore() {
         BigQueryWriteClient client = mock(BigQueryWriteClient.class);
         when(client.flushRows(any(FlushRowsRequest.class))).thenThrow(streamFinalized());
@@ -391,6 +499,19 @@ class BigQuerySinkBatchWriterTest {
             sinkWriter.setMultiTableResourceManager(manager, 0);
         }
         return sinkWriter;
+    }
+
+    /** A table whose primary key is not its first column. */
+    private static org.apache.seatunnel.api.table.catalog.TableSchema keyedSchema() {
+        return org.apache.seatunnel.api.table.catalog.TableSchema.builder()
+                .column(
+                        PhysicalColumn.of(
+                                "name", BasicType.STRING_TYPE, (Long) null, true, null, null))
+                .column(
+                        PhysicalColumn.of(
+                                "id", BasicType.LONG_TYPE, (Long) null, false, null, null))
+                .primaryKey(PrimaryKey.of("pk", Collections.singletonList("id")))
+                .build();
     }
 
     private static ReadonlyConfig testConfig() {
@@ -478,6 +599,7 @@ class BigQuerySinkBatchWriterTest {
 
     private static class TestingBigQueryWriter implements BigQueryWriter {
         private final ApiFuture<AppendRowsResponse> result;
+        private final List<Object> rows = Collections.synchronizedList(new ArrayList<>());
         private int appendCount;
         private int successfulRowCount;
         private int closeCount;
@@ -489,6 +611,9 @@ class BigQuerySinkBatchWriterTest {
         @Override
         public ApiFuture<AppendRowsResponse> append(JSONArray jsonArr) {
             appendCount++;
+            for (int i = 0; i < jsonArr.length(); i++) {
+                rows.add(jsonArr.get(i));
+            }
             return result;
         }
 
