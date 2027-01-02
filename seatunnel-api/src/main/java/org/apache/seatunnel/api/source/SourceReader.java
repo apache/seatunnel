@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.api.source;
 
+import org.apache.seatunnel.api.annotation.Experimental;
 import org.apache.seatunnel.api.common.metrics.MetricsContext;
 import org.apache.seatunnel.api.event.EventListener;
 import org.apache.seatunnel.api.state.CheckpointListener;
@@ -108,6 +109,38 @@ public interface SourceReader<T, SplitT extends SourceSplit>
      * @param sourceEvent source event.
      */
     default void handleSourceEvent(SourceEvent sourceEvent) {}
+
+    /**
+     * Returns the latest progress snapshot of this reader, or {@code null} when it reports none.
+     *
+     * <p>Contract for implementations:
+     *
+     * <ul>
+     *   <li>Called from an engine thread that is not the task thread, at any time between
+     *       construction and after {@link #close()}, concurrently with every other method.
+     *   <li>Must only return a snapshot the reader already maintains, typically from a volatile
+     *       field that the read path replaces after emitting records. It must not do source,
+     *       network, checkpoint or other blocking I/O, and must not take a lock that {@link
+     *       #pollNext(Collector)}, {@link #snapshotState(long)} or split handling holds.
+     *   <li>May replace the snapshot at a bounded rate instead of once per record. The reader must
+     *       then also replace it when it changes split or phase, goes idle or completes, so that
+     *       the last emitted record does not stay unreported.
+     *   <li>Must not throw. Building a snapshot validates its input and can throw, so the reader
+     *       must keep that failure out of {@link #pollNext(Collector)}: it keeps the previous
+     *       snapshot instead of failing the job.
+     *   <li>Must not expose secrets: split ids, coordinates and details never contain credentials,
+     *       connection URLs or other authentication material.
+     *   <li>Must be truthful: a value is {@link MetricAccuracy#EXACT} only when the reader's own
+     *       state proves it; see {@link SourceReaderMetrics} for the meaning of each field.
+     * </ul>
+     *
+     * <p>The default implementation reports nothing, so existing readers are not affected. The
+     * snapshot is for observation only and never takes part in checkpoint or recovery.
+     */
+    @Experimental
+    default SourceReaderMetrics getReaderMetrics() {
+        return null;
+    }
 
     interface Context {
 

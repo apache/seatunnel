@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroup;
 import org.apache.seatunnel.engine.server.execution.TaskGroupDefaultImpl;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.master.JobMaster;
+import org.apache.seatunnel.engine.server.observability.cdc.CdcProgressReportSource;
 import org.apache.seatunnel.engine.server.resourcemanager.resource.SlotProfile;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
@@ -195,11 +196,11 @@ public class PhysicalVertex {
         // Because the state may be RUNNING when the cluster is restarted, but the Task no longer
         // exists.
         if (ExecutionState.RUNNING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+            if (!checkTaskGroupIsExecuting(taskGroupLocation, true)) {
                 updateTaskState(ExecutionState.FAILING);
             }
         } else if (ExecutionState.DEPLOYING.equals(currExecutionState)) {
-            if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+            if (!checkTaskGroupIsExecuting(taskGroupLocation, true)) {
                 updateTaskState(ExecutionState.FAILING);
             }
         }
@@ -211,7 +212,8 @@ public class PhysicalVertex {
         stateProcess();
     }
 
-    private boolean checkTaskGroupIsExecuting(TaskGroupLocation taskGroupLocation) {
+    private boolean checkTaskGroupIsExecuting(
+            TaskGroupLocation taskGroupLocation, boolean restoring) {
         IMap<PipelineLocation, Map<TaskGroupLocation, SlotProfile>> ownedSlotProfilesIMap =
                 nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_OWNED_SLOT_PROFILES);
         SlotProfile slotProfile =
@@ -234,11 +236,18 @@ public class PhysicalVertex {
                             .getOperationService()
                             .createInvocationBuilder(
                                     SeaTunnelServer.SERVICE_NAME,
-                                    new CheckTaskGroupIsExecutingOperation(taskGroupLocation),
+                                    new CheckTaskGroupIsExecutingOperation(
+                                            taskGroupLocation, restoring && hasCdcSource()),
                                     worker)
                             .invoke();
             try {
-                return (Boolean) invoke.get();
+                Object response = invoke.get();
+                if (response instanceof Long) {
+                    // Adopt the worker's running deployment only after confirming its slot.
+                    jobMaster.bindCdcProgressTasks(taskGroup, worker, (Long) response);
+                    return true;
+                }
+                return Boolean.TRUE.equals(response);
             } catch (InterruptedException | ExecutionException e) {
                 log.error(
                         String.format(
@@ -263,6 +272,7 @@ public class PhysicalVertex {
 
     private TaskDeployState deployOnLocal(@NonNull SlotProfile slotProfile) throws Exception {
         return deployInternal(
+                slotProfile,
                 taskGroupImmutableInformation -> {
                     SeaTunnelServer server = nodeEngine.getService(SeaTunnelServer.SERVICE_NAME);
                     return server.getSlotService()
@@ -274,6 +284,7 @@ public class PhysicalVertex {
 
     private TaskDeployState deployOnRemote(@NonNull SlotProfile slotProfile) {
         return deployInternal(
+                slotProfile,
                 taskGroupImmutableInformation -> {
                     try {
                         return (TaskDeployState)
@@ -319,11 +330,27 @@ public class PhysicalVertex {
         }
     }
 
+    private boolean hasCdcSource() {
+        return taskGroup.getTasks().stream()
+                .anyMatch(
+                        task ->
+                                task instanceof CdcProgressReportSource
+                                        && ((CdcProgressReportSource<?>) task)
+                                                .supportsCdcProgress());
+    }
+
     private TaskDeployState deployInternal(
+            SlotProfile slotProfile,
             Function<TaskGroupImmutableInformation, TaskDeployState> taskGroupConsumer) {
         TaskGroupImmutableInformation taskGroupImmutableInformation =
                 getTaskGroupImmutableInformation();
         TaskDeployState state = taskGroupConsumer.apply(taskGroupImmutableInformation);
+        // A reconnect may keep an existing execution. Legacy and synthetic replies do not
+        // confirm a new execution and must not replace an observed binding.
+        if (state.isSuccess() && state.getExecutionId() != null && hasCdcSource()) {
+            jobMaster.bindCdcProgressTasks(
+                    taskGroup, slotProfile.getWorker(), state.getExecutionId());
+        }
         return finishDeployment(state);
     }
 
@@ -455,9 +482,9 @@ public class PhysicalVertex {
     }
 
     private void noticeTaskExecutionServiceCancel() {
-        // Check whether the node exists, and whether the Task on the node exists. If there is no
-        // direct update state
-        if (!checkTaskGroupIsExecuting(taskGroupLocation)) {
+        // Cancellation only needs liveness. A worker that cannot decode the recovery probe
+        // may still be running the task and must receive the cancel request.
+        if (!checkTaskGroupIsExecuting(taskGroupLocation, false)) {
             updateTaskState(ExecutionState.CANCELED);
             return;
         }

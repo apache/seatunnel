@@ -17,6 +17,7 @@
 
 package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.api.source.SourceEvent;
 import org.apache.seatunnel.api.source.SourceSplitEnumerator;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.PendingSplitsState;
@@ -24,6 +25,7 @@ import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotPh
 import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotSplitsAckEvent;
 import org.apache.seatunnel.connectors.cdc.base.source.event.CompletedSnapshotSplitsReportEvent;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
+import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcEnumeratorProgressSource;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 
 import org.slf4j.Logger;
@@ -70,6 +72,14 @@ public class IncrementalSourceEnumerator
         this.splitAssigner = splitAssigner;
         this.readersAwaitingSplit = new TreeSet<>();
         this.running = false;
+    }
+
+    @Override
+    public SourceEnumeratorMetrics getEnumeratorMetrics() {
+        if (!(splitAssigner instanceof CdcEnumeratorProgressSource)) {
+            return null;
+        }
+        return ((CdcEnumeratorProgressSource) splitAssigner).getCdcEnumeratorProgress();
     }
 
     @Override
@@ -189,7 +199,9 @@ public class IncrementalSourceEnumerator
 
     @Override
     public synchronized void notifyCheckpointComplete(long checkpointId) {
-        splitAssigner.notifyCheckpointComplete(checkpointId);
+        synchronized (context) {
+            splitAssigner.notifyCheckpointComplete(checkpointId);
+        }
         // incremental split may be available after checkpoint complete
         assignSplits();
     }

@@ -19,11 +19,14 @@ package org.apache.seatunnel.connectors.cdc.base.source.enumerator;
 
 import org.apache.seatunnel.shade.com.google.common.annotations.VisibleForTesting;
 
+import org.apache.seatunnel.api.source.MetricValue;
+import org.apache.seatunnel.api.source.SourceEnumeratorMetrics;
 import org.apache.seatunnel.connectors.cdc.base.config.SourceConfig;
 import org.apache.seatunnel.connectors.cdc.base.dialect.DataSourceDialect;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.splitter.ChunkSplitter;
 import org.apache.seatunnel.connectors.cdc.base.source.enumerator.state.SnapshotPhaseState;
 import org.apache.seatunnel.connectors.cdc.base.source.event.SnapshotSplitWatermark;
+import org.apache.seatunnel.connectors.cdc.base.source.progress.CdcEnumeratorProgressSource;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SnapshotSplit;
 import org.apache.seatunnel.connectors.cdc.base.source.split.SourceSplitBase;
 
@@ -32,25 +35,24 @@ import org.slf4j.LoggerFactory;
 
 import io.debezium.relational.TableId;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedDeque;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.stream.Collectors;
 
 import static org.apache.seatunnel.shade.com.google.common.base.Preconditions.checkArgument;
 
 /** Assigner for snapshot split. */
-public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssigner {
+public class SnapshotSplitAssigner<C extends SourceConfig>
+        implements SplitAssigner, CdcEnumeratorProgressSource {
     private static final Logger LOG = LoggerFactory.getLogger(SnapshotSplitAssigner.class);
 
     private final SplitAssigner.Context<C> context;
@@ -60,7 +62,8 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
     private final Queue<SnapshotSplit> remainingSplits;
     private final Map<String, SnapshotSplit> assignedSplits;
     private final Map<String, SnapshotSplitWatermark> splitCompletedOffsets;
-    private boolean assignerCompleted;
+    private final java.util.Set<String> activeSplits;
+    private volatile boolean assignerCompleted;
     private final int currentParallelism;
     private final Deque<TableId> remainingTables;
     private final boolean isRemainingTablesCheckpointed;
@@ -70,6 +73,11 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
 
     private Long checkpointIdToFinish;
     private final DataSourceDialect<C> dialect;
+
+    // Mutations use this assigner's monitor, but discovery/chunking and progress reads never do.
+    private boolean discoveringTables;
+    private boolean chunkingTable;
+    private volatile SourceEnumeratorMetrics latestProgress;
 
     SnapshotSplitAssigner(
             SplitAssigner.Context<C> context,
@@ -126,14 +134,18 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
         this.sourceConfig = context.getSourceConfig();
         this.currentParallelism = currentParallelism;
         this.alreadyProcessedTables = Collections.synchronizedList(alreadyProcessedTables);
-        this.remainingSplits = new ConcurrentLinkedQueue(remainingSplits);
+        this.remainingSplits = new ArrayDeque<>(remainingSplits);
         this.assignedSplits = new ConcurrentHashMap<>(assignedSplits);
         this.splitCompletedOffsets = new ConcurrentHashMap<>(splitCompletedOffsets);
+        this.activeSplits = new java.util.HashSet<>(assignedSplits.keySet());
+        this.splitCompletedOffsets.keySet().forEach(this.activeSplits::remove);
         this.assignerCompleted = assignerCompleted;
-        this.remainingTables = new ConcurrentLinkedDeque<>(remainingTables);
+        this.remainingTables = new ArrayDeque<>(remainingTables);
         this.isRemainingTablesCheckpointed = isRemainingTablesCheckpointed;
         this.isTableIdCaseSensitive = isTableIdCaseSensitive;
         this.dialect = dialect;
+        this.discoveringTables = !isRemainingTablesCheckpointed && !assignerCompleted;
+        publishProgress();
 
         LOG.info("SnapshotSplitAssigner created with remaining tables: {}", this.remainingTables);
         LOG.info(
@@ -148,7 +160,7 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
 
     @Override
     public void open() {
-        chunkSplitter = dialect.createChunkSplitter(sourceConfig);
+        ChunkSplitter openedSplitter = dialect.createChunkSplitter(sourceConfig);
 
         // the legacy state didn't snapshot remaining tables, discovery remaining table here
         if (!isRemainingTablesCheckpointed && !assignerCompleted) {
@@ -156,51 +168,84 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
                 final List<TableId> discoverTables = dialect.discoverDataCollections(sourceConfig);
                 context.getCapturedTables().addAll(discoverTables);
                 discoverTables.removeAll(alreadyProcessedTables);
-                this.remainingTables.addAll(discoverTables);
-                this.isTableIdCaseSensitive = dialect.isDataCollectionIdCaseSensitive(sourceConfig);
+                boolean caseSensitive = dialect.isDataCollectionIdCaseSensitive(sourceConfig);
+                synchronized (this) {
+                    this.remainingTables.addAll(discoverTables);
+                    this.isTableIdCaseSensitive = caseSensitive;
+                    this.discoveringTables = false;
+                    publishProgress();
+                }
             } catch (Exception e) {
                 throw new RuntimeException("Failed to discover remaining tables to capture", e);
             }
+        }
+        synchronized (this) {
+            chunkSplitter = openedSplitter;
         }
     }
 
     @Override
     public Optional<SourceSplitBase> getNext() {
-        if (chunkSplitter == null) {
-            return Optional.empty();
-        }
-        if (!remainingSplits.isEmpty()) {
-            // return remaining splits firstly
-            Iterator<SnapshotSplit> iterator = remainingSplits.iterator();
-            SnapshotSplit split = iterator.next();
-            iterator.remove();
-            assignedSplits.put(split.splitId(), split);
-            context.getAssignedSnapshotSplit().put(split.splitId(), split);
-            return Optional.of(split);
-        } else {
-            // it's turn for new table
-            TableId nextTable = remainingTables.pollFirst();
-            if (nextTable != null) {
-                // split the given table into chunks (snapshot splits)
-                Collection<SnapshotSplit> splits = chunkSplitter.generateSplits(nextTable);
+        while (true) {
+            final TableId nextTable;
+            final ChunkSplitter splitter;
+            synchronized (this) {
+                if (chunkSplitter == null) {
+                    return Optional.empty();
+                }
+                SnapshotSplit split = remainingSplits.poll();
+                if (split != null) {
+                    assignedSplits.put(split.splitId(), split);
+                    if (!splitCompletedOffsets.containsKey(split.splitId())) {
+                        activeSplits.add(split.splitId());
+                    }
+                    context.getAssignedSnapshotSplit().put(split.splitId(), split);
+                    publishProgress();
+                    return Optional.of(split);
+                }
+                if (chunkingTable || remainingTables.isEmpty()) {
+                    return Optional.empty();
+                }
+                // Keep the table checkpointable while its split plan is being built.
+                nextTable = remainingTables.getFirst();
+                splitter = chunkSplitter;
+                chunkingTable = true;
+                publishProgress();
+            }
+            final Collection<SnapshotSplit> splits;
+            try {
+                splits = splitter.generateSplits(nextTable);
+            } catch (RuntimeException | Error failure) {
+                synchronized (this) {
+                    chunkingTable = false;
+                    publishProgress();
+                }
+                throw failure;
+            }
+            synchronized (this) {
                 remainingSplits.addAll(splits);
+                remainingTables.removeFirst();
                 alreadyProcessedTables.add(nextTable);
-                return getNext();
-            } else {
-                return Optional.empty();
+                chunkingTable = false;
+                publishProgress();
             }
         }
     }
 
     @Override
-    public boolean waitingForCompletedSplits() {
+    public synchronized boolean waitingForCompletedSplits() {
         return !allSplitsCompleted();
     }
 
     @Override
-    public void onCompletedSplits(List<SnapshotSplitWatermark> completedSplitWatermarks) {
+    public synchronized void onCompletedSplits(
+            List<SnapshotSplitWatermark> completedSplitWatermarks) {
         completedSplitWatermarks.forEach(
-                watermark -> this.splitCompletedOffsets.put(watermark.getSplitId(), watermark));
+                watermark -> {
+                    String splitId = watermark.getSplitId();
+                    this.splitCompletedOffsets.put(splitId, watermark);
+                    this.activeSplits.remove(watermark.getSplitId());
+                });
         if (allSplitsCompleted()) {
             if (currentParallelism == 1) {
                 // A single-reader job completes immediately. Zeta disables checkpointing
@@ -223,10 +268,11 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
                         currentParallelism);
             }
         }
+        publishProgress();
     }
 
     @Override
-    public void addSplits(Collection<SourceSplitBase> splits) {
+    public synchronized void addSplits(Collection<SourceSplitBase> splits) {
         for (SourceSplitBase split : splits) {
             SnapshotSplit snapshotSplit = split.asSnapshotSplit();
             if (restoreCompletedSnapshotSplit(snapshotSplit)) {
@@ -240,19 +286,23 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
             // failed
             assignedSplits.remove(snapshotSplit.splitId());
             splitCompletedOffsets.remove(snapshotSplit.splitId());
+            activeSplits.remove(snapshotSplit.splitId());
         }
+        publishProgress();
     }
 
     @Override
-    public SnapshotPhaseState snapshotState(long checkpointId) {
+    public synchronized SnapshotPhaseState snapshotState(long checkpointId) {
+        // Engine serialization holds enumeratorContext, but add-back uses task/assigner monitors.
+        // Detach collections so later add-back cannot mutate the state being serialized.
         SnapshotPhaseState state =
                 new SnapshotPhaseState(
-                        alreadyProcessedTables,
+                        new ArrayList<>(alreadyProcessedTables),
                         remainingSplits.isEmpty()
                                 ? new ArrayList<>()
                                 : new ArrayList<>(remainingSplits),
-                        assignedSplits,
-                        splitCompletedOffsets,
+                        new HashMap<>(assignedSplits),
+                        new HashMap<>(splitCompletedOffsets),
                         assignerCompleted,
                         remainingTables.isEmpty()
                                 ? new ArrayList<>()
@@ -268,7 +318,7 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
     }
 
     @Override
-    public void notifyCheckpointComplete(long checkpointId) {
+    public synchronized void notifyCheckpointComplete(long checkpointId) {
         // we have waited for at-least one complete checkpoint after all snapshot-splits are
         // completed, then we can mark snapshot assigner as completed.
         if (checkpointIdToFinish != null && !assignerCompleted && allSplitsCompleted()) {
@@ -278,7 +328,7 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
     }
 
     /** Indicates there is no more splits available in this assigner. */
-    public boolean noMoreSplits() {
+    public synchronized boolean noMoreSplits() {
         return remainingTables.isEmpty() && remainingSplits.isEmpty();
     }
 
@@ -288,6 +338,37 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
      */
     public boolean isCompleted() {
         return assignerCompleted;
+    }
+
+    @Override
+    public SourceEnumeratorMetrics getCdcEnumeratorProgress() {
+        return latestProgress;
+    }
+
+    private void publishProgress() {
+        int assigned = assignedSplits.size();
+        int completed = splitCompletedOffsets.size();
+        int inFlight = activeSplits.size();
+        boolean exact = (long) assigned == (long) completed + inFlight;
+        latestProgress =
+                new SourceEnumeratorMetrics(
+                        snapshotAssignmentStatus(),
+                        MetricValue.exact(remainingSplits.size()),
+                        exact ? MetricValue.exact(assigned) : MetricValue.bestEffort(assigned),
+                        exact ? MetricValue.exact(inFlight) : MetricValue.bestEffort(inFlight),
+                        exact ? MetricValue.exact(completed) : MetricValue.bestEffort(completed),
+                        MetricValue.exact(remainingTables.size()),
+                        Collections.emptyMap());
+    }
+
+    private String snapshotAssignmentStatus() {
+        if (discoveringTables || chunkingTable || !remainingTables.isEmpty()) {
+            return "DISCOVERING";
+        }
+        if (!remainingSplits.isEmpty()) {
+            return "ASSIGNING";
+        }
+        return "COMPLETED";
     }
 
     // -------------------------------------------------------------------------------------------
@@ -325,6 +406,7 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
                         snapshotSplit.splitId(),
                         snapshotSplit.getLowWatermark(),
                         snapshotSplit.getHighWatermark()));
+        activeSplits.remove(snapshotSplit.splitId());
         return true;
     }
 
@@ -338,7 +420,7 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
         return splitCompletedOffsets;
     }
 
-    public boolean completedSnapshotPhase(List<TableId> tableIds) {
+    public synchronized boolean completedSnapshotPhase(List<TableId> tableIds) {
         checkArgument(isCompleted() && allSplitsCompleted());
 
         for (String splitKey : new ArrayList<>(assignedSplits.keySet())) {
@@ -346,9 +428,11 @@ public class SnapshotSplitAssigner<C extends SourceConfig> implements SplitAssig
             if (tableIds.contains(assignedSplit.getTableId())) {
                 assignedSplits.remove(splitKey);
                 splitCompletedOffsets.remove(assignedSplit.splitId());
+                activeSplits.remove(assignedSplit.splitId());
             }
         }
 
+        publishProgress();
         return assignedSplits.isEmpty() && splitCompletedOffsets.isEmpty();
     }
 }
