@@ -230,6 +230,20 @@ public class RetentionTrackingStorage extends LocalFileStorage {
         super.deleteCheckpoint(jobId);
     }
 
+    /**
+     * Counts the terminal cleanup's job-level signal. The classified cleanup never deletes the
+     * whole job directory blindly, because a storage listing is not an inventory: an entry it
+     * cannot read or classify may be an operator-managed savepoint. The job-level action the
+     * cleanup requests instead is removing the job directory once every classified entry is gone,
+     * so a job-level cleanup request is observable through this method too, and the wholesale
+     * delete keeps its own counter for paths that still use it.
+     */
+    @Override
+    public boolean deleteJobDirectoryIfEmpty(String jobId) {
+        JOB_LEVEL_DELETES.incrementAndGet();
+        return super.deleteJobDirectoryIfEmpty(jobId);
+    }
+
     private static String key(String jobId, int pipelineId) {
         return jobId + ":" + pipelineId;
     }

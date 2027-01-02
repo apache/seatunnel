@@ -24,6 +24,8 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.StringUtils;
 
 import org.apache.seatunnel.engine.checkpoint.storage.PipelineState;
 import org.apache.seatunnel.engine.checkpoint.storage.api.AbstractCheckpointStorage;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointEntryConsumer;
+import org.apache.seatunnel.engine.checkpoint.storage.api.CheckpointPayloadClassifier;
 import org.apache.seatunnel.engine.checkpoint.storage.exception.CheckpointStorageException;
 import org.apache.seatunnel.engine.checkpoint.storage.hdfs.common.AbstractConfiguration;
 import org.apache.seatunnel.engine.checkpoint.storage.hdfs.common.FileConfiguration;
@@ -158,6 +160,77 @@ public class HdfsStorage extends AbstractCheckpointStorage {
                     "No checkpoint found for job, job id is: " + jobId);
         }
         return states;
+    }
+
+    @Override
+    public void forEachCheckpoint(String jobId, CheckpointEntryConsumer consumer)
+            throws CheckpointStorageException {
+        String path = getStorageParentDirectory() + jobId;
+        List<String> fileNames = getFileNames(path);
+        // The file names are cheap to keep, the state payloads are not: each payload is read right
+        // before it is handed to the consumer and is dropped afterwards, so a long history is never
+        // materialized as a whole.
+        for (String fileName : fileNames) {
+            PipelineState state;
+            try {
+                byte[] data = readCheckpointBytes(fileName, jobId);
+                if (data.length == 0) {
+                    // An empty file does not fail to decode: the deserializer reads an empty
+                    // buffer as the end of the message and returns an entry without a payload
+                    // and with ids 0, so it would reach the consumer without ever being
+                    // reported. Its file name is the only identity it has, so report it like a
+                    // truncated file instead of letting the consumer fail on the payload.
+                    throw new CheckpointStorageException(
+                            "Checkpoint file " + fileName + " is empty");
+                }
+                state = deserializeCheckPointData(data);
+            } catch (Exception e) {
+                // An entry that cannot be read or decoded cannot be classified, but its file name
+                // still identifies it: report that identity so a delete-by-id caller can protect
+                // the entry. Decoding fails with a RuntimeException (not the wrapped
+                // CheckpointStorageException) when a file is truncated.
+                log.error("Failed to read checkpoint data from file: " + fileName, e);
+                reportUnclassified(consumer, fileName);
+                continue;
+            }
+            consumer.accept(state);
+        }
+    }
+
+    /**
+     * Reports an entry that could not be read or decoded together with the identity taken from its
+     * file name. A file name without the expected segments identifies nothing, so the visit aborts
+     * instead of letting a caller delete by id while such an entry is on disk.
+     */
+    private void reportUnclassified(CheckpointEntryConsumer consumer, String fileName)
+            throws CheckpointStorageException {
+        String pipelineId;
+        String checkpointId;
+        try {
+            pipelineId = getPipelineIdByFileName(fileName);
+            checkpointId = getCheckpointIdByFileName(fileName);
+        } catch (Exception e) {
+            throw new CheckpointStorageException(
+                    "Cannot classify the checkpoint file "
+                            + fileName
+                            + " from its name, so no entry may be deleted",
+                    e);
+        }
+        consumer.acceptUnclassified(pipelineId, checkpointId);
+    }
+
+    @Override
+    public boolean deleteJobDirectoryIfEmpty(String jobId) {
+        Path jobPath = new Path(getStorageParentDirectory() + jobId);
+        try {
+            if (!fs.exists(jobPath) || fs.listStatus(jobPath).length > 0) {
+                return false;
+            }
+            return fs.delete(jobPath, false);
+        } catch (IOException e) {
+            log.warn("Failed to delete the empty checkpoint directory of job {}", jobId, e);
+            return false;
+        }
     }
 
     @Override
@@ -359,13 +432,8 @@ public class HdfsStorage extends AbstractCheckpointStorage {
      */
     private PipelineState readPipelineState(String fileName, String jobId)
             throws CheckpointStorageException {
-        fileName =
-                getStorageParentDirectory() + jobId + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName;
-        try (FSDataInputStream in = fs.open(new Path(fileName));
-                ByteArrayOutputStream stream = new ByteArrayOutputStream()) {
-            IOUtils.copyBytes(in, stream, 1024);
-            byte[] bytes = stream.toByteArray();
-            return deserializeCheckPointData(bytes);
+        try {
+            return deserializeCheckPointData(readCheckpointBytes(fileName, jobId));
         } catch (IOException e) {
             throw new CheckpointStorageException(
                     String.format(
@@ -373,5 +441,91 @@ public class HdfsStorage extends AbstractCheckpointStorage {
                             fileName, jobId),
                     e);
         }
+    }
+
+    /**
+     * Reads the raw bytes of one stored checkpoint file. The byte array is returned as it is on
+     * disk so that a caller can tell an empty file from an entry that decodes without a payload.
+     */
+    private byte[] readCheckpointBytes(String fileName, String jobId)
+            throws CheckpointStorageException {
+        String path =
+                getStorageParentDirectory() + jobId + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName;
+        try (FSDataInputStream in = fs.open(new Path(path));
+                ByteArrayOutputStream stream = new ByteArrayOutputStream()) {
+            IOUtils.copyBytes(in, stream, 1024);
+            return stream.toByteArray();
+        } catch (IOException e) {
+            throw new CheckpointStorageException(
+                    String.format(
+                            "Failed to read checkpoint data, file name is %s,job id is %s",
+                            path, jobId),
+                    e);
+        }
+    }
+
+    /**
+     * Reads the stored bytes of one checkpoint file without decoding them, so a deletion-time
+     * classifier sees exactly what is on disk.
+     */
+    private byte[] readFileBytes(String fileName, String jobId) throws CheckpointStorageException {
+        String path =
+                getStorageParentDirectory() + jobId + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName;
+        try (FSDataInputStream in = fs.open(new Path(path));
+                ByteArrayOutputStream stream = new ByteArrayOutputStream()) {
+            IOUtils.copyBytes(in, stream, 1024);
+            return stream.toByteArray();
+        } catch (IOException e) {
+            throw new CheckpointStorageException(
+                    String.format(
+                            "Failed to read checkpoint data, file name is %s,job id is %s",
+                            path, jobId),
+                    e);
+        }
+    }
+
+    @Override
+    public void deleteCheckpoint(
+            String jobId,
+            String pipelineId,
+            List<String> checkpointIdList,
+            CheckpointPayloadClassifier payloadClassifier)
+            throws CheckpointStorageException {
+        String path = getStorageParentDirectory() + jobId;
+        List<String> fileNames = getFileNames(path);
+        if (fileNames.isEmpty()) {
+            throw new CheckpointStorageException(
+                    "No checkpoint found for job, job id is: " + jobId);
+        }
+        fileNames.forEach(
+                fileName -> {
+                    String checkpointIdByFileName = getCheckpointIdByFileName(fileName);
+                    if (pipelineId.equals(getPipelineIdByFileName(fileName))
+                            && checkpointIdList.contains(checkpointIdByFileName)) {
+                        try {
+                            // The listing was taken again at deletion time, so this file can be
+                            // one written after the caller's classification pass under a reused
+                            // id. Decide from the stored bytes that are on disk now.
+                            if (!payloadClassifier.isDeletable(readFileBytes(fileName, jobId))) {
+                                log.warn(
+                                        "Keeping checkpoint file {} because its payload is no"
+                                                + " longer the automatic checkpoint that was"
+                                                + " classified",
+                                        fileName);
+                                return;
+                            }
+                            fs.delete(
+                                    new Path(path + DEFAULT_CHECKPOINT_FILE_PATH_SPLIT + fileName),
+                                    false);
+                        } catch (Exception e) {
+                            log.error(
+                                    "Failed to delete checkpoint {} for job {}, pipeline {}",
+                                    checkpointIdByFileName,
+                                    jobId,
+                                    pipelineId,
+                                    e);
+                        }
+                    }
+                });
     }
 }
