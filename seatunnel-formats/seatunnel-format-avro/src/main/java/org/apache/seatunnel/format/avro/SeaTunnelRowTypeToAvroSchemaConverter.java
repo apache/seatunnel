@@ -157,6 +157,11 @@ public class SeaTunnelRowTypeToAvroSchemaConverter {
                         Schema.create(Schema.Type.NULL),
                         LogicalTypes.localTimestampMillis()
                                 .addToSchema(Schema.create(Schema.Type.LONG)));
+            case TIMESTAMP_TZ:
+                return Schema.createUnion(
+                        Schema.create(Schema.Type.NULL),
+                        LogicalTypes.timestampMicros()
+                                .addToSchema(Schema.create(Schema.Type.LONG)));
             case DATE:
                 return Schema.createUnion(
                         Schema.create(Schema.Type.NULL),

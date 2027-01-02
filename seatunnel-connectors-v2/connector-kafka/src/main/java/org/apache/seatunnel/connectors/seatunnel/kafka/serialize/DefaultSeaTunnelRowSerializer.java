@@ -19,14 +19,19 @@ package org.apache.seatunnel.connectors.seatunnel.kafka.serialize;
 
 import org.apache.seatunnel.api.configuration.ReadonlyConfig;
 import org.apache.seatunnel.api.serialization.SerializationSchema;
+import org.apache.seatunnel.api.table.type.ArrayType;
+import org.apache.seatunnel.api.table.type.MapType;
 import org.apache.seatunnel.api.table.type.SeaTunnelDataType;
 import org.apache.seatunnel.api.table.type.SeaTunnelRow;
 import org.apache.seatunnel.api.table.type.SeaTunnelRowType;
+import org.apache.seatunnel.api.table.type.SqlType;
 import org.apache.seatunnel.common.exception.CommonErrorCodeDeprecated;
 import org.apache.seatunnel.connectors.seatunnel.kafka.config.MessageFormat;
 import org.apache.seatunnel.connectors.seatunnel.kafka.exception.KafkaConnectorException;
 import org.apache.seatunnel.format.avro.AvroFormatOptions;
 import org.apache.seatunnel.format.avro.AvroSerializationSchema;
+import org.apache.seatunnel.format.avro.exception.AvroFormatErrorCode;
+import org.apache.seatunnel.format.avro.exception.SeaTunnelAvroFormatException;
 import org.apache.seatunnel.format.compatible.debezium.json.CompatibleDebeziumJsonDeserializationSchema;
 import org.apache.seatunnel.format.compatible.debezium.json.CompatibleDebeziumJsonSerializationSchema;
 import org.apache.seatunnel.format.json.JsonSerializationSchema;
@@ -418,6 +423,34 @@ public class DefaultSeaTunnelRowSerializer implements SeaTunnelRowSerializer {
         };
     }
 
+    /** Check the projected fields before a producer opens, even for null or empty maps. */
+    private static void validateAvroMapKeys(SeaTunnelDataType<?> type, String path) {
+        switch (type.getSqlType()) {
+            case ROW:
+                SeaTunnelRowType row = (SeaTunnelRowType) type;
+                for (int i = 0; i < row.getTotalFields(); i++) {
+                    String name = row.getFieldName(i);
+                    validateAvroMapKeys(
+                            row.getFieldType(i), path.isEmpty() ? name : path + "." + name);
+                }
+                break;
+            case ARRAY:
+                validateAvroMapKeys(((ArrayType<?, ?>) type).getElementType(), path);
+                break;
+            case MAP:
+                MapType<?, ?> map = (MapType<?, ?>) type;
+                if (map.getKeyType().getSqlType() == SqlType.TIMESTAMP_TZ) {
+                    throw new SeaTunnelAvroFormatException(
+                            AvroFormatErrorCode.UNSUPPORTED_DATA_TYPE,
+                            "Avro map field '" + path + "' cannot use TIMESTAMP_TZ keys");
+                }
+                validateAvroMapKeys(map.getValueType(), path);
+                break;
+            default:
+                break;
+        }
+    }
+
     private static SerializationSchema createSerializationSchema(
             SeaTunnelRowType rowType,
             MessageFormat format,
@@ -444,6 +477,7 @@ public class DefaultSeaTunnelRowSerializer implements SeaTunnelRowSerializer {
             case COMPATIBLE_DEBEZIUM_JSON:
                 return new CompatibleDebeziumJsonSerializationSchema(rowType, isKey);
             case AVRO:
+                validateAvroMapKeys(rowType, "");
                 // Opt-in: a null plugin config (legacy create() overloads) keeps the default
                 // binary layout.
                 boolean avroRowNullable =

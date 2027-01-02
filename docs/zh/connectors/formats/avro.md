@@ -8,6 +8,12 @@ Avro 在流式数据处理管道中非常流行。现在seatunnel在 Kafka 和 P
 
 :::
 
+## 写入带时区的时间戳
+
+共享的 Avro 写入器将 `TIMESTAMP_TZ` 值编码为可为空的 `long`，逻辑类型为 `timestamp-micros`。Avro 消费端应使用相同的可空类型读取自 Unix 纪元以来的微秒数。写入器向下取整到整微秒，不保留原始时区偏移量。
+
+MAP 的值可以是 `TIMESTAMP_TZ` 类型。Avro 写入器不支持键类型为 `TIMESTAMP_TZ` 的 MAP。Kafka Sink 在初始化序列化器时会检查这类键，包括嵌套在 ROW、ARRAY 或其他 MAP 值中的 MAP。
+
 ## 选项
 
 | 名称              | 类型    | 是否必须 | 默认值 | 描述                                                                                                                              |

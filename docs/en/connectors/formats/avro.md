@@ -8,6 +8,12 @@ This format decodes plain Avro binary directly using the `schema` you configure;
 
 :::
 
+## Writing timestamps with time zones
+
+The shared Avro writer encodes `TIMESTAMP_TZ` values as nullable `timestamp-micros` longs. Avro consumers should use the same nullable schema to read the instant in microseconds since the Unix epoch. The writer rounds down to whole microseconds and discards the original offset.
+
+A map can contain `TIMESTAMP_TZ` values. The Avro writer does not support `TIMESTAMP_TZ` map keys. The Kafka sink checks for these keys during serializer initialization, including maps nested in rows, arrays or other map values.
+
 ## Options
 
 | Name              | Type    | Required | Default | Description                                                                                                                                                                                                                                          |
