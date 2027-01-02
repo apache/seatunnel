@@ -65,9 +65,9 @@ class BigQuerySinkFactoryTest {
                 ConfigFactory.parseString(
                         requiredOptions()
                                 + BigQuerySinkOptions.WRITE_MODE.key()
-                                + " = \"streaming\"\\n"
+                                + " = \"streaming\"\n"
                                 + BigQuerySinkOptions.SEQUENCE_NUMBER_COLUMN.key()
-                                + " = \"updated_at\"\\n");
+                                + " = \"updated_at\"\n");
 
         BigQuerySinkFactory factory = new BigQuerySinkFactory();
 
@@ -83,7 +83,7 @@ class BigQuerySinkFactoryTest {
                 ConfigFactory.parseString(
                         requiredOptions()
                                 + BigQuerySinkOptions.SEQUENCE_NUMBER_COLUMN.key()
-                                + " = \"updated_at\"\\n");
+                                + " = \"updated_at\"\n");
 
         BigQuerySinkFactory factory = new BigQuerySinkFactory();
 
@@ -100,9 +100,9 @@ class BigQuerySinkFactoryTest {
                 ConfigFactory.parseString(
                         requiredOptions()
                                 + BigQuerySinkOptions.WRITE_MODE.key()
-                                + " = \"batch\"\\n"
+                                + " = \"batch\"\n"
                                 + BigQuerySinkOptions.SEQUENCE_NUMBER_COLUMN.key()
-                                + " = \"updated_at\"\\n");
+                                + " = \"updated_at\"\n");
 
         BigQuerySinkFactory factory = new BigQuerySinkFactory();
 
