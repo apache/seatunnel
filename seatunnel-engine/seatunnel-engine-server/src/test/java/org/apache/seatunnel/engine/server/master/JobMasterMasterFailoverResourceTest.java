@@ -18,11 +18,13 @@
 package org.apache.seatunnel.engine.server.master;
 
 import org.apache.seatunnel.common.utils.ReflectionUtils;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.job.JobStatus;
 import org.apache.seatunnel.engine.core.dag.logical.LogicalDag;
 import org.apache.seatunnel.engine.core.job.JobImmutableInformation;
+import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.core.job.PipelineStatus;
 import org.apache.seatunnel.engine.server.AbstractSeaTunnelServerTest;
 import org.apache.seatunnel.engine.server.TestUtils;
@@ -226,6 +228,13 @@ public class JobMasterMasterFailoverResourceTest
     }
 
     private JobMaster newJobMaster(long jobId, Data jobImmutableInformationData) {
+        IMap<Long, JobInfo> runningJobInfoIMap =
+                nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+        // The master frees slots whose owner job is not in the running-jobs map.
+        runningJobInfoIMap.put(jobId, new JobInfo(System.currentTimeMillis(), null));
+        // The tests let jobId + 1 occupy the remaining slots.
+        runningJobInfoIMap.put(jobId + 1, new JobInfo(System.currentTimeMillis(), null));
+
         IMap<Object, Object> runningJobStateIMap =
                 nodeEngine.getHazelcastInstance().getMap("runningJobState");
         IMap<Object, Long[]> runningJobStateTimestampsIMap =

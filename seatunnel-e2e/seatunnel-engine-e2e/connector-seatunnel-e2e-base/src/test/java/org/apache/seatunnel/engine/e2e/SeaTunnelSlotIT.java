@@ -23,6 +23,7 @@ import org.apache.seatunnel.common.utils.ExceptionUtils;
 import org.apache.seatunnel.engine.client.SeaTunnelClient;
 import org.apache.seatunnel.engine.client.job.ClientJobExecutionEnvironment;
 import org.apache.seatunnel.engine.client.job.ClientJobProxy;
+import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.config.ConfigProvider;
 import org.apache.seatunnel.engine.common.config.JobConfig;
 import org.apache.seatunnel.engine.common.config.SeaTunnelConfig;
@@ -30,6 +31,7 @@ import org.apache.seatunnel.engine.common.config.server.ScheduleStrategy;
 import org.apache.seatunnel.engine.common.config.server.SlotServiceConfig;
 import org.apache.seatunnel.engine.common.exception.SavePointFailedException;
 import org.apache.seatunnel.engine.common.job.JobStatus;
+import org.apache.seatunnel.engine.core.job.JobInfo;
 import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.SeaTunnelServerStarter;
 import org.apache.seatunnel.engine.server.resourcemanager.AbstractResourceManager;
@@ -45,6 +47,7 @@ import org.junit.jupiter.api.Test;
 import com.hazelcast.client.config.ClientConfig;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.instance.impl.HazelcastInstanceImpl;
+import com.hazelcast.map.IMap;
 
 import java.util.Collections;
 import java.util.List;
@@ -96,6 +99,11 @@ public class SeaTunnelSlotIT {
             Awaitility.await()
                     .atMost(SLOT_OPERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .until(() -> manager.getUnassignedSlots(null).size() == 1);
+
+            IMap<Long, JobInfo> runningJobInfoIMap = node.getMap(Constant.IMAP_RUNNING_JOB_INFO);
+            // The master frees slots whose owner job is not in the running-jobs map.
+            runningJobInfoIMap.put(1L, new JobInfo(1L, null));
+            runningJobInfoIMap.put(2L, new JobInfo(2L, null));
 
             // Retain the pre-allocation view so the first RPC reaches the now-full worker.
             ConcurrentMap<Address, WorkerProfile> snapshot =

@@ -39,6 +39,7 @@ import org.apache.seatunnel.engine.server.utils.NodeEngineUtil;
 import com.hazelcast.cluster.Address;
 import com.hazelcast.cluster.Member;
 import com.hazelcast.internal.services.MembershipServiceEvent;
+import com.hazelcast.map.IMap;
 import com.hazelcast.spi.impl.NodeEngine;
 import com.hazelcast.spi.impl.operationservice.Operation;
 import lombok.Getter;
@@ -71,6 +72,9 @@ public abstract class AbstractResourceManager implements ResourceManager {
     private static final long DEFAULT_WORKER_CHECK_INTERVAL = 500;
 
     @Getter public final ConcurrentMap<Address, WorkerProfile> registerWorker;
+
+    // Each registration owns its retry flag. A detached callback can only set its old flag.
+    private final ConcurrentMap<Address, AtomicBoolean> reclaimPending = new ConcurrentHashMap<>();
 
     protected final NodeEngine nodeEngine;
 
@@ -156,6 +160,15 @@ public abstract class AbstractResourceManager implements ResourceManager {
                                                 .thenAccept(
                                                         p -> {
                                                             if (p != null) {
+                                                                // Surviving workers are already
+                                                                // registered when their
+                                                                // first heartbeat reaches the new
+                                                                // master.
+                                                                reclaimPending.computeIfAbsent(
+                                                                        node,
+                                                                        ignored ->
+                                                                                new AtomicBoolean(
+                                                                                        true));
                                                                 registerWorker.put(
                                                                         node, (WorkerProfile) p);
                                                                 log.info(
@@ -317,6 +330,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
                         + "Node Address: "
                         + event.getMember().getAddress());
         Address workerAddress = event.getMember().getAddress();
+        // Detach the old retry flag before a new registration can reuse this address.
+        reclaimPending.remove(workerAddress);
         registerWorker.remove(workerAddress);
         releaseFixedSlotReservationsForWorker(workerAddress);
     }
@@ -684,7 +699,8 @@ public abstract class AbstractResourceManager implements ResourceManager {
 
     @Override
     public void heartbeat(WorkerProfile workerProfile) {
-        if (!registerWorker.containsKey(workerProfile.getAddress())) {
+        boolean newWorker = !registerWorker.containsKey(workerProfile.getAddress());
+        if (newWorker) {
             log.info("received new worker register: " + workerProfile.getAddress());
             sendToMember(new ResetResourceOperation(), workerProfile.getAddress()).join();
         } else {
@@ -693,6 +709,67 @@ public abstract class AbstractResourceManager implements ResourceManager {
         registerWorker.put(workerProfile.getAddress(), workerProfile);
 
         this.updateWorkerLoad(workerProfile);
+        AtomicBoolean pending =
+                newWorker
+                        ? reclaimPending.computeIfAbsent(
+                                workerProfile.getAddress(), ignored -> new AtomicBoolean(true))
+                        : reclaimPending.get(workerProfile.getAddress());
+        if (pending != null && pending.compareAndSet(true, false)) {
+            releaseSlotsOfFinishedJobs(workerProfile, pending);
+        }
+    }
+
+    /**
+     * Releases slots that a newly registered worker still holds for jobs that are no longer
+     * running.
+     *
+     * <p>A busy worker skips {@link ResetResourceOperation}, so after a master switch it can keep
+     * slots whose owner job ended while no master tracked them. A job is put into the running job
+     * info IMap before it requests any slot, so a slot whose owner is absent from that IMap cannot
+     * belong to a live job. Slots of running jobs are kept for failover restore to reuse.
+     *
+     * <p>If the lookup or any release fails, the worker is reclaimed again on its next heartbeat.
+     * Each attempt uses the slots, owners and sequences that heartbeat reports, so a slot that was
+     * released and reassigned to a running job in between is kept.
+     */
+    private void releaseSlotsOfFinishedJobs(WorkerProfile workerProfile, AtomicBoolean pending) {
+        Address worker = workerProfile.getAddress();
+        List<CompletableFuture<Void>> releases = new ArrayList<>();
+        try {
+            if (workerProfile.getAssignedSlots() == null) {
+                reclaimPending.remove(worker, pending);
+                return;
+            }
+            IMap<Long, ?> runningJobInfo =
+                    nodeEngine.getHazelcastInstance().getMap(Constant.IMAP_RUNNING_JOB_INFO);
+            for (SlotProfile slot : workerProfile.getAssignedSlots()) {
+                if (slot != null && !runningJobInfo.containsKey(slot.getOwnerJobID())) {
+                    log.warn(
+                            String.format(
+                                    "Release slot %s on worker %s, its owner job %s is no longer running",
+                                    slot.getSlotID(), worker, slot.getOwnerJobID()));
+                    releases.add(releaseResource(slot.getOwnerJobID(), slot));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Reclaim slots on worker " + worker + " failed, retry on next heartbeat", e);
+            pending.set(true);
+            return;
+        }
+        CompletableFuture.allOf(releases.toArray(new CompletableFuture[0]))
+                .whenComplete(
+                        (r, e) -> {
+                            if (e != null) {
+                                log.warn(
+                                        "Release slots on worker "
+                                                + worker
+                                                + " failed, retry on next heartbeat",
+                                        e);
+                                pending.set(true);
+                            } else {
+                                reclaimPending.remove(worker, pending);
+                            }
+                        });
     }
 
     /** Update worker load info. */
