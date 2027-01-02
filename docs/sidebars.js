@@ -463,7 +463,8 @@ const sidebars = {
                 "developer/new-license"
             ]
         },
-        "faq"
+        "faq",
+        "troubleshooting"
     ]
 };
 
