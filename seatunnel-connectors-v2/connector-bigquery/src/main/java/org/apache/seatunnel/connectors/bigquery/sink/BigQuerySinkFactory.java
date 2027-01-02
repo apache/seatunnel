@@ -50,6 +50,20 @@ public class BigQuerySinkFactory implements TableSinkFactory {
                 }
             };
 
+    private static final ConditionExtension<String> SEQUENCE_NUMBER_COLUMN_VALIDATOR =
+            new ConditionExtension<String>() {
+                @Override
+                public String description() {
+                    return "can only be used when write_mode is 'streaming'";
+                }
+
+                @Override
+                public boolean evaluate(ReadonlyConfig config, String value) {
+                    return BigQuerySinkStreamWriter.STREAMING.equals(
+                            config.get(BigQuerySinkOptions.WRITE_MODE));
+                }
+            };
+
     @Override
     public String factoryIdentifier() {
         return BigQuerySinkOptions.IDENTIFIER;
@@ -74,9 +88,13 @@ public class BigQuerySinkFactory implements TableSinkFactory {
                         BigQuerySinkOptions.BATCH_SIZE,
                         Conditions.greaterThan(BigQuerySinkOptions.BATCH_SIZE, 0))
                 .optional(
+                        BigQuerySinkOptions.SEQUENCE_NUMBER_COLUMN,
+                        Conditions.extension(
+                                BigQuerySinkOptions.SEQUENCE_NUMBER_COLUMN,
+                                SEQUENCE_NUMBER_COLUMN_VALIDATOR))
+                .optional(
                         BigQuerySinkOptions.SERVICE_ACCOUNT_KEY_PATH,
                         BigQuerySinkOptions.SERVICE_ACCOUNT_KEY_JSON,
-                        BigQuerySinkOptions.SEQUENCE_NUMBER_COLUMN,
                         BigQuerySinkOptions.SCHEMA_EVOLUTION_ENABLED,
                         BigQuerySinkOptions.SCHEMA_EVOLUTION_RELAX_NOT_NULL,
                         BigQuerySinkOptions.EMULATOR_HOST,
