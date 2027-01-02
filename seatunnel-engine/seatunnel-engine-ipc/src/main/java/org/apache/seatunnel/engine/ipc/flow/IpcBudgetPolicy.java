@@ -20,7 +20,9 @@ package org.apache.seatunnel.engine.ipc.flow;
 import org.apache.seatunnel.engine.ipc.IpcSettings;
 import org.apache.seatunnel.engine.ipc.protocol.InboundFrame;
 
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.IntFunction;
 
 /**
  * Maps an unsigned wire type to a local admission pool. Supply one policy per connection. The
@@ -39,6 +41,8 @@ import java.util.Optional;
  * IpcBudgetPolicy defaults = new DefaultIpcBudgetPolicy(settings);
  * IpcBudgetPolicy policy = type -> type == isolatedType
  *         ? isolated : defaults.outboundBudget(type);
+ * IpcBudget receive = new IpcBudget(4, settings.maxMessageBytes);
+ * IpcBudgetPolicy duplex = policy.withInbound(type -> Optional.of(receive));
  * }</pre>
  */
 @FunctionalInterface
@@ -73,5 +77,28 @@ public interface IpcBudgetPolicy {
      */
     default Optional<IpcBudget> inboundBudget(int type) {
         return Optional.empty();
+    }
+
+    /**
+     * Keep this policy's outbound pools and replace its inbound lookup. The original policy is
+     * unchanged. Only the reader invokes the supplied lookup, under the same rules as {@link
+     * #inboundBudget(int)}.
+     *
+     * @param inbound receive pool selector, returning an empty optional for unbudgeted types
+     * @return a policy sharing the existing outbound reservations and limits
+     */
+    default IpcBudgetPolicy withInbound(IntFunction<Optional<IpcBudget>> inbound) {
+        Objects.requireNonNull(inbound, "inbound");
+        return new IpcBudgetPolicy() {
+            @Override
+            public IpcBudget outboundBudget(int type) {
+                return IpcBudgetPolicy.this.outboundBudget(type);
+            }
+
+            @Override
+            public Optional<IpcBudget> inboundBudget(int type) {
+                return inbound.apply(type);
+            }
+        };
     }
 }

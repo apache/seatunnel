@@ -78,6 +78,21 @@ class IpcInboundBudgetTest {
     }
 
     @Test
+    void replacingInboundLookupPreservesOutboundPools() {
+        IpcBudgetPolicy original = new DefaultIpcBudgetPolicy(SETTINGS);
+        IpcBudget pool = new IpcBudget(1, SEGMENT);
+        IpcBudgetPolicy duplex = original.withInbound(type -> Optional.of(pool));
+        assertSame(original.outboundBudget(NORMAL), duplex.outboundBudget(NORMAL));
+        assertSame(original.outboundBudget(PRIORITY), duplex.outboundBudget(PRIORITY));
+        assertEquals(Optional.empty(), original.inboundBudget(NORMAL));
+        assertSame(pool, duplex.inboundBudget(NORMAL).orElseThrow());
+        assertEquals(
+                Optional.empty(),
+                duplex.withInbound(type -> Optional.empty()).inboundBudget(NORMAL));
+        assertThrows(NullPointerException.class, () -> original.withInbound(null));
+    }
+
+    @Test
     void validatesTheWireLimitBeforeConsultingThePolicy() throws Exception {
         Throwable cause =
                 read(
@@ -266,19 +281,8 @@ class IpcInboundBudgetTest {
             throws Exception {
         CompletableFuture<Throwable> closed = new CompletableFuture<>();
         IpcBudgetPolicy policy =
-                new IpcBudgetPolicy() {
-                    private final IpcBudgetPolicy defaults = new DefaultIpcBudgetPolicy(SETTINGS);
-
-                    @Override
-                    public IpcBudget outboundBudget(int type) {
-                        return defaults.outboundBudget(type);
-                    }
-
-                    @Override
-                    public Optional<IpcBudget> inboundBudget(int type) {
-                        return Optional.ofNullable(pools.apply(type));
-                    }
-                };
+                new DefaultIpcBudgetPolicy(SETTINGS)
+                        .withInbound(type -> Optional.ofNullable(pools.apply(type)));
         try (IpcChannel channel =
                 new IpcChannel(
                         wire,
