@@ -26,11 +26,15 @@ import org.mockito.InOrder;
 
 import io.debezium.config.Configuration;
 import io.debezium.connector.postgresql.PostgresConnectorConfig;
+import io.debezium.connector.postgresql.PostgresOffsetContext;
+import io.debezium.connector.postgresql.SourceInfo;
 import io.debezium.connector.postgresql.connection.PostgresConnection;
 import io.debezium.connector.postgresql.connection.ServerInfo;
 import io.debezium.connector.postgresql.spi.OffsetState;
 import io.debezium.connector.postgresql.spi.SlotState;
 import io.debezium.connector.postgresql.spi.Snapshotter;
+import io.debezium.data.Envelope;
+import io.debezium.pipeline.txmetadata.TransactionContext;
 import io.debezium.relational.Column;
 import io.debezium.relational.Table;
 import io.debezium.relational.TableId;
@@ -44,7 +48,9 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -69,6 +75,119 @@ public class PostgresSourceFetchTaskContextTest {
                             .with(PostgresConnectorConfig.PLUGIN_NAME, PLUGIN_NAME)
                             .with("database.server.name", "postgres_cdc_source")
                             .build());
+
+    @Test
+    public void testRestoreOffsetTakenInsideTransactionWithMetadata() {
+        // Savepoint captured on row 4 of a transaction with provide.transaction.metadata=true.
+        Map<String, String> savepoint = streamingOffset();
+        savepoint.put(PostgresSourceFetchTaskContext.TRANSACTION_METADATA_ID_KEY, "738");
+        savepoint.put("transaction_data_collection_order_public.items", "4");
+        savepoint.put(PostgresOffsetContext.LAST_PROCESSED_MESSAGE_TYPE_KEY, "UPDATE");
+
+        PostgresOffsetContext restored =
+                new PostgresOffsetContext.Loader(connectorConfig)
+                        .load(PostgresSourceFetchTaskContext.toDebeziumOffset(savepoint));
+
+        TransactionContext transaction = restored.getTransactionContext();
+        Assertions.assertTrue(transaction.isTransactionInProgress());
+        Assertions.assertEquals("738", transaction.getTransactionId());
+        Assertions.assertEquals(4L, transaction.getTotalEventCount());
+        Assertions.assertEquals(
+                Collections.singletonMap("public.items", 4L), transaction.getPerTableEventCount());
+        Assertions.assertEquals(738L, restored.getOffset().get(SourceInfo.TXID_KEY));
+        Assertions.assertEquals(
+                30931040L,
+                restored.getOffset().get(PostgresOffsetContext.LAST_COMPLETELY_PROCESSED_LSN_KEY));
+        Assertions.assertEquals(
+                30930000L, restored.getOffset().get(PostgresOffsetContext.LAST_COMMIT_LSN_KEY));
+        Assertions.assertEquals(
+                Envelope.Operation.UPDATE.name(),
+                restored.getOffset().get(PostgresOffsetContext.LAST_PROCESSED_MESSAGE_TYPE_KEY));
+    }
+
+    @Test
+    public void testTransactionMetadataIdKeyMatchesDebezium() {
+        TransactionContext transaction = new TransactionContext();
+        transaction.beginTransaction("738");
+
+        Map<String, Object> stored = transaction.store(new HashMap<>());
+
+        Assertions.assertEquals(
+                "738", stored.get(PostgresSourceFetchTaskContext.TRANSACTION_METADATA_ID_KEY));
+    }
+
+    @Test
+    public void testRestoreOffsetBetweenTransactions() {
+        Map<String, String> savepoint = streamingOffset();
+
+        PostgresOffsetContext restored =
+                new PostgresOffsetContext.Loader(connectorConfig)
+                        .load(PostgresSourceFetchTaskContext.toDebeziumOffset(savepoint));
+
+        Assertions.assertFalse(restored.getTransactionContext().isTransactionInProgress());
+        Assertions.assertNull(restored.getTransactionContext().getTransactionId());
+        Assertions.assertEquals(738L, restored.getOffset().get(SourceInfo.TXID_KEY));
+        Assertions.assertFalse(
+                restored.getOffset()
+                        .containsKey(PostgresOffsetContext.LAST_PROCESSED_MESSAGE_TYPE_KEY));
+    }
+
+    @Test
+    public void testRestoreOffsetKeepsSnapshotFlags() {
+        Map<String, String> savepoint = streamingOffset();
+        savepoint.put(SourceInfo.SNAPSHOT_KEY, "true");
+        savepoint.put(SourceInfo.LAST_SNAPSHOT_RECORD_KEY, "false");
+
+        PostgresOffsetContext restored =
+                new PostgresOffsetContext.Loader(connectorConfig)
+                        .load(PostgresSourceFetchTaskContext.toDebeziumOffset(savepoint));
+
+        Assertions.assertTrue(restored.isSnapshotRunning());
+        Assertions.assertEquals(Boolean.TRUE, restored.getOffset().get(SourceInfo.SNAPSHOT_KEY));
+    }
+
+    @Test
+    public void testRestoreOffsetSkipsNullValues() {
+        Map<String, String> savepoint = streamingOffset();
+        savepoint.put(PostgresSourceFetchTaskContext.TRANSACTION_METADATA_ID_KEY, null);
+
+        Map<String, Object> debeziumOffset =
+                PostgresSourceFetchTaskContext.toDebeziumOffset(savepoint);
+
+        Assertions.assertFalse(
+                debeziumOffset.containsKey(
+                        PostgresSourceFetchTaskContext.TRANSACTION_METADATA_ID_KEY));
+        Assertions.assertEquals(30931040L, debeziumOffset.get(SourceInfo.LSN_KEY));
+    }
+
+    @Test
+    public void testRestoreOffsetRejectsCorruptValuesByKey() {
+        Map<String, String> badNumber = streamingOffset();
+        badNumber.put(SourceInfo.LSN_KEY, "not-a-number");
+        IllegalStateException numberError =
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () -> PostgresSourceFetchTaskContext.toDebeziumOffset(badNumber));
+        Assertions.assertTrue(numberError.getMessage().contains(SourceInfo.LSN_KEY));
+
+        Map<String, String> badFlag = streamingOffset();
+        badFlag.put(SourceInfo.SNAPSHOT_KEY, "yes");
+        IllegalStateException flagError =
+                Assertions.assertThrows(
+                        IllegalStateException.class,
+                        () -> PostgresSourceFetchTaskContext.toDebeziumOffset(badFlag));
+        Assertions.assertTrue(flagError.getMessage().contains(SourceInfo.SNAPSHOT_KEY));
+    }
+
+    private static Map<String, String> streamingOffset() {
+        Map<String, String> offset = new HashMap<>();
+        offset.put(SourceInfo.LSN_KEY, "30931040");
+        offset.put(PostgresOffsetContext.LAST_COMPLETELY_PROCESSED_LSN_KEY, "30931040");
+        offset.put(PostgresOffsetContext.LAST_COMMIT_LSN_KEY, "30930000");
+        offset.put(SourceInfo.TXID_KEY, "738");
+        offset.put(SourceInfo.TIMESTAMP_USEC_KEY, "1796913425548141");
+        return offset;
+    }
 
     @Test
     public void testSnapshotterIsInitializedBeforeItIsAsked() throws SQLException {
