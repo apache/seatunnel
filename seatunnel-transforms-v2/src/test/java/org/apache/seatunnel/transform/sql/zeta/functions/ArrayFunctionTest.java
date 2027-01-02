@@ -34,6 +34,7 @@ import net.sf.jsqlparser.expression.Function;
 import net.sf.jsqlparser.expression.LongValue;
 import net.sf.jsqlparser.expression.operators.relational.ExpressionList;
 import net.sf.jsqlparser.schema.Column;
+import net.sf.jsqlparser.schema.Table;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -382,5 +383,78 @@ class ArrayFunctionTest {
 
         SeaTunnelDataType<?> elementType = ArrayFunction.getElementType(function, inputType);
         Assertions.assertEquals(BasicType.INT_TYPE, elementType);
+    }
+
+    @Test
+    void testGetElementTypeFromQuotedColumn() {
+        SeaTunnelRowType inputType =
+                new SeaTunnelRowType(
+                        new String[] {"arr"}, new SeaTunnelDataType[] {ArrayType.INT_ARRAY_TYPE});
+
+        Function function = new Function();
+        function.setName("ARRAY_MAX");
+        function.setParameters(new ExpressionList<Expression>(Arrays.asList(new Column("`arr`"))));
+
+        SeaTunnelDataType<?> elementType = ArrayFunction.getElementType(function, inputType);
+        Assertions.assertEquals(BasicType.INT_TYPE, elementType);
+    }
+
+    @Test
+    void testGetElementTypeFromQuotedColumnWithSpecialCharacter() {
+        SeaTunnelRowType inputType =
+                new SeaTunnelRowType(
+                        new String[] {"my-col"},
+                        new SeaTunnelDataType[] {ArrayType.INT_ARRAY_TYPE});
+
+        Function function = new Function();
+        function.setName("ARRAY_MIN");
+        function.setParameters(
+                new ExpressionList<Expression>(Arrays.asList(new Column("`my-col`"))));
+
+        SeaTunnelDataType<?> elementType = ArrayFunction.getElementType(function, inputType);
+        Assertions.assertEquals(BasicType.INT_TYPE, elementType);
+    }
+
+    @Test
+    void testGetElementTypeFromTableQualifiedQuotedColumn() {
+        SeaTunnelRowType inputType =
+                new SeaTunnelRowType(
+                        new String[] {"my-col"},
+                        new SeaTunnelDataType[] {ArrayType.INT_ARRAY_TYPE});
+
+        Function function = new Function();
+        function.setName("ARRAY_MAX");
+        function.setParameters(
+                new ExpressionList<Expression>(
+                        Arrays.asList(new Column(new Table("t"), "`my-col`"))));
+
+        SeaTunnelDataType<?> elementType = ArrayFunction.getElementType(function, inputType);
+        Assertions.assertEquals(BasicType.INT_TYPE, elementType);
+    }
+
+    @Test
+    void testArrayMaxMinWithTableQualifiedQuotedColumnInSql() {
+        SQLEngine sql = zeta();
+        SeaTunnelRowType inputType =
+                new SeaTunnelRowType(
+                        new String[] {"my-col"},
+                        new SeaTunnelDataType[] {ArrayType.INT_ARRAY_TYPE});
+
+        sql.init(
+                "t",
+                null,
+                inputType,
+                "SELECT ARRAY_MAX(t.`my-col`) AS high, ARRAY_MIN(t.`my-col`) AS low FROM t");
+
+        SeaTunnelRowType outType = sql.typeMapping(null);
+        Assertions.assertEquals(BasicType.INT_TYPE, outType.getFieldType(0));
+        Assertions.assertEquals(BasicType.INT_TYPE, outType.getFieldType(1));
+
+        List<SeaTunnelRow> out =
+                sql.transformBySQL(
+                        new SeaTunnelRow(new Object[] {new Object[] {4, 8, -3}}), outType);
+        Assertions.assertEquals(1, out.size());
+        Assertions.assertEquals(8, ((Number) out.get(0).getField(0)).intValue());
+        Assertions.assertEquals(-3, ((Number) out.get(0).getField(1)).intValue());
     }
 }

@@ -128,4 +128,46 @@ public class SQLLateralViewFunctionsTest {
         // For empty array, OUTER EXPLODE also yields a single row with v = null
         Assertions.assertNull(out.get(0).getField(2));
     }
+
+    @Test
+    public void testLateralViewExplodeWithQuotedColumn() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "nums"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, ArrayType.INT_ARRAY_TYPE});
+
+        List<SeaTunnelRow> out =
+                runSqlForAllRows(
+                        "select id, `nums` from dual" + " LATERAL VIEW EXPLODE(`nums`) AS v",
+                        rowType,
+                        1,
+                        (Object) new Object[] {1, 2, 3});
+
+        Assertions.assertEquals(3, out.size());
+        Assertions.assertEquals(1, out.get(0).getField(0));
+        Assertions.assertEquals(1, out.get(0).getField(2));
+        Assertions.assertEquals(2, out.get(1).getField(2));
+        Assertions.assertEquals(3, out.get(2).getField(2));
+    }
+
+    @Test
+    public void testLateralViewExplodeWithQuotedColumnWithSpecialCharacter() {
+        SeaTunnelRowType rowType =
+                new SeaTunnelRowType(
+                        new String[] {"id", "my-col"},
+                        new SeaTunnelDataType[] {BasicType.INT_TYPE, ArrayType.INT_ARRAY_TYPE});
+
+        List<SeaTunnelRow> out =
+                runSqlForAllRows(
+                        "select id, `my-col` from dual" + " LATERAL VIEW EXPLODE(`my-col`) AS v",
+                        rowType,
+                        1,
+                        (Object) new Object[] {1, 2, 3});
+
+        Assertions.assertEquals(3, out.size());
+        Assertions.assertEquals(1, out.get(0).getField(0));
+        Assertions.assertEquals(1, out.get(0).getField(2));
+        Assertions.assertEquals(2, out.get(1).getField(2));
+        Assertions.assertEquals(3, out.get(2).getField(2));
+    }
 }
