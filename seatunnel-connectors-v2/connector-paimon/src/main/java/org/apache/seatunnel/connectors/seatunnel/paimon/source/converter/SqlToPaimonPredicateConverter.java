@@ -25,8 +25,12 @@ import org.apache.seatunnel.common.utils.TimeUtils;
 import org.apache.paimon.data.BinaryString;
 import org.apache.paimon.data.Decimal;
 import org.apache.paimon.data.Timestamp;
+import org.apache.paimon.predicate.Contains;
+import org.apache.paimon.predicate.EndsWith;
+import org.apache.paimon.predicate.NullFalseLeafBinaryFunction;
 import org.apache.paimon.predicate.Predicate;
 import org.apache.paimon.predicate.PredicateBuilder;
+import org.apache.paimon.predicate.StartsWith;
 import org.apache.paimon.types.DataField;
 import org.apache.paimon.types.DataType;
 import org.apache.paimon.types.DecimalType;
@@ -283,21 +287,19 @@ public class SqlToPaimonPredicateConverter {
             Pattern BEGIN_PATTERN = Pattern.compile("([^%]+)%$");
             Matcher beginMatcher = BEGIN_PATTERN.matcher(rightVal.toString());
             if (beginMatcher.matches()) {
-                return builder.startsWith(
-                        columnIndex, BinaryString.fromString(beginMatcher.group(1)));
+                return like(builder, columnIndex, StartsWith.INSTANCE, beginMatcher, like.isNot());
             }
 
             Pattern END_PATTERN = Pattern.compile("^%([^%]+)");
             Matcher endMatcher = END_PATTERN.matcher(rightVal.toString());
             if (endMatcher.matches()) {
-                return builder.endsWith(columnIndex, BinaryString.fromString(endMatcher.group(1)));
+                return like(builder, columnIndex, EndsWith.INSTANCE, endMatcher, like.isNot());
             }
 
             Pattern CONTAINS_PATTERN = Pattern.compile("^%([^%]+)%$");
             Matcher containsMatcher = CONTAINS_PATTERN.matcher(rightVal.toString());
             if (containsMatcher.matches()) {
-                return builder.contains(
-                        columnIndex, BinaryString.fromString(containsMatcher.group(1)));
+                return like(builder, columnIndex, Contains.INSTANCE, containsMatcher, like.isNot());
             }
             throw new IllegalArgumentException(
                     String.format(
@@ -313,6 +315,19 @@ public class SqlToPaimonPredicateConverter {
         }
         throw new IllegalArgumentException(
                 "Unsupported expression type: " + expression.getClass().getSimpleName());
+    }
+
+    /** Builds the predicate for LIKE, or for NOT LIKE when {@code isNot} is set. */
+    private static Predicate like(
+            PredicateBuilder builder,
+            int columnIndex,
+            NullFalseLeafBinaryFunction function,
+            Matcher pattern,
+            boolean isNot) {
+        return builder.leaf(
+                isNot ? new NotLike(function) : function,
+                columnIndex,
+                BinaryString.fromString(pattern.group(1)));
     }
 
     private static Predicate handleInExpression(
