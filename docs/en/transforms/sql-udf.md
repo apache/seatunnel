@@ -49,9 +49,12 @@ public interface ZetaUDF extends Serializable {
         return evaluate(args);
     }
 
-    /**
-     * Initialize udf resources.
-     */
+    /** Initialize UDF resources with input table metadata. */
+    default void open(ZetaUDFContext context) throws Exception {
+        open();
+    }
+
+    /** Initialize UDF resources. */
     default void open() throws Exception {}
 
     /**
@@ -60,6 +63,10 @@ public interface ZetaUDF extends Serializable {
     default void close() {}
 }
 ```
+
+During task startup, referenced UDFs are opened once per runtime SQL engine, including when no rows arrive or when a reference appears in a `CASE` branch that no row takes. Unreferenced UDFs are not opened. A built-in function takes precedence over an SPI provider with the same name. Register new UDFs through SPI to make them available to SQL.
+
+`open(ZetaUDFContext)` receives `getInputCatalogTable()` metadata; row fields and row table identifiers are not yet bound. The default overload calls the existing `open()`. SPI provider classes are still discovered and instantiated before startup. Each table in a multi-table transform uses its own engine. A schema change opens the replacement engine before retiring the old one. Closing each engine releases its UDFs. Read and cache the metadata you need during open to avoid copying table metadata for every row. Never log JDBC URLs containing credentials.
 
 `ZetaUDFContext` provides runtime row-level metadata and fields:
 
