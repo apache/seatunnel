@@ -20,24 +20,23 @@ package org.apache.seatunnel.engine.server.task.operation.sink;
 import org.apache.seatunnel.common.utils.RetryUtils;
 import org.apache.seatunnel.engine.common.Constant;
 import org.apache.seatunnel.engine.common.exception.SeaTunnelEngineException;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.TaskExecutionService;
 import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.TaskOperationService;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.logging.ILogger;
 import com.hazelcast.logging.Logger;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-public class SinkRegisterOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class SinkRegisterOperation extends WorkerTaskOperation {
 
     private static final ILogger LOGGER = Logger.getLogger(SinkRegisterOperation.class);
     private TaskLocation writerTaskID;
@@ -50,19 +49,25 @@ public class SinkRegisterOperation extends TracingOperation implements Identifie
         this.committerTaskID = committerTaskID;
     }
 
+    /** The committer receives the registration. The writer is the task being registered. */
+    @Override
+    public TaskLocation getTargetTaskLocation() {
+        return committerTaskID;
+    }
+
     /**
-     * Registers the calling writer with the aggregated committer on this node. Retries while the
-     * committer is not deployed yet, and fails at once when its task group has already ended.
+     * Registers the calling writer with the aggregated committer on this node. The task group is
+     * published before the committer's init() creates its writer address map, so registration can
+     * still fail after a successful lookup. Retry both steps until the committer is ready, but fail
+     * at once if its task group has ended.
      */
     @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
-        Address readerAddress = getCallerAddress();
-        TaskExecutionService taskExecutionService = server.getTaskExecutionService();
+        Address writerAddress = getCallerAddress();
         RetryUtils.retryWithException(
                 () -> {
-                    SinkAggregatedCommitterTask<?, ?> task = getCommitterTask(taskExecutionService);
-                    task.receivedWriterRegister(writerTaskID, readerAddress);
+                    SinkAggregatedCommitterTask<?, ?> task = getCommitterTask();
+                    task.receivedWriterRegister(writerTaskID, writerAddress);
                     return null;
                 },
                 new RetryUtils.RetryMaterial(
@@ -87,12 +92,13 @@ public class SinkRegisterOperation extends TracingOperation implements Identifie
      * active. If that best-effort cleanup failed, a restored writer that registers before the new
      * committer is active fails the same way, and the restore attempt fails instead of waiting.
      */
-    private SinkAggregatedCommitterTask<?, ?> getCommitterTask(
-            TaskExecutionService taskExecutionService) {
+    private SinkAggregatedCommitterTask<?, ?> getCommitterTask() {
         try {
-            return taskExecutionService.getTask(committerTaskID);
+            return getActiveGroup().getTaskGroup().getTask(committerTaskID.getTaskID());
         } catch (TaskGroupContextNotFoundException e) {
-            if (taskExecutionService.isTaskGroupEnded(committerTaskID.getTaskGroupLocation())) {
+            TaskOperationService service = getService();
+            if (service.getTaskExecutionService()
+                    .isTaskGroupEnded(committerTaskID.getTaskGroupLocation())) {
                 throw new SeaTunnelEngineException(
                         String.format(
                                 "Writer %s cannot register with the aggregated committer %s"
@@ -102,11 +108,6 @@ public class SinkRegisterOperation extends TracingOperation implements Identifie
             }
             throw e;
         }
-    }
-
-    @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
     }
 
     @Override

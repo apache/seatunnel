@@ -1,0 +1,140 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.seatunnel.engine.ipc.protocol;
+
+import org.apache.seatunnel.engine.ipc.flow.IpcBudget;
+import org.apache.seatunnel.engine.ipc.flow.IpcInboundReservation;
+
+import java.io.InputStream;
+import java.util.Optional;
+
+/**
+ * One complete payload at the inbound end of the pipeline. The stream stops at this frame's last
+ * byte. An interleaved frame has its own stream and is delivered before the enclosing frame.
+ *
+ * <p>The stream is borrowed for synchronous dispatch. With an inbound pool, transfer the payload
+ * and its charge together via {@link #takeOwnership()} before handing work to another thread.
+ * Without an inbound pool, retain {@link #bufferedPayload()} and account for it in the application
+ * queue before returning to the reader.
+ */
+public final class InboundFrame {
+    /** Metadata for this payload only. */
+    public final IpcFrameHeader header;
+    /** Single-pass view shared by the handlers that see this frame. */
+    public final InputStream payload;
+
+    private final IpcPayload buffer;
+    private final IpcInboundReservation reservation;
+
+    private InboundFrame(
+            IpcFrameHeader header, IpcPayload buffer, IpcInboundReservation reservation) {
+        this.header = header;
+        this.payload = buffer.openStream();
+        this.buffer = buffer;
+        this.reservation = reservation;
+    }
+
+    /** Build a frame from complete decoder-owned segments without copying the payload. */
+    public static InboundFrame buffered(IpcFrameHeader header, IpcPayload buffer) {
+        return buffered(header, buffer, null);
+    }
+
+    /**
+     * Build a frame from decoder-owned segments and an optional charge acquired before reading. The
+     * decoder closes the read scope after dispatch, releasing any unclaimed charge.
+     *
+     * @param header validated wire metadata
+     * @param buffer complete payload, with no unused page capacity
+     * @param reservation inbound slot and bytes, or null for an unbudgeted frame
+     */
+    public static InboundFrame buffered(
+            IpcFrameHeader header, IpcPayload buffer, IpcInboundReservation reservation) {
+        if (header.length != buffer.length()) {
+            throw new IllegalArgumentException("IPC payload length does not match its header");
+        }
+        return new InboundFrame(header, buffer, reservation);
+    }
+
+    /**
+     * Returns the full payload independently of the stream position. Accessing the buffer does not
+     * extend its reservation.
+     *
+     * @return the buffer used to create this frame, including for an empty payload
+     */
+    public Optional<IpcPayload> bufferedPayload() {
+        return Optional.of(buffer);
+    }
+
+    /**
+     * Move the complete immutable payload and its reservation to one asynchronous consumer. Call
+     * once from the consuming handler, before returning, and stop forwarding this frame. A
+     * successful handoff outlives channel close. The consumer must close the handle after use,
+     * including when queued work is discarded. If submission fails, the caller still owns it. Use
+     * an executor that reports rejection or explicitly closes discarded work. A silent discard
+     * would leave the slot and bytes reserved indefinitely.
+     *
+     * <pre>{@code
+     * InboundFrame.OwnedPayload owned = frame.takeOwnership();
+     * try {
+     *     executor.execute(() -> {
+     *         try (owned) {
+     *             consume(owned.payload());
+     *         }
+     *     });
+     * } catch (RuntimeException | Error failure) {
+     *     owned.close();
+     *     throw failure;
+     * }
+     * }</pre>
+     *
+     * @return exclusive ownership of the admission charge, without copying any payload bytes
+     * @throws IllegalStateException if no inbound pool was selected, dispatch ended or the charge
+     *     was already transferred
+     */
+    public OwnedPayload takeOwnership() {
+        if (reservation == null) {
+            throw new IllegalStateException("No active IPC inbound reservation");
+        }
+        return new OwnedPayload(buffer, reservation.transfer());
+    }
+
+    /** Single-consumer handle. Closing it does not close the channel or acknowledge the peer. */
+    public static final class OwnedPayload implements AutoCloseable {
+        private final IpcPayload payload;
+        private final IpcBudget.Reservation reservation;
+
+        private OwnedPayload(IpcPayload payload, IpcBudget.Reservation reservation) {
+            this.payload = payload;
+            this.reservation = reservation;
+        }
+
+        /**
+         * @return the full payload, independent of the callback stream position, for use until
+         *     close
+         */
+        public IpcPayload payload() {
+            return payload;
+        }
+
+        /** Return both the slot and bytes exactly once, including on rejection or cancellation. */
+        @Override
+        public synchronized void close() {
+            reservation.close();
+        }
+    }
+}

@@ -47,6 +47,12 @@ Run only the `ProtoStuffSerializer` benchmarks:
 java -jar seatunnel-benchmarks/target/benchmarks.jar ProtoStuffSerializerBenchmark
 ```
 
+Run only the IPC benchmarks.
+
+```bash
+java -jar seatunnel-benchmarks/target/benchmarks.jar IpcBenchmark
+```
+
 Run only the `IncrementalSourceRecordEmitter` benchmark.
 
 ```bash

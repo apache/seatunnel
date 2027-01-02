@@ -17,29 +17,22 @@
 
 package org.apache.seatunnel.engine.server.task.operation.source;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
 import org.apache.seatunnel.engine.server.checkpoint.operation.CheckpointErrorReportOperation;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-/**
- * For {@link org.apache.seatunnel.api.source.SourceReader} to register with the {@link
- * org.apache.seatunnel.api.source.SourceSplitEnumerator}
- */
-public class SourceRegisterOperation extends TracingOperation
-        implements IdentifiedDataSerializable {
+/** Registers the calling reader with the enumerator on the destination worker. */
+public class SourceRegisterOperation extends WorkerTaskOperation {
 
     private TaskLocation readerTaskID;
     private TaskLocation enumeratorTaskID;
@@ -51,53 +44,35 @@ public class SourceRegisterOperation extends TracingOperation
         this.enumeratorTaskID = enumeratorTaskID;
     }
 
+    /** The enumerator receives the registration. The reader is the task being registered. */
     @Override
-    public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
-        Address readerAddress = getCallerAddress();
-        RetryUtils.retryWithException(
-                () -> {
-                    ClassLoader classLoader =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(enumeratorTaskID.getTaskGroupLocation())
-                                    .getClassLoader(enumeratorTaskID.getTaskID());
-                    ClassLoader oldClassLoader = Thread.currentThread().getContextClassLoader();
-                    SourceSplitEnumeratorTask<?> task =
-                            server.getTaskExecutionService().getTask(enumeratorTaskID);
-                    task.getExecutionContext()
-                            .getTaskExecutionService()
-                            .asyncExecuteFunction(
-                                    enumeratorTaskID.getTaskGroupLocation(),
-                                    () -> {
-                                        try {
-                                            Thread.currentThread()
-                                                    .setContextClassLoader(classLoader);
-                                            task.receivedReader(readerTaskID, readerAddress);
-                                        } catch (Exception e) {
-                                            task.getExecutionContext()
-                                                    .sendToMaster(
-                                                            new CheckpointErrorReportOperation(
-                                                                    enumeratorTaskID, e));
-                                        } finally {
-                                            Thread.currentThread()
-                                                    .setContextClassLoader(oldClassLoader);
-                                        }
-                                    });
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(
-                                                enumeratorTaskID.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+    public TaskLocation getTargetTaskLocation() {
+        return enumeratorTaskID;
     }
 
     @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
+    public void runInternal() throws Exception {
+        TaskGroupContext group = awaitActiveGroup();
+        long taskId = getTargetTaskLocation().getTaskID();
+        SourceSplitEnumeratorTask<?> task = group.getTaskGroup().getTask(taskId);
+        Address readerAddress = getCallerAddress();
+        ClassLoader loader = group.getClassLoader(taskId);
+        task.getExecutionContext()
+                .getTaskExecutionService()
+                .asyncExecuteFunction(
+                        group,
+                        () -> {
+                            try (TemporaryClassLoaderContext ignored =
+                                    TemporaryClassLoaderContext.of(loader)) {
+                                task.receivedReader(readerTaskID, readerAddress);
+                            } catch (Exception e) {
+                                task.getExecutionContext()
+                                        .getOperations()
+                                        .sendToMaster(
+                                                new CheckpointErrorReportOperation(
+                                                        enumeratorTaskID, e));
+                            }
+                        });
     }
 
     @Override

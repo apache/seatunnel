@@ -38,6 +38,7 @@ import org.apache.seatunnel.engine.server.checkpoint.operation.TaskAcknowledgeOp
 import org.apache.seatunnel.engine.server.execution.TaskExecutionContext;
 import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
+import org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway;
 import org.apache.seatunnel.engine.server.task.SourceSplitEnumeratorTask;
 import org.apache.seatunnel.engine.server.task.operation.source.AssignSplitOperation;
 
@@ -48,7 +49,6 @@ import org.mockito.Mockito;
 
 import com.hazelcast.cluster.Address;
 import com.hazelcast.spi.impl.operationservice.Operation;
-import com.hazelcast.spi.impl.operationservice.impl.InvocationFuture;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -58,6 +58,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -345,7 +346,9 @@ public class ElasticsearchCheckpointCoordinatorTest {
             Mockito.when(context.getOrCreateMetricsContext(Mockito.any())).thenReturn(null);
             Mockito.when(context.getTaskExecutionService())
                     .thenReturn(Mockito.mock(TaskExecutionService.class));
-            Mockito.when(context.sendToMaster(Mockito.any()))
+            TaskOperationGateway gateway = Mockito.mock(TaskOperationGateway.class);
+            Mockito.when(context.getOperations()).thenReturn(gateway);
+            Mockito.when(gateway.sendToMaster(Mockito.any()))
                     .thenAnswer(
                             invocation -> {
                                 Operation op = invocation.getArgument(0);
@@ -353,9 +356,9 @@ public class ElasticsearchCheckpointCoordinatorTest {
                                     TaskAcknowledgeOperation ack = (TaskAcknowledgeOperation) op;
                                     ackedStates.put(ack.getBarrier().getId(), ack.getStates());
                                 }
-                                return completedFuture();
+                                return CompletableFuture.completedFuture(null);
                             });
-            Mockito.when(context.sendToMember(Mockito.any(), Mockito.any()))
+            Mockito.when(gateway.sendToMember(Mockito.any(), Mockito.any()))
                     .thenAnswer(
                             invocation -> {
                                 Operation op = invocation.getArgument(0);
@@ -378,7 +381,7 @@ public class ElasticsearchCheckpointCoordinatorTest {
                                                 .add(splitBytes);
                                     }
                                 }
-                                return completedFuture();
+                                return CompletableFuture.completedFuture(null);
                             });
 
             task.setTaskExecutionContext(context);
@@ -436,14 +439,6 @@ public class ElasticsearchCheckpointCoordinatorTest {
                 }
             }
             return total;
-        }
-
-        @SuppressWarnings("unchecked")
-        private static InvocationFuture<Object> completedFuture() {
-            InvocationFuture<Object> future = Mockito.mock(InvocationFuture.class);
-            Mockito.when(future.join()).thenReturn(null);
-            Mockito.when(future.isDone()).thenReturn(true);
-            return future;
         }
 
         @SuppressWarnings("unchecked")

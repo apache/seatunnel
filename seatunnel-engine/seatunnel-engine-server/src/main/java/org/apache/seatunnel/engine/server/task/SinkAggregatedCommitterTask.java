@@ -239,6 +239,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                             checkpointCommitInfoMap.getOrDefault(
                                     barrier.getId(), Collections.emptyList()));
             this.getExecutionContext()
+                    .getOperations()
                     .sendToMaster(
                             new TaskAcknowledgeOperation(
                                     this.taskLocation,
@@ -246,6 +247,7 @@ public class SinkAggregatedCommitterTask<CommandInfoT, AggregatedCommitInfoT>
                                     Collections.singletonList(
                                             new ActionSubtaskState(
                                                     ActionStateKey.of(sink), -1, states))))
+                    .toCompletableFuture()
                     .join();
         }
 

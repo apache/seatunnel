@@ -392,6 +392,7 @@ public class TaskDeploymentPrePublicationClassLoaderLeakIT {
 
             // Site B signature: the deploying caller is told the deployment succeeded, because
             // deployLocalTask reports its failure through the result future instead of throwing.
+            Assertions.assertEquals(TaskDeployState.Status.SUCCESS, taskDeployState.getStatus());
             Assertions.assertTrue(
                     taskDeployState.isSuccess(),
                     "Attempt "

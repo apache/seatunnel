@@ -17,22 +17,18 @@
 
 package org.apache.seatunnel.engine.server.task.operation.checkpoint;
 
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 
-public class CloseRequestOperation extends TracingOperation implements IdentifiedDataSerializable {
+public class CloseRequestOperation extends WorkerTaskOperation {
 
     private TaskLocation readerLocation;
 
@@ -42,29 +38,18 @@ public class CloseRequestOperation extends TracingOperation implements Identifie
         this.readerLocation = readerLocation;
     }
 
+    /** The reader receives the close request. */
     @Override
-    public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    SourceSeaTunnelTask<?, ?> task =
-                            server.getTaskExecutionService().getTask(readerLocation);
-                    task.close();
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(
-                                                readerLocation.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+    public TaskLocation getTargetTaskLocation() {
+        return readerLocation;
     }
 
     @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
+    public void runInternal() throws Exception {
+        TaskGroupContext group = awaitActiveGroup();
+        long taskId = getTargetTaskLocation().getTaskID();
+        SourceSeaTunnelTask<?, ?> task = group.getTaskGroup().getTask(taskId);
+        task.close();
     }
 
     @Override

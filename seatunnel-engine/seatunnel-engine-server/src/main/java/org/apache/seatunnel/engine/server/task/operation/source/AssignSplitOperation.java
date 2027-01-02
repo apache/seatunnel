@@ -18,25 +18,21 @@
 package org.apache.seatunnel.engine.server.task.operation.source;
 
 import org.apache.seatunnel.api.source.SourceSplit;
-import org.apache.seatunnel.common.utils.RetryUtils;
-import org.apache.seatunnel.engine.common.Constant;
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
-import org.apache.seatunnel.engine.server.exception.TaskGroupContextNotFoundException;
+import org.apache.seatunnel.common.utils.TemporaryClassLoaderContext;
+import org.apache.seatunnel.engine.server.execution.TaskGroupContext;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.serializable.TaskDataSerializerHook;
 import org.apache.seatunnel.engine.server.task.SourceSeaTunnelTask;
-import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
-public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOperation
-        implements IdentifiedDataSerializable {
+public class AssignSplitOperation<SplitT extends SourceSplit> extends WorkerTaskOperation {
 
     private List<byte[]> splits;
     private TaskLocation taskID;
@@ -48,38 +44,25 @@ public class AssignSplitOperation<SplitT extends SourceSplit> extends TracingOpe
         this.splits = splits;
     }
 
+    /** Splits are delivered to the reader selected by the enumerator. */
+    @Override
+    public TaskLocation getTargetTaskLocation() {
+        return taskID;
+    }
+
     @Override
     public void runInternal() throws Exception {
-        SeaTunnelServer server = getService();
-        RetryUtils.retryWithException(
-                () -> {
-                    SourceSeaTunnelTask<?, SplitT> task =
-                            server.getTaskExecutionService().getTask(taskID);
-                    ClassLoader taskClassLoader =
-                            server.getTaskExecutionService()
-                                    .getExecutionContext(taskID.getTaskGroupLocation())
-                                    .getClassLoader(task.getTaskID());
-                    ClassLoader mainClassLoader = Thread.currentThread().getContextClassLoader();
-                    List<SplitT> deserializeSplits = new ArrayList<>();
-                    try {
-                        Thread.currentThread().setContextClassLoader(taskClassLoader);
-                        for (byte[] split : this.splits) {
-                            deserializeSplits.add(task.getSplitSerializer().deserialize(split));
-                        }
-                    } finally {
-                        Thread.currentThread().setContextClassLoader(mainClassLoader);
-                    }
-
-                    task.receivedSourceSplit(deserializeSplits);
-                    return null;
-                },
-                new RetryUtils.RetryMaterial(
-                        Constant.OPERATION_RETRY_TIME,
-                        true,
-                        exception ->
-                                exception instanceof TaskGroupContextNotFoundException
-                                        && !server.taskIsEnded(taskID.getTaskGroupLocation()),
-                        Constant.OPERATION_RETRY_SLEEP));
+        TaskGroupContext group = awaitActiveGroup();
+        long taskId = getTargetTaskLocation().getTaskID();
+        SourceSeaTunnelTask<?, SplitT> task = group.getTaskGroup().getTask(taskId);
+        List<SplitT> deserializeSplits = new ArrayList<>();
+        try (TemporaryClassLoaderContext ignored =
+                TemporaryClassLoaderContext.of(group.getClassLoader(taskId))) {
+            for (byte[] split : splits) {
+                deserializeSplits.add(task.getSplitSerializer().deserialize(split));
+            }
+        }
+        task.receivedSourceSplit(deserializeSplits);
     }
 
     @Override

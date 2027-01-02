@@ -56,6 +56,7 @@ import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.TaskGroupImmutableInformation;
 import org.apache.seatunnel.engine.server.task.operation.NotifyTaskStatusOperation;
 import org.apache.seatunnel.engine.server.task.operation.ReportMetricsOperation;
+import org.apache.seatunnel.engine.server.task.operation.WorkerTaskOperation;
 import org.apache.seatunnel.engine.server.telemetry.metrics.entity.ReportMetricsOperationStats;
 
 import org.apache.commons.collections4.CollectionUtils;
@@ -469,11 +470,25 @@ public class TaskExecutionService implements DynamicMetricsProvider {
     }
 
     /**
-     * Gets a task by its location.
+     * Handles a task operation received by this worker. Invoke the handler on the original object
+     * so the caller address, response and exception handling stay with the incoming invocation.
+     * Calling {@code run()} here would enter worker dispatch a second time.
+     *
+     * @param operation the incoming operation with its tracing context already active
+     * @throws Exception if the task handler fails
+     */
+    public void executeOperation(WorkerTaskOperation operation) throws Exception {
+        operation.runInternal();
+    }
+
+    /**
+     * Resolves a task in an active task group on this worker. Checkpoint callbacks that need the
+     * retained context of a finished group can use {@link #getExecutionContext(TaskGroupLocation)}.
      *
      * @param taskLocation the location of the task
      * @param <T> the task type
      * @return the task
+     * @throws TaskGroupContextNotFoundException if the group has no active context on this worker
      */
     public <T extends Task> T getTask(@NonNull TaskLocation taskLocation) {
         TaskGroupContext executionContext =
@@ -873,14 +888,17 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      * @throws TaskGroupContextNotFoundException if the task group has no active deployment
      */
     public void asyncExecuteFunction(TaskGroupLocation taskGroupLocation, Runnable task) {
-        // The ID distinguishes multiple async functions owned by the same deployment and lets each
-        // completion callback remove only its own future.
+        asyncExecuteFunction(getActiveExecutionContext(taskGroupLocation), task);
+    }
+
+    /**
+     * Register work against the resolved recipient. If cleanup already claimed its bucket, reject
+     * the submission instead of registering old work on a replacement at this location.
+     */
+    public void asyncExecuteFunction(TaskGroupContext context, Runnable task) {
+        TaskGroupLocation taskGroupLocation = context.getTaskGroup().getTaskGroupLocation();
         String id = UUID.randomUUID().toString();
         logger.fine("accept async execute function from " + taskGroupLocation + " with id " + id);
-
-        // Capture the active deployment once. Never resolve taskGroupLocation again for this
-        // function: a restore may publish another context at the same location while it is running.
-        TaskGroupContext context = getActiveExecutionContext(taskGroupLocation);
         Map<String, CompletableFuture<?>> taskGroupFutures = taskAsyncFunctionFuture.get(context);
         if (taskGroupFutures == null) {
             // Deployment publishes this bucket before publishing the active context. A missing
@@ -1108,9 +1126,9 @@ public class TaskExecutionService implements DynamicMetricsProvider {
      *
      * @param taskLocation source subtask location (map key)
      * @param callback flush callback to run on each tick
-     * @param intervalMs flush interval in milliseconds, must be > 0
+     * @param intervalMs flush interval in milliseconds, must be {@code > 0}
      * @return scheduled future for later cancellation
-     * @throws IllegalArgumentException if intervalMs <= 0
+     * @throws IllegalArgumentException if {@code intervalMs <= 0}
      */
     public ScheduledFuture<?> registerTimerFlushTask(
             TaskLocation taskLocation, Runnable callback, long intervalMs) {

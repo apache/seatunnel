@@ -59,6 +59,7 @@ import org.apache.seatunnel.engine.server.task.flow.SinkFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.SourceFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.flow.TransformFlowLifeCycle;
 import org.apache.seatunnel.engine.server.task.group.AbstractTaskGroupWithIntermediateQueue;
+import org.apache.seatunnel.engine.server.task.operation.TracingOperation;
 import org.apache.seatunnel.engine.server.task.record.Barrier;
 import org.apache.seatunnel.engine.server.task.statemachine.SeaTunnelTaskState;
 
@@ -80,6 +81,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
@@ -528,14 +530,37 @@ public abstract class SeaTunnelTask extends AbstractTask {
             }
             if (barrier.snapshot()) {
                 this.getExecutionContext()
+                        .getOperations()
                         .sendToMaster(
                                 new TaskAcknowledgeOperation(
                                         this.taskLocation,
                                         (CheckpointBarrier) barrier,
                                         checkpointStates.remove(barrier.getId())))
+                        .toCompletableFuture()
                         .join();
             }
         }
+    }
+
+    /**
+     * Waits for the master to handle a schema checkpoint request. The checkpoint may still be
+     * pending when this method returns. The reader remains paused until {@link
+     * SourceFlowLifeCycle#notifyCheckpointEnd(long)} clears the matching schema change phase.
+     *
+     * <p>The member-specific trigger methods remain available to callers that consume their {@link
+     * InvocationFuture} directly.
+     *
+     * @param before true before applying the schema change, false after applying it
+     * @throws InterruptedException if interrupted while waiting for the response
+     * @throws ExecutionException if the invocation fails
+     */
+    public void requestSchemaCheckpoint(boolean before)
+            throws InterruptedException, ExecutionException {
+        TracingOperation operation =
+                before
+                        ? new TriggerSchemaChangeBeforeCheckpointOperation(taskLocation)
+                        : new TriggerSchemaChangeAfterCheckpointOperation(taskLocation);
+        getExecutionContext().getOperations().sendToMaster(operation).toCompletableFuture().get();
     }
 
     /**

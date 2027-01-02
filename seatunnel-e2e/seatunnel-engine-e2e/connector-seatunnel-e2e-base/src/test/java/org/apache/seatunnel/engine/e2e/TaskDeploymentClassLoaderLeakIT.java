@@ -215,6 +215,7 @@ public class TaskDeploymentClassLoaderLeakIT {
             TaskDeployState taskDeployState =
                     taskExecutionService.deployTask(taskGroupImmutableInformation);
 
+            Assertions.assertEquals(TaskDeployState.Status.FAILED, taskDeployState.getStatus());
             Assertions.assertFalse(
                     taskDeployState.isSuccess(),
                     "Deployment attempt "

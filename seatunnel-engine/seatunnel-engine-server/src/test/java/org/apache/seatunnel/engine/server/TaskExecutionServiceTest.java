@@ -45,6 +45,7 @@ import org.apache.seatunnel.engine.server.execution.TaskGroupLocation;
 import org.apache.seatunnel.engine.server.execution.TaskGroupType;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 import org.apache.seatunnel.engine.server.execution.TestTask;
+import org.apache.seatunnel.engine.server.execution.gateway.TaskOperationGateway;
 import org.apache.seatunnel.engine.server.metrics.SeaTunnelMetricsContext;
 import org.apache.seatunnel.engine.server.task.SeaTunnelTask;
 import org.apache.seatunnel.engine.server.task.SinkAggregatedCommitterTask;
@@ -970,10 +971,38 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
             Assertions.assertTrue(
                     e.getMessage().contains("task group has already ended"), e.getMessage());
             // One lookup and no retry.
-            Mockito.verify(lookups, Mockito.times(1)).getTask(committer);
+            Mockito.verify(lookups).getActiveExecutionContext(committer.getTaskGroupLocation());
         } finally {
             taskExecutionService.notifyCleanTaskGroupContext(committer.getTaskGroupLocation());
         }
+    }
+
+    /** A published committer can be found before init() creates its writer address map. */
+    @Test
+    public void testSinkRegisterRetriesUntilCommitterIsInitialized() throws Exception {
+        TaskLocation committer = new TaskLocation(newTaskGroupLocation(), 1L, 0);
+        TaskLocation writer = new TaskLocation(newTaskGroupLocation(), 2L, 0);
+        TaskExecutionService lookups = Mockito.mock(TaskExecutionService.class);
+        SinkAggregatedCommitterTask<?, ?> task = Mockito.mock(SinkAggregatedCommitterTask.class);
+        TaskGroupLocation location = committer.getTaskGroupLocation();
+        Mockito.when(task.getTaskID()).thenReturn(committer.getTaskID());
+        TaskGroupContext context =
+                newTaskGroupContext(
+                        FLAKE_ID_GENERATOR.newId(),
+                        new TaskGroupDefaultImpl(location, "committer", Lists.newArrayList(task)));
+        Mockito.when(lookups.getActiveExecutionContext(location)).thenReturn(context);
+        // The lookup succeeds on both attempts. Only the first registration races with init().
+        Mockito.doThrow(new NullPointerException("writerAddressMap"))
+                .doNothing()
+                .when(task)
+                .receivedWriterRegister(writer, nodeEngine.getThisAddress());
+
+        SinkRegisterOperation operation = newSinkRegisterOperation(writer, committer, lookups);
+        Assertions.assertTimeoutPreemptively(REGISTRATION_WATCHDOG, operation::runInternal);
+
+        Mockito.verify(lookups, Mockito.times(2)).getActiveExecutionContext(location);
+        Mockito.verify(task, Mockito.times(2))
+                .receivedWriterRegister(writer, nodeEngine.getThisAddress());
     }
 
     /**
@@ -1020,7 +1049,7 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
                             }
                         })
                 .when(lookups)
-                .getTask(committer);
+                .getActiveExecutionContext(location);
         SinkRegisterOperation operation = newSinkRegisterOperation(writer, committer, lookups);
         try {
             Future<Void> registration =
@@ -1059,12 +1088,13 @@ public class TaskExecutionServiceTest extends AbstractSeaTunnelServerTest {
         TaskLocation committer = new TaskLocation(newTaskGroupLocation(), 1L, 0);
         TaskLocation writer = new TaskLocation(newTaskGroupLocation(), 2L, 0);
 
-        InvocationFuture<Object> committerAddress = Mockito.mock(InvocationFuture.class);
-        Mockito.when(committerAddress.get()).thenReturn(nodeEngine.getThisAddress());
         TaskExecutionContext context = Mockito.mock(TaskExecutionContext.class);
-        Mockito.when(context.sendToMaster(Mockito.any())).thenReturn(committerAddress);
+        TaskOperationGateway gateway = Mockito.mock(TaskOperationGateway.class);
+        Mockito.when(context.getOperations()).thenReturn(gateway);
+        Mockito.when(gateway.sendToMaster(Mockito.any()))
+                .thenReturn(CompletableFuture.completedFuture(nodeEngine.getThisAddress()));
         AtomicReference<InvocationFuture<Object>> registration = new AtomicReference<>();
-        Mockito.when(context.sendToMember(Mockito.any(), Mockito.any()))
+        Mockito.when(gateway.sendToMember(Mockito.any(), Mockito.any()))
                 .thenAnswer(
                         invocation -> {
                             InvocationFuture<Object> future =

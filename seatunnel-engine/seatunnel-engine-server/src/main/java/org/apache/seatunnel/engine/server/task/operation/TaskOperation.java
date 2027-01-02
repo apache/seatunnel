@@ -17,28 +17,31 @@
 
 package org.apache.seatunnel.engine.server.task.operation;
 
-import org.apache.seatunnel.engine.server.SeaTunnelServer;
 import org.apache.seatunnel.engine.server.execution.TaskLocation;
 
 import com.hazelcast.nio.ObjectDataInput;
 import com.hazelcast.nio.ObjectDataOutput;
-import com.hazelcast.nio.serialization.IdentifiedDataSerializable;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 import java.io.IOException;
 
+/**
+ * Base for worker operations that encode the recipient immediately after the tracing context.
+ * Operations with a different field order expose their own destination through {@link
+ * WorkerTaskOperation#getTargetTaskLocation()} and keep their original wire layout.
+ */
 @Getter
 @NoArgsConstructor
 @AllArgsConstructor
-public abstract class TaskOperation extends TracingOperation implements IdentifiedDataSerializable {
+public abstract class TaskOperation extends WorkerTaskOperation {
 
     protected TaskLocation taskLocation;
 
     @Override
-    public String getServiceName() {
-        return SeaTunnelServer.SERVICE_NAME;
+    public final TaskLocation getTargetTaskLocation() {
+        return taskLocation;
     }
 
     @Override
