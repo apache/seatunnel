@@ -80,6 +80,12 @@ public class EdgeAgentDbCommandTest {
     class DbArgsParsing {
 
         @Test
+        void omittedNumericOptionsKeepTheirDefaults() {
+            Assertions.assertEquals(20, parseDb("wal-list").getLimit());
+            Assertions.assertEquals(0L, parseDb("wal-purge-acked").getOlderThanMs());
+        }
+
+        @Test
         void parseWalListOptions() {
             DbCommandArgs args = parseDb("wal-list", "--limit", "5", "--sqlite-path", "/x");
             Assertions.assertEquals("wal-list", args.getSubcommand());

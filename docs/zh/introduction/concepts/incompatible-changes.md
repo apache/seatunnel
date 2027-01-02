@@ -412,9 +412,21 @@ OptionRule rule = OptionRule.builder()
 
 ### 原生 CLI 帮助退出码
 
-`seatunnel.sh -h` 现在以 `0` 而非 `234` 退出。
-依赖退出码 `234` 识别原生帮助的脚本需要调整。Spark/Flink Java 启动器仍使用 `234` 协议，
-对应包装脚本仍将帮助请求转换为退出码 `0`。
+以下入口在成功输出帮助后，退出码由 `234` 改为 `0`：
+
+- `seatunnel.sh -h` / `--help`
+- `seatunnel-application.sh -h` / `--help`
+- `seatunnel-cluster.sh -h` / `--help`
+- `seatunnel-connector.sh -h` / `--help`，以及不带参数运行的 `seatunnel-connector.sh`（会自动补上 `-h`）
+- `seatunnel-metadata-export.sh -h` / `--help`
+- `seatunnel-edge-agent.sh -h` / `--help`，以及 `seatunnel-edge-agent.sh db help`
+
+依赖上述入口退出码 `234` 识别原生帮助的脚本需要调整。
+
+参数解析和用法错误仍以 `234` 退出，例如单独运行 `seatunnel-edge-agent.sh db`
+或运行 `seatunnel-edge-agent.sh db help --yes`。其他命令和启动失败保留各自原有的非零退出码。
+例如，Edge Agent 遇到未知的数据库子命令时以 `1` 退出。
+Spark/Flink Java 启动器仍使用 `234` 协议，对应包装脚本仍将帮助请求转换为退出码 `0`。
 
 ### CDC：可空列不再用作快照分片列
 

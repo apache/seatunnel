@@ -22,6 +22,7 @@ import org.apache.seatunnel.shade.org.apache.commons.lang3.exception.ExceptionUt
 import org.apache.seatunnel.common.constants.EngineType;
 import org.apache.seatunnel.core.starter.SeaTunnel;
 import org.apache.seatunnel.core.starter.command.Command;
+import org.apache.seatunnel.core.starter.constants.SeaTunnelStarterConstants;
 import org.apache.seatunnel.core.starter.enums.OutputFormat;
 import org.apache.seatunnel.core.starter.exception.CommandException;
 import org.apache.seatunnel.core.starter.seatunnel.args.ClientCommandArgs;
@@ -32,7 +33,6 @@ import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 public class SeaTunnelClient {
-    private static final int HELP_EXIT_CODE = 0;
 
     public static void main(String[] args) throws CommandException {
         ClientCommandArgs clientCommandArgs =
@@ -42,7 +42,7 @@ public class SeaTunnelClient {
                         EngineType.SEATUNNEL.getStarterShellName(),
                         true,
                         ClientCommandArgs::validateCommandOptions,
-                        HELP_EXIT_CODE);
+                        SeaTunnelStarterConstants.HELP_EXIT_CODE);
         try {
             Command<?> command = clientCommandArgs.buildCommand();
             if (clientCommandArgs.getOutputFormat() == OutputFormat.JSON

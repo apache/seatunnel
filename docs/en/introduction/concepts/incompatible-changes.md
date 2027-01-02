@@ -468,9 +468,24 @@ Tools that consume validation messages or metadata should expect AND-before-OR g
 
 ### Native CLI help exit code
 
-`seatunnel.sh -h` now exits with `0` instead of `234`.
-Update scripts that recognize native help by exit code `234`. The Spark/Flink Java launcher
-protocol still uses `234`; its wrapper scripts continue to translate help to exit `0`.
+A served help request now exits with `0` instead of `234` on these entrypoints:
+
+- `seatunnel.sh -h` / `--help`
+- `seatunnel-application.sh -h` / `--help`
+- `seatunnel-cluster.sh -h` / `--help`
+- `seatunnel-connector.sh -h` / `--help`, and `seatunnel-connector.sh` with no arguments, which
+  injects `-h`
+- `seatunnel-metadata-export.sh -h` / `--help`
+- `seatunnel-edge-agent.sh -h` / `--help`, and `seatunnel-edge-agent.sh db help`
+
+Update scripts that recognize native help by exit code `234` on these entrypoints.
+
+Parser and usage errors still exit with `234`. Examples include a bare
+`seatunnel-edge-agent.sh db` and `seatunnel-edge-agent.sh db help --yes`.
+Other command and startup failures keep their existing nonzero codes. For example,
+an unknown Edge Agent database subcommand exits with `1`.
+The Spark/Flink Java launcher protocol still uses `234`, and its wrapper scripts
+continue to translate help to exit `0`.
 
 ### CDC: nullable columns are no longer used as the snapshot split column
 
