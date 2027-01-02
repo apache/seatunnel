@@ -86,6 +86,8 @@ Doris Sink连接器的内部实现是通过stream load批量缓存和导入的�
 
 ### 数据可见性等待（2PC）
 
+Sink 使用 Doris 在 Stream Load 响应中返回的标签查询数据可见性。该标签可能与请求中的标签不同。如果响应未包含标签或标签为空白，Sink 会使用请求中发送的标签。
+
 2PC stream load 提交完成后，Doris 可能先报告事务为 COMMITTED，而数据尚未对查询可见（VISIBLE）。当 `sink.enable-2pc=true` 时，提交阶段会携带 stream load 标签轮询 FE 的 `get_load_state` 接口，等待 load 达到 VISIBLE 状态后才完成 checkpoint；`ABORTED` 和 `CANCELLED` 会被视为终态失败。可通过 `sink.visibility-timeout-ms` 限制该等待时长（默认 300000 毫秒）。轮询循环和底层控制类 HTTP 请求都有超时上限，FE 无响应时不会无限阻塞 checkpoint 完成。
 
 ### schema_save_mode [Enum]
